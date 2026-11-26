@@ -30,6 +30,12 @@ export const SKILLS = [
     file: "morse-backend.md",
     when: "the feature needs a server, storage, background work or pushes",
   },
+  {
+    id: "morse-program",
+    title: "the program capability (tabs)",
+    file: "morse-program.md",
+    when: "the feature must list, open, close or focus the program's own tabs at runtime",
+  },
 ];
 
 // The workspace path the briefing (and the agent) refer to for one skill.
