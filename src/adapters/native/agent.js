@@ -26,6 +26,87 @@ function report(level, modId, message, extra) {
   send({ type: "mod", level: level, id: modId, message: message, extra: extra || null });
 }
 
+// ---- morse kit (given to every injected body) -----------------------------
+//
+// morse.backend(feature) lets a native-injected body call the Morse Backend
+// through the Node host (backend-bridge.js). The injected code never holds the
+// backend URL or token: it asks the host, which performs the HTTP and posts the
+// answer back. Each call is async (returns a Promise). An observe or advanced
+// body can fire a request and handle the result when it resolves; a replace
+// body runs on the target's own thread and must return synchronously, so it can
+// start a call but cannot await its result before returning (the host's answer
+// can only be delivered once the body has returned and the Frida runtime is
+// idle). Only features a backend part granted to this session are reachable.
+
+var __b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function __b64encode(u8) {
+  var out = "", len = u8.length, i = 0;
+  for (; i + 3 <= len; i += 3) {
+    var n = (u8[i] << 16) | (u8[i + 1] << 8) | u8[i + 2];
+    out += __b64[(n >> 18) & 63] + __b64[(n >> 12) & 63] + __b64[(n >> 6) & 63] + __b64[n & 63];
+  }
+  var rem = len - i;
+  if (rem === 1) { var a = u8[i] << 16; out += __b64[(a >> 18) & 63] + __b64[(a >> 12) & 63] + "=="; }
+  else if (rem === 2) { var b = (u8[i] << 16) | (u8[i + 1] << 8); out += __b64[(b >> 18) & 63] + __b64[(b >> 12) & 63] + __b64[(b >> 6) & 63] + "="; }
+  return out;
+}
+function __b64decode(str) {
+  var s = String(str), bytes = [], buffer = 0, bits = 0;
+  for (var i = 0; i < s.length; i++) {
+    var c = __b64.indexOf(s.charAt(i));
+    if (c < 0) continue; // ignore padding and whitespace
+    buffer = (buffer << 6) | c; bits += 6;
+    if (bits >= 8) { bits -= 8; bytes.push((buffer >> bits) & 0xff); }
+  }
+  var u8 = new Uint8Array(bytes.length);
+  for (var j = 0; j < bytes.length; j++) u8[j] = bytes[j];
+  return u8;
+}
+function __hasHeader(h, name) { for (var k in h) if (k.toLowerCase() === name) return true; return false; }
+function __serializeInit(init) {
+  init = init || {};
+  var out = { method: String(init.method || "GET").toUpperCase(), headers: init.headers || {} };
+  var b = init.body;
+  if (b === null || b === undefined) return out;
+  if (typeof b === "string") { out.body = b; return out; }
+  if (b instanceof ArrayBuffer) { out.body = __b64encode(new Uint8Array(b)); out.bodyEncoding = "base64"; return out; }
+  if (ArrayBuffer.isView(b)) { out.body = __b64encode(new Uint8Array(b.buffer, b.byteOffset, b.byteLength)); out.bodyEncoding = "base64"; return out; }
+  out.body = JSON.stringify(b);
+  if (!__hasHeader(out.headers, "content-type")) { var h = {}; for (var k in out.headers) h[k] = out.headers[k]; h["content-type"] = "application/json"; out.headers = h; }
+  return out;
+}
+
+var __backendSeq = 0;
+function __backendCall(feature, path, init) {
+  return new Promise(function (resolve, reject) {
+    var rid = String(++__backendSeq);
+    // recv is registered before send, so the host's reply (which it posts only
+    // after receiving the send) can never arrive before we are listening.
+    recv("morse:backend:reply:" + rid, function (msg) {
+      var r = msg && msg.result;
+      if (!r) return reject(new Error("the Morse Backend channel gave no reply"));
+      if (r.error) return reject(new Error(r.error));
+      if (r.bodyEncoding === "base64") { r.body = __b64decode(r.body); delete r.bodyEncoding; }
+      resolve(r);
+    });
+    try { send({ type: "morse:backend", rid: rid, feature: String(feature), path: String(path == null ? "" : path), init: __serializeInit(init) }); }
+    catch (e) { reject(e); }
+  });
+}
+// morse.backend(id): .call(path, init), .get(path[, init]), .post(path, body[, init]).
+// Each resolves { ok, status, contentType, body }: a JSON reply's body is the
+// parsed value, a text reply a string, anything else a Uint8Array. .post sends a
+// JSON value as application/json; a string or bytes (ArrayBuffer / typed array)
+// as they are.
+function __makeBackend(feature) {
+  return {
+    call: function (path, init) { return __backendCall(feature, path, init); },
+    get: function (path, init) { var i = {}; for (var k in (init || {})) i[k] = init[k]; i.method = "GET"; return __backendCall(feature, path, i); },
+    post: function (path, body, init) { var i = { method: "POST" }; for (var k in (init || {})) i[k] = init[k]; if (body !== undefined) i.body = body; return __backendCall(feature, path, i); },
+  };
+}
+var morse = { backend: __makeBackend };
+
 // ---- module / target resolution ------------------------------------------
 
 function findModule(name) {
@@ -165,13 +246,13 @@ function installOne(spec) {
 
   if (a.kind === "observe") {
     var addr = resolveTarget(spec.target);
-    var onEnter = a.onEnter ? new Function("args", "log", "emit", a.onEnter) : null;
-    var onLeave = a.onLeave ? new Function("retval", "log", "emit", a.onLeave) : null;
+    var onEnter = a.onEnter ? new Function("args", "log", "emit", "morse", a.onEnter) : null;
+    var onLeave = a.onLeave ? new Function("retval", "log", "emit", "morse", a.onLeave) : null;
     var log = function (m) { report("info", spec.id, String(m)); };
     var emit = function (obj) { try { send({ type: "tap", id: spec.id, data: obj }); } catch (e) { report("error", spec.id, "emit: " + e.message); } };
     var listener = Interceptor.attach(addr, {
-      onEnter: function (args) { if (onEnter) { try { onEnter(args, log, emit); } catch (e) { report("error", spec.id, "onEnter: " + e.message); } } },
-      onLeave: function (retval) { if (onLeave) { try { onLeave(retval, log, emit); } catch (e) { report("error", spec.id, "onLeave: " + e.message); } } },
+      onEnter: function (args) { if (onEnter) { try { onEnter(args, log, emit, morse); } catch (e) { report("error", spec.id, "onEnter: " + e.message); } } },
+      onLeave: function (retval) { if (onLeave) { try { onLeave(retval, log, emit, morse); } catch (e) { report("error", spec.id, "onLeave: " + e.message); } } },
     });
     installed.set(spec.id, { listener: listener });
     return;
@@ -181,11 +262,11 @@ function installOne(spec) {
     var addr2 = resolveTarget(spec.target);
     var argTypes = a.argTypes || [];
     var orig = new NativeFunction(addr2, a.retType, argTypes);
-    var make = new Function("orig", "log", "args", a.body);
+    var make = new Function("orig", "log", "args", "morse", a.body);
     var log2 = function (m) { report("info", spec.id, String(m)); };
     var cb = new NativeCallback(function () {
       var args = Array.prototype.slice.call(arguments);
-      try { return make(orig, log2, args); }
+      try { return make(orig, log2, args, morse); }
       catch (e) { report("error", spec.id, "replacement threw: " + e.message); return orig.apply(null, args); }
     }, a.retType, argTypes);
     Interceptor.replace(addr2, cb);
@@ -208,8 +289,8 @@ function installOne(spec) {
     var log3 = function (m) { report("info", spec.id, String(m)); };
     var emit2 = function (obj) { try { send({ type: "tap", id: spec.id, data: obj }); } catch (e) {} };
     var address = spec.target ? resolveTarget(spec.target) : null;
-    var body = new Function("log", "emit", "spec", "address", a.script);
-    var cleanup = body(log3, emit2, spec, address);
+    var body = new Function("log", "emit", "spec", "address", "morse", a.script);
+    var cleanup = body(log3, emit2, spec, address, morse);
     if (typeof cleanup !== "function") {
       if (cleanup && typeof cleanup.detach === "function") { var l = cleanup; cleanup = function () { l.detach(); }; }
       else throw new Error("advanced script must return a cleanup function");

@@ -15,6 +15,7 @@
 
 import { EventEmitter } from "node:events";
 import { AGENT_SOURCE } from "./agent.js";
+import { createNativeBackendBridge } from "./backend-bridge.js";
 
 let fridaPromise = null;
 export function loadFrida() {
@@ -26,14 +27,27 @@ export function fridaMissingMessage() {
 }
 
 export class NativeFridaSession extends EventEmitter {
-  constructor(target) {
+  constructor(target, { fetchImpl = fetch } = {}) {
     super();
     this.target = target;
     this.device = null; this.session = null; this.script = null;
     this.spawnedPid = null;
     this.ended = false;
     this.offs = [];        // signal disconnectors
+    // morse.backend(feature) for injected code: the token stays here, in Node.
+    // post() addresses the agent's script; it is a no-op until the script loads
+    // and after detach, which is fine — a reply is only ever posted in response
+    // to a live request from the agent.
+    this._backend = createNativeBackendBridge({
+      post: (m) => { if (this.script && !this.ended) this.script.post(m); },
+      fetchImpl,
+    });
   }
+
+  // Let this mod's injected code reach one Morse Backend feature (a backend
+  // part). Mirrors the web adapter's grantBackend: returns a release() that
+  // revert/detach calls to take the channel back. `endpoint` is { url, token }.
+  grantBackend(feature, endpoint) { return this._backend.grant(feature, endpoint); }
 
   // Attach and load the agent. { ok } | { ok:false, reason, diagnostics }.
   // `spawn` ({ program, argv?, env?, cwd?, stdio? }) starts the program under Frida instead of
@@ -75,7 +89,9 @@ export class NativeFridaSession extends EventEmitter {
   get pid() { return this.spawnedPid ?? this.target.pid; }
 
   #onMessage(m) {
-    if (m?.type === "send" && m.payload?.type === "mod") {
+    if (m?.type === "send" && m.payload?.type === "morse:backend") {
+      this._backend.handle(m.payload);   // the host does the HTTP and posts the reply back
+    } else if (m?.type === "send" && m.payload?.type === "mod") {
       const p = m.payload;
       this.emit("mod", { level: p.level, id: p.id, message: p.message, extra: p.extra });
     } else if (m?.type === "send" && m.payload?.type === "tap") {
@@ -120,6 +136,7 @@ export class NativeFridaSession extends EventEmitter {
   #end(reason) {
     if (this.ended) return;
     this.ended = true;
+    this._backend.dispose();   // drop every grant; nothing persists in the target
     for (const off of this.offs.splice(0)) { try { off(); } catch {} }
     this.script = null; this.session = null;
     this.emit("detached", { reason });

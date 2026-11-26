@@ -3,7 +3,11 @@
 //   probe(target)        -> { ok, reason }
 //   attach(target, opts) -> session
 //   session: inspect(query), apply(part) -> { handle }, revert(handle),
-//            detach(), on(event, fn)        events: detached, error, mod, tap, output
+//            grantBackend(feature, endpoint) -> release, detach(), on(event, fn)
+//            events: detached, error, mod, tap, output
+//
+// grantBackend lets this mod's injected code reach one Morse Backend feature
+// through morse.backend() (backend-bridge.js); the token stays in the Node host.
 //
 // inspect: query.what = modules | module | exports | imports | ranges | read |
 //          scan | objc-classes | objc-methods (see agent.js), and events: what
@@ -47,7 +51,7 @@ export async function attach(target, opts = {}) {
     if (!verdict.attachable) throw new Error(`native adapter can't attach: ${verdict.text}`);
   }
 
-  const fsess = new NativeFridaSession(target);
+  const fsess = new NativeFridaSession(target, opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {});
   const emitter = new EventEmitter();
   for (const ev of ["mod", "tap", "output", "error"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });
   fsess.on("detached", e => { emitter.emit("detached", e); emitter.removeAllListeners(); });
@@ -101,6 +105,13 @@ export async function attach(target, opts = {}) {
 
     // stdin of a process this adapter spawned.
     input: data => fsess.input(data),
+
+    // Let this mod's injected code reach one Morse Backend feature (a backend
+    // part). src/mods/apply.js calls this for a native part's granted feature,
+    // exactly as it does sessions.web.grantBackend; the release is stored on the
+    // mod's transaction so revert takes the channel back. The token never leaves
+    // Node; the injected script reaches only features granted here.
+    grantBackend: (feature, endpoint) => fsess.grantBackend(feature, endpoint),
 
     detach: () => fsess.detach(),
 

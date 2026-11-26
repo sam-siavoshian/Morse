@@ -8,11 +8,12 @@
 //   sessions = { web?, native?, ui? }  adapter sessions (src/adapters)
 //   backend  = { ensureRunning(), deployFeature(idOrDir) }  only for backend parts
 //
-// Backend parts go first, so the feature is up before any web part's code
-// calls it, and each one is granted to the web session (grantBackend): the page
-// may then reach that feature, and no other, through morse.backend(). Revert
-// takes the grant back. It does not undeploy the feature: features are shared,
-// idle when unused, and another mod may use the same one.
+// Backend parts go first, so the feature is up before any client part's code
+// calls it, and each one is granted to the client adapter sessions that can
+// route to it (grantBackend): the web page, and native-injected code, may then
+// reach that feature, and no other, through morse.backend(). Revert takes the
+// grant back. It does not undeploy the feature: features are shared, idle when
+// unused, and another mod may use the same one.
 //
 // A web part may also declare `program: [actions]` — the runtime capability a
 // saved feature uses to list and open the program's own tabs through Morse
@@ -53,7 +54,12 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
       if (part.kind === "backend") {
         const { feature, endpoint } = await applyBackendPart(part, backend);
         tx.backend.push({ index, feature });
+        // Grant the feature to every client adapter that can route to it: the
+        // web page shim (morse.backend) and native-injected code (the same kit,
+        // src/adapters/native). The token stays in Node either way; each grant's
+        // release is stored so revert takes the channel back.
         if (typeof sessions.web?.grantBackend === "function") tx[STATE].releases.push(sessions.web.grantBackend(feature, endpoint));
+        if (typeof sessions.native?.grantBackend === "function") tx[STATE].releases.push(sessions.native.grantBackend(feature, endpoint));
         continue;
       }
       const adapter = adapterForPart(part);

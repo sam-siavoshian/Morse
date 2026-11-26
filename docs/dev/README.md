@@ -128,6 +128,13 @@ A small local server for a feature's server-side work.
 - Each feature gets its own SQLite database, key-value store, blobs, jobs, and
   a `fetch` limited to its declared hosts. `transcribe` uses local Whisper when
   present, else an API the person set up.
+- A mod's client part calls its feature through Morse as `morse.backend(id)` —
+  the page never holds the token, and neither does native-injected Frida code:
+  both route the call to the Node host (`src/adapters/{web,native}/backend-bridge.js`),
+  which performs the HTTP with the token and keeps it out of the app. `apply.js`
+  grants the feature to each client adapter on apply and takes the grant back on
+  revert, so a client reaches only this mod's own features. The native channel is
+  async only: a Frida `replace` body can start a backend call but cannot await it.
 
 Details: [backend/README.md](../../backend/README.md).
 

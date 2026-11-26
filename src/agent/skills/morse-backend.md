@@ -188,34 +188,66 @@ on seeing each event once. `since=0` replays everything retained; `since=latest`
 returns just the current cursor. Register teardown with `morse.cleanup(fn)` — a
 bare timer or loop keeps running after Undo. See `.reference/send-later/client.js`.
 
-## 8. Client part → backend, the native pattern (current limit)
+## 8. Client part → backend, the native pattern
 
 When the client part is injected into a **native binary** with the native
-adapter (Frida `replace`/`call`/`observe` actions, whose bodies run inside the
-target process), there is a real gap you must know:
+adapter — the Frida bodies of a `{ kind:"native" }` part's `observe`, `advanced`
+or `replace` action, which run *inside the target process* — it reaches the Morse
+Backend the same way a web part does, through **`morse.backend("<id>")`**. (A
+`call` action has no body of your own, so it has nowhere to call from; use
+`observe` or `advanced` when the hook must talk to the backend.) The injected
+body receives Morse's kit as a parameter named `morse`, after the ones the action
+already has:
 
-**Morse wires the backend `{ url, token }` into the web adapter only.** On apply,
-`src/mods/apply.js` hands the endpoint to `sessions.web.grantBackend(...)`; there
-is no native equivalent, and the native adapter's `apply(part)` takes only
-`{ target, action }`. **So a native-injected client has no Morse-provided way to
-learn the backend URL or token at runtime, and no `morse.backend()` exists inside
-a Frida script.** Do not invent one; `morse.backend()` is web-only.
+- **observe**: `onEnter(args, log, emit, morse)`, `onLeave(retval, log, emit, morse)`
+- **advanced**: `script(log, emit, spec, address, morse)` (the body you give)
+- **replace**: `body(orig, log, args, morse)`
 
-Nearest working patterns today, in order of preference:
+The call looks exactly like §7:
 
-1. **Pair a native part with a web part.** If the app has any reachable renderer
-   (many "native" apps embed a WebView/CEF view), put the backend I/O in a web
-   part that uses `morse.backend(id)` as in §7, and let the native part only
-   observe/replace in-process behaviour. The two parts ship in one mod.
-2. **Keep the loop server-side.** Have the feature do its work with jobs,
-   schedules, `ctx.fetch` and `ctx.push`, so the client part needs to call back
-   as little as possible. The native part can still be an `observe`/`replace`
-   hook that changes behaviour without talking to the backend.
-3. If the feature genuinely needs a native-injected client to call the backend
-   and there is no renderer, **say so to the person**: this is a current Morse
-   limitation (no native→backend channel), not something to fake. Reading the
-   token file and guessing the port from inside a Frida script is not a supported
-   or revertible path and is not exposed as an API — do not rely on it.
+```js
+// inside an observe onEnter / advanced script body (bodies that may do async work)
+const api = morse.backend("my-feature");
+const r = await api.post("/events", { kind: "opened", at: Date.now() });   // JSON in
+if (r.ok) emit({ saved: r.body.id });
+// .get(path[, init]), .post(path, body[, init]), .call(path, init). Each resolves
+// { ok, status, contentType, body }: a JSON reply's body is ALREADY parsed, a text
+// reply a string, anything else a Uint8Array. Binary request bodies (ArrayBuffer,
+// a typed array) cross as raw bytes. Receive ctx.push by long-polling
+// get("/_morse/events?channel=…&since=<next>&wait=25000"), exactly as §7.
+```
+
+**How it is safe — the same guarantees as the web path.** The injected script
+never holds the URL or the token and never fetches the backend itself. Each call
+sends a message to the **Node host** (the Frida runner), which performs the HTTP
+to `127.0.0.1:<port>/f/<id>/<path>` with the bearer token and sends the answer
+back. The token and port stay in Node. The host only lets a call reach **the
+features a backend part of this mod granted** (`src/mods/apply.js` grants the
+native session on apply, mirroring the web grant), and **only paths under
+`/f/<id>/`** — the management API (deploy/remove) is unreachable, and `..`,
+encoded dots and absolute URLs are refused. **Reverting the mod removes the grant**
+(pending calls settle, later calls are refused), and detaching leaves nothing in
+the target.
+
+**The one real limit — async only, so no synchronous result in a `replace`.**
+A call returns a Promise that resolves after a round-trip to the host, so a body
+can only read the answer asynchronously. An `observe` or `advanced` body can
+`await` it and act on the result (emit it, schedule follow-up work). A `replace`
+body runs on the target's own thread and must return a value synchronously, so it
+can *start* a backend call (fire and forget — log telemetry, enqueue work) but
+**cannot wait for the answer before it returns** to the native caller. When a
+native replacement needs a value computed on the backend, keep that value
+server-side (jobs, `ctx.push`, a cached result an `observe`/`advanced` body reads)
+rather than blocking the call. Reachable only while a native session is attached,
+and only for this mod's own declared features — the same as web.
+
+Still-useful shapes (not limits, just good design):
+
+1. **Keep the loop server-side.** Have the feature do its work with jobs,
+   schedules, `ctx.fetch` and `ctx.push`, so the client part calls back as little
+   as possible.
+2. **Pair with a web part when the app has a reachable renderer.** Either part can
+   call the same feature; put the work where it fits.
 
 ## 9. A complete worked feature (Send Later)
 

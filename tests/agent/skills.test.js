@@ -37,14 +37,18 @@ test("the skill covers every required topic", () => {
     "add an endpoint": /Adding an endpoint[\s\S]*routes[\s\S]*handler/,
     "handler API req/res/ctx": /ctx\.db[\s\S]*ctx\.kv[\s\S]*ctx\.blob[\s\S]*ctx\.jobs[\s\S]*ctx\.push[\s\S]*ctx\.fetch[\s\S]*ctx\.secrets[\s\S]*transcribe/,
     "Electron / web client": /Electron \/ web pattern[\s\S]*morse\.backend\("<id>"\)[\s\S]*_morse\/events/,
-    "native client": /native pattern[\s\S]*no Morse-provided way to[\s\S]*the backend URL or token/,
+    "native client": /native pattern[\s\S]*morse\.backend\("<id>"\)[\s\S]*token[\s\S]*stay[\s\S]*Node/,
     "worked feature": /Send Later[\s\S]*ctx\.push\("due"/,
   };
   for (const [name, re] of Object.entries(topics)) assert.match(s, re, `missing topic: ${name}`);
 
-  // The native-client limit is stated plainly, and morse.backend() is web-only.
-  assert.match(s, /`morse\.backend\(\)` is web-only/);
-  assert.match(s, /Pair a native part with a web part/);
+  // The native client now reaches the backend the same way the web client does:
+  // morse.backend() is NOT web-only any more. The token stays in Node, the grant
+  // is removed on revert, and the one honest limit (a replace body can only fire
+  // and forget — async only) is stated plainly.
+  assert.doesNotMatch(s, /web-only/);
+  assert.match(s, /Reverting the mod removes the grant/);
+  assert.match(s, /fire and forget/i);
   // Binary bodies cross as raw bytes, and a JSON reply is already parsed.
   assert.match(s, /raw bytes/);
   assert.match(s, /do NOT JSON\.parse it/);

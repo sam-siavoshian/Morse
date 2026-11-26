@@ -189,6 +189,14 @@ gets a feature the app's own backend does not have.
   when present, else an API the user configured), `kv`, `blob`, `jobs`.
 - Manager (`src/backend`): `ensureRunning()`, `status()`, `stop()`,
   `deployFeature(dir)`, `removeFeature(id)`, `url()`, `token()`.
+- A mod's client part reaches its feature through Morse as `morse.backend(id)`,
+  never with the URL or token in hand. Both client adapters route it: the web
+  page shim (`src/adapters/web/backend-bridge.js`) and native-injected Frida
+  code (`src/adapters/native/backend-bridge.js`), which asks the Node host to
+  make the call. `src/mods/apply.js` grants a mod's backend part to each client
+  adapter session attached (`grantBackend`); a page or injected script reaches
+  only this mod's declared features, only paths under `/f/<id>/`, and the grant
+  is taken back on revert. The token stays in Node in both paths.
 
 ### Agent (`src/agent`)
 
