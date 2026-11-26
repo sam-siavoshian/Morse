@@ -1,90 +1,80 @@
 # Troubleshooting
 
-When something goes wrong, Morse says what happened in one sentence, and what
-to try. In the bar, the message starts “That didn't work:”. Here is what each
-message means.
-
 Start with these two commands. They answer most questions:
 
 ```bash
-morse doctor     # what's installed, which model Morse uses, and a real test request
-morse status     # which desktop apps Morse is connected to, and the mods on in each
+morse doctor     # what works on this machine, and why not
+morse apps       # the apps Morse can change right now, and how
 ```
 
-## Messages about the model
+## Morse won't start
 
-| Message | What it means | What to do |
+| What you see | What it means | What to do |
 |---|---|---|
-| Claude Code or Codex isn't installed here. Open the Morse app to choose what Morse uses. | Morse was set to use Claude Code or Codex, and can't find it. | Install it, or open **Model** in the Morse app and choose another one. **How to install** there says what to do. |
-| The model didn't accept the sign-in or API key. Check it in model settings. | The key is wrong or was removed, or Claude Code or Codex is signed out. | Check the key under **Model** in the Morse app, or with `morse model`. For Claude Code or Codex, sign in again in a terminal (`claude`, `codex`). |
-| The model is busy or has run out of credit. Wait a minute and try again. | The service is limiting requests, or your plan or account has no credit left. | Wait a minute. If it keeps happening, check your plan or credit. |
-| The model's server had a problem. Wait a minute and try again. | The service had an error on its side. | Wait and try again. |
-| That model isn't available. Pick another one in model settings. | The model name you chose doesn't exist for this key or plan. | Choose another one under **Model** in the Morse app, or `morse config --model <name>`. |
-| Morse couldn't reach the model. Make sure it's running, or choose another one in model settings. | No answer from the model's server, or no internet connection. | Check your connection. If you set a server address, check that it's running. |
-| The model took too long to answer. Try again, or ask for something smaller. | The request took too long and Morse stopped it. | Ask for a smaller change, or split it in two. |
-| No model is connected. Run morse setup to choose one. | The morse command (for developers) opened an app, but no model is chosen. | Run `morse setup`, or choose one under **Model** in the Morse app. |
+| `The Morse service didn't come up. Run morse doctor.` | The background service didn't answer on its socket. | Run `morse doctor`. On Linux, the overlay needs a display — check the **display** row. |
+| `morse` prints nothing but `Morse is not running` | The service isn't up. | `morse start`, then press the shortcut. |
 
-## Messages about the change
+## No agent
 
-| Message | What it means | What to do |
-|---|---|---|
-| The model's answer had no change in it. Try saying it another way. | The model answered, but not with a change. | Say it differently, or point at the part you mean. |
-| The change didn't do anything you can see here. Point at the part you mean, or say it another way. | The change ran, but nothing on the page looks different. | Point at the exact part, and try again. |
-| The change the model wrote didn't work on this page. Try again, or describe it differently. | The code failed, even after Morse showed the model the error. | Try again, or describe it another way. |
-| The change didn't run on this page. Reload the page and try again. | The page didn't answer when Morse ran the change. | Reload the page. |
-| Morse lost touch with this page. Reload the page and try again. | The page reloaded or changed under Morse. | Reload the page. |
-| Morse got an answer it couldn't read. Try again. | The answer came back broken. | Try again. |
-| The page closed or reloaded. Try again. | The page went away while Morse was working. | Try again once the page has loaded. |
-| Stopped. Nothing was changed. | You pressed Stop or Esc. | Nothing to do. |
-| Something went wrong. Try again. | An error Morse can't explain. The details are in the message's tooltip. | Try again. If it keeps happening, [report it](https://github.com/sam-siavoshian/RRAA/issues/new) with what you did. |
+`morse doctor`'s **agent** row fails when no coding agent is set up.
 
-## Messages about a saved mod
+- Install [Claude Code](https://claude.com/claude-code) (`claude`) or Codex
+  (`codex`) and sign in, or set `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`.
+- Run `morse doctor` again to confirm which one Morse will use.
 
-| Message | What it means | What to do |
-|---|---|---|
-| Stopped working after this site changed. | The site changed its page, and nothing the mod used to change is there any more. | Click **Fix it**. See [Mods](mods.md#when-a-site-changes). |
-| Paused because it was slowing this page down. | The mod kept the page busy, kept running every time the page changed, or added too much. | **Fix it** asks the model for a lighter version. **Turn back on** runs it again. |
-| Paused because it froze this page. | The mod's code never finished, so Morse stopped it. | Click **Fix it**, or delete the mod. |
-| Paused because it would freeze this page. | The mod's code has a loop that never ends, so Morse never started it. | Click **Fix it**. |
-| Paused because it hid this page. | The mod would have hidden everything on the page. | Click **Fix it**, or **Turn back on** if you meant it. |
-| Paused this change because … Try describing it another way. | A change you haven't saved yet slowed down or froze the page. | Describe it another way. |
+See [Models and agents](models.md).
 
-More in [Your controls](your-controls.md#mods-cant-freeze-or-slow-down-a-page).
+## The shortcut does nothing
 
-## Pages where Morse can't run
+- The overlay needs the service running (`morse start`) and the desktop shell
+  for the global hotkey (`npm run desktop`), or the service's own hotkey
+  registration.
+- On Linux, check the **display** row in `morse doctor`: the overlay can't draw
+  without X11 or Wayland.
+- Another app may use the same keys. Change the hotkey in settings.
 
-| Message | What to do |
+## `morse do` can't find an app
+
+| What you see | What to do |
 |---|---|
-| This is a new tab. Open any website, then press the Morse shortcut there. | Open a website. |
-| The browser doesn't let anything change its own pages. Any website works. | Use Morse on a website instead. |
-| Morse can't change PDFs in Chrome's PDF viewer. Web pages work. | Nothing. Morse can't change PDFs. |
+| `No open app named "…". Try: morse apps` | Run `morse apps` to see what's open, and use the exact name, or `--pid`. |
 
-## Messages in the terminal
+`morse apps` lists each open app with the adapters that can attach (`web`,
+`native`, `ui`, or `ui only`). If an app shows `ui only`, Morse can still drive
+its UI and draw an overlay, but can't reach its web or native internals.
 
-| Message | What to do |
-|---|---|
-| Morse couldn't find an app called “…”. Run morse apps to see what it found, or give the app's path. | Run `morse apps`, or give the path: `morse launch "/path/to/My App"`. |
-| “…” could be A or B. Say which one. | Use a longer part of the name. |
-| … is already open. Morse can only connect to an app when it starts. | Run `morse launch <app> --restart`. Morse quits the app and opens it again, and remembers that choice. |
-| … didn't quit. Close it yourself, then run this again. | Quit the app, then run `morse launch` again. |
-| … is a native app …, so Morse can't connect to it. | Morse only works with apps built from web pages. See [Desktop apps](desktop.md#which-apps-cant-work-and-why). |
-| … started but never opened its debugging port. | The app may still be running in the background. Try `--restart`. Some apps block what Morse needs. `morse fuses <app>` tells you more. |
-| … quit right after it started, before Morse could connect. You're running as root … | Run Morse as your own user, not root. See [Desktop apps](desktop.md#which-apps-cant-work-and-why). |
-| Port … is already used by another program. Leave out --port and Morse picks a free one. | Run the command again without `--port`. |
-| Port … can be reached from other computers …, so Morse won't use it. | Quit the app and run `morse launch` again without extra network switches. |
-| Couldn't make the clip. Check that ffmpeg is installed and try again. | Install `ffmpeg`. |
-| “…” isn't a model name Morse can use. Check the spelling. | Check `morse help` for model names, like `opus` or `sonnet`. |
-| Add --yes to install without being asked. | `morse install` needs a terminal to ask you. Add `--yes` if you already checked the mod. |
+## A change failed, or asked permission
 
-In the terminal, the original error shows in grey after the plain sentence.
-Include it when you report a problem.
+While the agent works, the overlay (and `morse do`) may:
+
+- **ask a question** — answer it to steer the change.
+- **ask permission** — before a sensitive step: reopening an app once,
+  Accessibility/Automation on macOS, looking inside a native app for the first
+  time, or a backend feature reaching a host or needing a secret. Allow or deny.
+- **report an error** — with a short reason and a hint.
+
+If a change can't be made because a protection blocks an adapter, Morse reports
+the protection and stops. It does not disable OS protections, and does not help
+with DRM, licensing or anti-cheat checks.
+
+## Native apps
+
+Changing a native app needs the `frida` Node module. `morse doctor`'s **frida**
+row says whether it's installed. Web and UI changes don't need it.
+
+The platforms restrict attaching to a process, and rightly. When attach is
+blocked (macOS hardened runtime or SIP, Windows integrity level, Linux
+`ptrace_scope`), Morse reports the restriction and the honest remedy — for an
+app and machine that are yours — rather than trying to defeat it.
+
+## The Morse Backend
+
+- `morse backend` shows whether it's running and how (Docker or a plain Node
+  process). `morse doctor`'s **docker** row says which it will use.
+- A backend feature can reach only the hosts it declares; if a feature needs a
+  host or a secret, Morse asks first.
 
 ## If it still doesn't work
 
-- Reload tabs that were open before you installed Morse.
-- In a desktop app, keep the terminal where `morse launch` runs open.
-- If a shortcut does nothing, another app may use the same keys. Change it in
-  Settings.
-- [Open an issue](https://github.com/sam-siavoshian/RRAA/issues/new) with
-  what you did, what Morse said, and `morse doctor`'s output. Leave out your
-  API keys.
+[Open an issue](https://github.com/sam-siavoshian/RRAA/issues/new) with what
+you did, what Morse said, and `morse doctor`'s output. Leave out your API keys.

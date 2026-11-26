@@ -1,115 +1,101 @@
 # Getting started
 
-The company shipped its version. Build yours. Open an app with Morse, say
-what to rip out or build in, and watch the change. Save it as a mod to keep
-your version the next time you open the app.
+Your apps shipped the vendor's version. Morse lets you keep your own. It runs
+in the background; the shortcut works over whatever app is in front of you.
 
-Morse is one app. You don't need a terminal, Node or anything else.
+## 1. Install Morse
 
-## 1. Get Morse
+Morse is the `morse` command and a background service.
 
-Download Morse for your computer:
-[Mac (Apple silicon)](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-mac-arm64.dmg) ·
-[Mac (Intel)](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-mac-x64.dmg) ·
-[Windows](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-Setup.exe) ·
-[Linux](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-linux-x86_64.AppImage).
-Downloaded in a browser, your computer may warn you once, because Morse isn't
-signed yet. [The Morse app](desktop-app.md#get-it) says what to click.
+```bash
+npm install -g morse-cli      # or: npm install -g github:sam-siavoshian/RRAA
+morse start                   # run the background service
+morse install-login-item      # (optional) start it at login
+```
 
-## 2. The first run
+You need Node 22 or newer.
 
-Morse's name forms out of dots, then **Begin**. Three short steps follow:
-the AI Morse found by itself (Claude Code or Codex, checked that it answers;
-paste an API key if it found neither), how it works, and an app to try.
-[Models and setup](models.md) explains each AI.
+## 2. Connect an agent
 
-![How it works: open Morse, point at something, say what you want](screenshots/177-desktop-app-how.webp)
+Morse has no model of its own. It drives a coding agent you already have.
+Install one and sign in:
 
-## 3. Open an app or a browser with Morse
+- [Claude Code](https://claude.com/claude-code) — the `claude` command, on your
+  Claude plan.
+- Codex — the `codex` command, on your ChatGPT plan.
+- Or an Anthropic or OpenAI API key (`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`).
 
-Click **Open with Morse** next to an app. Then, in that app, press
-**Ctrl+Shift+Space** (**⌥Space** on a Mac). Point at something and say what
-to change. Click **Save** to keep it.
+Check what Morse found:
 
-If the app is already open, Morse asks to restart it: Morse can only connect
-when the app starts. Which apps work, and which can't: [Desktop apps](desktop.md).
+```bash
+morse doctor
+```
 
-**Websites:** open Chrome, Edge, Brave, Arc or Vivaldi the same way, with
-**Open with Morse**. You stay signed in to everything: browsers don't let any
-program control your everyday profile, so Morse opens the browser on a copy of
-it with all your sign-ins, tabs and extensions, and brings in new sign-ins
-each time. Your everyday profile is only read, never changed.
+`morse doctor` lists what works on this machine and why not: the agent it will
+use, whether REA is ready, Frida (for native apps), Docker (for the Morse
+Backend), the hotkey, and the OS permissions it may need. See
+[Models and agents](models.md).
 
-![The bar in Visual Studio Code, with the guide: point, describe, save](screenshots/320-vscode-ask.webp)
+## 3. Make your first change
 
-**Always open with Morse** is on unless you turn it off: an app with mods
-that you open from the Dock, Finder or the Start menu opens again with Morse
-a moment later, so your mods are always there.
+Press the shortcut over any app:
 
-## Using the bar
+- **⌥Space** on macOS
+- **Ctrl+Shift+Space** elsewhere
 
-- **⌥⇧M** (Alt+Shift+M) opens the Mods panel. Turn mods on and off, share,
-  change or delete them there.
-- Small changes don't need the model. Point at something and use the Edit
-  tools next to it. Or open Page tools in the bar for dark mode, bigger text
-  and more. See [Edit tools and Page tools](edit-and-page-tools.md).
-- The first time, a short guide in the bar shows you each step.
+The overlay appears over the frontmost app, showing the app's name and what
+Morse can do with it. Type or say what you want. Morse opens a session, studies
+the app, and the agent gets to work. The change previews live; keep it (it's
+saved as a mod), ask for a change, or undo it.
 
-## Shortcuts
+![The Morse overlay over an app](screenshots/v2/01-bar.png)
 
-These are the defaults. Change any of them in Settings, in the bar.
+You can also run a request from the terminal:
 
-| What | macOS | Windows and Linux |
-|---|---|---|
-| Open Morse (tap), talk (hold) | ⌥Space | Ctrl+Shift+Space |
-| Mods panel | ⌥⇧M | Alt+Shift+M |
-| Show the Edit tools | ⌥⇧G | Alt+Shift+G |
-| Turn every mod on this page off, and back on | ⌥⇧0 | Alt+Shift+0 |
+```bash
+morse do "add a CSV export for the tracks on this playlist" --app Spotify
+morse apps                    # the apps Morse can change right now
+```
 
-In the bar, press **F1** to see example sentences, and **?** to see all your
-shortcuts.
+`morse do` targets the frontmost app, or the one named with `--app` / `--pid`.
 
-## Using Morse with the keyboard or a screen reader
+## Everyday commands
 
-Everything in Morse works without a mouse.
+```bash
+morse                         # is Morse running, and how
+morse start | stop            # start or stop the background service
+morse do "<request>"          # change the frontmost app  [--app name | --pid n]
+morse apps                    # apps Morse can change right now
+morse mods                    # your mods  [on|off|rm|export|import <id|file>]
+morse backend [start|stop]    # the local Morse Backend
+morse doctor                  # what works here, and why not
+morse install-login-item      # start Morse at login  [--remove]
+```
 
-- **Choose a part of the page with keys.** Open Morse, then press
-  **⌥↓** (macOS) or **Alt+↓** (Windows and Linux). **↑** and **↓** move
-  through the page's sections, headings, links, buttons, fields and
-  pictures. The same frame shows as with the mouse. **←** picks the bigger
-  part around it and **→** goes back. **Enter** chooses it. **Esc** stops.
-- **Tab** moves through the bar, the Edit tools and anything open in it. In
-  menus, **↑** and **↓** move, **Home** and **End** jump to the ends, and
-  typing the first letters of an item goes to it.
-- **Esc** always closes the top thing first: a menu, a sheet, a window, then
-  the bar. Focus goes back to where you were.
-- In the **Mods panel**, **↑** and **↓** move between mods, **Space** turns
-  one on or off, **Enter** changes it, and **Tab** reaches its buttons and
-  **Install a mod…**.
-- **Show me** (after you ask where something is): **⌥↓** or **Alt+↓** moves
-  to the part of the page for that step. Then you use it yourself.
-- With **Show me once**, do the task with the keyboard as usual. Press the
-  Open Morse shortcut when you're done.
+The desktop app gives you the same thing with a tray icon and the overlay,
+with no terminal. See [The desktop app](desktop-app.md).
 
-Screen readers hear a few short messages: when Morse starts working, when
-the first change shows, when it's done (or what went wrong), and each
-message that pops up at the bottom of the page. The code Morse writes is
-never read out. Morse also works with Windows High Contrast, with zoom up to
-200%, and on narrow windows.
+## What you can try
 
-## Where Morse can't run
+These are **examples**, not recorded claims. What's possible depends on the
+app and your platform, and `morse doctor` is honest about it.
 
-- Safari and Firefox: they give Morse no way in. Use Chrome, Edge, Brave, Arc
-  or Vivaldi for websites.
-- A browser's own pages (new tab, settings) and PDFs in its PDF viewer.
-- Desktop apps that aren't built from web pages, like Finder or System
-  Settings. See [Desktop apps](desktop.md#which-apps-cant-work-and-why).
+| The app | Tell Morse |
+|---|---|
+| **YouTube** | "Remove Shorts and recommendations. Make the home page subscriptions-only." |
+| **Spotify** | "Add a CSV export for the tracks on this playlist: name, artist, album." |
+| **Slack** | "Give me a keyboard command palette for the actions on this screen." |
+| **A native app** | "Add a button that announces the current item for a screen reader." |
 
-When something doesn't work, see [Troubleshooting](troubleshooting.md). It
-lists the messages Morse shows and what to do about each one.
+Simple apps (Slack, Discord, VS Code) work through the web adapter. More
+complex or native apps are reached through the native (Frida) and
+accessibility adapters.
 
-## For developers
+## Boundaries
 
-The `morse` command does what the app does, from a terminal:
-`morse launch obsidian`, `morse launch chrome`. The
-[developer guide](dev/README.md#set-up-a-checkout) sets it up.
+Morse operates only on your own processes. It changes the app you run, not a
+vendor's servers. It does not help with DRM, licensing, entitlement or
+anti-cheat checks, and never disables operating-system protections; when a
+protection blocks something, Morse reports it and stops.
+
+When something doesn't work, see [Troubleshooting](troubleshooting.md).

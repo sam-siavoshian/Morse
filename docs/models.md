@@ -1,177 +1,56 @@
-# Models and setup
+# Models and agents
 
-Morse doesn't come with a model, and it has no account or server of its own.
-It uses a model you already have. The model writes your changes and answers
-your questions. Everything else works without it: pointing, the Edit tools,
-Page tools, Easier to use, Read aloud and Check this page.
+Morse has no model of its own, and no account or server. It drives a coding
+agent you already have. The agent does the work *inside Morse*: it runs with a
+briefing and exactly two sets of tools — [REA](https://github.com/morluto/rea)
+and Morse's own — and delivers the result as a mod. It has no general shell and
+no web access.
 
-## Which models work
+## Which agents work
 
 | | What you need | How Morse uses it |
 |---|---|---|
-| **Claude Code** | The `claude` command, signed in with your Claude plan | Starts Claude Code with all of its tools turned off, in an empty folder, so it can only write text back. Uses `opus` for every change: thinking briefly for small ones, longer for new features, new looks and second tries (see [Quick and harder changes](#quick-and-harder-changes)) |
-| **Codex** | The `codex` command, signed in with your ChatGPT plan | Starts Codex so it can only read, in an empty folder. Uses your plan's model, and thinks longer for new features and new looks |
-| **Anthropic API key** | A key from console.anthropic.com | Uses `claude-opus-5-5` for every change: low effort for small ones, high effort for new features, new looks and second tries. If Claude says no to a request, Morse tells you |
-| **OpenAI API key** | A key from platform.openai.com, or the address of another server that works the same way | Uses `gpt-5` for small changes, and `gpt-5` thinking longer (high effort) for new features and new looks, unless you choose one model |
+| **Claude Code** | The `claude` command, signed in with your Claude plan | Runs Claude Code as the agent, with the Morse briefing and the `rea` and `morse` MCP servers |
+| **Codex** | The `codex` command, signed in with your ChatGPT plan | Runs Codex the same way |
+| **API key** | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | A built-in agent loop that talks to the API directly, used as a fallback when neither CLI is present |
 
-Describe this picture needs a model that can look at pictures: Claude Code or
-an API key. Codex can't.
+Morse picks one automatically, in this order: Claude Code, Codex, an Anthropic
+key, an OpenAI key. You can pin a choice in settings (`agent` and `model`), or
+in the desktop app.
 
-When no model is connected, the bar says so, with a button to connect one.
-
-## Choose one
-
-The Morse app chooses for you. The first time it opens, it looks for Claude
-Code, Codex and an API key on this computer, uses the first one it finds and
-checks that it answers. To change it, open **Model** in the Morse app and
-click **Change…**. Each choice says **Ready** or **Not installed**, and
-**How to install** says what to do. See [The Morse app](desktop-app.md#model).
-
-For developers, the `morse` command does the same: `morse setup` asks, and
-`morse setup --use claude-code` (or `codex`, or `api-key --key <your key>`)
-doesn't. Or set it yourself:
-
-```bash
-morse model                                              # which model Morse will use
-morse config --provider claude-code                      # Claude Code: opus, thinking briefly or longer each time
-morse config --model opus                                # always this one model (--model auto to undo)
-morse config --provider anthropic --anthropic-key sk-ant-…
-morse config --provider openai --openai-key sk-…
-morse config --provider openai --base-url <address>   # another server that works like OpenAI's
-morse config --provider auto                             # let Morse choose again
-morse doctor                                             # what's installed, plus a real test request
-```
-
-When you haven't chosen, Morse uses the first one it finds, in this order:
-Claude Code, Codex, an Anthropic key, an OpenAI key.
-
-Keys are saved in `~/.morse/config.json`, which only you can read. Morse also
-reads `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` from your terminal. A key is
-only ever sent to the service it is for.
-
-## Quick and harder changes
-
-Some changes are small: bigger text, a darker color, hiding something, more
-space. Others add something new: a button that sorts a list, a count that
-keeps up with the app, a progress bar, a whole new look. New things turn out
-much better with your strongest model. It takes longer and uses more of your
-plan.
-
-Morse chooses for you. It uses two strong models from what you set up, and
-nothing else:
-
-| You use | Small changes | New features, new buttons and panels, new looks |
-|---|---|---|
-| Claude Code | `opus`, low effort | `opus`, high effort |
-| Anthropic API key | `claude-opus-5-5`, low effort | `claude-opus-5-5`, high effort |
-| OpenAI API key | `gpt-5` | `gpt-5`, reasoning longer (`reasoning_effort: "high"`) |
-| Codex | your plan's usual model, thinking a medium time | the same model, thinking longer |
-| Another server that works like OpenAI's | the names you set | the names you set |
-
-Morse doesn't use a small model like haiku unless you ask for one (see
-below). If you chose one before, Morse keeps your choice.
-
-Codex doesn't say which models your ChatGPT plan has. So Morse keeps the
-model Codex picks and only changes how long it thinks. To name two models,
-use `morse config --fast-model` and `--best-model`.
-
-Morse stays with what you chose. Claude Code stays on your Claude plan, and
-a key is only sent to its own service. Morse never moves your request to a
-service you pay for separately.
-
-### How Morse chooses
-
-In the bar's Settings, under **Model**:
-
-- **Automatic** (the default). The stronger model makes the change from the
-  start when it adds something or changes the whole look:
-  - new parts: a panel, a button, a badge, a count, a progress bar, a timer
-  - new things it does: keys, search, copying, saving, asking first, sorting
-  - a new look: dark mode, a theme, "make it look native", "less cluttered"
-  - or two of: working with the numbers, several steps, a drawing, every
-    item of a list the app keeps changing.
-
-  Morse decides from your words and what it knows about the page. It
-  doesn't ask a model, so this takes no time. Small changes use the first
-  model. Sometimes its change doesn't work: nothing changed, it would have
-  hidden or broken the page, or its code still failed after one fix. Then
-  the stronger model sees what went wrong and tries, so Morse doesn't give
-  up.
-- **Always fast.** Every change uses the first model.
-- **Always best.** Every change uses the stronger one.
-
-The bar shows which model made each change, like "Claude Code · opus",
-and says "Asking a stronger model" while it takes over.
-
-You can also choose in `morse setup`, or with
-`morse config --model-mode auto` (or `fast`, or `best`). To use other
-models, run `morse config --fast-model haiku --best-model opus`. To use one
-model for everything, run `morse config --model opus`. Then the Model
-setting shows that model. `morse config --model auto` lets Morse choose
-again.
-
-### Speed and your plan
-
-When the bar opens, Morse starts the first model, so it is ready when you
-press Enter. If you pause while typing and your words ask for something new,
-it starts the stronger model instead. Then it gets ready while you finish.
-Only one model waits at a time, since each uses memory (about 180 MB for
-Claude Code).
-
-Strong models use more of your plan. On a Claude plan, opus uses about twice
-as much as sonnet for each change. Both use far more than haiku did. If you
-keep reaching your limits, choose **Always fast** (sonnet for everything), or
-name a smaller model with `--fast-model`.
-
-Morse's own tests used 51 requests on 13 practice apps, with Claude Code.
-Automatic sent about half of them (the new features and new looks) to opus,
-and the rest to sonnet. 48 of 51 worked. The old haiku-then-sonnet choice
-got 47. Small changes on sonnet took about 3 seconds, as quick as haiku.
-Changes by opus took about 10 seconds. See the details in
-[evals](../evals/README.md#fast-and-strong-models-automatic).
-
-## In apps and browsers
-
-Apps and browsers you open with the Morse app use the model you chose there. (`morse
-launch` uses the one from `morse setup` or `morse config`: it is the same
-choice.) There is nothing else to set up.
-
-## Voice
-
-In a browser opened with Morse, the browser turns your speech into text. In
-desktop apps, Morse does it in one of two ways:
-
-- **With OpenAI**: it uses your OpenAI key from `morse config`, or
-  `OPENAI_API_KEY`. Or it uses a key only for voice in
-  `~/.morse/config.json`: `"voice": { "openaiKey": "sk-…" }`.
-- **With Whisper on your computer**: if `whisper-cli` or `whisper` is
-  installed, nothing leaves your computer.
-
-## Check that it works
+## Check what's set up
 
 ```bash
 morse doctor
 ```
 
-This shows your Node version and where your settings are. It shows whether
-Claude Code and Codex are installed, which keys are set, and which model
-Morse will use. Then it sends a real test
-request and shows the reply and how long it took. If something is wrong, see
-[Troubleshooting](troubleshooting.md).
+`morse doctor` reports, for this machine:
 
-### Self-hosted endpoint in Morse Desktop
+- **node** and **system** — your Node version and platform.
+- **folder** — `~/.morse`, and whether only you can open it.
+- **hotkey** — the shortcut that opens Morse (⌥Space on macOS,
+  Ctrl+Shift+Space elsewhere).
+- **claude / codex / agent** — which coding agents are installed, and which one
+  Morse will use. If none is found and no API key is set, this row fails with
+  what to install.
+- **rea** — whether REA is ready, or will be provisioned on first use (via
+  `npx`).
+- **frida** — whether the `frida` Node module is installed (native-app changes
+  need it; web and UI changes don't).
+- **docker** — whether Docker is present (the Morse Backend runs in a container
+  when it is, otherwise as a plain Node process).
+- **display / permissions** — on Linux, the X11/Wayland display the overlay
+  needs; on macOS, the Accessibility/Automation prompt the first time Morse
+  drives an app's UI.
 
-In **AI setup**, select **Self-hosted** and enter your server's OpenAI-compatible
-server address. Examples: `http://localhost:1234/v1` for LM Studio,
-`http://localhost:11434/v1` for Ollama, or your own LAN/HTTPS server address.
-An address behind a reverse proxy, such as `https://ai.example.com/proxy/v1`,
-is supported too. This connects to an existing inference server; Morse does
-not install or start that server.
+## Reverse-engineering tools
 
-Add an API key only if your server requires one, click **Load models**, choose
-one of the returned models, then **Save connection**. Morse discovers models
-with `GET /v1/models` and generates changes with streaming
-`POST /v1/chat/completions`. The endpoint, model, and optional key are saved
-in the existing local Morse configuration. An OpenAI account key is never
-sent to this server automatically. Test connection sends a small inference
-request to check that the selected model can answer.
+For deep native analysis, REA can use Ghidra, Hopper, IDA or Kuna if you have
+them; a lot works without any of them. `morse doctor` lists what's available.
+
+## Where keys live
+
+API keys are read from your environment (`ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`) or from settings in `~/.morse/`, which only you can read. A
+key is only ever sent to the service it is for. Your coding agent's model
+provider has its own data policy — see [Privacy](privacy.md).
