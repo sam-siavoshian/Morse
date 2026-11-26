@@ -1,92 +1,82 @@
-// The `morse` MCP server. It runs as a child of the agent CLI, speaks MCP over
-// stdio (newline-delimited JSON-RPC 2.0), and exposes exactly the Morse tools
-// (src/agent/tools.js). It holds no sessions itself: every tools/call is
-// forwarded over the local bridge socket to the service, which owns the real
-// adapter/backend sessions (src/agent/bridge.js).
+// The `morse` MCP server: a child of the agent CLI that speaks MCP over stdio
+// (newline-delimited JSON-RPC 2.0) and offers exactly the tools in tools.js.
+// It holds nothing itself: each tools/call goes over the bridge socket to the
+// Morse service (bridge.js).
 //
-// Run directly, it reads MORSE_BRIDGE_SOCKET and MORSE_BRIDGE_TOKEN from the
-// env the runner set and bridges to the service. For tests, createMorseServer
-// takes an injected `call(tool, args, signal) -> value`, so the protocol can be
-// exercised with no socket and no model.
+// Calls run concurrently (the agent may issue several at once, and ask_user can
+// wait minutes for a person). notifications/cancelled aborts the named call.
+// When stdin closes (the agent exited) the process exits.
+//
+// Run directly, it reads MORSE_BRIDGE_SOCKET and MORSE_BRIDGE_TOKEN. Tests drive
+// createMorseServer with an injected `call(tool, args, signal)`.
 
+import { fileURLToPath } from "node:url";
 import { TOOL_DEFS, toolDef } from "./tools.js";
 import { toMcpResult, bridgeCall, ToolError } from "./bridge.js";
 
-// MCP protocol versions this server understands, newest first.
 export const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 export const LATEST_PROTOCOL = SUPPORTED_PROTOCOLS[0];
 export const SERVER_INFO = { name: "morse", version: "2.0.0" };
 
-function negotiate(requested) {
-  if (requested && SUPPORTED_PROTOCOLS.includes(requested)) return requested;
-  return LATEST_PROTOCOL;
-}
+const TOOL_LIST = TOOL_DEFS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
 
-// Handle one decoded JSON-RPC message. Returns a response object to send, or
-// null for a notification (no response). `call` performs a tool call.
+// One decoded message → the response to send, or null (notifications, junk).
 export async function handleRpc(msg, { call, signal } = {}) {
-  if (!msg || msg.jsonrpc !== "2.0") return null;
+  if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return null;
   const { id, method, params } = msg;
-  const isNotification = id === undefined || id === null;
-  const ok = (result) => (isNotification ? null : { jsonrpc: "2.0", id, result });
-  const err = (code, message, data) =>
-    isNotification ? null : { jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } };
+  if (id === undefined || id === null) return null; // a notification: never answered
+  const ok = (result) => ({ jsonrpc: "2.0", id, result });
+  const err = (code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 
-  try {
-    switch (method) {
-      case "initialize":
-        return ok({
-          protocolVersion: negotiate(params?.protocolVersion),
-          capabilities: { tools: { listChanged: false } },
-          serverInfo: SERVER_INFO,
-        });
-      case "notifications/initialized":
-      case "notifications/cancelled":
-        return null;
-      case "ping":
-        return ok({});
-      case "tools/list":
-        return ok({
-          tools: TOOL_DEFS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
-        });
-      case "tools/call": {
-        const name = params?.name;
-        if (!toolDef(name)) return err(-32602, `Unknown tool: ${name}`);
-        try {
-          const value = await call(name, params?.arguments || {}, signal);
-          return ok(toMcpResult(value));
-        } catch (e) {
-          // Tool failures are reported to the model as an error result, not a
-          // protocol error, so it can recover.
-          const text = e instanceof ToolError ? e.message : `tool error: ${e?.message || e}`;
-          return ok({ content: [{ type: "text", text }], isError: true });
-        }
-      }
-      default:
-        return err(-32601, `Method not found: ${method}`);
+  switch (method) {
+    case "initialize": {
+      const asked = params?.protocolVersion;
+      return ok({
+        protocolVersion: SUPPORTED_PROTOCOLS.includes(asked) ? asked : LATEST_PROTOCOL,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: SERVER_INFO,
+      });
     }
-  } catch (e) {
-    return err(-32603, e?.message || "internal error");
+    case "ping":
+      return ok({});
+    case "tools/list":
+      return ok({ tools: TOOL_LIST });
+    case "tools/call": {
+      const name = params?.name;
+      if (!toolDef(name)) return err(-32602, `Unknown tool: ${name}`);
+      try {
+        return ok(toMcpResult(await call(name, params?.arguments || {}, signal)));
+      } catch (e) {
+        // A failed tool is a result the model reads and recovers from.
+        const text = e instanceof ToolError ? e.message : `Tool error: ${e?.message || e}`;
+        return ok({ content: [{ type: "text", text }], isError: true });
+      }
+    }
+    default:
+      return err(-32601, `Method not found: ${method}`);
   }
 }
 
-// Wire a readable/writable stdio pair to handleRpc. Messages are newline-
-// delimited JSON. Returns a handle with a promise that resolves when input ends.
 export function createMorseServer({ call, input = process.stdin, output = process.stdout } = {}) {
-  let buf = "";
-  const send = (obj) => { if (obj) output.write(JSON.stringify(obj) + "\n"); };
-  input.setEncoding("utf8");
-  const queue = [];
-  let draining = false;
-  const drain = async () => {
-    if (draining) return;
-    draining = true;
-    while (queue.length) {
-      const msg = queue.shift();
-      send(await handleRpc(msg, { call }));
+  const inflight = new Map(); // request id → AbortController
+  const send = (obj) => { if (obj && output.writable !== false) output.write(JSON.stringify(obj) + "\n"); };
+
+  const onMessage = (msg) => {
+    if (msg?.method === "notifications/cancelled") {
+      inflight.get(msg.params?.requestId)?.abort();
+      return;
     }
-    draining = false;
+    const ac = new AbortController();
+    const key = msg?.id;
+    if (key != null) inflight.set(key, ac);
+    handleRpc(msg, { call, signal: ac.signal })
+      .then((res) => { if (!ac.signal.aborted) send(res); })
+      .catch(() => {})
+      .finally(() => { if (key != null) inflight.delete(key); });
   };
+
+  let buf = "";
+  input.setEncoding("utf8");
   input.on("data", (chunk) => {
     buf += chunk;
     let i;
@@ -95,16 +85,15 @@ export function createMorseServer({ call, input = process.stdin, output = proces
       buf = buf.slice(i + 1);
       if (!line) continue;
       let msg;
-      try { msg = JSON.parse(line); } catch { continue; }
-      queue.push(msg);
+      try { msg = JSON.parse(line); } catch { send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }); continue; }
+      onMessage(msg);
     }
-    drain();
   });
-  const ended = new Promise((resolve) => input.on("end", resolve).on("close", resolve));
-  return { ended, drain };
+  const ended = new Promise((resolve) => { input.once("end", resolve); input.once("close", resolve); })
+    .then(() => { for (const ac of inflight.values()) ac.abort(); });
+  return { ended };
 }
 
-// Entrypoint: bridge to the service over the socket named in the environment.
 export async function main() {
   const socketPath = process.env.MORSE_BRIDGE_SOCKET;
   const token = process.env.MORSE_BRIDGE_TOKEN;
@@ -112,13 +101,9 @@ export async function main() {
     process.stderr.write("morse mcp-server: MORSE_BRIDGE_SOCKET and MORSE_BRIDGE_TOKEN must be set\n");
     process.exit(2);
   }
-  const call = (tool, args, signal) => bridgeCall({ socketPath, token }, tool, args, signal);
-  const srv = createMorseServer({ call });
+  const srv = createMorseServer({ call: (tool, args, signal) => bridgeCall({ socketPath, token }, tool, args, signal) });
   await srv.ended;
+  process.exit(0);
 }
 
-// Run only when executed directly (not when imported by the service/tests).
-import { fileURLToPath } from "node:url";
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main();
-}
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();

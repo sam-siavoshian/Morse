@@ -1,123 +1,130 @@
-// Anthropic SDK fallback runner. When neither Claude Code nor Codex is available
-// (or the person configured an API key), Morse runs the agent as a plain tool
-// loop over the same morse handler table — no subprocess, no MCP server; the
-// handlers are called in-process. Default model: claude-fable-5-2.
+// The API fallback: when no agent CLI is usable but an Anthropic API key is set,
+// Morse runs the tool loop itself over the same `morse` handler table, in
+// process (no subprocess, no MCP server, no bridge).
 //
-// This is the "simple" runner: it exposes exactly the morse tools (tools.js). It
-// does not wire in the REA MCP server or workspace file tools the way the CLI
-// runners do — see the report's "known gaps".
+// Tools: the `morse` tools plus three file tools confined to the session
+// workspace (so the agent can write a backend feature folder). Known gap: the
+// `rea` MCP server is not wired in here, so the agent has only the dossier and
+// the adapters' inspect tools to understand the app.
+//
+// runApi(ctx) -> Promise<{ messages, summary }>   the whole conversation (for the
+//   next turn) and the final text; runAgent emits `done` once it has saved them.
+//   ctx: { handlers, workspace, briefing, request, images, history?, model?,
+//          apiKey?, sdk?, signal?, emit, maxSteps? }
 
-import { TOOL_DEFS } from "../tools.js";
+import path from "node:path";
+import { promises as fs } from "node:fs";
+import { TOOL_DEFS, boundText } from "../tools.js";
+import { inWorkspace, ToolError } from "../bridge.js";
 
 export const name = "api";
-export const DEFAULT_MODEL = "claude-fable-5-2";
+export const DEFAULT_MODEL = "claude-opus-5-5";
+const MAX_FILE = 1024 * 1024;
 
-export function detect({ apiKey = process.env.ANTHROPIC_API_KEY } = {}) {
+export async function detect({ apiKey = process.env.ANTHROPIC_API_KEY } = {}) {
   const ok = !!apiKey;
-  return { name, installed: true, signedIn: ok, reason: ok ? null : "Set ANTHROPIC_API_KEY to use the API fallback, or sign in to Claude Code." };
+  return { name, installed: true, signedIn: ok, reason: ok ? null : "Set ANTHROPIC_API_KEY to use the API fallback." };
 }
 
-const apiTools = () => TOOL_DEFS.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }));
+const FILE_TOOLS = [
+  {
+    name: "workspace_list",
+    description: "List files under a folder of your workspace (default: its root).",
+    inputSchema: { type: "object", properties: { dir: { type: "string" } }, additionalProperties: false },
+  },
+  {
+    name: "workspace_read",
+    description: "Read a text file from your workspace.",
+    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
+  },
+  {
+    name: "workspace_write",
+    description: "Create or replace a text file in your workspace (folders are created). Use it to write backend feature folders.",
+    inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"], additionalProperties: false },
+  },
+];
 
-// Turn a handler result into a tool_result content array (text or image).
-function toolResultContent(value) {
-  if (value && value.__image) return [{ type: "image", source: { type: "base64", media_type: value.__image.mimeType, data: value.__image.data } }];
-  if (value && value.__text) return [{ type: "text", text: value.__text }];
-  const text = typeof value === "string" ? value : JSON.stringify(value ?? null);
-  return [{ type: "text", text: text.length > 24000 ? text.slice(0, 24000) + "\n… [truncated]" : text }];
-}
-
-// Runs the loop. ctx: { handlers, deps, emit, signal, request, images, briefing,
-// model, maxSteps, sdk }. Returns { done, send, cancel }. `sdk` is injectable for
-// tests (a fake Anthropic client); otherwise the real SDK is loaded.
-export function runApi(ctx) {
-  const {
-    handlers, emit, signal, request, images = [], briefing,
-    model = DEFAULT_MODEL, maxSteps = 40, apiKey = process.env.ANTHROPIC_API_KEY,
-  } = ctx;
-
-  const messages = [];
-  const firstContent = images.length
-    ? [...images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mime || "image/png", data: i.base64 || i.data } })), { type: "text", text: request }]
-    : request;
-  messages.push({ role: "user", content: firstContent });
-
-  let client = ctx.sdk || null;
-  let cancelled = false;
-  let pending = Promise.resolve();
-
-  async function getClient() {
-    if (client) return client;
-    const Anthropic = (await import("@anthropic-ai/sdk")).default;
-    client = new Anthropic({ apiKey });
-    return client;
-  }
-
-  async function runTurn() {
-    const sdk = await getClient();
-    for (let step = 0; step < maxSteps; step++) {
-      if (cancelled || signal?.aborted) break;
-      let msg;
-      const createArgs = { model, max_tokens: 8000, system: briefing, tools: apiTools(), messages };
-      // Prefer streaming so progress is live; fall back to non-stream.
-      if (typeof sdk.messages?.stream === "function") {
-        const stream = sdk.messages.stream(createArgs);
-        try {
-          for await (const ev of stream) {
-            if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) {
-              emit({ type: "progress", text: ev.delta.text, source: "assistant", partial: true });
-            }
-          }
-        } catch (e) {
-          if (cancelled) break;
-          emit({ type: "error", message: e?.message || "API error" });
-          return;
-        }
-        msg = await stream.finalMessage();
-      } else {
-        msg = await sdk.messages.create(createArgs);
-      }
-      messages.push({ role: "assistant", content: msg.content });
-
-      const toolUses = (msg.content || []).filter((b) => b.type === "tool_use");
-      for (const tu of toolUses) emit({ type: "tool", name: tu.name, id: tu.id, input: tu.input });
-
-      if (msg.stop_reason !== "tool_use" || !toolUses.length) {
-        const text = (msg.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
-        emit({ type: "done", turn: text });
-        return;
-      }
-
-      const results = [];
-      for (const tu of toolUses) {
-        let content, isError = false;
-        try {
-          const fn = handlers[tu.name];
-          if (!fn) throw new Error(`Unknown tool: ${tu.name}`);
-          content = toolResultContent(await fn(tu.input || {}));
-        } catch (e) {
-          content = [{ type: "text", text: e?.message || "tool error" }];
-          isError = true;
-        }
-        results.push({ type: "tool_result", tool_use_id: tu.id, content, ...(isError ? { is_error: true } : {}) });
-      }
-      messages.push({ role: "user", content: results });
-    }
-    if (!cancelled) emit({ type: "exit", code: 0 });
-  }
-
-  // Kick off the first turn.
-  pending = runTurn().catch((e) => emit({ type: "error", message: e?.message || String(e) }));
-
+function fileHandlers(workspace) {
   return {
-    done: pending,
-    send(text) {
-      messages.push({ role: "user", content: String(text) });
-      pending = pending.then(() => runTurn()).catch((e) => emit({ type: "error", message: e?.message || String(e) }));
-      return pending;
+    async workspace_list({ dir = "." } = {}) {
+      const root = inWorkspace(workspace, dir);
+      const out = [];
+      const walk = async (d) => {
+        for (const e of await fs.readdir(d, { withFileTypes: true }).catch(() => [])) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) await walk(p);
+          else out.push(path.relative(workspace, p));
+          if (out.length >= 500) return;
+        }
+      };
+      await walk(root);
+      return out;
     },
-    cancel() { cancelled = true; emit({ type: "error", message: "Cancelled." }); emit({ type: "exit", code: null, reason: "abort" }); },
+    async workspace_read({ path: p } = {}) {
+      const abs = inWorkspace(workspace, p);
+      const st = await fs.stat(abs).catch(() => null);
+      if (!st?.isFile()) throw new ToolError(`No file ${p} in your workspace.`);
+      if (st.size > MAX_FILE) throw new ToolError(`${p} is larger than 1 MB.`);
+      return fs.readFile(abs, "utf8");
+    },
+    async workspace_write({ path: p, content } = {}) {
+      const abs = inWorkspace(workspace, p);
+      if (abs === path.resolve(workspace)) throw new ToolError("Give a file path, not the workspace itself.");
+      const text = String(content ?? "");
+      if (text.length > MAX_FILE) throw new ToolError("Files are limited to 1 MB.");
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, text);
+      return { written: p, bytes: Buffer.byteLength(text) };
+    },
   };
+}
+
+function resultContent(value) {
+  if (value && typeof value === "object" && value.__image) {
+    return [{ type: "image", source: { type: "base64", media_type: value.__image.mimeType, data: value.__image.data } }];
+  }
+  return [{ type: "text", text: boundText(value === undefined ? null : value) }];
+}
+
+export async function runApi(ctx) {
+  const { handlers, workspace, briefing, request, images = [], history = [], model = DEFAULT_MODEL, signal, emit, maxSteps = 60 } = ctx;
+  const all = { ...handlers, ...fileHandlers(workspace) };
+  const tools = [...TOOL_DEFS, ...FILE_TOOLS].map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }));
+  const sdk = ctx.sdk || new (await import("@anthropic-ai/sdk")).default({ apiKey: ctx.apiKey || process.env.ANTHROPIC_API_KEY });
+
+  const messages = [...history];
+  const first = images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.base64 } }));
+  messages.push({ role: "user", content: first.length ? [...first, { type: "text", text: request }] : request });
+
+  for (let step = 0; step < maxSteps; step++) {
+    if (signal?.aborted) throw new Error("Cancelled.");
+    const params = { model, max_tokens: 64000, system: briefing, tools, messages };
+    const msg = typeof sdk.messages.stream === "function"
+      ? await sdk.messages.stream(params, { signal }).finalMessage()
+      : await sdk.messages.create(params, { signal });
+    messages.push({ role: "assistant", content: msg.content });
+
+    if (msg.stop_reason === "refusal") throw new Error("The model declined this request.");
+    const uses = msg.content.filter((b) => b.type === "tool_use");
+    if (msg.stop_reason !== "tool_use" || !uses.length) {
+      if (msg.stop_reason === "max_tokens") throw new Error("The model ran out of room for its reply.");
+      return { messages, summary: msg.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim() };
+    }
+
+    for (const u of uses) emit({ type: "tool", name: u.name, input: u.input });
+    // Parallel calls run together; every result goes back in one message.
+    const results = await Promise.all(uses.map(async (u) => {
+      try {
+        const fn = Object.hasOwn(all, u.name) ? all[u.name] : null;
+        if (!fn) throw new ToolError(`Unknown tool: ${u.name}`);
+        return { type: "tool_result", tool_use_id: u.id, content: resultContent(await fn(u.input || {})) };
+      } catch (e) {
+        return { type: "tool_result", tool_use_id: u.id, content: [{ type: "text", text: e?.message || String(e) }], is_error: true };
+      }
+    }));
+    messages.push({ role: "user", content: results });
+  }
+  throw new Error(`The agent used all ${maxSteps} steps without finishing.`);
 }
 
 export default { name, detect, runApi, DEFAULT_MODEL };

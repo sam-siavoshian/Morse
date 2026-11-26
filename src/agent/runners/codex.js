@@ -1,100 +1,83 @@
-// Codex runner config. Codex is NOT installed on this build box, so this is
-// written against v1's daemon/harness.js (the verified `codex exec --json` shape)
-// extended for v2's needs (real MCP servers, workspace-write sandbox) — and is
-// marked UNVERIFIED until exercised against a real `codex`. Read `codex --help`
-// / `codex exec --help` on a machine that has it before relying on these flags.
+// Codex as Morse's agent. UNVERIFIED: no `codex` is installed where this was
+// written, so these flags follow `codex exec --json` as Morse v1 used it. Check
+// `codex exec --help` before relying on them.
 //
-// Differences from Claude Code, by design:
-//  - No appended system prompt: the briefing rides in the first message
-//    (briefingMode "firstMessage"), as v1 did with its <instructions> wrapper.
-//  - Codex exec reads one prompt from stdin; it is not a stream-json input loop,
-//    so streamInput is false (the driver ends stdin after the first turn).
-//    Follow-ups/ask_user answers are weaker on Codex than on Claude Code — see
-//    the report's "known gaps".
-//  - Codex is a shell-based agent; "no shell" can't be enforced the way Claude
-//    Code's --tools can. The tightest honest mapping is a workspace-write sandbox
-//    with networking and web search off.
+// Codex cannot be held to Morse's tool contract: it always has a shell. The
+// closest mapping is a workspace-write sandbox with network and web search off.
+// For that reason runAgent never picks Codex on its own; it runs only when the
+// person chose it. Each request is its own `codex exec`; earlier requests of the
+// session are restated in the prompt instead of resuming a conversation.
 
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { which } from "./detect.js";
 
 export const name = "codex";
 export const bin = "codex";
 
 export function detect({ path = which("codex") } = {}) {
-  if (!path) return { name, installed: false, signedIn: false, reason: "The `codex` CLI isn't on PATH. Install it with `npm i -g @openai/codex`, or choose another model." };
-  let version = null;
-  try {
-    const v = spawnSync(path, ["--version"], { encoding: "utf8", timeout: 8000 });
-    version = (v.stdout || "").trim();
-  } catch {}
-  // Codex sign-in state isn't cheaply queryable here; assume usable and let the
-  // first run surface an auth error.
-  return { name, installed: true, signedIn: true, path, version, reason: null, unverified: true };
+  if (!path) return Promise.resolve({ name, installed: false, signedIn: false, reason: "The `codex` CLI isn't on PATH." });
+  return new Promise((resolve) => {
+    execFile(path, ["--version"], { encoding: "utf8", timeout: 8000 }, (_e, stdout) => {
+      // Sign-in is not cheaply queryable; the first run reports it.
+      resolve({ name, installed: true, signedIn: true, path, version: (stdout || "").trim() || null, reason: null, unverified: true });
+    });
+  });
 }
 
-export function command({ path = which("codex"), mcpConfigPath, reaServer, morseServer, model, workspace }) {
-  // MCP servers are injected as `-c` config overrides. reaServer/morseServer are
-  // { command, args, env }. mcpConfigPath is unused by Codex (kept for a uniform
-  // runner signature).
-  const mcp = (key, srv) => {
-    const out = [];
-    if (!srv) return out;
-    out.push("-c", `mcp_servers.${key}.command=${JSON.stringify(srv.command)}`);
-    if (srv.args) out.push("-c", `mcp_servers.${key}.args=${JSON.stringify(srv.args)}`);
-    if (srv.env) out.push("-c", `mcp_servers.${key}.env=${JSON.stringify(srv.env)}`);
-    return out;
-  };
+// A TOML value for `-c key=value`. JSON strings and string arrays are valid
+// TOML; objects are not, so env becomes an inline table.
+const toml = (v) =>
+  v && typeof v === "object" && !Array.isArray(v)
+    ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}=${JSON.stringify(String(x))}`).join(",")}}`
+    : JSON.stringify(v);
+
+export function command({ mcpConfig, model, workspace, env = process.env }) {
+  const servers = [];
+  for (const [key, srv] of Object.entries(mcpConfig.mcpServers)) {
+    servers.push("-c", `mcp_servers.${key}.command=${toml(srv.command)}`);
+    if (srv.args) servers.push("-c", `mcp_servers.${key}.args=${toml(srv.args)}`);
+    if (srv.env) servers.push("-c", `mcp_servers.${key}.env=${toml(srv.env)}`);
+  }
   const args = [
     "exec", "--json", "--skip-git-repo-check",
     "-C", workspace,
     "--sandbox", "workspace-write",
-    "-c", "features.web_search_request=false",
     "-c", "sandbox_workspace_write.network_access=false",
-    ...mcp("rea", reaServer),
-    ...mcp("morse", morseServer),
+    "-c", "features.web_search_request=false",
+    ...servers,
     ...(model ? ["-m", model] : []),
     "-",
   ];
-  return { args, env: process.env, briefingMode: "firstMessage", streamInput: false };
+  return { args, env };
 }
 
-export function encodeTurn({ text, briefing, first }) {
-  // Codex takes plain text on stdin. On the first turn, prepend the briefing as
-  // instructions (v1's pattern).
-  const body = String(text ?? "");
-  if (first && briefing) return `<instructions>\n${briefing}\n</instructions>\n\n${body}`;
-  return body;
+// Codex has no appended system prompt: the briefing leads the one message.
+export function encodeTurn({ text, briefing, history = [] }) {
+  const earlier = history.length
+    ? `Earlier requests in this session, oldest first:\n${history.map((h, i) => `${i + 1}. ${h}`).join("\n")}\n\n`
+    : "";
+  return `<instructions>\n${briefing}\n</instructions>\n\n${earlier}${String(text ?? "")}`;
 }
 
 export function parseLine(line, api) {
   let ev;
   try { ev = JSON.parse(line); } catch { return; }
-  const isMsg = (it) => it && (it.type === "agent_message" || it.item_type === "agent_message");
-  // Old JSONL shape ({ msg: {...} }).
-  const m = ev.msg;
+  const m = ev.msg; // older JSONL shape
   if (m) {
-    if (m.type === "agent_message_delta") { api.text(m.delta || ""); api.event({ type: "progress", text: m.delta || "", source: "assistant", partial: true }); }
-    else if (m.type === "agent_message") api.text(m.message || "");
-    else if (m.type === "task_complete") api.turnEnded();
-    else if (m.type === "error" || m.type === "stream_error") api.failTurn(m.message || "codex error");
+    if (m.type === "agent_message") api.lastText = m.message || "";
+    else if (m.type === "mcp_tool_call_begin") api.tool(m.invocation?.tool || "tool", m.invocation?.arguments);
+    else if (m.type === "task_complete") api.result({ ok: true, text: m.last_agent_message || api.lastText || "" });
+    else if (m.type === "error" || m.type === "stream_error") api.result({ ok: false, text: m.message || "Codex reported an error." });
     return;
   }
-  // New shape ({ type, item }).
   const it = ev.item;
-  if ((ev.type === "item.started" || ev.type === "item.updated" || ev.type === "item.completed") && it) {
-    if (isMsg(it) && typeof it.text === "string") {
-      api.text(it.text);
-      if (ev.type !== "item.completed") api.event({ type: "progress", text: it.text, source: "assistant", partial: true });
-    } else if (/mcp|command|tool/.test(it.type || it.item_type || "")) {
-      api.event({ type: "tool", name: it.name || it.tool || it.type, input: it.arguments || it.input });
-    }
+  if (ev.type === "item.completed" && it) {
+    if (it.type === "agent_message" || it.item_type === "agent_message") api.lastText = it.text || "";
+    else if (/mcp/.test(it.type || it.item_type || "")) api.tool(it.tool || it.name || "tool", it.arguments);
     return;
   }
-  if (/delta$/.test(ev.type || "") && typeof ev.delta === "string") { api.text(ev.delta); api.event({ type: "progress", text: ev.delta, source: "assistant", partial: true }); return; }
-  if (ev.type === "turn.completed") { api.turnEnded(); return; }
-  if (ev.type === "turn.failed") { api.failTurn(ev.error?.message || "turn failed"); return; }
-  if (ev.type === "error") { api.failTurn(ev.message || ev.error?.message || "error"); return; }
+  if (ev.type === "turn.completed") return api.result({ ok: true, text: api.lastText || "" });
+  if (ev.type === "turn.failed" || ev.type === "error") api.result({ ok: false, text: ev.error?.message || ev.message || "Codex reported an error." });
 }
 
 export default { name, bin, detect, command, encodeTurn, parseLine };

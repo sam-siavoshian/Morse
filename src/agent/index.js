@@ -1,13 +1,28 @@
-// src/agent — the agent layer. One entry, runAgent, runs the person's coding
-// agent (Claude Code, Codex, or the API fallback) inside Morse: it builds the
-// briefing, sets up a per-session workspace, stands up the bridge + a generated
-// MCP config with exactly two servers (rea + morse), spawns the runner, and
-// returns a single async event stream the service drives.
+// src/agent: runs the person's coding agent inside Morse for one request.
 //
-// The service provides `deps` (see the report for the exact shape):
-//   { target, dossier, sessions:{web,native,ui}, mods, backend, reaMcpConfig, emit }
-// runAgent augments it with the session workspace, question plumbing, and
-// unsaved-preview tracking, then builds the handler table from it.
+//   runAgent({ request, attachments?, deps, signal?, runner?, model? }) -> AgentRun
+//
+// AgentRun is returned synchronously: an async iterable of events (what
+// src/service/sessions.js consumes with `for await`) plus cancel(). Setup
+// failures arrive as an `error` event, never as a throw from runAgent.
+//
+// deps (from the service, src/service/sessions.js agentDeps):
+//   sessionId, workspace          the session's folder (cwd of the agent; its files only)
+//   target, dossier               TargetContext and the REA dossier (or null)
+//   sessions { web, native, ui }  per-kind adapter calls (see bridge.js)
+//   mods { list, preview, revert, save }
+//   backend { deployFeature, call, logs } | null
+//   reaMcpConfig({ cwd })         the REA MCP server entry, or absent
+//   ask({ question, choices })    asks the person; resolves with the answer
+//   model?, runner?               the person's settings ("claude-code" | "codex" | "api")
+//
+// Events: ready · progress { line } · tool { name, label } · preview { handle, mod, parts }
+//         · saved { mod } · done { summary } · error { message } · exit { code, reason }
+// The stream ends after `exit`.
+//
+// One run is one request. A follow-up request in the same session is another
+// runAgent call with the same workspace: Claude Code resumes its conversation,
+// the API runner reloads its messages, Codex is told the earlier requests.
 
 import path from "node:path";
 import crypto from "node:crypto";
@@ -16,193 +31,221 @@ import { promises as fs } from "node:fs";
 import { paths } from "../shared/paths.js";
 import { buildBriefing } from "./briefing.js";
 import { createToolHandlers, startBridgeServer } from "./bridge.js";
+import { TOOL_DEFS } from "./tools.js";
 import { createChannel } from "./runners/channel.js";
 import { runCli } from "./runners/cli.js";
-import { runApi } from "./runners/api.js";
 import claudeCode from "./runners/claude-code.js";
 import codex from "./runners/codex.js";
-import apiRunner from "./runners/api.js";
-
-const MCP_SERVER_PATH = fileURLToPath(new URL("./mcp-server.js", import.meta.url));
+import api from "./runners/api.js";
 
 export { buildBriefing } from "./briefing.js";
 export { createToolHandlers, startBridgeServer } from "./bridge.js";
 export { TOOL_DEFS, TOOL_NAMES } from "./tools.js";
 
-// Which agents are installed and usable. The caller picks, or runAgent auto-
-// selects: Claude Code, then Codex, then the API fallback.
-export function detectAgents(opts = {}) {
-  return {
-    claudeCode: claudeCode.detect(opts.claudeCode || {}),
-    codex: codex.detect(opts.codex || {}),
-    api: apiRunner.detect(opts.api || {}),
-  };
+const MCP_SERVER = fileURLToPath(new URL("./mcp-server.js", import.meta.url));
+const BACKEND_DIR = fileURLToPath(new URL("../../backend/", import.meta.url));
+const RUNNERS = { "claude-code": claudeCode, codex, api };
+
+export async function detectAgents(opts = {}) {
+  const [c, x, a] = await Promise.all([claudeCode.detect(opts.claudeCode), codex.detect(opts.codex), api.detect(opts.api)]);
+  return { "claude-code": c, codex: x, api: a };
 }
 
-function chooseRunner(preferred, agents) {
-  const usable = (a) => a && a.installed !== false && a.signedIn !== false;
-  if (preferred) return preferred;
-  if (usable(agents.claudeCode)) return "claude-code";
-  if (usable(agents.codex)) return "codex";
-  if (usable(agents.api)) return "api";
-  return null;
-}
-
-async function makeWorkspace(sessionId) {
-  const dir = path.join(paths.work, sessionId);
-  await fs.mkdir(dir, { recursive: true });
-  return dir;
-}
-
-// runAgent({ request, attachments, deps, signal, runner?, model? }) -> session.
-// The returned object is the async event stream (for await), plus:
-//   answer(text, id?)  resolve an ask_user question
-//   send(text)         a follow-up turn in the same conversation
-//   cancel()           kill the run and revert any unsaved preview
-//   workspace, runner  info
-export async function runAgent({ request, attachments = [], deps, signal, runner: preferred, model } = {}) {
-  if (!deps) throw new Error("runAgent needs deps (the service's capabilities).");
-  const agents = detectAgents(deps.detectOpts || {});
-  const choice = chooseRunner(preferred, agents);
-  if (!choice) {
-    const err = new Error("No usable coding agent found. Sign in to Claude Code or Codex, or set ANTHROPIC_API_KEY.");
-    err.agents = agents;
-    throw err;
+// The person's choice wins. Otherwise Claude Code, then the API key. Codex is
+// never picked on its own: it always has a shell (see runners/codex.js).
+async function chooseRunner(preferred, opts = {}) {
+  const usable = (d) => d.installed && d.signedIn;
+  if (preferred) {
+    const r = RUNNERS[preferred];
+    if (!r) throw new Error(`Unknown agent "${preferred}".`);
+    const d = await r.detect(opts[preferred === "claude-code" ? "claudeCode" : preferred]);
+    if (!usable(d)) throw new Error(d.reason || `${preferred} is not usable.`);
+    return { name: preferred, info: d };
   }
+  const c = await claudeCode.detect(opts.claudeCode);
+  if (usable(c)) return { name: "claude-code", info: c };
+  const a = await api.detect(opts.api);
+  if (usable(a)) return { name: "api", info: a };
+  throw new Error(`No usable coding agent. ${c.reason} Or set ANTHROPIC_API_KEY.`);
+}
 
-  const sessionId = deps.sessionId || crypto.randomBytes(8).toString("hex");
-  const workspace = await makeWorkspace(sessionId);
-  const briefing = buildBriefing({ target: deps.target, dossier: deps.dossier, mods: typeof deps.mods?.list === "function" ? await safe(deps.mods.list()) : deps.savedMods });
-  const images = (attachments || []).filter((a) => a && (a.base64 || a.data) && /^image\//.test(a.mime || a.mimeType || "image/png"))
-    .map((a) => ({ mime: a.mime || a.mimeType || "image/png", base64: a.base64 || a.data }));
-
-  // ---- event channel ----
+export function runAgent({ request, attachments = [], deps, signal, runner, model } = {}) {
   const channel = createChannel();
-  const baseEmit = deps.emit;
-  const emit = (e) => {
-    channel.push(e);
-    try { baseEmit?.(e); } catch {}
-    if (e.type === "exit" || (e.type === "error" && e.fatal)) channel.close();
-  };
+  const ac = new AbortController();
+  const onOuterAbort = () => ac.abort();
+  if (signal?.aborted) ac.abort();
+  else signal?.addEventListener("abort", onOuterAbort, { once: true });
+  const emit = (e) => channel.push(e);
 
-  // ---- question plumbing (ask_user) ----
-  const questions = new Map();
-  const ask = ({ question, choices }) =>
-    new Promise((resolve) => {
-      const id = crypto.randomBytes(4).toString("hex");
-      questions.set(id, resolve);
-      emit({ type: "question", id, question, choices });
-    });
-
-  // ---- unsaved-preview tracking (revert on cancel) ----
-  const livePreviews = new Set();
-  const trackedMods = wrapMods(deps.mods, livePreviews, emit);
-  const revertUnsaved = async () => {
-    for (const handle of [...livePreviews]) {
-      try { await deps.mods?.revert?.(handle); } catch {}
-      livePreviews.delete(handle);
+  (async () => {
+    const previews = trackPreviews(deps?.mods, emit);
+    let reason = null;
+    try {
+      if (!deps) throw new Error("runAgent needs deps.");
+      if (!String(request ?? "").trim()) throw new Error("runAgent needs a request.");
+      reason = await start({ request: String(request), attachments, deps, runner, model, signal: ac.signal, emit, previews });
+    } catch (e) {
+      reason = ac.signal.aborted ? "abort" : null;
+      emit({ type: "error", message: ac.signal.aborted ? "Cancelled." : e?.message || String(e) });
+      emit({ type: "exit", code: null, reason: reason || "error" });
+    } finally {
+      // A run that was stopped (cancel, idle, timeout, isolation guard) leaves
+      // the app as it was. A run that finished keeps its preview for Keep/Undo.
+      if (reason) await previews.revertAll();
+      signal?.removeEventListener("abort", onOuterAbort);
+      channel.close();
     }
+  })();
+
+  // A consumer that stops iterating (break, throw) stops the run too.
+  const iterator = {
+    next: () => channel.iterator.next(),
+    return: () => { ac.abort(); return channel.iterator.return(); },
+    [Symbol.asyncIterator]() { return this; },
   };
+  return {
+    [Symbol.asyncIterator]: () => iterator,
+    cancel: () => ac.abort(),
+  };
+}
 
-  const augmented = { ...deps, workspace, emit, ask, mods: trackedMods };
-  const handlers = createToolHandlers(augmented);
+// Runs the request to its end. Returns the stop reason (null when it finished).
+async function start({ request, attachments, deps, runner, model, signal, emit, previews }) {
+  const workspace = path.resolve(deps.workspace || path.join(paths.work, deps.sessionId || crypto.randomUUID()));
+  await fs.mkdir(workspace, { recursive: true });
+  await placeReference(workspace);
+  const stateFile = `${workspace}.agent.json`; // beside the workspace, out of the agent's reach
+  const state = await readJson(stateFile) || { history: [] };
 
-  // ---- API fallback: no subprocess, no bridge ----
-  if (choice === "api") {
-    const api = runApi({ handlers, deps: augmented, emit, signal, request, images, briefing, model, sdk: deps.sdk, apiKey: deps.apiKey });
-    signal?.addEventListener("abort", () => api.cancel(), { once: true });
-    return makeSession({
-      channel, workspace, runner: "api", agents,
-      answer: (text, id) => resolveQuestion(questions, id, text),
-      send: (text) => api.send(text),
-      cancel: () => { api.cancel(); return revertUnsaved(); },
-    });
+  const chosen = await chooseRunner(runner || deps.runner || state.runner, deps.detectOpts);
+  if (signal.aborted) throw new Error("Cancelled.");
+  model ??= deps.model;
+
+  const savedMods = typeof deps.mods?.list === "function" ? await deps.mods.list().catch(() => []) : [];
+  const briefing = buildBriefing({ target: deps.target, dossier: deps.dossier, mods: savedMods });
+  const images = (attachments || [])
+    .map((a) => ({ mime: a?.mime || a?.mimeType || "image/png", base64: a?.base64 || a?.data }))
+    .filter((a) => typeof a.base64 === "string" && /^image\/(png|jpeg|gif|webp)$/.test(a.mime));
+
+  let inflight = 0;
+  const handlers = createToolHandlers({ ...deps, workspace, emit, mods: previews.mods });
+  for (const [k, fn] of Object.entries(handlers)) {
+    handlers[k] = async (args) => { inflight++; try { return await fn(args); } finally { inflight--; } };
+  }
+  const toolEvent = (e) => (e.type === "tool" ? toolLabel(e) : e);
+  const out = (e) => { const x = toolEvent(e); if (x) emit(x); };
+  const saveState = (extra) => writeJson(stateFile, { ...state, ...extra, runner: chosen.name, history: [...state.history, request].slice(-20) });
+
+  if (chosen.name === "api") {
+    emit({ type: "ready", runner: "api", model: model || api.DEFAULT_MODEL });
+    const { messages, summary } = await api.runApi({ handlers, workspace, briefing, request, images, history: state.messages || [], model, signal, emit: out, sdk: deps.sdk, apiKey: deps.apiKey });
+    await saveState({ messages });
+    emit({ type: "done", summary });
+    emit({ type: "exit", code: 0, reason: null });
+    return null;
   }
 
-  // ---- CLI runners: bridge + generated MCP config + subprocess ----
+  // `done` and `exit` are held until the CLI has exited and the conversation is
+  // saved, so a follow-up request that starts on `done` finds it.
+  const held = [];
+  let reason;
+
   const token = crypto.randomBytes(24).toString("hex");
   const bridge = await startBridgeServer({ handlers, token });
-  const reaServer = (await safe(deps.reaMcpConfig?.())) || null;
-  const morseServer = {
-    command: process.execPath,
-    args: [MCP_SERVER_PATH],
-    env: { MORSE_BRIDGE_SOCKET: bridge.socketPath, MORSE_BRIDGE_TOKEN: token },
-  };
+  try {
+    const mcpConfig = { mcpServers: {} };
+    const rea = typeof deps.reaMcpConfig === "function" ? await Promise.resolve(deps.reaMcpConfig({ cwd: workspace })).catch(() => null) : null;
+    if (rea?.command) mcpConfig.mcpServers.rea = rea;
+    mcpConfig.mcpServers.morse = { command: process.execPath, args: [MCP_SERVER], env: { MORSE_BRIDGE_SOCKET: bridge.socketPath, MORSE_BRIDGE_TOKEN: token } };
 
-  const runnerMod = choice === "codex" ? codex : claudeCode;
-  const binPath = (choice === "codex" ? agents.codex.path : agents.claudeCode.path) || runnerMod.bin;
+    const r = RUNNERS[chosen.name];
+    const binPath = chosen.info.path || r.bin;
+    let conversation = null, input;
+    if (chosen.name === "claude-code") {
+      const resume = state.runner === "claude-code" && !!state.conversationId;
+      conversation = { id: resume ? state.conversationId : crypto.randomUUID(), resume };
+      input = r.encodeTurn({ text: request, images });
+    } else {
+      input = r.encodeTurn({ text: request, briefing, history: state.history });
+    }
+    const cmd = r.command({ briefing, mcpConfig, model, conversation, workspace });
+    if (signal.aborted) throw new Error("Cancelled.");
 
-  // Generated MCP config: EXACTLY rea + morse (claude reads a file; codex gets
-  // the servers as -c overrides).
-  const mcpConfig = { mcpServers: {} };
-  if (reaServer) mcpConfig.mcpServers.rea = reaServer;
-  mcpConfig.mcpServers.morse = morseServer;
-  const mcpConfigPath = path.join(workspace, ".morse-mcp.json");
-  await fs.writeFile(mcpConfigPath, JSON.stringify(mcpConfig, null, 2));
-
-  const cmd = runnerMod.command({ path: binPath, briefing, mcpConfigPath, model, reaServer, morseServer, workspace });
-  const driver = runCli(
-    { bin: binPath, args: cmd.args, env: cmd.env, encodeTurn: runnerMod.encodeTurn, parseLine: runnerMod.parseLine },
-    { emit, cwd: workspace, signal, idleMs: deps.idleMs || 5 * 60_000, revertUnsaved },
-  );
-
-  // First turn.
-  driver.writeTurn({ text: request, images, first: true, briefing: cmd.briefingMode === "firstMessage" ? briefing : null });
-  if (cmd.streamInput === false) driver.endInput();
-
-  driver.done.finally(() => bridge.close());
-
-  return makeSession({
-    channel, workspace, runner: choice, agents,
-    answer: (text, id) => resolveQuestion(questions, id, text),
-    send: (text) => {
-      if (cmd.streamInput === false) { emit({ type: "error", message: "This agent doesn't support follow-ups in the same session." }); return; }
-      driver.writeTurn({ text, first: false });
-    },
-    cancel: () => { driver.cancel(); return revertUnsaved(); },
-  });
+    const run = runCli(
+      { bin: binPath, args: cmd.args, env: cmd.env, cwd: workspace, input, parseLine: r.parseLine },
+      { emit: (e) => (e.type === "done" || e.type === "exit" ? held.push(e) : out(e)), signal, idleMs: deps.idleMs, maxMs: deps.maxMs, isBusy: () => inflight > 0 },
+    );
+    ({ reason } = await run.done);
+    if (!reason && held.some((e) => e.type === "done")) await saveState(conversation ? { conversationId: conversation.id } : {});
+  } finally {
+    await bridge.close();
+  }
+  for (const e of held) if (!reason || e.type === "exit") emit(e);
+  return reason;
 }
 
-// ---- helpers ----
-function wrapMods(mods, livePreviews, emit) {
-  if (!mods) return mods;
+// Wrap mods so every live preview is known (to revert it when the run is
+// stopped) and preview/save events reach the stream. Whether mod_save really
+// saves is the service's call: only a save it reports as done stops tracking.
+function trackPreviews(mods, emit) {
+  const live = new Set();
   return {
-    ...mods,
-    async preview(parts) {
-      const res = await mods.preview(parts);
-      const handle = res?.handle ?? res;
-      if (handle != null) { livePreviews.add(handle); emit({ type: "preview", handle, parts }); }
-      return res;
+    revertAll: async () => {
+      for (const h of [...live]) { live.delete(h); try { await mods.revert(h); } catch {} }
     },
-    async revert(handle) { livePreviews.delete(handle); return mods.revert(handle); },
-    async save(mod) {
-      const res = await mods.save(mod);
-      if (mod?.handle != null) livePreviews.delete(mod.handle);
-      // Everything previewed is now kept: stop tracking it for revert-on-cancel.
-      livePreviews.clear();
-      emit({ type: "saved", mod: res });
-      return res;
+    mods: mods && {
+      list: mods.list,
+      async preview(parts) {
+        const res = await mods.preview(parts);
+        const handle = res?.handle ?? null;
+        if (handle != null) live.add(handle);
+        emit({ type: "preview", handle, mod: res?.mod, parts });
+        return { handle, applied: true };
+      },
+      async revert(handle) { live.delete(handle); return mods.revert(handle); },
+      async save({ title }) {
+        const res = await mods.save({ title });
+        if (res && res.saved !== false) { live.clear(); emit({ type: "saved", mod: res }); }
+        return res;
+      },
     },
   };
 }
 
-function resolveQuestion(questions, id, text) {
-  if (id && questions.has(id)) { questions.get(id)(text); questions.delete(id); return true; }
-  // No id: answer the oldest outstanding question.
-  const next = questions.keys().next();
-  if (!next.done) { questions.get(next.value)(text); questions.delete(next.value); return true; }
-  return false;
+const LABELS = new Map(TOOL_DEFS.map((t) => [t.name, t.label]));
+// Tool names as the agent sees them (mcp__morse__web_inspect, mcp__rea__…,
+// Write) → { name, label } in plain words for the overlay. `report` is shown
+// through its own progress line, so its tool event is dropped.
+function toolLabel({ name }) {
+  const m = /^mcp__(morse|rea)__(.+)$/.exec(name || "");
+  const server = m?.[1] || (LABELS.has(name) ? "morse" : null);
+  const tool = m?.[2] || name;
+  if (server === "morse") {
+    if (tool === "report") return null;
+    return { type: "tool", name: tool, label: LABELS.get(tool) || "Working" };
+  }
+  if (server === "rea") return { type: "tool", name: `rea.${tool}`, label: "Studying how the app works" };
+  if (/^(Write|Edit|workspace_write)$/.test(tool)) return { type: "tool", name: tool, label: "Writing the feature's files" };
+  if (/^(Read|workspace_read|workspace_list)$/.test(tool)) return { type: "tool", name: tool, label: "Reading the feature's files" };
+  return { type: "tool", name: tool, label: "Working" };
 }
 
-function makeSession({ channel, workspace, runner, agents, answer, send, cancel }) {
-  return {
-    workspace, runner, agents,
-    answer, send, cancel,
-    [Symbol.asyncIterator]() { return channel.iterator; },
-    events: channel.iterator,
-  };
+// The Morse Backend's feature contract and its full-stack example, copied into
+// the workspace: the agent's file tools reach nothing outside it.
+async function placeReference(workspace) {
+  const dir = path.join(workspace, ".reference");
+  await fs.mkdir(dir, { recursive: true });
+  await fs.cp(path.join(BACKEND_DIR, "README.md"), path.join(dir, "backend-README.md")).catch(() => {});
+  await fs.cp(path.join(BACKEND_DIR, "examples", "send-later"), path.join(dir, "send-later"), { recursive: true, force: true }).catch(() => {});
 }
 
-async function safe(p) { try { return await p; } catch { return null; } }
+async function readJson(file) {
+  try { return JSON.parse(await fs.readFile(file, "utf8")); } catch { return null; }
+}
+async function writeJson(file, value) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
+  await fs.rename(tmp, file);
+}
 
 export default runAgent;

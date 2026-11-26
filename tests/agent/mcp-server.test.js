@@ -1,164 +1,224 @@
+import { tempDir } from "../helpers/home.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import os from "node:os";
 import path from "node:path";
-import { Writable, Readable } from "node:stream";
-import {
-  handleRpc, createMorseServer, SUPPORTED_PROTOCOLS, LATEST_PROTOCOL,
-} from "../../src/agent/mcp-server.js";
-import {
-  createToolHandlers, startBridgeServer, bridgeCall, dispatch, toMcpResult, ToolError,
-} from "../../src/agent/bridge.js";
-import { TOOL_NAMES } from "../../src/agent/tools.js";
+import { spawn } from "node:child_process";
+import { statSync, mkdirSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { PassThrough } from "node:stream";
+import { handleRpc, createMorseServer, SUPPORTED_PROTOCOLS, LATEST_PROTOCOL } from "../../src/agent/mcp-server.js";
+import { createToolHandlers, startBridgeServer, bridgeCall, dispatch, toMcpResult, ToolError } from "../../src/agent/bridge.js";
+import { TOOL_DEFS, TOOL_NAMES, MAX_RESULT_CHARS } from "../../src/agent/tools.js";
 
-// ---- JSON-RPC protocol ----
+const MCP_SERVER = fileURLToPath(new URL("../../src/agent/mcp-server.js", import.meta.url));
+const rpc = (id, method, params) => ({ jsonrpc: "2.0", id, method, ...(params && { params }) });
 
-test("initialize negotiates a supported protocol version, else latest", async () => {
-  const call = async () => null;
-  const good = await handleRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: SUPPORTED_PROTOCOLS[1] } }, { call });
-  assert.equal(good.result.protocolVersion, SUPPORTED_PROTOCOLS[1]);
-  assert.equal(good.result.serverInfo.name, "morse");
+// ---- protocol -----------------------------------------------------------------
 
-  const odd = await handleRpc({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "1999-01-01" } }, { call });
-  assert.equal(odd.result.protocolVersion, LATEST_PROTOCOL);
+test("initialize echoes a supported protocol version, else the latest", async () => {
+  const a = await handleRpc(rpc(1, "initialize", { protocolVersion: SUPPORTED_PROTOCOLS[2] }), { call: async () => null });
+  assert.equal(a.result.protocolVersion, SUPPORTED_PROTOCOLS[2]);
+  const b = await handleRpc(rpc(2, "initialize", { protocolVersion: "1999-01-01" }), { call: async () => null });
+  assert.equal(b.result.protocolVersion, LATEST_PROTOCOL);
+  assert.deepEqual(b.result.capabilities, { tools: { listChanged: false } });
 });
 
-test("tools/list returns exactly the Morse tools with schemas", async () => {
-  const res = await handleRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { call: async () => null });
-  const names = res.result.tools.map((t) => t.name);
-  assert.deepEqual(names.sort(), [...TOOL_NAMES].sort());
+test("tools/list is exactly the tool table, each with an object schema that names real properties", async () => {
+  const res = await handleRpc(rpc(1, "tools/list"), { call: async () => null });
+  assert.deepEqual(res.result.tools.map((t) => t.name), TOOL_NAMES);
+  assert.equal(TOOL_NAMES.length, 17);
   for (const t of res.result.tools) {
-    assert.ok(t.description && t.description.length > 10, `${t.name} needs a description`);
+    assert.deepEqual(Object.keys(t).sort(), ["description", "inputSchema", "name"]);
     assert.equal(t.inputSchema.type, "object");
+    for (const r of t.inputSchema.required || []) assert.ok(r in t.inputSchema.properties, `${t.name} requires unknown ${r}`);
   }
 });
 
-test("notifications get no response; unknown method is an error", async () => {
+test("notifications get no reply; unknown methods and tools are protocol errors", async () => {
   assert.equal(await handleRpc({ jsonrpc: "2.0", method: "notifications/initialized" }, { call: async () => null }), null);
-  const err = await handleRpc({ jsonrpc: "2.0", id: 5, method: "no/such" }, { call: async () => null });
-  assert.equal(err.error.code, -32601);
+  assert.equal((await handleRpc(rpc(5, "resources/list"), { call: async () => null })).error.code, -32601);
+  assert.equal((await handleRpc(rpc(6, "tools/call", { name: "Bash" }), { call: async () => null })).error.code, -32602);
 });
 
-test("tools/call forwards to call() and bounds the result; tool error is a soft result", async () => {
-  const call = async (name, args) => (name === "report" ? { ok: true, echo: args } : { big: "x".repeat(50000) });
-  const ok = await handleRpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "report", arguments: { message: "hi" } } }, { call });
-  assert.match(ok.result.content[0].text, /"ok": true/);
+test("tools/call bounds text and turns tool failures into readable error results", async () => {
+  const big = await handleRpc(rpc(1, "tools/call", { name: "web_inspect", arguments: {} }), { call: async () => "x".repeat(100_000) });
+  const text = big.result.content[0].text;
+  assert.ok(text.length < MAX_RESULT_CHARS + 200 && /truncated: showing 24000 of 100000/.test(text));
 
-  const bounded = await handleRpc({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "web_inspect", arguments: {} } }, { call });
-  assert.match(bounded.result.content[0].text, /truncated/);
+  const soft = await handleRpc(rpc(2, "tools/call", { name: "web_eval", arguments: { expression: "1" } }), { call: async () => { throw new ToolError("The web adapter is not available for this app."); } });
+  assert.deepEqual(soft.result, { content: [{ type: "text", text: "The web adapter is not available for this app." }], isError: true });
 
-  const unknown = await handleRpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "nope" } }, { call });
-  assert.equal(unknown.error.code, -32602);
-
-  const failing = async () => { throw new ToolError("the web adapter is not attached"); };
-  const soft = await handleRpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "web_eval", arguments: { expression: "1" } } }, { call: failing });
-  assert.equal(soft.result.isError, true);
-  assert.match(soft.result.content[0].text, /not attached/);
+  const img = toMcpResult({ __image: { data: "QUJD", mimeType: "image/png" } });
+  assert.deepEqual(img.content, [{ type: "image", data: "QUJD", mimeType: "image/png" }]);
 });
 
-test("createMorseServer runs the stdio loop against an injected call", async () => {
-  const lines = [];
-  const output = new Writable({ write(chunk, _enc, cb) { lines.push(...String(chunk).split("\n").filter(Boolean)); cb(); } });
-  const input = new Readable({ read() {} });
-  const srv = createMorseServer({ call: async (name) => ({ tool: name }), input, output });
-  input.push(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
-  input.push(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "target_info" } }) + "\n");
-  await new Promise((r) => setTimeout(r, 50));
-  input.push(null);
+test("the stdio loop runs calls concurrently and honours notifications/cancelled", async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const replies = [];
+  output.setEncoding("utf8");
+  output.on("data", (d) => replies.push(...d.split("\n").filter(Boolean).map((l) => JSON.parse(l))));
+  let aborted = false;
+  const call = (name, _args, signal) => new Promise((resolve) => {
+    if (name === "ask_user") signal.addEventListener("abort", () => { aborted = true; resolve(null); });
+    else resolve({ tool: name });
+  });
+  const srv = createMorseServer({ call, input, output });
+  input.write(JSON.stringify(rpc(1, "tools/call", { name: "ask_user", arguments: { question: "?" } })) + "\n");
+  input.write(JSON.stringify(rpc(2, "tools/call", { name: "target_info" })) + "\nnot json\n");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(replies.map((r) => r.id).sort(), [2, null], "target_info answered while ask_user waits; junk gets a parse error");
+  assert.equal(replies.find((r) => r.id === null).error.code, -32700);
+  input.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } }) + "\n");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(aborted, "the cancelled call saw its signal abort");
+  assert.ok(!replies.some((r) => r.id === 1), "a cancelled request is not answered");
+  input.end();
   await srv.ended;
-  const parsed = lines.map((l) => JSON.parse(l));
-  assert.equal(parsed[0].result.serverInfo.name, "morse");
-  assert.match(parsed[1].result.content[0].text, /"tool": "target_info"/);
 });
 
-// ---- Handler table (service side) ----
+// ---- handlers -------------------------------------------------------------------
 
-function fakeDeps(overrides = {}) {
-  const emitted = [];
+function fakeDeps(over = {}) {
+  const calls = [];
+  const workspace = tempDir("morse-ws-");
   const deps = {
+    workspace,
     target: { name: "Spotify", kind: "electron" },
     dossier: { summary: "an electron app", js: { modules: ["a"] } },
     sessions: {
       web: { inspect: async (q) => ({ inspected: q }), eval: async (e) => ({ value: e }) },
-      native: { inspect: async () => ({ n: 1 }), hook: async (s) => ({ handle: "h1", spec: s }) },
-      ui: { tree: async () => ({ root: {} }), act: async () => ({ ok: true }), screenshot: async () => ({ mime: "image/png", base64: "QUJD" }) },
+      native: { inspect: async (q) => ({ q }), hook: async (s) => { calls.push(["hook", s]); return { handle: "h1" }; } },
+      ui: { tree: async (q) => ({ q }), act: async (a) => { calls.push(["act", a]); return { ok: true }; }, screenshot: async () => ({ mime: "image/png", base64: "QUJD" }) },
     },
     mods: {
-      preview: async (parts) => ({ handle: "p1", parts }),
-      revert: async () => ({ reverted: true }),
-      save: async (m) => ({ id: "mod_1", title: m.title }),
-      list: async () => [],
+      preview: async (parts) => { calls.push(["preview", parts]); return { handle: "p1" }; },
+      revert: async (h) => ({ reverted: h }),
+      save: async (m) => ({ id: "mod_1", ...m }),
     },
     backend: {
-      deployFeature: async (dir) => ({ id: "f1", url: "http://127.0.0.1:9/f/f1", dir }),
-      call: async (a) => ({ status: 200, body: a }),
-      logs: async () => ["line1"],
+      deployFeature: async (dir) => { calls.push(["deploy", dir]); return { ok: true, id: path.basename(dir) }; },
+      call: async (req) => { calls.push(["call", req]); return new Response(JSON.stringify({ got: req.body ?? null }), { status: 201, headers: { "content-type": "application/json" } }); },
+      logs: async ({ feature }) => (feature === "nope" ? null : ["line1"]),
     },
-    workspace: path.join(os.tmpdir(), "morse-ws-test"),
-    emit: (e) => emitted.push(e),
-    ...overrides,
+    emit: (e) => calls.push(["emit", e]),
+    ...over,
   };
-  return { deps, emitted };
+  return { deps, calls, workspace };
 }
 
-test("handlers route each tool to the right capability", async () => {
-  const { deps } = fakeDeps();
+test("handlers pass the adapters what they actually read", async () => {
+  const { deps, calls } = fakeDeps();
   const h = createToolHandlers(deps);
-  assert.deepEqual(await h.target_info(), { name: "Spotify", kind: "electron" });
-  assert.deepEqual((await h.dossier({ section: "js" })), { js: { modules: ["a"] } });
+  assert.deepEqual(await h.dossier({ section: "js" }), { js: { modules: ["a"] } });
+  assert.deepEqual(await h.dossier({ section: "native" }), { native: null });
   assert.deepEqual(await h.web_eval({ expression: "2+2" }), { value: "2+2" });
-  assert.equal((await h.native_hook({ target: { kind: "export" }, action: { kind: "observe" } })).handle, "h1");
-  assert.equal((await h.backend_call({ feature: "f1", path: "/x" })).status, 200);
-  const shot = await h.screenshot({});
-  assert.ok(shot.__image && shot.__image.data === "QUJD");
+  await h.ui_act({ kind: "press", path: [0, 2], extra: 1 });
+  assert.deepEqual(calls.at(-1), ["act", { kind: "press", path: [0, 2], value: undefined }]);
+  await h.ui_act({ kind: "focus", path: "[1,3]" }); // a ui_tree node id
+  assert.deepEqual(calls.at(-1), ["act", { kind: "focus", path: [1, 3], value: undefined }]);
+  await assert.rejects(h.ui_act({ kind: "press", path: "button" }), /control's id from ui_tree/);
+  assert.deepEqual(await h.screenshot(), { __image: { data: "QUJD", mimeType: "image/png" } });
+  await h.report({ message: "  found it  " });
+  assert.deepEqual(calls.at(-1), ["emit", { type: "progress", line: "found it" }]);
 });
 
-test("missing adapter is a clean ToolError, not a crash", async () => {
-  const { deps } = fakeDeps({ sessions: {} });
+test("native_hook only observes; replacing goes through mod_preview", async () => {
+  const { deps, calls } = fakeDeps();
   const h = createToolHandlers(deps);
-  await assert.rejects(() => h.web_inspect({ selector: "x" }), /web adapter is not available/i);
+  await assert.rejects(h.native_hook({ target: { kind: "export", symbol: "f" }, action: { kind: "replace", body: "x" } }), /only observes/);
+  assert.ok(!calls.some(([k]) => k === "hook"));
+  assert.equal((await h.native_hook({ target: { kind: "export", symbol: "f" }, action: { kind: "observe", onEnter: "" } })).handle, "h1");
 });
 
-test("report emits progress; ask_user awaits the service's answer", async () => {
-  const { deps, emitted } = fakeDeps({ ask: async ({ question }) => `answer to: ${question}` });
+test("backend tools: deploy inside the workspace, JSON bodies, a readable response, missing logs", async () => {
+  const { deps, calls, workspace } = fakeDeps();
   const h = createToolHandlers(deps);
-  await h.report({ message: "found it" });
-  assert.deepEqual(emitted.at(-1), { type: "progress", text: "found it" });
-  assert.deepEqual(await h.ask_user({ question: "left or right?" }), { answer: "answer to: left or right?" });
+  assert.equal((await h.backend_deploy_feature({ dir: "notes" })).id, "notes");
+  assert.deepEqual(calls.at(-1), ["deploy", path.join(workspace, "notes")]);
+  await assert.rejects(h.backend_deploy_feature({ dir: "../../etc" }), /outside your workspace/);
+
+  const r = await h.backend_call({ feature: "notes", path: "/save", method: "post", body: { text: "hi" } });
+  assert.deepEqual(r, { ok: true, status: 201, contentType: "application/json", body: { got: '{"text":"hi"}' } });
+  assert.deepEqual(calls.at(-1)[1].headers, { "content-type": "application/json" });
+  await h.backend_call({ feature: "notes", path: "/list", body: { ignored: true } });
+  assert.equal(calls.at(-1)[1].body, undefined, "GET carries no body");
+
+  assert.deepEqual(await h.backend_logs({ feature: "nope" }), { feature: "nope", logs: null, note: "No such feature is deployed." });
+
+  // The manager's own shape ({ ok, status, headers, body }) is passed on trimmed.
+  const h2 = createToolHandlers({ ...deps, backend: { ...deps.backend, call: async () => ({ ok: false, status: 404, headers: { "content-type": "application/json", date: "x" }, body: { error: "no route" } }) } });
+  assert.deepEqual(await h2.backend_call({ feature: "notes", path: "/nope" }), { ok: false, status: 404, contentType: "application/json", body: { error: "no route" } });
 });
 
-test("backend_deploy_feature refuses a path outside the workspace", async () => {
-  const { deps } = fakeDeps();
+test("mod_preview points backend parts at the feature folder in the workspace", async () => {
+  const { deps, calls, workspace } = fakeDeps();
   const h = createToolHandlers(deps);
-  const ok = await h.backend_deploy_feature({ dir: "feature-a" });
-  assert.equal(ok.id, "f1");
-  await assert.rejects(() => h.backend_deploy_feature({ dir: "../../etc" }), /inside your workspace/i);
+  await assert.rejects(h.mod_preview({ parts: [{ kind: "backend", feature: "notes" }] }), /No feature.json in notes\//);
+  mkdirSync(path.join(workspace, "notes"));
+  writeFileSync(path.join(workspace, "notes", "feature.json"), "{}");
+  await h.mod_preview({ parts: [{ kind: "web", js: "1" }, { kind: "backend", feature: "notes" }] });
+  assert.deepEqual(calls.at(-1)[1], [{ kind: "web", js: "1" }, { kind: "backend", feature: "notes", dir: path.join(workspace, "notes") }]);
+  await assert.rejects(h.mod_preview({ parts: [{ kind: "backend", feature: "x", dir: "/etc" }] }), /outside your workspace/);
 });
 
-test("dispatch never throws; reports unknown tools and errors", async () => {
-  const h = { boom: async () => { throw new Error("kaboom"); } };
-  assert.deepEqual(await dispatch(h, "nope", {}), { ok: false, error: "Unknown tool: nope" });
-  assert.deepEqual(await dispatch(h, "boom", {}), { ok: false, error: "kaboom" });
+test("missing capabilities are readable errors; dispatch never throws", async () => {
+  const { deps } = fakeDeps({ sessions: {}, backend: null, ask: undefined });
+  const h = createToolHandlers(deps);
+  await assert.rejects(h.web_inspect({}), /web adapter is not available/);
+  await assert.rejects(h.backend_call({ feature: "a", path: "/" }), /Morse Backend is not available/);
+  await assert.rejects(h.ask_user({ question: "?" }), /cannot be asked/);
+  assert.deepEqual(await dispatch(h, "toString", {}), { ok: false, error: "Unknown tool: toString" });
+  assert.deepEqual(await dispatch(h, "web_eval", {}), { ok: false, error: "Missing `expression`." });
 });
 
-// ---- Bridge over a real socket ----
+// ---- the bridge over a real socket ------------------------------------------------
 
-test("bridge forwards calls over the socket; a bad token is rejected", async (t) => {
-  const { deps } = fakeDeps();
-  const handlers = createToolHandlers(deps);
-  const token = "secret-token";
-  const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\morse-test-${Date.now()}` : path.join(os.tmpdir(), `morse-test-${Date.now()}.sock`);
-  const bridge = await startBridgeServer({ handlers, token, socketPath });
+test("bridge: calls go through, a wrong token gets nothing, close() ends waiting calls", async (t) => {
+  let release;
+  const handlers = {
+    target_info: async () => ({ name: "Spotify" }),
+    ask_user: () => new Promise((r) => { release = r; }),
+  };
+  const bridge = await startBridgeServer({ handlers, token: "secret-token" });
   t.after(() => bridge.close());
+  if (process.platform !== "win32") assert.equal(statSync(bridge.socketPath).mode & 0o777, 0o600);
 
-  const r = await bridgeCall({ socketPath, token }, "target_info", {});
-  assert.deepEqual(r, { name: "Spotify", kind: "electron" });
+  assert.deepEqual(await bridgeCall({ socketPath: bridge.socketPath, token: "secret-token" }, "target_info", {}), { name: "Spotify" });
+  await assert.rejects(bridgeCall({ socketPath: bridge.socketPath, token: "secret-tokem" }, "target_info", {}), /no longer running/);
 
-  await assert.rejects(() => bridgeCall({ socketPath, token: "wrong" }, "target_info", {}), /closed|aborted|reply/);
+  const waiting = assert.rejects(bridgeCall({ socketPath: bridge.socketPath, token: "secret-token" }, "ask_user", {}), /no longer running this session/);
+  await new Promise((r) => setTimeout(r, 30));
+  await bridge.close(); // must resolve although ask_user never answered
+  await waiting;
+  release?.();
 });
 
-test("toMcpResult returns image content for screenshots", () => {
-  const img = toMcpResult({ __image: { data: "QUJD", mimeType: "image/png" } });
-  assert.equal(img.content[0].type, "image");
-  assert.equal(img.content[0].data, "QUJD");
+test("the real mcp-server process bridges to the service and exits when stdin closes", async (t) => {
+  const { deps } = fakeDeps();
+  const bridge = await startBridgeServer({ handlers: createToolHandlers(deps), token: "tok" });
+  t.after(() => bridge.close());
+  const child = spawn(process.execPath, [MCP_SERVER], { env: { ...process.env, MORSE_BRIDGE_SOCKET: bridge.socketPath, MORSE_BRIDGE_TOKEN: "tok" }, stdio: ["pipe", "pipe", "inherit"] });
+  const replies = new Map();
+  let buf = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); replies.set(m.id, m); } });
+  const send = (m) => child.stdin.write(JSON.stringify(m) + "\n");
+  send(rpc(1, "initialize", { protocolVersion: LATEST_PROTOCOL }));
+  send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  send(rpc(2, "tools/call", { name: "target_info", arguments: {} }));
+  send(rpc(3, "tools/call", { name: "web_eval", arguments: {} }));
+  for (let i = 0; i < 100 && replies.size < 3; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(replies.get(1).result.serverInfo.name, "morse");
+  assert.deepEqual(JSON.parse(replies.get(2).result.content[0].text), { name: "Spotify", kind: "electron" });
+  assert.deepEqual(replies.get(3).result, { content: [{ type: "text", text: "Missing `expression`." }], isError: true });
+  const exited = new Promise((r) => child.on("exit", r));
+  child.stdin.end();
+  assert.equal(await exited, 0);
+});
+
+test("every tool in the table has a handler, a label decision and a description", () => {
+  const { deps } = fakeDeps();
+  const h = createToolHandlers(deps);
+  assert.deepEqual(Object.keys(h), TOOL_NAMES);
+  for (const t of TOOL_DEFS) assert.ok(t.description.length > 40 && "label" in t, t.name);
 });

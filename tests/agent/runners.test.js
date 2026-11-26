@@ -1,210 +1,243 @@
-import "../helpers/home.js"; // FIRST: sets MORSE_HOME before paths.js reads it
+import { tempDir } from "../helpers/home.js"; // FIRST: sets MORSE_HOME
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import os from "node:os";
 import path from "node:path";
-import { promises as fs } from "node:fs";
+import { chmodSync, readFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { runCli } from "../../src/agent/runners/cli.js";
 import claudeCode from "../../src/agent/runners/claude-code.js";
 import codex from "../../src/agent/runners/codex.js";
-import apiRunner, { runApi } from "../../src/agent/runners/api.js";
-import { detectAgents, runAgent } from "../../src/agent/index.js";
+import { runApi } from "../../src/agent/runners/api.js";
+import { runAgent } from "../../src/agent/index.js";
 
-const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), "morse-agent-"));
+const FAKE = fileURLToPath(new URL("./fixtures/fake-claude.mjs", import.meta.url));
+chmodSync(FAKE, 0o755);
 
-// Collect events from an async iterable until `pred` is satisfied or it ends.
-async function collectUntil(iter, pred, timeoutMs = 4000) {
-  const events = [];
-  const deadline = Date.now() + timeoutMs;
-  for await (const e of iter) {
-    events.push(e);
-    if (pred(e, events)) return events;
-    if (Date.now() > deadline) break;
-  }
-  return events;
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const waitFor = async (pred, ms = 5000) => { const end = Date.now() + ms; while (!pred() && Date.now() < end) await new Promise((r) => setTimeout(r, 20)); return pred(); };
+async function collect(run) { const events = []; for await (const e of run) events.push(e); return events; }
+
+// Set the fake CLI's env for one test.
+function fakeEnv(t, vars) {
+  const keys = Object.keys(vars);
+  const before = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  t.after(() => { for (const k of keys) if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k]; });
 }
 
-// ---- detection ----
-
-test("detectAgents reports codex as absent on this box and api by env", () => {
-  const agents = detectAgents({ api: { apiKey: "" } });
-  assert.equal(agents.codex.installed, false);
-  assert.equal(agents.api.signedIn, false);
-  const withKey = apiRunner.detect({ apiKey: "sk-x" });
-  assert.equal(withKey.signedIn, true);
-});
-
-test("claude-code command uses current, verified flags (no --system-prompt-file)", () => {
-  const { args, briefingMode } = claudeCode.command({ path: "claude", briefing: "BRIEF", mcpConfigPath: "/tmp/m.json", model: "opus" });
-  const s = args.join(" ");
-  assert.match(s, /--append-system-prompt BRIEF/);
-  assert.ok(!s.includes("--system-prompt-file"), "this CLI version has no --system-prompt-file");
-  assert.match(s, /--strict-mcp-config/);
-  assert.match(s, /--mcp-config \/tmp\/m\.json/);
-  assert.match(s, /--tools Read Write Edit/);
-  assert.match(s, /--permission-prompts none/);
-  assert.match(s, /--model opus/);
-  assert.equal(briefingMode, "append");
-});
-
-test("codex command injects rea+morse as -c overrides and rides the briefing in-band", () => {
-  const { args, briefingMode, streamInput } = codex.command({
-    path: "codex", mcpConfigPath: "/x", workspace: "/ws",
-    reaServer: { command: "rea", args: ["mcp"] },
-    morseServer: { command: "node", args: ["mcp-server.js"], env: { MORSE_BRIDGE_TOKEN: "t" } },
-  });
-  const s = args.join(" ");
-  assert.match(s, /mcp_servers\.rea\.command="rea"/);
-  assert.match(s, /mcp_servers\.morse\.command="node"/);
-  assert.match(s, /--sandbox workspace-write/);
-  assert.equal(briefingMode, "firstMessage");
-  assert.equal(streamInput, false);
-  const turn = codex.encodeTurn({ text: "do it", briefing: "BRIEF", first: true });
-  assert.match(turn, /<instructions>\nBRIEF/);
-});
-
-// ---- CLI driver against a fake binary ----
-
-// A fake `claude`: reads one stdin line, then emits a scripted stream-json
-// conversation (init, text delta, an assistant tool_use, a success result).
-const FAKE_CLAUDE = `#!/usr/bin/env node
-let input="";process.stdin.on("data",d=>input+=d);
-process.stdin.once("data",()=>{
-  const out=o=>process.stdout.write(JSON.stringify(o)+"\\n");
-  out({type:"system",subtype:"init",model:"claude-fable-5-2",tools:["Read"],mcp_servers:[{name:"morse"},{name:"rea"}]});
-  out({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text:"Looking at the app"}}});
-  out({type:"assistant",message:{content:[{type:"tool_use",id:"tu1",name:"web_inspect",input:{selector:"body"}}]}});
-  out({type:"result",subtype:"success",is_error:false,result:"done"});
-});
-`;
-
-test("the CLI driver turns stream-json into ready/progress/tool/done events", async (t) => {
-  const dir = await tmp();
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const bin = path.join(dir, "fake-claude.mjs");
-  await fs.writeFile(bin, FAKE_CLAUDE, { mode: 0o755 });
-
-  const events = [];
-  const driver = runCli(
-    { bin: process.execPath, args: [bin], env: process.env, encodeTurn: claudeCode.encodeTurn, parseLine: claudeCode.parseLine },
-    { emit: (e) => events.push(e), cwd: dir, idleMs: 3000 },
-  );
-  driver.writeTurn({ text: "make it big", first: true });
-  driver.endInput();
-  await driver.done;
-
-  const types = events.map((e) => e.type);
-  assert.ok(types.includes("ready"));
-  assert.ok(events.some((e) => e.type === "tool" && e.name === "web_inspect"));
-  assert.ok(events.some((e) => e.type === "progress" && /Looking/.test(e.text)));
-  assert.ok(types.includes("done"));
-});
-
-test("cancelling the driver kills the process and reverts unsaved previews", async (t) => {
-  const dir = await tmp();
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  // A fake that never exits on its own.
-  const bin = path.join(dir, "hang.mjs");
-  await fs.writeFile(bin, `process.stdin.resume();setInterval(()=>{},1000);`, { mode: 0o755 });
-  let reverted = false;
-  const driver = runCli(
-    { bin: process.execPath, args: [bin], env: process.env, encodeTurn: (t) => JSON.stringify(t) + "\n", parseLine: () => {} },
-    { emit: () => {}, cwd: dir, idleMs: 60000, revertUnsaved: async () => { reverted = true; } },
-  );
-  driver.writeTurn({ text: "x", first: true });
-  await new Promise((r) => setTimeout(r, 100));
-  driver.cancel();
-  await driver.done;
-  assert.equal(reverted, true);
-});
-
-// ---- API runner tool loop with a fake SDK ----
-
-function fakeSdk(script) {
-  let i = 0;
-  return { messages: { create: async () => script[i++] } };
-}
-function fakeHandlers(record) {
+function deps(over = {}) {
+  const log = { reverted: [], asked: [] };
   return {
-    web_inspect: async (a) => { record.push(["web_inspect", a]); return { ok: true }; },
-    report: async (a) => { record.push(["report", a]); return { ok: true }; },
-  };
-}
-
-test("api runner loops tool_use → tool_result → final text", async () => {
-  const record = [];
-  const events = [];
-  const sdk = fakeSdk([
-    { content: [{ type: "tool_use", id: "t1", name: "web_inspect", input: { selector: "x" } }], stop_reason: "tool_use" },
-    { content: [{ type: "text", text: "All set." }], stop_reason: "end_turn" },
-  ]);
-  const api = runApi({ handlers: fakeHandlers(record), emit: (e) => events.push(e), request: "change it", briefing: "B", sdk, apiKey: "sk" });
-  await api.done;
-  assert.deepEqual(record[0][0], "web_inspect");
-  assert.ok(events.some((e) => e.type === "tool" && e.name === "web_inspect"));
-  const done = events.find((e) => e.type === "done");
-  assert.match(done.turn, /All set/);
-});
-
-// ---- runAgent integration (API path: no subprocess) ----
-
-function integrationDeps(sdkScript, extra = {}) {
-  const emitted = [];
-  const reverts = [];
-  const deps = {
-    sessionId: "sess-test",
-    target: { name: "Obsidian", kind: "electron", capabilities: { web: { ok: true } } },
-    dossier: { summary: "obsidian notes app" },
-    sessions: { web: { inspect: async () => ({}), eval: async () => ({}) } },
-    mods: {
-      preview: async (parts) => ({ handle: "p1", parts }),
-      revert: async (h) => { reverts.push(h); return { reverted: h }; },
-      save: async (m) => ({ id: "mod_1", title: m.title }),
-      list: async () => [],
-    },
-    backend: null,
-    reaMcpConfig: () => ({ command: "rea", args: ["mcp"] }),
-    detectOpts: { api: { apiKey: "sk-x" } },
-    sdk: undefined,
-    ...extra,
-  };
-  // Inject the fake SDK via deps by monkeypatching runApi path: runAgent reads
-  // deps.sdk? No — pass through a wrapper below.
-  return { deps, emitted, reverts };
-}
-
-test("runAgent (api) emits preview, tracks it, and reverts on cancel", async () => {
-  const { deps, reverts } = integrationDeps();
-  const sdk = fakeSdk([
-    { content: [{ type: "tool_use", id: "t1", name: "mod_preview", input: { parts: [{ kind: "web", css: "b{}" }] } }], stop_reason: "tool_use" },
-    { content: [{ type: "tool_use", id: "t2", name: "ask_user", input: { question: "keep it?" } }], stop_reason: "tool_use" },
-  ]);
-  const session = await runAgent({ request: "bold text", deps: { ...deps, sdk }, runner: "api" });
-  assert.equal(session.runner, "api");
-  const events = await collectUntil(session, (e) => e.type === "question");
-  assert.ok(events.some((e) => e.type === "preview" && e.handle === "p1"), "preview tracked + emitted");
-  await session.cancel();
-  assert.deepEqual(reverts, ["p1"], "cancel reverts the unsaved preview");
-});
-
-test("runAgent (api) answers an ask_user question and finishes", async () => {
-  const { deps } = integrationDeps();
-  const sdk = {
-    messages: {
-      create: async ({ messages }) => {
-        const answered = messages.some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === "tool_result"));
-        if (answered) return { content: [{ type: "text", text: "Saved your choice." }], stop_reason: "end_turn" };
-        return { content: [{ type: "tool_use", id: "q1", name: "ask_user", input: { question: "left or right?" } }], stop_reason: "tool_use" };
+    log,
+    deps: {
+      sessionId: "s1",
+      workspace: path.join(tempDir("morse-agent-"), "ws"),
+      target: { name: "Spotify", kind: "electron", capabilities: { web: { ok: true } } },
+      dossier: { summary: "an electron app" },
+      sessions: { web: { inspect: async () => ({}), eval: async (e) => ({ value: e }) } },
+      mods: {
+        list: async () => [],
+        preview: async (parts) => ({ handle: "p1", mod: { title: "Bold", parts } }),
+        revert: async (h) => { log.reverted.push(h); return { ok: true }; },
+        save: async (m) => ({ id: "mod_1", ...m }),
       },
+      backend: null,
+      ask: async (q) => { log.asked.push(q); return "left"; },
+      detectOpts: { claudeCode: { path: FAKE } },
+      ...over,
     },
   };
-  const session = await runAgent({ request: "pick a side", deps: { ...deps, sdk }, runner: "api" });
-  const collected = [];
-  (async () => { for await (const e of session) collected.push(e); })();
-  await new Promise((r) => setTimeout(r, 30));
-  const q = collected.find((e) => e.type === "question");
-  assert.ok(q, "a question was emitted");
-  session.answer("left", q.id);
-  await new Promise((r) => setTimeout(r, 60));
-  assert.ok(collected.some((e) => e.type === "done" && /Saved your choice/.test(e.turn)));
+}
+
+// ---- Claude Code argv, env and the isolation check --------------------------------
+
+test("claude-code command: isolation flags, a JSON MCP config, new vs resumed conversation", () => {
+  const mcpConfig = { mcpServers: { morse: { command: "node", args: ["s.js"] } } };
+  const fresh = claudeCode.command({ briefing: "BRIEF", mcpConfig, conversation: { id: "u1", resume: false }, model: "opus", env: { PATH: "/bin", CLAUDECODE: "1", CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1", HOME: "/h" } });
+  const a = fresh.args;
+  const flag = (f) => a[a.indexOf(f) + 1];
+  assert.equal(flag("--append-system-prompt"), "BRIEF");
+  assert.deepEqual(JSON.parse(flag("--mcp-config")), mcpConfig);
+  assert.equal(flag("--tools"), "Read,Write,Edit");
+  assert.equal(flag("--allowedTools"), "mcp__morse,mcp__rea");
+  assert.equal(flag("--setting-sources"), "");
+  assert.equal(flag("--permission-prompts"), "none");
+  assert.equal(flag("--session-id"), "u1");
+  assert.equal(flag("--model"), "opus");
+  for (const f of ["--strict-mcp-config", "--restricted", "--disable-slash-commands"]) assert.ok(a.includes(f), f);
+  assert.ok(!a.includes("Bash") && !/(^|,)Read(,|$)/.test(flag("--allowedTools")), "no blanket Read permission (it reads outside the workspace)");
+  assert.deepEqual(Object.keys(fresh.env).sort(), ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "HOME", "MCP_TOOL_TIMEOUT", "PATH"]);
+  assert.equal(fresh.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
+
+  const resumed = claudeCode.command({ briefing: "B", mcpConfig, conversation: { id: "u1", resume: true }, env: {} }).args;
+  assert.equal(resumed[resumed.indexOf("--resume") + 1], "u1");
+  assert.ok(!resumed.includes("--session-id"));
 });
+
+test("checkInit accepts exactly Morse's tools and servers", () => {
+  const ok = { tools: ["Read", "Edit", "Write", "ToolSearch", "mcp__morse__report", "mcp__rea__inspect"], mcp_servers: [{ name: "morse", status: "connected" }, { name: "rea", status: "failed" }] };
+  assert.equal(claudeCode.checkInit(ok), null);
+  assert.match(claudeCode.checkInit({ ...ok, tools: [...ok.tools, "Bash", "WebFetch"] }), /Bash, WebFetch/);
+  assert.match(claudeCode.checkInit({ ...ok, tools: [...ok.tools, "mcp__github__x"] }), /mcp__github__x/);
+  assert.match(claudeCode.checkInit({ ...ok, mcp_servers: [...ok.mcp_servers, { name: "github" }] }), /servers .*github/);
+  assert.match(claudeCode.checkInit({ ...ok, mcp_servers: [{ name: "morse", status: "failed" }] }), /tool server did not start/);
+});
+
+test("codex command writes TOML values for -c overrides", () => {
+  const { args } = codex.command({ workspace: "/ws", mcpConfig: { mcpServers: { morse: { command: "node", args: ["s.js"], env: { MORSE_BRIDGE_TOKEN: "t" } } } } });
+  assert.ok(args.includes('mcp_servers.morse.env={"MORSE_BRIDGE_TOKEN"="t"}'));
+  assert.ok(args.includes('mcp_servers.morse.args=["s.js"]'));
+  assert.match(codex.encodeTurn({ text: "now blue", briefing: "B", history: ["make it red"] }), /^<instructions>\nB\n<\/instructions>\n\nEarlier requests.*\n1\. make it red\n\nnow blue$/s);
+});
+
+// ---- runAgent end to end against the fake CLI (real bridge, real MCP server) -----
+
+test("runAgent: sync event stream, two tools through the bridge, then a resumed follow-up", async (t) => {
+  const logFile = path.join(tempDir(), "argv.log");
+  fakeEnv(t, { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_MODE: "", FAKE_CLAUDE_SCRIPT: JSON.stringify([{ tool: "report", args: { message: "Found the player" } }, { tool: "target_info" }]) });
+  const { deps: d } = deps();
+  const run = runAgent({ request: "add lyrics", deps: d });
+  assert.equal(typeof run.then, "undefined", "not a promise: sessions.js iterates it directly");
+  const events = await collect(run);
+  const types = events.map((e) => e.type);
+  assert.deepEqual(types.filter((x) => x !== "tool"), ["ready", "progress", "done", "exit"]);
+  assert.deepEqual(events.find((e) => e.type === "progress"), { type: "progress", line: "Found the player" });
+  assert.deepEqual(events.filter((e) => e.type === "tool"), [{ type: "tool", name: "target_info", label: "Reading what this app is" }]);
+  assert.match(events.find((e) => e.type === "done").summary, /request: add lyrics \| \{\n  "shown": true\n\} \| \{[\s\S]*"name": "Spotify"/);
+  assert.deepEqual(events.at(-1), { type: "exit", code: 0, reason: null });
+
+  await collect(runAgent({ request: "now in blue", deps: d }));
+  const [first, second] = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const id = first[first.indexOf("--session-id") + 1];
+  assert.match(id, /^[0-9a-f-]{36}$/);
+  assert.equal(second[second.indexOf("--resume") + 1], id, "the follow-up resumes the same conversation");
+  assert.ok(!readFileSync(`${d.workspace}.agent.json`, "utf8").includes("BRIEF"), "state lives beside the workspace");
+  assert.ok(!existsSync(path.join(d.workspace, ".morse-mcp.json")), "no bridge token written into the workspace");
+  for (const f of ["backend-README.md", "send-later/feature.json", "send-later/client.js", "send-later/migrations/001_init.sql"]) {
+    assert.ok(existsSync(path.join(d.workspace, ".reference", f)), `reference ${f} is in the workspace`);
+  }
+});
+
+test("runAgent: cancel kills the whole process tree and reverts the unsaved preview", async (t) => {
+  const pidFile = path.join(tempDir(), "pid");
+  fakeEnv(t, { FAKE_CLAUDE_PIDS: pidFile, FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_SCRIPT: JSON.stringify([{ tool: "mod_preview", args: { parts: [{ kind: "web", css: "b{}" }] } }]) });
+  const { deps: d, log } = deps();
+  const run = runAgent({ request: "bold", deps: d });
+  const events = [];
+  for await (const e of run) {
+    events.push(e);
+    if (e.type === "preview") run.cancel();
+  }
+  assert.deepEqual(events.find((e) => e.type === "preview").mod.title, "Bold");
+  assert.ok(events.some((e) => e.type === "error" && e.message === "Cancelled."));
+  assert.equal(events.at(-1).reason, "abort");
+  assert.deepEqual(log.reverted, ["p1"]);
+  const mcpPid = Number(readFileSync(pidFile, "utf8"));
+  assert.ok(await waitFor(() => !alive(mcpPid)), "the morse MCP server (a grandchild) is gone too");
+});
+
+test("runAgent: a consumer that stops iterating stops the run", async (t) => {
+  const pidFile = path.join(tempDir(), "pid");
+  fakeEnv(t, { FAKE_CLAUDE_PIDS: pidFile, FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_SCRIPT: JSON.stringify([{ tool: "mod_preview", args: { parts: [{ kind: "web", css: "b{}" }] } }]) });
+  const { deps: d, log } = deps();
+  for await (const e of runAgent({ request: "bold", deps: d })) if (e.type === "preview") break;
+  const mcpPid = Number(readFileSync(pidFile, "utf8"));
+  assert.ok(await waitFor(() => !alive(mcpPid) && log.reverted.length === 1), "process tree gone and preview reverted");
+});
+
+test("runAgent: an outer abort signal also stops the run", async (t) => {
+  fakeEnv(t, { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_SCRIPT: "[]" });
+  const { deps: d } = deps();
+  const ac = new AbortController();
+  const run = runAgent({ request: "x", deps: d, signal: ac.signal });
+  setTimeout(() => ac.abort(), 300);
+  const events = await collect(run);
+  assert.equal(events.at(-1).reason, "abort");
+});
+
+test("runAgent: stops before any tool runs when the CLI offers tools Morse did not give", async (t) => {
+  fakeEnv(t, { FAKE_CLAUDE_MODE: "badinit", FAKE_CLAUDE_SCRIPT: JSON.stringify([{ tool: "report", args: { message: "should not show" } }]) });
+  const { deps: d } = deps();
+  const events = await collect(runAgent({ request: "x", deps: d }));
+  assert.match(events.find((e) => e.type === "error").message, /Stopped before starting: .*\(Bash\)/);
+  assert.ok(!events.some((e) => e.type === "progress"), "no tool call got through");
+  assert.equal(events.at(-1).reason, "guard");
+});
+
+test("runAgent: ask_user waits for the person without tripping the idle timer", async (t) => {
+  fakeEnv(t, { FAKE_CLAUDE_MODE: "", FAKE_CLAUDE_SCRIPT: JSON.stringify([{ tool: "ask_user", args: { question: "left or right?", choices: ["left", "right"] } }]) });
+  const { deps: d, log } = deps({ idleMs: 150, ask: async (q) => { log.asked.push(q); await new Promise((r) => setTimeout(r, 700)); return "left"; } });
+  const events = await collect(runAgent({ request: "pick", deps: d }));
+  assert.deepEqual(log.asked, [{ question: "left or right?", choices: ["left", "right"] }]);
+  assert.match(events.find((e) => e.type === "done").summary, /"answer": "left"/);
+  assert.ok(!events.some((e) => e.type === "error"));
+});
+
+test("runAgent: setup failures are events, not throws", async () => {
+  const events = await collect(runAgent({ request: "x", deps: deps({ detectOpts: { claudeCode: { path: null }, api: { apiKey: "" } } }).deps }));
+  assert.equal(events[0].type, "error");
+  assert.match(events[0].message, /No usable coding agent/);
+  assert.equal(events.at(-1).type, "exit");
+});
+
+// ---- the CLI driver on its own --------------------------------------------------
+
+test("runCli: idle stops a silent agent; a busy tool call holds the idle timer off", async () => {
+  const silent = { bin: process.execPath, args: ["-e", "setInterval(()=>{},1000)"], input: "", parseLine: () => {} };
+  const quick = await runCli(silent, { emit: () => {}, idleMs: 100 }).done;
+  assert.equal(quick.reason, "idle");
+
+  let busy = true;
+  setTimeout(() => { busy = false; }, 500);
+  const t0 = Date.now();
+  const held = await runCli(silent, { emit: () => {}, idleMs: 100, isBusy: () => busy }).done;
+  assert.equal(held.reason, "idle");
+  assert.ok(Date.now() - t0 >= 500, "not stopped while a call was in flight");
+
+  const timed = await runCli(silent, { emit: () => {}, idleMs: 10_000, maxMs: 150 }).done;
+  assert.equal(timed.reason, "timeout");
+});
+
+test("runCli: an agent that dies without a result reports its last stderr line", async () => {
+  const events = [];
+  await runCli({ bin: process.execPath, args: ["-e", "console.error('Not logged in');process.exit(3)"], input: "", parseLine: () => {} }, { emit: (e) => events.push(e) }).done;
+  assert.deepEqual(events, [{ type: "error", message: "Not logged in" }, { type: "exit", code: 3, reason: null }]);
+});
+
+// ---- the API runner ---------------------------------------------------------------
+
+test("api runner: parallel tool calls answered in one message, workspace files, persisted history", async () => {
+  const seen = [];
+  const replies = [
+    { stop_reason: "tool_use", content: [
+      { type: "tool_use", id: "a", name: "workspace_write", input: { path: "notes/feature.json", content: "{}" } },
+      { type: "tool_use", id: "b", name: "workspace_write", input: { path: "../escape.txt", content: "x" } },
+      { type: "tool_use", id: "c", name: "report", input: { message: "Wrote the feature" } },
+    ] },
+    { stop_reason: "end_turn", content: [{ type: "text", text: "Built it." }] },
+    { stop_reason: "end_turn", content: [{ type: "text", text: "Made it blue." }] },
+  ];
+  const sdk = { messages: { create: async (p) => { seen.push(structuredClone(p.messages)); return replies.shift(); } } };
+  const { deps: d } = deps({ sdk, detectOpts: { claudeCode: { path: null }, api: { apiKey: "sk-test" } } });
+
+  const events = await collect(runAgent({ request: "add notes", deps: d }));
+  assert.equal(events[0].runner, "api");
+  assert.ok(events.some((e) => e.type === "progress" && e.line === "Wrote the feature"));
+  assert.equal(events.find((e) => e.type === "done").summary, "Built it.");
+  const results = seen[1].at(-1).content;
+  assert.deepEqual(results.map((r) => [r.tool_use_id, !!r.is_error]), [["a", false], ["b", true], ["c", false]]);
+  assert.match(results[1].content[0].text, /outside your workspace/);
+  assert.equal(readFileSync(path.join(d.workspace, "notes", "feature.json"), "utf8"), "{}");
+
+  await collect(runAgent({ request: "now blue", deps: d }));
+  assert.equal(seen[2].length, 5, "the follow-up carries the first turn's four messages");
+  assert.equal(seen[2][0].content, "add notes");
+});
+
+test("api runner: refusals and step limits are errors", async () => {
+  const sdk = (r) => ({ messages: { create: async () => r } });
+  const base = { handlers: {}, workspace: tempDir(), briefing: "B", request: "x", emit: () => {} };
+  await assert.rejects(runApi({ ...base, sdk: sdk({ stop_reason: "refusal", content: [] }) }), /declined/);
+  await assert.rejects(runApi({ ...base, maxSteps: 2, sdk: sdk({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "x", name: "report", input: {} }] }) }), /all 2 steps/);
+});
+

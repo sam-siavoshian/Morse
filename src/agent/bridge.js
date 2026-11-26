@@ -1,237 +1,300 @@
-// The bridge between the `morse` MCP server (a child of the agent CLI) and the
-// Morse service. The MCP server can't hold adapter/backend sessions itself, so
-// every tool call is forwarded over a local socket to the service, which owns
-// the real sessions. This file has both ends:
+// The `morse` tools, and the socket that carries them from the agent's process
+// tree back into the Morse service.
 //
-//   createToolHandlers(deps)              the handler table the service registers
-//   startBridgeServer({ handlers, token, socketPath })  the service's socket listener
-//   bridgeCall({ socketPath, token }, tool, args, signal)  the MCP server's client
+// The `morse` MCP server runs as a child of the agent CLI and owns nothing; the
+// service owns the adapter sessions, the mods and the backend. So every tool
+// call travels: agent CLI → mcp-server.js (stdio) → this socket → the handler
+// table below, inside the service.
 //
-// Wire protocol: newline-delimited JSON over a Unix domain socket (a named pipe
-// on Windows). Each request is one line { id, token, tool, args }; each reply is
-// one line { id, ok, result } or { id, ok:false, error }. The one-time token
-// (passed to the child through an env var) authenticates the child; a line with
-// the wrong token is dropped and the socket closed.
+//   createToolHandlers(deps)                    the handler table (service side)
+//   startBridgeServer({ handlers, token })      the listener (service side)
+//   bridgeCall({ socketPath, token }, tool, args, signal)   the client (MCP side)
+//   toMcpResult(value)                          a handler value as MCP content
+//
+// Wire: newline-delimited JSON on a Unix socket (a named pipe on Windows), one
+// connection per call. Request { id, token, tool, args }; reply { id, ok, result }
+// or { id, ok:false, error }. A wrong token closes the connection unanswered.
 
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { promises as fs } from "node:fs";
-import { boundText, safeStringify, MAX_RESULT_CHARS, MAX_IMAGE_BYTES } from "./tools.js";
-
-// ---- Handler table (service side) -----------------------------------------
-// deps shape the service must provide (see the report). Every method may be
-// async. Missing capabilities (e.g. no web adapter) surface as a clean tool
-// error, never a crash.
-
-export function createToolHandlers(deps) {
-  const need = (obj, pathStr) => {
-    if (!obj) throw new ToolError(`${pathStr} is not available for this target.`);
-    return obj;
-  };
-  const sessions = deps.sessions || {};
-
-  const handlers = {
-    async target_info() {
-      return deps.target || null;
-    },
-    async dossier({ section = "summary" } = {}) {
-      const d = deps.dossier || null;
-      if (!d || section === "all") return d;
-      if (section in d) return { [section]: d[section] };
-      return d.summary ?? d;
-    },
-    async web_inspect(args = {}) {
-      return need(sessions.web, "The web adapter").inspect(args);
-    },
-    async web_eval({ expression, awaitPromise } = {}) {
-      if (!expression) throw new ToolError("web_eval needs an `expression`.");
-      return need(sessions.web, "The web adapter").eval(expression, { awaitPromise });
-    },
-    async native_inspect(args = {}) {
-      return need(sessions.native, "The native adapter").inspect(args);
-    },
-    async native_hook({ target, action } = {}) {
-      if (!target || !action) throw new ToolError("native_hook needs `target` and `action`.");
-      return need(sessions.native, "The native adapter").hook({ target, action });
-    },
-    async ui_tree(args = {}) {
-      return need(sessions.ui, "The ui adapter").tree(args);
-    },
-    async ui_act(args = {}) {
-      return need(sessions.ui, "The ui adapter").act(args);
-    },
-    async screenshot(args = {}) {
-      const img = await need(sessions.ui, "The ui adapter").screenshot(args);
-      return asImage(img);
-    },
-    async backend_deploy_feature({ dir } = {}) {
-      if (!dir) throw new ToolError("backend_deploy_feature needs a `dir`.");
-      const abs = resolveInWorkspace(deps.workspace, dir);
-      return need(deps.backend, "The Morse Backend").deployFeature(abs);
-    },
-    async backend_call(args = {}) {
-      return need(deps.backend, "The Morse Backend").call(args);
-    },
-    async backend_logs(args = {}) {
-      return need(deps.backend, "The Morse Backend").logs(args);
-    },
-    async mod_preview({ parts } = {}) {
-      if (!Array.isArray(parts) || !parts.length) throw new ToolError("mod_preview needs non-empty `parts`.");
-      return need(deps.mods, "Mods").preview(parts);
-    },
-    async mod_revert({ handle } = {}) {
-      if (!handle) throw new ToolError("mod_revert needs a `handle`.");
-      return need(deps.mods, "Mods").revert(handle);
-    },
-    async mod_save({ title, parts, handle } = {}) {
-      if (!title) throw new ToolError("mod_save needs a `title`.");
-      return need(deps.mods, "Mods").save({ title, parts, handle });
-    },
-    async report({ message } = {}) {
-      deps.emit?.({ type: "progress", text: String(message ?? "") });
-      return { ok: true };
-    },
-    async ask_user({ question, choices } = {}) {
-      if (!question) throw new ToolError("ask_user needs a `question`.");
-      if (typeof deps.ask !== "function") throw new ToolError("Asking the person is not available in this session.");
-      const answer = await deps.ask({ question: String(question), choices });
-      return { answer };
-    },
-  };
-  return handlers;
-}
+import { existsSync, promises as fs } from "node:fs";
+import { boundText, MAX_IMAGE_BASE64_CHARS } from "./tools.js";
 
 export class ToolError extends Error {}
 
-function asImage(img) {
-  // Accepts { mime, base64 } | { data(base64), mimeType } | a Buffer.
-  let base64, mime;
-  if (Buffer.isBuffer(img)) { base64 = img.toString("base64"); mime = "image/png"; }
-  else if (img && typeof img === "object") {
-    base64 = img.base64 || img.data || "";
-    mime = img.mime || img.mimeType || "image/png";
-  } else throw new ToolError("screenshot returned no image.");
-  if (base64.length > Math.ceil(MAX_IMAGE_BYTES * 1.37)) {
-    return { __text: `[screenshot too large to return: ${base64.length} base64 chars]` };
-  }
-  return { __image: { data: base64, mimeType: mime } };
+// ---- handler table (service side) -------------------------------------------
+// deps, as runAgent passes them (see index.js for the full shape):
+//   target, dossier, workspace (required), emit(event), ask({question, choices})
+//   sessions: { web:{inspect, eval}, native:{inspect, hook}, ui:{tree, act, screenshot} }
+//   mods: { preview(parts), revert(handle), save({title}) }
+//   backend: { deployFeature(absDir), call({feature, method, path, body, headers}), logs({feature, limit?}) }
+// A missing capability is a ToolError the model can read, never a crash.
+
+export function createToolHandlers(deps) {
+  if (!deps?.workspace) throw new Error("createToolHandlers needs deps.workspace");
+  const sessions = deps.sessions || {};
+  const need = (cap, what) => {
+    if (!cap) throw new ToolError(`${what} is not available for this app.`);
+    return cap;
+  };
+  const required = (args, ...keys) => {
+    for (const k of keys) if (args[k] == null || args[k] === "") throw new ToolError(`Missing \`${k}\`.`);
+  };
+
+  return {
+    async target_info() { return deps.target ?? null; },
+
+    async dossier({ section = "summary" } = {}) {
+      const d = deps.dossier;
+      if (!d) return { note: "REA has no dossier for this app yet. Use the `rea` tools to analyse it." };
+      if (section === "all") return d;
+      return { [section]: d[section] ?? null };
+    },
+
+    async web_inspect(args = {}) { return need(sessions.web, "The web adapter").inspect(args); },
+    async web_eval(args = {}) {
+      required(args, "expression");
+      return need(sessions.web, "The web adapter").eval(String(args.expression));
+    },
+
+    async native_inspect(args = {}) { return need(sessions.native, "The native adapter").inspect(args); },
+    async native_hook(args = {}) {
+      required(args, "target", "action");
+      if (args.action.kind !== "observe") {
+        throw new ToolError("native_hook only observes. To change behaviour, preview a native part with a 'replace' action through mod_preview.");
+      }
+      return need(sessions.native, "The native adapter").hook({ target: args.target, action: args.action });
+    },
+
+    async ui_tree(args = {}) { return need(sessions.ui, "The ui adapter").tree(args); },
+    async ui_act(args = {}) {
+      required(args, "kind", "path");
+      let where = args.path;
+      if (typeof where === "string") { try { where = JSON.parse(where); } catch {} }
+      if (!Array.isArray(where) || !where.every((i) => Number.isInteger(i) && i >= 0)) throw new ToolError("`path` must be a control's id from ui_tree, like \"[0,2]\".");
+      return need(sessions.ui, "The ui adapter").act({ kind: args.kind, path: where, value: args.value });
+    },
+    async screenshot() { return asImage(await need(sessions.ui, "Screenshots").screenshot()); },
+
+    async backend_deploy_feature(args = {}) {
+      required(args, "dir");
+      return need(deps.backend, "The Morse Backend").deployFeature(inWorkspace(deps.workspace, args.dir));
+    },
+    async backend_call(args = {}) {
+      required(args, "feature", "path");
+      const method = String(args.method || "GET").toUpperCase();
+      const headers = { ...(args.headers || {}) };
+      let body = args.body;
+      if (method === "GET" || method === "HEAD") body = undefined;
+      else if (body != null && typeof body !== "string") {
+        body = JSON.stringify(body);
+        if (!Object.keys(headers).some((h) => h.toLowerCase() === "content-type")) headers["content-type"] = "application/json";
+      }
+      const res = await need(deps.backend, "The Morse Backend").call({ feature: args.feature, path: args.path, method, body, headers });
+      return readResponse(res);
+    },
+    async backend_logs(args = {}) {
+      required(args, "feature");
+      const logs = await need(deps.backend, "The Morse Backend").logs({ feature: args.feature, ...(args.limit && { limit: args.limit }) });
+      return logs == null ? { feature: args.feature, logs: null, note: "No such feature is deployed." } : { feature: args.feature, logs };
+    },
+
+    async mod_preview(args = {}) {
+      if (!Array.isArray(args.parts) || !args.parts.length) throw new ToolError("mod_preview needs a non-empty `parts` array.");
+      const parts = args.parts.map((p) => (p?.kind === "backend" ? backendPart(deps.workspace, p) : p));
+      return need(deps.mods, "Mods").preview(parts);
+    },
+    async mod_revert(args = {}) {
+      required(args, "handle");
+      return need(deps.mods, "Mods").revert(args.handle);
+    },
+    async mod_save(args = {}) {
+      required(args, "title");
+      return need(deps.mods, "Mods").save({ title: String(args.title) });
+    },
+
+    async report(args = {}) {
+      const line = String(args.message ?? "").trim().slice(0, 300);
+      if (line) deps.emit?.({ type: "progress", line });
+      return { shown: !!line };
+    },
+    async ask_user(args = {}) {
+      required(args, "question");
+      if (typeof deps.ask !== "function") throw new ToolError("The person cannot be asked in this session; decide yourself and say what you chose.");
+      const choices = Array.isArray(args.choices) ? args.choices.map(String) : undefined;
+      const answer = await deps.ask({ question: String(args.question), ...(choices && { choices }) });
+      return { answer: answer ?? null };
+    },
+  };
 }
 
-function resolveInWorkspace(workspace, dir) {
-  if (!workspace) return dir; // no sandbox root known: trust the caller
-  const abs = path.resolve(workspace, dir);
+// Resolve a path the agent gave against its workspace; refuse anything outside.
+export function inWorkspace(workspace, rel) {
   const root = path.resolve(workspace);
-  if (abs !== root && !abs.startsWith(root + path.sep)) {
-    throw new ToolError("Feature folder must be inside your workspace.");
-  }
+  const abs = path.resolve(root, String(rel));
+  if (abs !== root && !abs.startsWith(root + path.sep)) throw new ToolError(`"${rel}" is outside your workspace.`);
   return abs;
 }
 
-// Turn a handler's return value into MCP tool-call content, bounded.
-export function toMcpResult(value, { max = MAX_RESULT_CHARS } = {}) {
-  if (value && value.__image) {
+// A backend part names a feature; the mods layer deploys it from `dir`. Point
+// `dir` at the feature's folder in the workspace (by default, the folder named
+// after the feature) so the deploy never resolves against the service's cwd.
+function backendPart(workspace, part) {
+  if (!part.feature) throw new ToolError("A backend part needs `feature` (the feature id).");
+  const dir = inWorkspace(workspace, part.dir || part.feature);
+  if (!existsSync(path.join(dir, "feature.json"))) throw new ToolError(`No feature.json in ${part.dir || part.feature}/ in your workspace.`);
+  return { ...part, dir };
+}
+
+// What a backend call returns, for the model: the manager's { ok, status,
+// headers, body } (or a raw fetch Response) as { ok, status, contentType, body }.
+async function readResponse(res) {
+  if (!res || typeof res.status !== "number") return res;
+  if (typeof res.text === "function") {
+    const contentType = res.headers?.get?.("content-type") || null;
+    const text = await res.text();
+    let body = text;
+    if (/json/i.test(contentType || "")) { try { body = JSON.parse(text); } catch {} }
+    return { ok: res.ok ?? res.status < 400, status: res.status, contentType, body };
+  }
+  const h = res.headers || {};
+  return { ok: res.ok ?? res.status < 400, status: res.status, contentType: h["content-type"] ?? null, body: res.body ?? null };
+}
+
+function asImage(img) {
+  let data, mimeType = "image/png";
+  if (Buffer.isBuffer(img)) data = img.toString("base64");
+  else if (img && typeof img === "object") {
+    data = img.base64 || img.data || (Buffer.isBuffer(img.png) ? img.png.toString("base64") : img.png);
+    mimeType = img.mime || img.mimeType || mimeType;
+  }
+  if (!data || typeof data !== "string") throw new ToolError(img?.reason || "No screenshot is available for this app; read it with ui_tree or web_inspect.");
+  if (data.length > MAX_IMAGE_BASE64_CHARS) throw new ToolError(`The screenshot is too large to return (${data.length} base64 characters).`);
+  return { __image: { data, mimeType } };
+}
+
+// A handler value as MCP tools/call content, text bounded.
+export function toMcpResult(value) {
+  if (value && typeof value === "object" && value.__image) {
     return { content: [{ type: "image", data: value.__image.data, mimeType: value.__image.mimeType }] };
   }
-  if (value && value.__text) {
-    return { content: [{ type: "text", text: value.__text }] };
-  }
-  const { text, truncated } = boundText(value === undefined ? null : value, max);
-  const content = [{ type: "text", text }];
-  return truncated ? { content, isError: false } : { content };
+  return { content: [{ type: "text", text: boundText(value === undefined ? null : value) }] };
 }
 
-// ---- Socket server (service side) -----------------------------------------
-
-export function defaultSocketPath(id = crypto.randomBytes(6).toString("hex")) {
-  if (process.platform === "win32") return `\\\\.\\pipe\\morse-agent-${id}`;
-  return path.join(os.tmpdir(), `morse-agent-${id}.sock`);
-}
-
-// Dispatch one call against the handler table, bounded, never throwing out.
+// Run one call against the handler table. Never throws.
 export async function dispatch(handlers, tool, args) {
-  const fn = handlers[tool];
-  if (typeof fn !== "function") {
-    return { ok: false, error: `Unknown tool: ${tool}` };
-  }
+  const fn = Object.hasOwn(handlers, tool) ? handlers[tool] : null;
+  if (typeof fn !== "function") return { ok: false, error: `Unknown tool: ${tool}` };
   try {
-    const value = await fn(args || {});
+    const value = await fn(args && typeof args === "object" ? args : {});
     return { ok: true, result: value === undefined ? null : value };
   } catch (e) {
     return { ok: false, error: e?.message || String(e) };
   }
 }
 
-// Starts a listener. `handlers` is from createToolHandlers; `token` authenticates
-// the child. Returns { socketPath, close() }. One connection at a time is
-// expected (one MCP child), but it tolerates several.
+// ---- listener (service side) ------------------------------------------------
+
+const MAX_LINE = 16 * 1024 * 1024;
+
+export function defaultSocketPath(id = crypto.randomBytes(8).toString("hex")) {
+  if (process.platform === "win32") return `\\\\.\\pipe\\morse-agent-${id}`;
+  return path.join(os.tmpdir(), `morse-agent-${id}.sock`);
+}
+
+function tokenMatches(given, token) {
+  const a = Buffer.from(String(given ?? "")), b = Buffer.from(token);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// Returns { socketPath, close() }. close() also drops connections still waiting
+// on a reply (an unanswered ask_user), so it always resolves.
 export async function startBridgeServer({ handlers, token, socketPath = defaultSocketPath() }) {
   if (!token) throw new Error("startBridgeServer needs a token.");
-  if (process.platform !== "win32") await fs.rm(socketPath, { force: true }).catch(() => {});
+  if (process.platform !== "win32") await fs.rm(socketPath, { force: true });
+  const sockets = new Set();
 
   const server = net.createServer((sock) => {
+    sockets.add(sock);
+    sock.on("close", () => sockets.delete(sock));
+    sock.on("error", () => {});
     sock.setEncoding("utf8");
     let buf = "";
+    let busy = false;
     sock.on("data", async (chunk) => {
       buf += chunk;
+      if (buf.length > MAX_LINE) { sock.destroy(); return; }
+      if (busy) return;
+      busy = true;
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
-        if (!line.trim()) continue;
         let msg;
-        try { msg = JSON.parse(line); } catch { continue; }
-        if (msg.token !== token) {
-          try { sock.end(); } catch {}
-          return;
-        }
+        try { msg = JSON.parse(line); } catch { sock.destroy(); return; }
+        if (!tokenMatches(msg?.token, token)) { sock.destroy(); return; }
         const reply = await dispatch(handlers, msg.tool, msg.args);
-        try { sock.write(JSON.stringify({ id: msg.id, ...reply }) + "\n"); } catch {}
+        if (sock.destroyed) return;
+        sock.write(JSON.stringify({ id: msg.id, ...reply }) + "\n");
       }
+      busy = false;
     });
-    sock.on("error", () => {});
   });
 
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(socketPath, () => { server.removeListener("error", reject); resolve(); });
   });
+  if (process.platform !== "win32") await fs.chmod(socketPath, 0o600);
 
+  let closing = null;
   return {
     socketPath,
-    close: () =>
-      new Promise((resolve) => {
+    close() {
+      closing ??= new Promise((resolve) => {
+        for (const s of sockets) s.destroy();
         server.close(() => resolve());
-        if (process.platform !== "win32") fs.rm(socketPath, { force: true }).catch(() => {});
-      }),
+      }).then(() => (process.platform === "win32" ? undefined : fs.rm(socketPath, { force: true })));
+      return closing;
+    },
   };
 }
 
-// ---- Socket client (MCP server side) --------------------------------------
-// One short-lived connection per call keeps the client trivial and robust; the
-// MCP child makes at most one tool call at a time.
+// ---- client (MCP server side) -----------------------------------------------
+// No timeout of its own: ask_user legitimately waits for a person. The call
+// ends when the service answers, the socket closes, or `signal` aborts.
 
 export function bridgeCall({ socketPath, token }, tool, args, signal) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      sock.destroy();
+      fn(v);
+    };
+    const onAbort = () => settle(reject, new Error("The call was cancelled."));
     const sock = net.connect(socketPath);
-    let buf = "";
-    const id = crypto.randomBytes(6).toString("hex");
-    const onAbort = () => { try { sock.destroy(); } catch {}; reject(new Error("aborted")); };
+    if (signal?.aborted) return onAbort();
     signal?.addEventListener("abort", onAbort, { once: true });
-    const done = (fn) => { signal?.removeEventListener("abort", onAbort); try { sock.end(); } catch {}; fn(); };
+    const id = crypto.randomBytes(6).toString("hex");
+    let buf = "";
     sock.setEncoding("utf8");
-    sock.on("connect", () => sock.write(JSON.stringify({ id, token, tool, args }) + "\n"));
+    sock.on("connect", () => sock.write(JSON.stringify({ id, token, tool, args: args || {} }) + "\n"));
     sock.on("data", (chunk) => {
       buf += chunk;
       const i = buf.indexOf("\n");
       if (i < 0) return;
       let msg;
-      try { msg = JSON.parse(buf.slice(0, i)); } catch { return done(() => reject(new Error("bad bridge reply"))); }
-      if (msg.ok) done(() => resolve(msg.result));
-      else done(() => reject(new ToolError(msg.error || "tool failed")));
+      try { msg = JSON.parse(buf.slice(0, i)); } catch { return settle(reject, new Error("Morse sent an unreadable reply.")); }
+      if (msg.ok) settle(resolve, msg.result);
+      else settle(reject, new ToolError(msg.error || "The tool failed."));
     });
-    sock.on("error", (e) => done(() => reject(e)));
-    sock.on("close", () => { if (!buf) reject(new Error("bridge closed")); });
+    const gone = () => settle(reject, new Error("Morse is no longer running this session; stop and report what you have."));
+    sock.on("error", gone);
+    sock.on("close", gone);
   });
 }
