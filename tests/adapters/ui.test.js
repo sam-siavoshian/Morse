@@ -344,10 +344,17 @@ test("ui adapter: probe and attach are gated on ownership", async () => {
   }
 });
 
-test("Windows UIA scripts load the client-side providers, so Win32 controls aren't bare panes", async () => {
+test("Windows scripts compile the UIA/MSAA helper once and call it; values are quoted for PowerShell", async () => {
   const { winUiaTreeScript, winActScript } = await import("../../src/adapters/ui/ax.js");
-  for (const s of [winUiaTreeScript(7), winActScript(7, { kind: "press", path: [0] })]) {
-    assert.match(s, /RegisterClientSideProviders\(/);
-    assert.ok(s.indexOf("RegisterClientSideProviders(") < s.indexOf("FromHandle"), "registered before the first element is read");
-  }
+  const { WIN_UIA_CS } = await import("../../src/adapters/ui/win-uia.js");
+  const tree = winUiaTreeScript(7);
+  assert.match(tree, /-OutputAssembly/);
+  assert.match(tree, /\[MorseWin\]::Tree\(7, \d+, \d+\)/);
+  const act = winActScript(7, { kind: "setValue", path: [0, 2], value: "it's" });
+  assert.match(act, /\[MorseWin\]::Act\(7, \[int\[\]\]@\(0,2\), 'setValue', 'it''s', \[NullString\]::Value, \[NullString\]::Value, \d+\)/);
+  const typed = winActScript(7, { kind: "type", path: null, value: "x", keys: "x" });
+  assert.match(typed, /FocusSecret/, "type checks the focused control isn't a password field");
+  assert.ok(typed.indexOf("Front") < typed.indexOf("SendWait"), "and that the window is in front, before any key is sent");
+  // The MSAA side: the menu bar, password state, and the Win32 password style.
+  for (const bit of ["OBJID_MENU", "0x20000000", "ES_PASSWORD", "accDoDefaultAction"]) assert.ok(WIN_UIA_CS.includes(bit), bit);
 });

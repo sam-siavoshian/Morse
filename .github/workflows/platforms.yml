@@ -55,26 +55,6 @@ jobs:
           else
             powershell -NoProfile -Command "Get-ComputerInfo -Property OsName,OsVersion,WindowsBuildLabEx | Format-List; Get-Command notepad.exe, msedge.exe -ErrorAction SilentlyContinue | Format-Table Source"
           fi
-      - name: UI Automation probe (Windows)
-        if: runner.os == 'Windows'
-        shell: powershell
-        continue-on-error: true
-        run: |
-          $n = Start-Process notepad -PassThru; Start-Sleep 3
-          "apartment: " + [Threading.Thread]::CurrentThread.ApartmentState + "  64-bit: " + [Environment]::Is64BitProcess + "  session: " + (Get-Process -Id $PID).SessionId + " / notepad " + $n.SessionId
-          whoami /groups | Select-String "Mandatory Level"
-          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-          try { Add-Type -AssemblyName UIAutomationClientsideProviders; "providers assembly: " + ([AppDomain]::CurrentDomain.GetAssemblies() | ? { $_.GetName().Name -eq 'UIAutomationClientsideProviders' }).Location } catch { "providers assembly: " + $_ }
-          try { $t = [UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable; "table: " + $t.Count + " entries"; [System.Windows.Automation.ClientSettings]::RegisterClientSideProviders($t); "registered the table" } catch { "register table: " + $_ + " | " + $_.Exception.InnerException }
-          $h = (Get-Process -Id $n.Id).MainWindowHandle
-          $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
-          foreach ($w in @([System.Windows.Automation.TreeWalker]::RawViewWalker, [System.Windows.Automation.TreeWalker]::ControlViewWalker)) {
-            "-- walker"; $c = $w.GetFirstChild($root)
-            while ($c -ne $null) { $k = $c.Current; "{0} | class={1} | fw={2} | name={3} | hwnd={4} | pats={5}" -f $k.ControlType.ProgrammaticName, $k.ClassName, $k.FrameworkId, $k.Name, $k.NativeWindowHandle, (($c.GetSupportedPatterns() | % { $_.ProgrammaticName }) -join ','); $c = $w.GetNextSibling($c) }
-          }
-          "-- FindAll descendants"
-          $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | Select-Object -First 25 | % { $k = $_.Current; "{0} | class={1} | name={2}" -f $k.ControlType.ProgrammaticName, $k.ClassName, $k.Name }
-          Stop-Process -Id $n.Id -Force
       - name: npm test
         shell: bash
         run: npm test 2>&1 | tee test.log; exit ${PIPESTATUS[0]}

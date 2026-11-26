@@ -30,6 +30,9 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { psArgs } from "../../shared/powershell.js";
+import { WIN_UIA_CS } from "./win-uia.js";
+import { createHash } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
 
 const MAX_DEPTH = 6, MAX_KIDS = 40;            // macOS / Windows scripts (each step is slow there)
 const LINUX_LIMITS = { depth: 40, kids: 200, nodes: 5000 };   // AT-SPI is fast; browsers nest deep
@@ -456,71 +459,59 @@ function run(argv) {
   return "ok";
 }`;
 
-// The client-side providers are what give classic Win32 controls (buttons,
-// edit boxes, menus) their real control types and patterns in the managed
-// UIA client; without them every Win32 control reads as a bare Pane (seen on
-// Windows Server 2025, where they weren't loaded on their own, and where
-// RegisterClientSideProviderAssembly throws, so the table is registered
-// directly).
-const PS_UIA_PRELUDE = pid => `$ErrorActionPreference='Stop'
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,UIAutomationClientsideProviders
-try { [System.Windows.Automation.ClientSettings]::RegisterClientSideProviders([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable) } catch {}
-$p = Get-Process -Id ${Number(pid)}
-if ($p.MainWindowHandle -eq [IntPtr]::Zero) { exit 2 }
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-function Kids($e) { $out = @(); $c = $walker.GetFirstChild($e); while ($c -ne $null -and $out.Count -lt ${MAX_KIDS}) { $out += $c; $c = $walker.GetNextSibling($c) }; return ,$out }
-function Pat($e, $pat) { $o = $null; if ($e.TryGetCurrentPattern($pat, [ref]$o)) { return $o }; return $null }
-$A = [System.Windows.Automation.AutomationElement]
-$P = @{ Invoke = [System.Windows.Automation.InvokePattern]::Pattern; Value = [System.Windows.Automation.ValuePattern]::Pattern;
-  Expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern; Toggle = [System.Windows.Automation.TogglePattern]::Pattern;
-  Select = [System.Windows.Automation.SelectionItemPattern]::Pattern }
-`;
-
-// The tree. States use the Linux words (focused, focusable, showing,
-// disabled, expanded, checked, selected) so a mod reads them the same way.
-export function winUiaTreeScript(pid) {
-  return `${PS_UIA_PRELUDE(pid)}
-function St($e, $c) {
-  $s = @()
-  if ($c.HasKeyboardFocus) { $s += 'focused' }; if ($c.IsKeyboardFocusable) { $s += 'focusable' }
-  if (-not $c.IsOffscreen) { $s += 'showing' }; if (-not $c.IsEnabled) { $s += 'disabled' }
-  $x = Pat $e $P.Expand; if ($x -ne $null -and [string]$x.Current.ExpandCollapseState -match '^(Expanded|PartiallyExpanded)$') { $s += 'expanded' }
-  $x = Pat $e $P.Toggle; if ($x -ne $null -and [string]$x.Current.ToggleState -eq 'On') { $s += 'checked' }
-  $x = Pat $e $P.Select; if ($x -ne $null -and $x.Current.IsSelected) { $s += 'selected' }
-  return ,$s
-}
-function N($e, $d) {
-  $c = $e.Current; $r = $c.BoundingRectangle
-  $v = $null; if (-not $c.IsPassword) { $x = Pat $e $P.Value; if ($x -ne $null) { $v = $x.Current.Value } }
-  $b = $null; if (-not $r.IsEmpty) { $b = @($r.X, $r.Y, $r.Width, $r.Height) }
-  $kids = @(); if ($d -lt ${MAX_DEPTH}) { foreach ($k in (Kids $e)) { $kids += ,(N $k ($d + 1)) } }
-  $pats = @($e.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName -replace 'PatternIdentifiers\\.Pattern$','' })
-  [ordered]@{ ControlType = $c.ControlType.ProgrammaticName; Name = $c.Name; Value = $v; IsPassword = $c.IsPassword; BoundingRectangle = $b; Patterns = $pats; States = (St $e $c); Children = $kids }
-}
-N $root 0 | ConvertTo-Json -Depth 40 -Compress`;
-}
+// Windows: the tree and the actions go through MorseWin (win-uia.js), C#
+// that PowerShell compiles once into a DLL in the temp folder and loads from
+// there afterwards: UI Automation where an app's UIA provider is real, MSAA
+// for classic Win32 controls where UIA sees only bare panes.
+const winHelper = (() => {
+  let files = null;
+  return () => {
+    if (files) return files;
+    const hash = createHash("sha256").update(WIN_UIA_CS).digest("hex").slice(0, 12);
+    const cs = path.join(os.tmpdir(), `morse-win-${hash}.cs`);
+    try { if (!existsSync(cs)) writeFileSync(cs, WIN_UIA_CS); } catch {}
+    return (files = { cs, dll: path.join(os.tmpdir(), `morse-win-${hash}.dll`) });
+  };
+})();
 
 const psq = v => String(v ?? "").replace(/'/g, "''");
+const psStr = v => (v == null ? "[NullString]::Value" : `'${psq(v)}'`);
 
-// One action. press uses what the control offers: Invoke, else expand or
-// collapse (menus, combo boxes), else Toggle, else select. type and key bring
-// the app's window to the front, check that it IS in front and that the
-// focused control isn't a password field, then send the keys (SendKeys).
+function psLoadHelper() {
+  const { cs, dll } = winHelper();
+  const refs = "UIAutomationClient,UIAutomationTypes,WindowsBase,Accessibility";
+  return `$ErrorActionPreference='Stop'
+Add-Type -AssemblyName ${refs}
+if (-not ('MorseWin' -as [type])) {
+  if (-not (Test-Path -LiteralPath '${psq(dll)}')) {
+    $tmp = '${psq(dll)}.' + $PID + '.tmp'
+    Add-Type -Path '${psq(cs)}' -ReferencedAssemblies ${refs} -OutputAssembly $tmp -OutputType Library
+    try { Move-Item -LiteralPath $tmp -Destination '${psq(dll)}' -Force } catch { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
+  }
+  [void][Reflection.Assembly]::LoadFrom('${psq(dll)}')
+}
+`;
+}
+
+// The tree, in parseWinUia's shape. States use the Linux words (focused,
+// focusable, showing, disabled, expanded, checked, selected).
+export function winUiaTreeScript(pid) {
+  return `${psLoadHelper()}[MorseWin]::Tree(${Number(pid)}, ${MAX_DEPTH}, ${MAX_KIDS})`;
+}
+
+// One action. press uses what the control offers (UIA: Invoke, else expand or
+// collapse, toggle, select; MSAA: its default action). type and key bring the
+// app's window to the front, check that it IS in front and that the focused
+// control isn't a password field, then send the keys (SendKeys).
 export function winActScript(pid, action) {
   const steps = (action.path || []).map(Number).filter(Number.isInteger).join(",");
   const kind = ACTION_KINDS.includes(action.kind) ? action.kind : "none";
   const ex = action.expect || {};
-  return `${PS_UIA_PRELUDE(pid)}
-$e = $root
-$hasPath = ${action.path ? "$true" : "$false"}
-foreach ($i in @(${steps})) { $k = Kids $e; if ($i -ge $k.Count) { 'no such element; read the tree again'; exit 0 }; $e = $k[$i] }
-if ($hasPath) {
-  ${ex.name != null ? `if ($e.Current.Name -cne '${psq(ex.name)}') { "the control at that path changed ($($e.Current.Name)); read the tree again"; exit 0 }` : ""}
-  ${ex.role != null ? `if (($e.Current.ControlType.ProgrammaticName -replace '^ControlType\\.','') -cne '${psq(ex.role)}') { 'the control at that path changed; read the tree again'; exit 0 }` : ""}
-}
-function Front {
-  Add-Type @"
+  const act = (k) => `[MorseWin]::Act(${Number(pid)}, [int[]]@(${steps}), '${k}', ${psStr(action.value)}, ${psStr(ex.role)}, ${psStr(ex.name)}, ${MAX_KIDS})`;
+  const typing = kind === "type" || kind === "key";
+  return `${psLoadHelper()}$p = Get-Process -Id ${Number(pid)}
+if ($p.MainWindowHandle -eq [IntPtr]::Zero) { 'the app has no main window'; exit 0 }
+${typing ? `Add-Type @"
 using System;using System.Runtime.InteropServices;
 public class MorseFg{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);
@@ -528,6 +519,7 @@ public class MorseFg{[DllImport("user32.dll")]public static extern IntPtr GetFor
 [DllImport("user32.dll")]public static extern bool IsIconic(IntPtr h);
 [DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);}
 "@
+function Front {
   $h = $p.MainWindowHandle
   if ([MorseFg]::IsIconic($h)) { [void][MorseFg]::ShowWindow($h, 9) }
   $fp = 0
@@ -540,38 +532,14 @@ public class MorseFg{[DllImport("user32.dll")]public static extern IntPtr GetFor
   }
   return $false
 }
-switch ('${kind}') {
-  'press' {
-    $x = Pat $e $P.Invoke
-    if ($x -ne $null) { $x.Invoke() }
-    else {
-      $x = Pat $e $P.Expand
-      if ($x -ne $null) { if ([string]$x.Current.ExpandCollapseState -eq 'Expanded') { $x.Collapse() } else { $x.Expand() } }
-      else {
-        $x = Pat $e $P.Toggle
-        if ($x -ne $null) { $x.Toggle() }
-        else { $x = Pat $e $P.Select; if ($x -ne $null) { $x.Select() } else { 'not pressable: the control offers no invoke, expand, toggle or select'; exit 0 } }
-      }
-    }
-  }
-  'setValue' {
-    if ($e.Current.IsPassword) { 'refused: Morse does not fill password fields'; exit 0 }
-    $x = Pat $e $P.Value; if ($x -eq $null) { 'this control has no value to set'; exit 0 }
-    $x.SetValue('${psq(action.value)}')
-  }
-  'focus' { $e.SetFocus() }
-  { $_ -eq 'type' -or $_ -eq 'key' } {
-    if (-not (Front)) { 'the app window could not be brought to the front; nothing was typed'; exit 0 }
-    if ($hasPath) { if ($e.Current.IsPassword) { 'refused: Morse does not type into password fields'; exit 0 }; try { $e.SetFocus() } catch {} }
-    $f = $A::FocusedElement
-    if ($f -ne $null -and $f.Current.IsPassword) { 'refused: Morse does not type into password fields'; exit 0 }
-    if ($f -ne $null -and $f.Current.ProcessId -ne $p.Id) { 'the focus is in another app; nothing was typed'; exit 0 }
-    Add-Type -AssemblyName System.Windows.Forms
-    [System.Windows.Forms.SendKeys]::SendWait('${psq(action.keys)}')
-  }
-  default { 'unknown action'; exit 0 }
-}
-'ok'`;
+if (-not (Front)) { 'the app window could not be brought to the front; nothing was typed'; exit 0 }
+${action.path ? `$r = ${act(kind)}; if ($r -ne 'ok') { $r; exit 0 }; Start-Sleep -Milliseconds 100` : ""}
+if ([MorseWin]::FocusSecret($p.MainWindowHandle)) { 'refused: Morse does not type into password fields'; exit 0 }
+$fp = 0; [void][MorseFg]::GetWindowThreadProcessId([MorseFg]::GetForegroundWindow(), [ref]$fp)
+if ($fp -ne $p.Id) { 'the focus is in another app; nothing was typed'; exit 0 }
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.SendKeys]::SendWait('${psq(action.keys)}')
+'ok'` : `${act(kind)}`}`;
 }
 
 export function winBoundsScript(pid) {

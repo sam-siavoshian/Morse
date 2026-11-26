@@ -41,6 +41,10 @@ const MSBUILD = [path.join(ROOT, "Microsoft.NET", "Framework64", "v4.0.30319", "
 const EDGE = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles].filter(Boolean)
   .map((d) => path.join(d, "Microsoft", "Edge", "Application", "msedge.exe")).find((p) => WIN && existsSync(p));
 
+// Is a popup menu (window class #32768) showing?
+const POPUP = `Add-Type 'using System;using System.Runtime.InteropServices;public class MorsePop{[DllImport("user32.dll")]public static extern IntPtr FindWindow(string c,string n);[DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);}'
+$h = [MorsePop]::FindWindow('#32768', $null); if ($h -ne [IntPtr]::Zero -and [MorsePop]::IsWindowVisible($h)) { 'open' } else { 'closed' }`;
+
 const killTree = (pid) => exec("taskkill", ["/PID", String(pid), "/T", "/F"], { timeout: 10000 });
 
 // A process of `exeName` with a main window, started after `since` (pids seen before).
@@ -147,21 +151,21 @@ test("windows: Notepad: fromPid, the UIA tree, setValue, type, key, a menu, boun
     t.diagnostic("SKIPPED type/key: Windows wouldn't give Notepad the foreground here: " + typed.reason);
   }
 
-  // a menu: press opens it (Invoke or ExpandCollapse), Escape closes it
+  // a menu: press opens it. The open menu is a popup window of its own (class
+  // #32768), checked here with Windows' own FindWindow, not through Morse.
   const now = await treeOf(target);
-  const menu = ax.findNodes(now, "").find((n) => n.role === "MenuItem" && /^(File|Edit)$/.test(n.name));
-  assert.ok(menu, "Notepad's menu bar is in the tree: " + JSON.stringify(ax.findNodes(now, "", { role: "MenuItem" }).map((n) => n.name)));
-  const pressed = await ax.performAction(target, { kind: "press", path: menu.path, expect: { role: "MenuItem", name: menu.name } });
-  assert.deepEqual(pressed, { ok: true }, "the menu pressed");
-  const open = await waitFor(async () => {
-    const r = await ax.readTree(target);
-    const m = r.ok && ax.findNodes(r.tree, menu.name, { role: "MenuItem" })[0];
-    return m && m.states.includes("expanded") ? m : null;
-  }, 8000);
-  note(t, "menu open", !!open);
-  assert.ok(open, "the menu reads as expanded");
-  await ax.performAction(target, { kind: "press", path: open.path });
-  if (typed.ok) await ax.performAction(target, { kind: "key", value: "Escape Escape" });
+  const menus = ax.findNodes(now, "", { role: "MenuItem" });
+  note(t, "menu items", menus.map((n) => n.name));
+  const menu = menus.find((n) => /^(File|Edit)$/.test(n.name));
+  assert.ok(menu, "Notepad's menu bar is in the tree");
+  const popupOpen = async () => /open/.test(String(await exec("powershell", psArgs(POPUP))));
+  assert.equal(await popupOpen(), false, "no menu is open yet");
+  assert.deepEqual(await ax.performAction(target, { kind: "press", path: menu.path, expect: { role: "MenuItem", name: menu.name } }), { ok: true }, "the menu pressed");
+  assert.equal(await waitFor(popupOpen, 8000), true, `the ${menu.name} menu opened`);
+  if (typed.ok) {
+    await ax.performAction(target, { kind: "key", value: "Escape Escape" });
+    assert.equal(await waitFor(async () => !(await popupOpen()), 8000), true, "Escape closed it");
+  }
 
   const b = await ax.windowBounds(target);
   assert.equal(b.ok, true, b.reason);
