@@ -26,7 +26,11 @@ export async function applyBackendPart(part, backend) {
   const feature = part.feature;
   const endpoint = await backend.ensureRunning();
   if (!endpoint?.url || !endpoint?.token) throw new Error("the Morse Backend didn't report its address and token");
-  const r = await backend.deployFeature(part.dir || feature);
+  // `dir` is where the feature was built (a session's workspace); once that is
+  // gone, the feature is still deployed under its id.
+  let r;
+  try { r = await backend.deployFeature(part.dir || feature); }
+  catch (e) { if (!part.dir) throw e; r = await backend.deployFeature(feature); }
   if (r && r.ok === false) throw new Error(`feature "${feature}" isn't available: ${(r.errors || ["not deployed"]).join("; ")}`);
   return { feature, endpoint };
 }

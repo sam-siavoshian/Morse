@@ -244,6 +244,36 @@ test("a backend part needs its feature deployed, then applies with the mod", asy
   assert.equal(started.token, undefined, "the bearer token never leaves the daemon");
 });
 
+test("undo takes a feature the agent deployed for the change off the Morse Backend; keep leaves it", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "backend csv export" });
+  await s.c.waitFor("done");
+  assert.deepEqual((await s.client.call("backend.status")).features, ["csv-export"]);
+  await s.client.call("session.undo", { sessionId: s.sessionId });
+  assert.deepEqual((await s.client.call("backend.status")).features, [], "undo removed the new feature (and its data)");
+
+  // Asked again and kept: the feature stays, even after the session closes.
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "backend csv export" });
+  await s.c.waitFor("done", { from: mark });
+  const kept = await s.client.call("session.keep", { sessionId: s.sessionId });
+  // Seen for real: the kept mod pointed at the session's workspace folder, gone
+  // once the session closed, so the mod failed to come back after a restart.
+  const part = kept.parts.find((p) => p.kind === "backend");
+  assert.deepEqual(part, { kind: "backend", feature: "csv-export" }, "a saved mod names its feature by id, not by a workspace folder");
+  await s.client.call("session.close", { sessionId: s.sessionId });
+  assert.deepEqual((await s.client.call("backend.status")).features, ["csv-export"]);
+});
+
+test("closing a session without Keep removes the features its agent deployed new, not ones that were there", async (t) => {
+  const s = await openSession(t);
+  await s.composition.backend.deployFeature("/x/existing");
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "backend csv export" });
+  await s.c.waitFor("done");
+  await s.client.call("session.close", { sessionId: s.sessionId });
+  assert.deepEqual((await s.client.call("backend.status")).features, ["existing"]);
+});
+
 test("settings: the agent and model chosen are what the run uses; bad values are refused", async (t) => {
   const s = await openSession(t);
   const changes = [];
@@ -307,6 +337,44 @@ test("watcher: a mod whose code fails is turned off; an unreachable app is retri
   await new Promise((r) => setTimeout(r, 150));
   assert.equal((await comp.mods.get("far")).active, true);
   assert.equal(comp.adapters._log.filter(([n, op]) => n === "native" && op === "apply").length, 0);
+});
+
+// Seen for real: a browser kept a web feature, the person closed it and opened
+// it again the usual way (no debugging port), and the feature never came back.
+test("watcher: a kept change the person let Morse reopen the app for comes back after they restart it", async (t) => {
+  const comp = fakeComposition({ webNeedsRelaunch: true });
+  const base = { morse: 2, request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" } };
+  await comp.mods.save({ ...base, id: "asked", title: "Asked", parts: [{ kind: "web", css: ".a{}" }], reopen: true });
+  const { service, stop } = await startTestService({ composition: comp, watchInterval: 30 });
+  t.after(stop);
+  await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2000, "reopened and applied");
+  assert.equal(comp.targets._calls.relaunch.length, 1, "reopened once");
+  assert.deepEqual(service.watcher.instances().map((i) => i.pid), [4342], "the watcher follows the reopened process");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(comp.targets._calls.relaunch.length, 1, "and not again");
+});
+
+test("watcher: without that consent the app is never reopened, and the mod waits", async (t) => {
+  const comp = fakeComposition({ webNeedsRelaunch: true });
+  await comp.mods.save({ morse: 2, id: "plain", title: "Plain", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: ".a{}" }] });
+  const { stop } = await startTestService({ composition: comp, watchInterval: 30 });
+  t.after(stop);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(comp.targets._calls.relaunch.length, 0);
+  assert.equal((await comp.mods.get("plain")).active, true, "not punished");
+});
+
+test("keep records the person's reopen consent on the mod; export leaves it out", async (t) => {
+  const s = await openSession(t, { fakes: { webNeedsRelaunch: true } });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  const perm = await s.c.waitFor("permission");
+  assert.equal(perm.permission.again, true, "the prompt says a kept change reopens the app again");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: perm.id, grant: true });
+  await s.c.waitFor("done");
+  const kept = await s.client.call("session.keep", { sessionId: s.sessionId });
+  assert.equal(kept.reopen, true);
+  const exported = JSON.parse(await s.client.call("mods.export", { id: kept.id }));
+  assert.equal(exported.mod.reopen, undefined);
 });
 
 test("watcher idle cost: no saved mods, no process listing; an unchanged app set is listed once", async (t) => {

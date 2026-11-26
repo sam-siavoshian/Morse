@@ -161,6 +161,10 @@ No help with DRM, licensing, entitlement or anti-cheat checks.
   active }
 ```
 
+`reopen: true` (local only, never exported) records that the person let Morse
+reopen the app to reach it (the web adapter's one-time relaunch) for this
+change; the watcher then reopens the app the same way once each time it starts.
+
 Apply is transactional per mod: all parts apply or everything already applied
 is reverted. Saved mods re-apply automatically when the target app starts
 (the service watches processes), with safe start: a mod that crashed its target

@@ -42,7 +42,7 @@ const PART = {
       },
       additionalProperties: false,
     },
-    js: str("web: the body of a function that receives the tracked kit as its parameter `morse` (there is no global); everything made through it is undone on revert. Call your backend with morse.backend('<id>').get(path) / .post(path, json) / .call(path, init), each resolving { ok, status, contentType, body } (binary bodies as Uint8Array); receive pushes by long-polling get('/_morse/events?since=<next>&wait=25000')."),
+    js: str("web: the body of a function that receives the tracked kit as its parameter `morse` (there is no global); everything made through it is undone on revert. Call your backend with morse.backend('<id>').get(path) / .post(path, json) / .call(path, init), each resolving { ok, status, contentType, body } (a JSON body is already parsed: don't JSON.parse it; binary bodies are Uint8Array); receive pushes by long-polling get('/_morse/events?since=<next>&wait=25000')."),
     target: { type: "object", description: "native: the function to hook.", additionalProperties: true },
     action: { type: "object", description: "native: observe or replace.", additionalProperties: true },
     overlay: { type: "object", description: "ui: an overlay Morse draws over the app window.", additionalProperties: true },

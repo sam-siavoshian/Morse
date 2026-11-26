@@ -173,3 +173,28 @@ test("cli: install-login-item writes and removes a per-platform entry, quoting p
   }
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+// A reopen that fails must not leave the person without their app, and the
+// session must follow the process that runs now (seen for real: every tool
+// then failed with "process N is not running").
+test("relaunch: when the app doesn't come back with a port, it is opened again as it was", async (t) => {
+  const { relaunch } = await import("../../src/service/compose.js");
+  const old = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+  const started = [];
+  t.after(() => { try { old.kill("SIGKILL"); } catch {} for (const p of started) { try { process.kill(p, "SIGKILL"); } catch {} } });
+  await new Promise((r) => setTimeout(r, 200));
+  // Exits at once when given the port (as Chromium did when its switches were lost); runs without it.
+  const code = "if (process.argv.some((a) => a.startsWith('--remote-debugging-port='))) process.exit(1); setTimeout(() => {}, 30000)";
+  const fromPid = async (pid) => { started.push(pid); return { pid, name: "App" }; };
+  const err = await relaunch({ pid: old.pid, name: "App" }, { exe: process.execPath, args: ["-e", code, "--", "--keep-me", "--remote-debugging-port=9"] },
+    { ready: async () => false, fromPid, upMs: 1500 }).catch((e) => e);
+  assert.match(err.message, /opened it again as it was/);
+  const now = err.data.target;
+  assert.ok(now?.pid && now.pid !== old.pid);
+  const argv = (await fs.readFile(`/proc/${now.pid}/cmdline`, "utf8").catch(() => "")).split("\0");
+  if (process.platform === "linux") {
+    assert.ok(argv.includes("--keep-me"), "its own arguments");
+    assert.ok(!argv.some((a) => a.startsWith("--remote-debugging-port")), "without Morse's port");
+  }
+  process.kill(now.pid, 0); // alive
+});

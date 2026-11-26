@@ -1,0 +1,15 @@
+{
+  "id": "tab-sessions",
+  "title": "Tab Sessions",
+  "description": "Save all open tabs as a named list and reopen them later.",
+  "handler": "handler.js",
+  "routes": [
+    { "method": "POST", "path": "/beat", "handler": "beat" },
+    { "method": "POST", "path": "/gone", "handler": "gone" },
+    { "method": "POST", "path": "/save", "handler": "save" },
+    { "method": "GET", "path": "/sessions", "handler": "list" },
+    { "method": "DELETE", "path": "/sessions/:id", "handler": "remove" }
+  ],
+  "database": { "migrations": "migrations" },
+  "permissions": { "hosts": [], "secrets": [], "capabilities": [] }
+}

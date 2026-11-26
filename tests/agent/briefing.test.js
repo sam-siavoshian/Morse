@@ -45,6 +45,17 @@ test("walks through building, deploying, wiring and verifying all three pieces",
   assert.match(b, /Call `mod_save` only if they asked you to save/);
 });
 
+// Seen for real: agents guessed a morse.onRevert that doesn't exist, and their
+// plain setInterval / MutationObserver kept running after Undo.
+test("the web part guide names the kit and what revert undoes", () => {
+  const b = buildBriefing({ target: spotify });
+  for (const name of ["morse.el(tag", "watch(selector", "observe(target", "setInterval", "cleanup(fn)", "backend(id)"]) assert.ok(b.includes(name), name);
+  assert.match(b, /keeps running after Undo unless you register its removal with `morse.cleanup\(fn\)`/);
+  // Seen for real: two agents JSON.parse'd (or TextDecoder'd) an already parsed body, so their list never drew.
+  assert.match(b, /a JSON reply's `body` is already the parsed value \(do not `JSON.parse` it\)/);
+  assert.match(b, /Pressing the controls your own part added is not acting as the person/);
+});
+
 test("picks the client guide for the kind of app", () => {
   const web = buildBriefing({ target: spotify });
   assert.ok(web.indexOf("**web part**") < web.indexOf("**native part**"));
@@ -61,6 +72,10 @@ test("keeps the boundaries", () => {
   assert.match(b, /No DRM, licensing, entitlement, subscription, anti-cheat or anti-tamper work/);
   assert.match(b, /When a protection blocks an adapter, report it and stop/);
   assert.match(b, /say so plainly and offer what is possible/);
+  // Seen for real: asked for an archive of a journal, the agent posted six
+  // made-up entries through the person's own page to test it.
+  assert.match(b, /Never act as them to test: do not post, send, publish, submit/);
+  assert.match(b, /never type made-up content into their app/);
 });
 
 test("app-derived text is fenced and cannot close its own fence", () => {

@@ -206,7 +206,13 @@ test("overlay: working, a question, a permission, the live change, an error, and
     await o.p.getByLabel("Slack token").fill("xoxb-1");
     await allow.click();
     assert.deepEqual(await o.last("morse:answer"), { id: "p1", grant: true, secrets: { "Slack token": "xoxb-1" } });
-    await o.event({ type: "permission", id: "p2", permission: { kind: "relaunch" } });
+    await o.event({ type: "permission", id: "p2", permission: { kind: "relaunch", again: true } });
+    // Seen for real: the agent's parallel tool calls replaced the prompt with
+    // the working screen, so the person never saw it. The prompt stays.
+    await o.event({ type: "tool", name: "Read", label: "Reading the feature's files" });
+    await o.event({ type: "progress", line: "Still looking" });
+    await o.p.getByText("Restart Spotify?").waitFor();
+    assert.match(await o.text(), /restarts it this way each time you open it/);
     await o.p.getByRole("button", { name: "Not now" }).click();
     assert.deepEqual(await o.last("morse:answer"), { id: "p2", grant: false });
 

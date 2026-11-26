@@ -24,6 +24,8 @@ export interface Permission {
   storage?: string | boolean;
   message?: string;
   name?: string;
+  /** relaunch: a change kept from this session reopens the app the same way each time it starts. */
+  again?: boolean;
 }
 export interface Preview { title: string; summary?: string; parts: ModPart[] }
 export interface Failure { message: string; hint?: string; details?: string }
@@ -148,6 +150,9 @@ export function reduce(s: State, a: Action): State {
         case "progress":
         case "tool": {
           const line = String(e.type === "tool" ? e.label || e.name || "" : e.line || "");
+          // The agent keeps working while a question or permission waits on the
+          // person (it calls tools in parallel): the prompt stays until answered.
+          if ((s.screen === "permission" && s.permission) || (s.screen === "question" && s.question)) return { ...s, line: line || s.line, reached: reach(s.reached, stepOf(e)) };
           return { ...working(s, now), line: line || s.line, reached: reach(s.reached, stepOf(e)) };
         }
         case "question":

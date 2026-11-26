@@ -178,6 +178,9 @@ test("backend tools: deploy inside the workspace, JSON bodies, a readable respon
   // The manager's own shape ({ ok, status, headers, body }) is passed on trimmed.
   const h2 = createToolHandlers({ ...deps, backend: { ...deps.backend, call: async () => ({ ok: false, status: 404, headers: { "content-type": "application/json", date: "x" }, body: { error: "no route" } }) } });
   assert.deepEqual(await h2.backend_call({ feature: "notes", path: "/nope" }), { ok: false, status: 404, contentType: "application/json", body: { error: "no route" } });
+  // And the service's shape (compose.wrapBackend: { ok, status, contentType, body }), which is what really arrives.
+  const h3 = createToolHandlers({ ...deps, backend: { ...deps.backend, call: async () => ({ ok: false, status: 404, contentType: "application/json", body: { error: "no route" } }) } });
+  assert.deepEqual(await h3.backend_call({ feature: "notes", path: "/nope" }), { ok: false, status: 404, contentType: "application/json", body: { error: "no route" } });
 });
 
 test("mod_preview points backend parts at the feature folder in the workspace", async () => {

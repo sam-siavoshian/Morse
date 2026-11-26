@@ -86,8 +86,24 @@ export async function relaunch(target, { exe, args = [] } = {}, { ready = async 
     const t = await fromPid(child.pid);
     return (await ready(t)) ? t : null;
   });
-  if (!next) throw new RpcError(`${target.name} reopened, but Morse still can't reach it.`, RPC.unsupported);
-  return next;
+  if (next) return next;
+  // It didn't work. Never leave the person without their app: when the new
+  // process is gone, open the app again as it was (its own arguments, without
+  // Morse's port). Either way the error carries the process now running, so
+  // the session follows it instead of the one Morse closed.
+  const running = child.pid && alive(child.pid);
+  let current = running ? await fromPid(child.pid).catch(() => null) : null;
+  if (!running) {
+    const plain = args.filter((a) => !/^--remote-debugging-port=/.test(a));
+    const again = spawn(exe, plain, { detached: true, stdio: "ignore" });
+    again.on("error", (e) => log("relaunch", e?.message || e));
+    again.unref();
+    current = await until(upMs, async () => (again.pid && alive(again.pid) ? fromPid(again.pid) : null));
+  }
+  throw new RpcError(running
+    ? `${target.name} reopened, but Morse still can't reach it.`
+    : `${target.name} didn't start with a debugging port, so Morse opened it again as it was. Try the ui or native tools.`,
+  RPC.unsupported, current ? { target: current } : undefined);
 }
 
 // ---------------------------------------------------------------- rea
@@ -182,8 +198,9 @@ export function wrapBackend(m, { settings = null } = {}) {
     removeFeature: async (id) => { await ensureRunning(); return m.removeFeature(id); },
     features: async () => ((await m.status()).running ? m.listFeatures() : []),
     logs: async (feature) => { await ensureRunning(); return m.logs(feature); },
-    // The manager returns a fetch Response, which does not survive JSON; the
-    // agent gets status, content type and body.
+    // The manager answers { ok, status, headers (a plain object), body (already
+    // parsed: JSON, text, or a note for binary) }; the agent gets status,
+    // content type and body. A fetch Response (an older manager) is read too.
     async call(feature, path, { method = "GET", body, headers = {} } = {}) {
       await ensureRunning();
       const init = { method, headers: { ...headers } };
@@ -192,11 +209,15 @@ export function wrapBackend(m, { settings = null } = {}) {
         if (typeof body !== "string") init.headers["content-type"] ||= "application/json";
       }
       const res = await m.call(feature, path, init);
-      const type = res.headers.get("content-type") || "";
-      const text = await res.text();
-      let parsed = text;
-      if (/json/.test(type)) { try { parsed = JSON.parse(text); } catch {} }
-      return { status: res.status, contentType: type, body: parsed };
+      if (typeof res?.headers?.get === "function" && typeof res.text === "function") {
+        const type = res.headers.get("content-type") || "";
+        const text = await res.text();
+        let parsed = text;
+        if (/json/.test(type)) { try { parsed = JSON.parse(text); } catch {} }
+        return { ok: res.ok ?? res.status < 400, status: res.status, contentType: type, body: parsed };
+      }
+      const h = Object.fromEntries(Object.entries(res?.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+      return { ok: res?.ok ?? res?.status < 400, status: res?.status, contentType: h["content-type"] || "", body: res?.body ?? null };
     },
     // A mod's backend part names a feature id. src/mods asks the manager to
     // deploy `part.dir || part.feature`; the manager only deploys folders, so an

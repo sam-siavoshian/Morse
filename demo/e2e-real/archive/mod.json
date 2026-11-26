@@ -1,0 +1,24 @@
+{
+  "morse": 2,
+  "id": "mod_aef2d91a395b",
+  "title": "Keep a searchable archive of everything I write here, and a…",
+  "request": "Keep a searchable archive of everything I write here, and add a search box that finds old entries.",
+  "createdAt": "2026-11-26T08:05:53.631Z",
+  "match": {
+    "id": "exe:8304bdc0f51467c3",
+    "name": "chrome",
+    "kind": "browser"
+  },
+  "parts": [
+    {
+      "kind": "backend",
+      "feature": "daybook-archive"
+    },
+    {
+      "kind": "web",
+      "css": ".dba-search{margin:24px 0 8px}.dba-search input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #ddd;border-radius:8px;font:inherit}.dba-results{list-style:none;padding:0;margin:8px 0 0}.dba-results li{background:#fff;border:1px solid #e5e5e5;border-radius:8px;padding:10px 14px;margin-bottom:8px}.dba-results time{font-size:12px;color:#6b7280}.dba-results p{margin:4px 0 0;white-space:pre-wrap}.dba-results mark{background:#fde68a}.dba-note{color:#6b7280;font-size:13px;margin-top:6px}",
+      "js": "const api = morse.backend('daybook-archive');\nconst list = document.getElementById('entries');\nconst h2 = document.querySelector('main h2');\nif (!list || !h2) return;\nconst wrap = morse.el ? null : null;\nconst box = document.createElement('div'); box.className = 'dba-search';\nconst input = document.createElement('input'); input.type = 'search'; input.placeholder = 'Search all past entries…';\nconst note = document.createElement('div'); note.className = 'dba-note';\nconst out = document.createElement('ul'); out.className = 'dba-results';\nbox.append(input, note, out);\nh2.parentNode.insertBefore(box, h2);\nconst seen = new Set();\nasync function archive(items) {\n  const fresh = items.filter((e) => e.id != null && e.text && !seen.has(e.id + '|' + e.text));\n  if (!fresh.length) return;\n  const r = await api.post('/sync', { entries: fresh });\n  if (r.ok) fresh.forEach((e) => seen.add(e.id + '|' + e.text));\n}\nfunction fromDom() {\n  return Array.from(list.querySelectorAll('li[data-id]')).map((li) => ({ id: li.dataset.id, at: li.querySelector('time')?.dateTime || '', text: li.querySelector('p')?.textContent || '' }));\n}\nasync function backfill() { try { const r = await fetch('/api/entries'); archive(await r.json()); } catch (e) {} }\nconst obs = new MutationObserver(() => archive(fromDom()));\nobs.observe(list, { childList: true, subtree: true });\nbackfill(); archive(fromDom());\nfunction hl(text, terms) {\n  const frag = document.createDocumentFragment();\n  const re = new RegExp('(' + terms.map((t) => t.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')).join('|') + ')', 'ig');\n  text.split(re).forEach((part, i) => { if (i % 2) { const m = document.createElement('mark'); m.textContent = part; frag.append(m); } else frag.append(part); });\n  return frag;\n}\nlet timer, token = 0;\nasync function run() {\n  const q = input.value.trim(); const my = ++token;\n  out.replaceChildren(); note.textContent = '';\n  if (!q) return;\n  await archive(fromDom());\n  const r = await api.get('/search?q=' + encodeURIComponent(q));\n  if (my !== token) return;\n  const rows = (r.ok && r.body && r.body.results) || [];\n  note.textContent = rows.length ? rows.length + ' match' + (rows.length > 1 ? 'es' : '') : 'No matching entries.';\n  const terms = q.split(/\\s+/);\n  rows.forEach((e) => { const li = document.createElement('li'); const t = document.createElement('time'); t.textContent = e.at ? new Date(e.at).toLocaleString() : ''; const p = document.createElement('p'); p.append(hl(e.text, terms)); li.append(t, p); out.append(li); });\n}\ninput.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 200); });\nmorse.onRevert && morse.onRevert(() => { obs.disconnect(); box.remove(); });"
+    }
+  ],
+  "active": false
+}

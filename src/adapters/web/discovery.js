@@ -23,7 +23,7 @@
 // port on 127.0.0.1 is reachable by other local processes while the app runs;
 // the relaunch note says so.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
@@ -36,10 +36,39 @@ const execText = (file, args, timeout = 5000) => new Promise(resolve => {
 
 // ---- the running app's command line ---------------------------------------
 
-// Linux: the exact argv of a pid from /proc/<pid>/cmdline, or null.
-export function linuxArgv(pid, read = p => readFileSync(p)) {
+// Linux: the argv of a pid from /proc/<pid>/cmdline, or null.
+//
+// Chromium (and Electron) rewrite their process title on Linux: the cmdline
+// then reads as ONE string, the arguments joined by spaces, with no NUL
+// between them. Taken as one argument, a relaunch would drop every switch the
+// app was started with (its --user-data-dir, --no-sandbox…) and the reopened
+// app would not be the same app. Such a title is split back into arguments.
+export function linuxArgv(pid, read = p => readFileSync(p), exists = existsSync) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  try { return String(read(`/proc/${pid}/cmdline`)).split("\0").filter(Boolean); } catch { return null; }
+  try {
+    const argv = String(read(`/proc/${pid}/cmdline`)).split("\0").filter(Boolean);
+    return argv.length === 1 && /\s/.test(argv[0]) && !exists(argv[0]) ? splitTitle(argv[0], exists) : argv;
+  } catch { return null; }
+}
+
+// A rewritten process title back into argv. A new argument starts at every
+// token that begins with "-", looks like a URL, or follows an argument that is
+// not a --switch=value; otherwise the token continues a switch's value that
+// had a space in it (a path such as --user-data-dir=/Users/A B/profile), when
+// that path exists. argv[0] is the longest prefix that is an existing file.
+export function splitTitle(title, exists = existsSync) {
+  const tokens = String(title).trim().split(/ +/);
+  let i = 1;
+  for (let j = tokens.length; j > 1; j--) if (exists(tokens.slice(0, j).join(" "))) { i = j; break; }
+  const out = [tokens.slice(0, i).join(" ")];
+  for (const tok of tokens.slice(i)) {
+    const prev = out.length > 1 ? out[out.length - 1] : null;
+    const value = prev && /^--?[\w-]+=/.test(prev) ? prev.slice(prev.indexOf("=") + 1) : null;
+    const continues = value != null && !/^-/.test(tok) && !/^[a-z][\w+.-]*:/i.test(tok) && (exists(`${value} ${tok}`) || exists(path.dirname(`${value} ${tok}`)) && !exists(value));
+    if (continues) out[out.length - 1] = `${prev} ${tok}`;
+    else out.push(tok);
+  }
+  return out;
 }
 
 // The command line of a pid as one string (read-only), or "".

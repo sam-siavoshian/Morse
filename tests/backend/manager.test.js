@@ -37,6 +37,22 @@ test("ensureRunning starts a process-mode backend once, with a 0600 token", asyn
   assert.equal(st.health.pid, a.pid);
 });
 
+// The service's wrapper over this manager is what the agent's backend_call and
+// the overlay go through; it must read the manager's real answer.
+test("the service's backend wrapper calls a feature through the real manager", async () => {
+  const { wrapBackend } = await import("../../src/service/compose.js");
+  const svc = wrapBackend(mgr);
+  await mgr.deployFeature({ files: PEEK });
+  const r = await svc.call("peek", "/echo", { method: "POST", body: { a: 1 } });
+  assert.equal(r.status, 200);
+  assert.equal(r.ok, true);
+  assert.match(r.contentType, /json/);
+  assert.deepEqual(r.body.got, { a: 1 });
+  const missing = await svc.call("peek", "/nope");
+  assert.equal(missing.status, 404);
+  assert.equal(missing.ok, false);
+});
+
 test("the backend child gets only what it needs from the service environment", async () => {
   await mgr.deployFeature({ files: PEEK });
   const r = await mgr.call("peek", "/env");

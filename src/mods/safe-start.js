@@ -54,8 +54,9 @@ function withState(mod, fn) {
   return next;
 }
 
-// Strip run state (and other local-only fields) for export/sharing.
+// Local-only state never travels with an exported mod: safe-start counts, and
+// the person's consent to reopen the app (reopen), which was given on this computer.
 export function stripState(mod) {
-  const { _state, ...rest } = mod || {};
+  const { _state, reopen, ...rest } = mod || {};
   return rest;
 }

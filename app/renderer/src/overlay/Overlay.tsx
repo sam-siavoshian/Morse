@@ -286,7 +286,7 @@ const ASK: Record<string, { title: (p: Permission, app: string) => string; why: 
   },
   relaunch: {
     title: (_p, app) => `Restart ${app}?`,
-    why: () => "Save your work first.",
+    why: (p) => (p.again ? "Save your work first. If you keep the change, Morse restarts it this way each time you open it." : "Save your work first."),
     allow: "Restart",
     icon: <RotateCcwIcon />,
   },

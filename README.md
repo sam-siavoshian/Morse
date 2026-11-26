@@ -79,8 +79,10 @@ These are ideas to try, not finished results.
 | Apple Notes | "Show related notes next to the one I'm reading." |
 | ChatGPT, Claude | "Keep a searchable archive of all my chats." |
 
-**Not done yet:** each piece of Morse is built and tested. But the AI tool has
-not yet built a full feature like these, start to finish, on a real app.
+**Not done yet:** the AI tool has built one full feature start to finish: a
+searchable archive on a website in Chromium, which came back after Chromium
+restarted ([what happened](demo/e2e-real/README.md)). A feature on the browser
+itself only partly worked, and none has been tried on other apps yet.
 `morse doctor` tells you what works on your computer today.
 
 ## Privacy

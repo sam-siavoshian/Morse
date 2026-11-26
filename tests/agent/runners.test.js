@@ -83,6 +83,22 @@ test("checkInit accepts exactly Morse's tools and servers", () => {
   assert.match(claudeCode.checkInit({ ...ok, mcp_servers: [{ name: "morse", status: "failed" }] }), /tool server did not start/);
 });
 
+test("claude-code result line: the turn's tokens and cost ride on the done event", async () => {
+  const line = JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Built it.", num_turns: 41, duration_ms: 812000, total_cost_usd: 3.21,
+    usage: { input_tokens: 120, output_tokens: 34000, cache_read_input_tokens: 2_100_000, cache_creation_input_tokens: 90_000 } });
+  const got = [];
+  claudeCode.parseLine(line, { result: (r) => got.push(r) });
+  assert.deepEqual(got[0].usage, { inputTokens: 120, outputTokens: 34000, cacheReadTokens: 2_100_000, cacheWriteTokens: 90_000, costUsd: 3.21, turns: 41, durationMs: 812000 });
+  assert.equal(claudeCode.usageOf({ type: "result" }), null);
+  // runCli carries it onto `done`.
+  const script = `process.stdout.write(${JSON.stringify(line + "\n")}); process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`;
+  const events = [];
+  await runCli({ bin: process.execPath, args: ["-e", script], input: "", parseLine: claudeCode.parseLine }, { emit: (e) => events.push(e) }).done;
+  const done = events.find((e) => e.type === "done");
+  assert.equal(done.summary, "Built it.");
+  assert.equal(done.usage.costUsd, 3.21);
+});
+
 test("codex command writes TOML values for -c overrides", () => {
   const { args } = codex.command({ workspace: "/ws", mcpConfig: { mcpServers: { morse: { command: "node", args: ["s.js"], env: { MORSE_BRIDGE_TOKEN: "t" } } } } });
   assert.ok(args.includes('mcp_servers.morse.env={"MORSE_BRIDGE_TOKEN"="t"}'));

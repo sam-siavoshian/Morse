@@ -121,8 +121,22 @@ export function parseLine(line, api) {
   }
   if (ev.type === "result") {
     const text = typeof ev.result === "string" ? ev.result : "";
-    api.result({ ok: !ev.is_error && ev.subtype === "success", text: text || (ev.is_error ? `The agent stopped (${ev.subtype}).` : "") });
+    api.result({ ok: !ev.is_error && ev.subtype === "success", text: text || (ev.is_error ? `The agent stopped (${ev.subtype}).` : ""), usage: usageOf(ev) });
   }
 }
 
-export default { name, bin, detect, command, encodeTurn, parseLine, checkInit };
+// What the turn cost, as the CLI reports it on its result line, or null.
+export function usageOf(ev) {
+  const u = ev?.usage;
+  if (!u && ev?.total_cost_usd == null) return null;
+  const n = (v) => (Number.isFinite(v) ? v : 0);
+  return {
+    inputTokens: n(u?.input_tokens), outputTokens: n(u?.output_tokens),
+    cacheReadTokens: n(u?.cache_read_input_tokens), cacheWriteTokens: n(u?.cache_creation_input_tokens),
+    ...(Number.isFinite(ev.total_cost_usd) && { costUsd: ev.total_cost_usd }),
+    ...(Number.isFinite(ev.num_turns) && { turns: ev.num_turns }),
+    ...(Number.isFinite(ev.duration_ms) && { durationMs: ev.duration_ms }),
+  };
+}
+
+export default { name, bin, detect, command, encodeTurn, parseLine, checkInit, usageOf };

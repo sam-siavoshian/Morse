@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   portFromCommandLine, userDataDirFromCommandLine, readDevToolsActivePort, discoverEndpoint,
-  buildRelaunch, defaultUserDataDirs, pickFreePort,
+  buildRelaunch, defaultUserDataDirs, pickFreePort, linuxArgv, splitTitle,
 } from "../../src/adapters/web/discovery.js";
 import { primaryTarget, isChromium } from "../../src/adapters/web/index.js";
 import { runNowSource, onNewDocumentSource, offSource } from "../../src/adapters/web/kit.js";
@@ -65,6 +65,25 @@ test("relaunch plan: exact argv on Linux, our port added, debugging/origin switc
   // Without an exact argv (macOS/Windows), only switches are carried over.
   const mac = buildRelaunch({ exe: "/Applications/Foo.app/Contents/MacOS/Foo" }, { cmd: "/Applications/Foo.app/Contents/MacOS/Foo --lang=en --remote-debugging-pipe", port: 9001 });
   assert.deepEqual(mac.args, ["--lang=en", "--remote-debugging-port=9001"]);
+});
+
+// Chromium rewrites its process title on Linux: /proc/<pid>/cmdline is then
+// one space-joined string. Read as one argument, a relaunch lost every switch
+// (seen for real: the reopened browser had no --no-sandbox or --user-data-dir
+// and exited at once).
+test("linuxArgv: a rewritten process title is split back into the app's arguments", () => {
+  const files = new Set(["/opt/chromium/chrome", "/home/a b/profile", "/home/a b"]);
+  const exists = (p) => files.has(p);
+  const title = "/opt/chromium/chrome --no-sandbox --user-data-dir=/home/a b/profile --window-size=1500,920 http://127.0.0.1:8080/ https://example.com/x";
+  const argv = linuxArgv(4242, () => Buffer.from(title + "\0"), exists);
+  assert.deepEqual(argv, ["/opt/chromium/chrome", "--no-sandbox", "--user-data-dir=/home/a b/profile", "--window-size=1500,920", "http://127.0.0.1:8080/", "https://example.com/x"]);
+  // An exact argv (NUL-separated) is kept as it is.
+  assert.deepEqual(linuxArgv(4242, () => Buffer.from("/opt/My App/app\0--x\0"), exists), ["/opt/My App/app", "--x"]);
+  // An executable path with a space in it.
+  assert.deepEqual(splitTitle("/opt/My App/app --flag=1 file.txt", (p) => p === "/opt/My App/app"), ["/opt/My App/app", "--flag=1", "file.txt"]);
+  // And the relaunch plan built from it keeps every switch.
+  const plan = buildRelaunch({ exe: "/opt/chromium/chrome" }, { argv, port: 9333 });
+  assert.deepEqual(plan.args, [...argv.slice(1), "--remote-debugging-port=9333"]);
 });
 
 test("pickFreePort gives a bindable loopback port", async () => {

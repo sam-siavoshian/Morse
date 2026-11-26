@@ -152,6 +152,7 @@ class Session {
     this.preview = null;            // { id, mod, tx, sessions }
     this._previews = 0;
     this._kept = [];                // kept previews the watcher couldn't take over yet; reverted on close
+    this._features = new Set();     // Morse Backend features this session's agent deployed new; removed unless kept
 
     this.agent = null;              // the runAgent run working on the current request
     this._abort = null;
@@ -163,6 +164,7 @@ class Session {
     this._promptSeq = 0;
     this._turns = 0;
     this._refused = new Set();      // adapters whose permission the person refused
+    this._reopened = new Set();     // adapters the person let Morse reopen the app for
     this._closed = false;
   }
 
@@ -174,7 +176,10 @@ class Session {
   }
 
   emit(event) {
-    this.state = nextState(this.state, event);
+    // A prompt waiting on the person stays the session's state while the agent
+    // keeps reporting work (it calls tools in parallel).
+    const waiting = this._prompts?.size && (event.type === "progress" || event.type === "tool");
+    if (!waiting) this.state = nextState(this.state, event);
     this.lastUsed = Date.now();
     this._emit(event);
   }
@@ -225,7 +230,8 @@ class Session {
       const refused = new RpcError(`The person chose not to reopen ${this.target.name}, so Morse can't change its page. Try the ui or native tools.`, RPC.permission);
       // A no stands for the rest of the session: don't ask again.
       if (this._refused.has(name)) throw refused;
-      if (!(await this.askPermission({ kind: "relaunch", app: this.target.name, message: probe.reason }))) { this._refused.add(name); throw refused; }
+      if (!(await this.askPermission({ kind: "relaunch", app: this.target.name, message: probe.reason, again: true }))) { this._refused.add(name); throw refused; }
+      this._reopened.add(name);
       this.emit({ type: "progress", line: `Reopening ${oneLine(this.target.name, 60)}` });
       await this.relaunch(probe.relaunch, adapter);
       probe = await adapter.probe(this.target);
@@ -247,7 +253,14 @@ class Session {
   // closes the app and starts it again with the adapter's arguments, and the
   // session follows the new process.
   async relaunch(spec, adapter) {
-    const next = await this.comp.targets.relaunch(this.target, spec, { ready: async (t) => (await adapter.probe(t)).ok });
+    let next;
+    try {
+      next = await this.comp.targets.relaunch(this.target, spec, { ready: async (t) => (await adapter.probe(t)).ok });
+    } catch (e) {
+      // The app Morse closed is gone either way: follow whatever runs now.
+      if (e?.data?.target) { this.target = e.data.target; this.notify("target.changed", { sessionId: this.id, target: this.target }); }
+      throw e;
+    }
     this.target = next;
     this.notify("target.changed", { sessionId: this.id, target: next });
   }
@@ -299,6 +312,7 @@ class Session {
       sessionId: this.id,
       workspace: this.workspace,
       target: this.target,
+      currentTarget: () => this.target,   // after a reopen the app is a new process
       dossier: this.dossier,
       reaMcpConfig: (o) => this.comp.rea.reaMcpConfig(o),
       ask: (q) => { live(); return this.ask(q); },
@@ -349,7 +363,14 @@ class Session {
         },
       },
       backend: {
-        deployFeature: (dir) => { live(); return this.comp.backend.deployFeature(dir); },
+        deployFeature: async (dir) => {
+          live();
+          const before = new Set(((await this.comp.backend.features?.().catch(() => null)) || []).map((f) => f?.id || f));
+          const r = await this.comp.backend.deployFeature(dir);
+          const id = r?.id || path.basename(String(dir));
+          if (!before.has(id)) this._features.add(id);
+          return r;
+        },
         call: ({ feature, path: p = "/", method, body, headers } = {}) => { live(); return this.comp.backend.call(feature, p, { method, body, headers }); },
         logs: (args = {}) => this.comp.backend.logs(typeof args === "string" ? args : args.feature),
       },
@@ -480,7 +501,8 @@ class Session {
       case "done": {
         if (!this.turn) return;
         const summary = summaryOf(ev.summary ?? ev.turn);
-        this.endTurn(this.preview ? { type: "done", summary, mod: this.preview.mod } : { type: "done", summary });
+        const usage = ev.usage && typeof ev.usage === "object" ? { usage: ev.usage } : {};
+        this.endTurn(this.preview ? { type: "done", summary, mod: this.preview.mod, ...usage } : { type: "done", summary, ...usage });
         return;
       }
       case "error":
@@ -510,6 +532,7 @@ class Session {
     await this.stopAgent();
     await this.revertPreview();
     await this.revertProbes();
+    await this.removeNewFeatures();
     this.emit({ type: "cancelled" });
     return { ok: true };
   }
@@ -518,8 +541,17 @@ class Session {
   async keep({ title } = {}) {
     if (!this.preview) throw new RpcError("There's no change to keep", RPC.app);
     if (title != null && typeof title !== "string") throw new RpcError("title must be a string", RPC.invalidParams);
-    const mod = { ...this.preview.mod, ...(title && { title: oneLine(title, 80) }), active: true };
+    // The person let Morse reopen the app to reach it; a kept change that
+    // needs that path is reopened the same way when they start the app again
+    // (the watcher, once per start). The prompt said so (permission.again).
+    const reopen = (this.preview.mod.parts || []).some((p) => this._reopened.has(ADAPTER_FOR[p?.kind]));
+    // A backend part's `dir` is the feature folder in this session's workspace,
+    // which goes when the session closes; the feature is deployed by now, and a
+    // saved mod names it by id.
+    const parts = (this.preview.mod.parts || []).map((p) => (p?.kind === "backend" ? (({ dir, ...rest }) => rest)(p) : p));
+    const mod = { ...this.preview.mod, parts, ...(title && { title: oneLine(title, 80) }), ...(reopen && { reopen: true }), active: true };
     const saved = await this.comp.mods.save(mod);
+    for (const p of saved.parts || []) if (p?.kind === "backend") this._features.delete(p.feature);
     this.turn = false;
     await this.stopAgent();
     // The watcher applies the kept mod with its own adapter sessions and owns it
@@ -537,11 +569,30 @@ class Session {
     return saved;
   }
 
+  // The Morse Backend features this session's agent deployed new, for a change
+  // the person did not keep: removed with their data, so Undo (or closing
+  // without Keep) leaves the person's server as it was. A feature a saved mod
+  // uses is never removed. Returns the ids removed.
+  async removeNewFeatures() {
+    if (!this._features.size) return [];
+    const saved = await this.comp.mods.list().catch(() => null);
+    if (!saved) return [];  // can't tell what is in use: keep everything
+    const used = new Set(saved.flatMap((m) => (m.parts || []).filter((p) => p?.kind === "backend").map((p) => p.feature)));
+    const removed = [];
+    for (const id of [...this._features]) {
+      this._features.delete(id);
+      if (used.has(id)) continue;
+      try { await this.comp.backend.removeFeature(id); removed.push(id); } catch (e) { this.log("remove feature", id, e?.message || e); }
+    }
+    return removed;
+  }
+
   async undo() {
     if (!this.preview) return { ok: true, reverted: false };
     const mod = this.preview.mod;
     const r = await this.revertPreview();
-    this._notes.push(`(The person undid your change "${mod.title}"; it is no longer applied.)`);
+    const removed = await this.removeNewFeatures();
+    this._notes.push(`(The person undid your change "${mod.title}"; it is no longer applied.${removed.length ? ` The Morse Backend feature${removed.length > 1 ? "s" : ""} you deployed for it (${removed.join(", ")}) and ${removed.length > 1 ? "their" : "its"} data were removed; deploy again if you need ${removed.length > 1 ? "them" : "it"}.` : ""})`);
     this.emit({ type: "reverted", ...(r.ok ? {} : { warning: "Part of the change couldn't be taken back. Restart the app to clear it." }) });
     return { ok: true, reverted: true };
   }
@@ -555,6 +606,7 @@ class Session {
     await this.revertPreview();
     for (const k of this._kept.splice(0)) await this.comp.mods.revert(k.tx, k.sessions).catch((e) => this.log("revert kept", e?.message || e));
     await this.revertProbes();
+    await this.removeNewFeatures();
     const all = await Promise.allSettled([...this._adapters.values()]);
     this._adapters.clear();
     for (const r of all) if (r.status === "fulfilled") await r.value.release();

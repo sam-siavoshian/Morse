@@ -59,7 +59,7 @@ export function createToolHandlers(deps) {
   };
 
   return {
-    async target_info() { return deps.target ?? null; },
+    async target_info() { return (typeof deps.currentTarget === "function" ? deps.currentTarget() : null) ?? deps.target ?? null; },
 
     async dossier({ section = "summary" } = {}) {
       const d = deps.dossier;
@@ -288,7 +288,7 @@ async function readResponse(res) {
     return { ok: res.ok ?? res.status < 400, status: res.status, contentType, body };
   }
   const h = res.headers || {};
-  return { ok: res.ok ?? res.status < 400, status: res.status, contentType: h["content-type"] ?? null, body: res.body ?? null };
+  return { ok: res.ok ?? res.status < 400, status: res.status, contentType: res.contentType ?? h["content-type"] ?? null, body: res.body ?? null };
 }
 
 function asImage(img) {

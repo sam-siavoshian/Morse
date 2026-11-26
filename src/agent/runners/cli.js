@@ -7,7 +7,7 @@
 //   runCli(config, hooks) -> { done: Promise<{ code, reason, stderr }>, cancel() }
 //   config: { bin, args, env, cwd, input, parseLine(line, api) }
 //   hooks:  { emit(event), signal?, idleMs?, maxMs?, isBusy?() }
-//   api (for parseLine): ready(info) · tool(name, input) · result({ ok, text }) · fail(message)
+//   api (for parseLine): ready(info) · tool(name, input) · result({ ok, text, usage? }) · fail(message)
 //
 // `reason` is null for a normal exit, else "abort" | "idle" | "timeout" | "guard".
 // isBusy() returning true (a morse tool call in flight, e.g. ask_user waiting
@@ -60,9 +60,9 @@ export function runCli(config, { emit, signal, idleMs = 10 * 60_000, maxMs = 60 
   const api = {
     ready: (info) => emit({ type: "ready", ...info }),
     tool: (name, input) => emit({ type: "tool", name, input }),
-    result: ({ ok, text }) => {
+    result: ({ ok, text, usage }) => {
       sawResult = true;
-      emit(ok ? { type: "done", summary: text || "" } : { type: "error", message: text || "The agent reported an error." });
+      emit(ok ? { type: "done", summary: text || "", ...(usage && { usage }) } : { type: "error", message: text || "The agent reported an error.", ...(usage && { usage }) });
       try { child.stdin.end(); } catch {}
     },
     fail: (message) => {

@@ -59,6 +59,15 @@ Tests are safe to run in parallel, several checkouts at once included: each
 file has its own home, servers and ports are picked by the OS, and tests wait
 on real conditions rather than sleeping.
 
+## End to end with the real AI
+
+`demo/e2e-real/run.mjs` runs one feature start to finish with your signed-in
+Claude Code: a desktop session, Chromium started as a person starts it, the
+service, the desktop shell and the bar, the Morse Backend. It checks the result
+itself and writes screenshots. It costs a real Claude Code run, so it isn't
+part of `npm test`. `MORSE_E2E_REPLAY` replays a recorded run with no model.
+What it found: [demo/e2e-real/README.md](../../demo/e2e-real/README.md).
+
 ## The ui path on Linux
 
 The ui adapter (`src/adapters/ui/`) reads any app's controls through AT-SPI2,

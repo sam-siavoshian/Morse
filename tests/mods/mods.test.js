@@ -196,3 +196,18 @@ test("safe start: two crashes hold a mod back; turning it on, or a clean run, cl
   assert.equal(isSafeToApply(recordClean(recordCrash(webMod()))), true);
   assert.equal(isSafeToApply({ ...webMod(), active: false }), false);
 });
+
+// A mod saved with its backend part pointing at the session workspace it was
+// built in (seen for real): once that folder is gone, the deployed feature is
+// used by its id instead of failing the whole mod.
+test("backend part: a dir that is gone falls back to the deployed feature id", async () => {
+  const { applyBackendPart } = await import("../../src/mods/backend.js");
+  const deployed = new Set(["archive"]);
+  const backend = {
+    ensureRunning: async () => ({ url: "http://127.0.0.1:1", token: "t" }),
+    deployFeature: async (idOrDir) => { if (idOrDir.startsWith("/")) throw new Error("no such folder"); if (!deployed.has(idOrDir)) throw new Error("not deployed"); return { id: idOrDir }; },
+  };
+  const r = await applyBackendPart({ kind: "backend", feature: "archive", dir: "/gone/work/s1/archive" }, backend);
+  assert.equal(r.feature, "archive");
+  await assert.rejects(applyBackendPart({ kind: "backend", feature: "other", dir: "/gone/x" }, backend), /not deployed/);
+});

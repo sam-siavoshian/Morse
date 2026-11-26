@@ -37,12 +37,38 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     return modsCache.filter((m) => comp.mods.isSafeToApply(m));
   }
 
-  function sessionFor(entry, name) {
+  // An app the person started the usual way, with no way in for an adapter
+  // that needs one (a browser with no debugging port): when they allowed Morse
+  // to reopen it for a change they then kept (mod.reopen), it is reopened once,
+  // as they started it plus that, and the mod applied to the new process. One
+  // try per instance; a failed reopen leaves the app running as it was.
+  async function reopen(entry, adapter, probe) {
+    entry.reopened = true;
+    const before = keyOf(entry.target);
+    let next;
+    try { next = await comp.targets.relaunch(entry.target, probe.relaunch, { ready: async (t) => (await adapter.probe(t)).ok }); }
+    catch (e) { next = e?.data?.target || null; if (next) rekey(entry, before, next); throw e; }
+    rekey(entry, before, next);
+    emit({ type: "app.reopened", targetId: next.id, pid: next.pid });
+    return next;
+  }
+  function rekey(entry, before, next) {
+    tracked.delete(before);
+    entry.target = next;
+    tracked.set(keyOf(next), entry);
+  }
+
+  function sessionFor(entry, name, { mayReopen = false } = {}) {
     if (!entry.sessions[name]) {
       entry.sessions[name] = (async () => {
         const adapter = comp.adapters.get(name);
         if (!adapter) throw new Error(`no ${name} adapter`);
-        const probe = await adapter.probe(entry.target);
+        let probe = await adapter.probe(entry.target);
+        if (!probe.ok && probe.needsRelaunch && probe.relaunch && mayReopen && !entry.reopened) {
+          log("watcher: reopening", entry.target.name, "so a kept change can come back");
+          await reopen(entry, adapter, probe);
+          probe = await adapter.probe(entry.target);
+        }
         if (!probe.ok) throw new Error(probe.reason || `can't reach this app through ${name}`);
         return attachments.acquire(entry.target, name);   // shared with sessions on this app
       })();
@@ -53,7 +79,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
 
   async function sessionsFor(entry, mod) {
     const out = {};
-    for (const p of mod.parts || []) if (["web", "native", "ui"].includes(p.kind) && !out[p.kind]) out[p.kind] = (await sessionFor(entry, p.kind)).session;
+    for (const p of mod.parts || []) if (["web", "native", "ui"].includes(p.kind) && !out[p.kind]) out[p.kind] = (await sessionFor(entry, p.kind, { mayReopen: mod.reopen === true })).session;
     return out;
   }
 
@@ -106,7 +132,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     }
     // Nothing applied: let the adapter sessions go, but remember what couldn't
     // be reached so the next pass doesn't probe it again right away.
-    if (!entry.applied.size) { await detachAll(entry); if (!entry.unreachable.size) tracked.delete(keyOf(target)); }
+    if (!entry.applied.size) { await detachAll(entry); if (!entry.unreachable.size) tracked.delete(keyOf(entry.target)); }
     return entry;
   }
 
