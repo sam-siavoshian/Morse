@@ -78,11 +78,14 @@ test("new-document source: guarded by URL and the out-of-bounds pages; idempoten
 
 test("program actions: undo handles, refusals, and only safe site permissions", async () => {
   const sent = [];
+  const live = new Set(["T1"]);
   let bounds = { left: 0, top: 0, width: 800, height: 600, windowState: "normal" };
   const root = {
     async send(method, params) {
       sent.push([method, params]);
-      if (method === "Target.createTarget") return { targetId: "NEW" };
+      if (method === "Target.createTarget") { live.add("NEW"); return { targetId: "NEW" }; }
+      if (method === "Target.closeTarget") { live.delete(params.targetId); return { success: true }; }
+      if (method === "Target.getTargets") return { targetInfos: [...live].map(targetId => ({ targetId })) };
       if (method === "Browser.getWindowBounds") return { bounds };
       if (method === "Browser.setWindowBounds") { bounds = { ...bounds, ...params.bounds }; return {}; }
       return {};
@@ -101,7 +104,8 @@ test("program actions: undo handles, refusals, and only safe site permissions", 
   assert.equal(sent.find(([m]) => m === "Target.createTarget")[1].url, "about:blank", "opened blank, then sent to the address");
   assert.deepEqual(nav[0], ["Page.navigate", { url: "https://b/" }]);
   assert.equal(await prog.undo(opened.handle.id), true);
-  assert.deepEqual(sent.at(-1), ["Target.closeTarget", { targetId: "NEW" }]);
+  assert.ok(sent.some(([m, p]) => m === "Target.closeTarget" && p?.targetId === "NEW"), "undo closes the tab it opened");
+  assert.equal(live.has("NEW"), false, "and checks it is gone");
 
   const w = await prog.act({ kind: "window", page: "T1", bounds: { width: 500 }, state: "normal" });
   assert.equal(bounds.width, 500);
