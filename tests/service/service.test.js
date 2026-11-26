@@ -333,7 +333,8 @@ test("watcher: saved mods come back when their app runs, and go when it exits", 
   await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2000, "applied on start");
   targets.length = 0;
   await waitUntil(() => service.watcher.tracked === 0, 2000, "cleaned up on exit");
-  assert.ok(comp.adapters._detaches >= 1);
+  // exited() forgets the entry first, then detaches: wait for the detach itself (seen racing on Windows)
+  await waitUntil(() => comp.adapters._detaches >= 1, 2000, "detached on exit");
   // A quick exit after apply counts against the mod; two of them turn it off.
   targets.push(fakeTarget());
   await waitUntil(() => service.watcher.tracked === 1, 2000, "re-applied");

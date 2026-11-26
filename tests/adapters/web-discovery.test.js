@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   portFromCommandLine, userDataDirFromCommandLine, readDevToolsActivePort, discoverEndpoint,
-  buildRelaunch, defaultUserDataDirs, pickFreePort, linuxArgv, splitTitle,
+  buildRelaunch, defaultUserDataDirs, pickFreePort, linuxArgv, splitTitle, windowsArgv,
 } from "../../src/adapters/web/discovery.js";
 import { primaryTarget, isChromium } from "../../src/adapters/web/index.js";
 import { runNowSource, onNewDocumentSource, offSource } from "../../src/adapters/web/kit.js";
@@ -218,3 +218,29 @@ test("backend bridge: query strings reach the feature (long-poll feed); bytes cr
   assert.deepEqual([...Buffer.from(up.result.body, "base64")], [0, 1, 2, 255], "a binary reply is returned intact");
 });
 
+
+// Seen on a real Windows runner: the reopened browser came back on its new-tab
+// page, because only --switches were kept, and a quoted --user-data-dir would
+// have kept its quotes. Windows splits command lines by fixed rules; Morse
+// uses them.
+test("windowsArgv splits a Windows command line the way Windows programs do", () => {
+  const B = "\\"; // one backslash
+  const p = (...parts) => parts.join(B);
+  assert.deepEqual(windowsArgv(`"${p("C:", "Program Files", "Chromium", "chrome.exe")}" --user-data-dir="${p("C:", "Users", "A B", "p")}" --no-first-run http://127.0.0.1:5000/start`),
+    [p("C:", "Program Files", "Chromium", "chrome.exe"), `--user-data-dir=${p("C:", "Users", "A B", "p")}`, "--no-first-run", "http://127.0.0.1:5000/start"]);
+  // "" is an empty argument; a\b keeps its backslash; \" is a literal quote; \\" is one backslash then the closing quote
+  assert.deepEqual(windowsArgv(`${p("C:", "a", "app.exe")} "x y" "" ${p("a", "b")} "q${B}"uote" "end${B}${B}"`),
+    [p("C:", "a", "app.exe"), "x y", "", p("a", "b"), 'q"uote', `end${B}`]);
+  assert.deepEqual(windowsArgv(`"${p("C:", "x", "a.exe")}"`), [p("C:", "x", "a.exe")]);
+  assert.deepEqual(windowsArgv(""), []);
+});
+
+test("discoverEndpoint on Windows: the relaunch keeps every argument exactly", async () => {
+  const B = "\\";
+  const exe = ["C:", "Apps", "Chat", "chat.exe"].join(B);
+  const cmd = `"${exe}" --user-data-dir="C:${B}Users${B}A B${B}chat" C:${B}Users${B}A${B}notes.txt --remote-debugging-port=0`;
+  const r = await discoverEndpoint({ pid: 9, exe, name: "Chat", platform: "win32" },
+    { platform: "win32", commandLine: cmd, version: async () => null, dirs: [], relaunchPort: 9555 });
+  assert.equal(r.needsRelaunch, true);
+  assert.deepEqual(r.relaunch.args, [`--user-data-dir=C:${B}Users${B}A B${B}chat`, `C:${B}Users${B}A${B}notes.txt`, "--remote-debugging-port=9555"]);
+});

@@ -89,6 +89,43 @@ export async function commandLine(pid, { platform = process.platform, read = p =
   return "";
 }
 
+// Windows: a command line back into argv, by the rules Windows programs
+// themselves use to split theirs (CommandLineToArgvW / the C runtime), so a
+// relaunch keeps every argument the app was started with exactly: a URL or a
+// file to open, and a --user-data-dir="C:\\Users\\A B\\profile" whose quotes
+// are not part of the path.
+//   argv[0]: up to the closing quote when quoted, else to the first space.
+//   then: 2n backslashes + " → n backslashes and a quote that opens/closes;
+//         2n+1 backslashes + " → n backslashes and a literal quote;
+//         "" inside quotes → a literal quote; other backslashes are literal.
+export function windowsArgv(cmd) {
+  const s = String(cmd ?? "");
+  const out = [];
+  let i = 0;
+  const n = s.length;
+  while (i < n && /\s/.test(s[i])) i++;
+  if (i >= n) return out;
+  if (s[i] === '"') { const end = s.indexOf('"', i + 1); out.push(end < 0 ? s.slice(i + 1) : s.slice(i + 1, end)); i = end < 0 ? n : end + 1; }
+  else { let j = i; while (j < n && !/\s/.test(s[j])) j++; out.push(s.slice(i, j)); i = j; }
+  for (;;) {
+    while (i < n && /\s/.test(s[i])) i++;
+    if (i >= n) return out;
+    let arg = "", quoted = false;
+    while (i < n && (quoted || !/\s/.test(s[i]))) {
+      if (s[i] === "\\") {
+        let k = i; while (k < n && s[k] === "\\") k++;
+        const count = k - i;
+        if (s[k] === '"') { arg += "\\".repeat(count >> 1); if (count & 1) { arg += '"'; i = k + 1; } else i = k; }
+        else { arg += "\\".repeat(count); i = k; }
+      } else if (s[i] === '"') {
+        if (quoted && s[i + 1] === '"') { arg += '"'; i += 2; }
+        else { quoted = !quoted; i++; }
+      } else arg += s[i++];
+    }
+    out.push(arg);
+  }
+}
+
 // A --remote-debugging-port already on the command line → its port, or null.
 // Port 0 ("pick one") is not a port we can use; DevToolsActivePort has it.
 export function portFromCommandLine(cmd = "") {
@@ -143,8 +180,10 @@ export async function discoverEndpoint(target, opts = {}) {
   const platform = opts.platform || target?.platform || process.platform;
   const version = opts.version || (p => versionAt(p));
 
-  const argv = opts.argv ?? (platform === "linux" ? linuxArgv(target?.pid, opts.read) : null);
+  let argv = opts.argv ?? (platform === "linux" ? linuxArgv(target?.pid, opts.read) : null);
   const cmd = opts.commandLine ?? (argv ? argv.join(" ") : await commandLine(target?.pid, { platform }));
+  // Windows keeps the command line as one string, but splits it by fixed rules.
+  if (!argv && platform === "win32" && cmd) argv = windowsArgv(cmd);
 
   const cmdPort = portFromCommandLine(cmd);
   if (cmdPort) {
@@ -176,8 +215,9 @@ export async function discoverEndpoint(target, opts = {}) {
 // { exe, args, app, note }: reopen `exe` with `args`. The caller (the service,
 // after the person said yes) closes the app and starts this; then the new
 // process's command line carries the port, and discoverEndpoint finds it.
-// args are the app's own arguments (exact on Linux; on macOS/Windows only its
-// --switches, since a joined command line can't be split reliably), minus any
+// args are the app's own arguments (exact on Linux and Windows; on macOS only
+// its --switches, since ps joins the arguments with spaces and that can't be
+// split back reliably), minus any
 // debugging or origin-widening switch it had, plus our port. Recent Google
 // Chrome ignores the switch on its default profile by design; then the port
 // never answers and the caller reports that.
