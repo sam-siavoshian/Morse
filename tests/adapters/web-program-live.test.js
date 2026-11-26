@@ -67,7 +67,11 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
   // Chromium's sandbox can't start. Morse never adds or asks for it.
   const args = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", `${origin}/start`];
   if (process.platform === "linux") args.unshift("--no-sandbox");
-  const proc = spawn(exe, args, { stdio: "ignore" });
+  // Windows: started detached, as a person (or Morse's relaunch) starts it. A
+  // child Node keeps attached is inside Node's job object, and there Chromium's
+  // renderers never started: the first page stayed "" forever (seen on the
+  // Windows runner; the same browser reopened detached loaded fine).
+  const proc = spawn(exe, args, { stdio: "ignore", detached: process.platform === "win32" });
   let exited = false;
   proc.on("exit", () => { exited = true; });
   const port = await until(() => !exited && readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0], 20000, 100);
@@ -188,7 +192,8 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
     await session.program({ kind: "navigate", page: settings.id, url: "chrome://settings/security" });
     const sec = await until(async () => (await session.pages()).pages.find(x => x.id === settings.id && x.url.includes("/security")));
     assert.equal(sec.access, "read");
-    assert.ok((await session.inspect({ page: sec.id, what: "outline", depth: 1 })).outline, "a security page can be read");
+    // read once its document is there (the navigation may still be swapping documents)
+    assert.ok(await until(async () => (await session.inspect({ page: sec.id, what: "outline", depth: 1 })).outline), "a security page can be read");
     await assert.rejects(session.inspect({ page: sec.id, what: "eval", expression: "1" }), /security settings/);
     await assert.rejects(session.apply({ kind: "web", where: { page: sec.id }, css: "body{}" }), /security settings/);
     await assert.rejects(session.program({ kind: "permission", origin, name: "camera" }), /only these site permissions/);

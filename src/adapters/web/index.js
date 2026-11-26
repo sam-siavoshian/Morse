@@ -645,6 +645,7 @@ function pageGlobals() {
 }
 function domOutline(maxDepth, rootSel) {
   const root = document.querySelector(rootSel) || document.body || document.documentElement;
+  if (!root) return null; // a page between documents has neither (seen on macOS, right after a navigation)
   const sel = el => {
     const parts = [];
     for (let e = el; e && e.nodeType === 1 && parts.length < 5; e = e.parentElement) {
