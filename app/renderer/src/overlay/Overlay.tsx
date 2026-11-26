@@ -473,7 +473,7 @@ function Mods({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       <AlertDialogPopup>
         <AlertDialogHeader>
           <AlertDialogTitle>Remove {removing?.title}?</AlertDialogTitle>
-          <AlertDialogDescription>It leaves {app} for good.</AlertDialogDescription>
+          <AlertDialogDescription>It leaves {app} for good.{removing?.parts?.some((p) => p.kind === "backend") ? " What it saved on your Morse Backend is deleted too." : ""}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>

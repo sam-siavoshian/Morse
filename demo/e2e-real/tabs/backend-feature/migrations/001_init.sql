@@ -7,13 +7,7 @@ CREATE TABLE session_tabs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   pos INTEGER NOT NULL,
-  url TEXT NOT NULL,
-  title TEXT NOT NULL
+  title TEXT,
+  url TEXT NOT NULL
 );
-CREATE TABLE live_tabs (
-  tab_id TEXT PRIMARY KEY,
-  url TEXT NOT NULL,
-  title TEXT NOT NULL,
-  seen_at INTEGER NOT NULL,
-  opened_at INTEGER NOT NULL
-);
+CREATE INDEX idx_tabs_session ON session_tabs(session_id);

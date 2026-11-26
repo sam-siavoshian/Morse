@@ -9,11 +9,14 @@
 // the Morse service (src/service), the desktop shell (app/) with its bar, the
 // agent runner and Claude Code (signed in on this machine), the `morse` tools,
 // the adapters and the Morse Backend. What is scripted: the request text, the
-// person's answers to the bar's prompts (always "yes", through the same
-// session.answer call the bar's buttons make), Keep / Undo (session.keep /
-// session.undo, the same calls), and the checks afterwards, which read the page
+// person's answers to the bar's prompts (always "yes"), Keep / Undo
+// (session.keep, session.undo or, for a kept change, mods.remove: the calls the
+// bar's buttons make), and the checks afterwards, which read the page
 // over its DevTools endpoint and the feature's own database directly, never
-// through anything the agent says.
+// through anything the agent says. The bar's prompts are read from its
+// accessibility tree and answered by pressing its own buttons (the shell starts
+// with --force-renderer-accessibility, as a screen reader would turn it on);
+// session.answer is only the fallback.
 //
 // Needs: Linux with Xvfb, dbus-launch, at-spi2-core, openbox, xcompmgr,
 // xdotool, ImageMagick (docs/dev/testing.md); Playwright's Chromium; app/ui
@@ -25,6 +28,7 @@
 //      MORSE_E2E_SHOTS where screenshots go (default docs/screenshots/v2)
 //      MORSE_E2E_HOLD=1 leave everything running at the end, for a look around
 //      MORSE_E2E_MAX_MIN   stop the agent after this many minutes (default 45)
+//      MORSE_E2E_DISPLAY_FROM  first X display number to try (default 150)
 //      MORSE_E2E_DRY=1  check the plumbing only: the agent is set to one that can't start
 //      MORSE_E2E_REPLAY=<transcript.jsonl>  no model: replay the file writes and
 //                       `morse` tool calls of a recorded Claude Code run (Claude
@@ -87,7 +91,7 @@ async function until(what, fn, ms = 30000, every = 200) {
 // ---------------------------------------------------------------- the desktop
 async function desktop() {
   if (process.env.MORSE_E2E_DISPLAY) { env.DISPLAY = process.env.MORSE_E2E_DISPLAY; return; }
-  let n = 120;
+  let n = Number(process.env.MORSE_E2E_DISPLAY_FROM) || 150; // away from other desktops on this machine
   while (existsSync(`/tmp/.X11-unix/X${n}`)) n++;
   env.DISPLAY = `:${n}`;
   // 3200x2000 pixels at a device scale of 2: a 1600x1000 desktop, captured sharp.
@@ -138,6 +142,34 @@ function chromiumPid() {
   return null;
 }
 const debugPort = (pid) => { try { return Number(/--remote-debugging-port=(\d+)/.exec(readFileSync(`/proc/${pid}/cmdline`, "utf8"))?.[1]) || null; } catch { return null; } };
+// The desktop shell's main process (Electron), and the buttons its windows show
+// right now, read from the accessibility tree the way a screen reader sees them.
+// It is the child of the `electron` launcher this script started (another
+// Morse shell may be running on this machine, on another desktop).
+let shellLauncher = null;
+function shellMainPid() {
+  if (!shellLauncher?.pid) return null;
+  for (const d of readdirSync("/proc").filter((n) => /^\d+$/.test(n))) {
+    try {
+      if (Number(/^PPid:\s*(\d+)/m.exec(readFileSync(`/proc/${d}/status`, "utf8"))?.[1]) !== shellLauncher.pid) continue;
+      if (!readFileSync(`/proc/${d}/cmdline`, "utf8").includes("--type=")) return Number(d);
+    } catch {}
+  }
+  return null;
+}
+let AX = null;
+async function shellButtons() {
+  AX ||= await import(path.join(ROOT, "src/adapters/ui/ax.js"));
+  const pid = shellMainPid();
+  if (!pid) return [];
+  // The accessibility bus is this desktop's (env), not the one this script started in.
+  const t = await AX.readTree({ pid, platform: "linux" }, { run: (f, a, o = {}) => AX.defaultRun(f, a, { ...o, env }) });
+  return t.ok ? AX.findNodes(t.tree, "", { role: "push button", limit: 300 }).filter((n) => n.bounds?.width > 0) : [];
+}
+const clickAt = async (b) => {
+  sh("xdotool", ["mousemove", "--sync", String(Math.round(b.x + b.width / 2)), String(Math.round(b.y + b.height / 2))]);
+  await sleep(200); sh("xdotool", ["click", "1"]);
+};
 const chromeWindow = (pid) => sh("xdotool", ["search", "--onlyvisible", "--pid", String(pid)]).trim().split(/\s+/).filter(Boolean).pop() || null;
 
 // ---------------------------------------------------------------- reading the page (the checks)
@@ -230,7 +262,9 @@ async function main() {
   await new Promise((r) => site.listen(0, "127.0.0.1", r));
   const SITE = `http://127.0.0.1:${site.address().port}`;
   state.site = SITE;
-  const READS = ["lentil-soup-recipe", "trail-map-of-the-ridge", "notes-on-tide-pools"].map((s) => `${SITE}/read/${s}`);
+  // The tabs to save: two on the site, one on another origin (the same server
+  // as "localhost"), so "all my open tabs" isn't only one site's.
+  const READS = [`${SITE}/read/lentil-soup-recipe`, `${SITE}/read/trail-map-of-the-ridge`, `${SITE.replace("127.0.0.1", "localhost")}/read/notes-on-tide-pools`];
   const urls = FEATURE === "archive" ? [`${SITE}/`] : READS;
 
   if (process.env.MORSE_E2E_REPLAY) replay(process.env.MORSE_E2E_REPLAY, SITE);
@@ -250,7 +284,7 @@ async function main() {
   state.chromiumPid = pid0; saveState();
   await sleep(2500);
 
-  start(path.join(ROOT, "app", "node_modules", ".bin", "electron"), [...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--force-device-scale-factor=2", path.join(ROOT, "app")], { out: path.join(OUT, "shell.out") });
+  shellLauncher = start(path.join(ROOT, "app", "node_modules", ".bin", "electron"), [...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--force-device-scale-factor=2", "--force-renderer-accessibility", path.join(ROOT, "app")], { out: path.join(OUT, "shell.out") });
   await until("the shell's shortcut", () => (existsSync(path.join(OUT, "shell.out")) && /shortcut .* registered/.test(readFileSync(path.join(OUT, "shell.out"), "utf8"))) || null, 40000);
 
   // A plumbing check that spends no tokens: an agent that can't start.
@@ -290,6 +324,7 @@ async function main() {
   state.sessionId = sid; saveState();
   await sleep(1500);
   shot("bar-open");
+  log("the bar's buttons (accessibility):", JSON.stringify((await shellButtons().catch((e) => [e.message])).map((b) => b.name ?? b)), "shell pid", shellMainPid());
   sh("xdotool", ["type", "--delay", "12", REQUESTS[FEATURE]]);
   await sleep(400);
   shot("bar-typed");
@@ -309,10 +344,24 @@ async function main() {
       if (ev.type === "tool" && !workingShot && Date.now() - runStart > 45_000) { workingShot = true; shot("bar-working"); }
       if (ev.type === "permission" && !answered.has(ev.id)) {
         answered.add(ev.id);
-        await sleep(900); shot(`bar-permission-${ev.permission?.kind || "ask"}`);
-        await sleep(1200);
-        log("person", "allows", ev.permission?.kind);
-        await client.call("session.answer", { sessionId: sid, id: ev.id, grant: true }).catch((e) => log("answer", e.message));
+        // The person reads the prompt. Meanwhile the agent may keep calling
+        // tools; the prompt must stay on the bar (bug 6 of the first runs).
+        const at = events.length;
+        await sleep(4000);
+        const later = events.slice(at + 1).filter((e) => e.type === "tool" || e.type === "progress").length;
+        const buttons = await shellButtons().catch(() => []);
+        const notNow = buttons.find((b) => /not now/i.test(b.name || ""));
+        const allow = notNow && buttons.filter((b) => b !== notNow && Math.abs(b.bounds.y - notNow.bounds.y) < 30).sort((a, b) => a.bounds.x - b.bounds.x)[0];
+        shot(`bar-permission-${ev.permission?.kind || "ask"}`);
+        check(`the bar shows the "${ev.permission?.kind || "ask"}" prompt (agent events while it waited: ${later})`, notNow && allow, JSON.stringify(buttons.map((b) => b.name)).slice(0, 300));
+        state.permissions = [...(state.permissions || []), { kind: ev.permission?.kind, visible: !!(notNow && allow), eventsWhileWaiting: later }];
+        log("person", "allows", ev.permission?.kind, allow ? `by pressing "${allow.name}" in the bar` : "(no button found; answering the way the bar does)");
+        if (allow) { await clickAt(allow.bounds); await sleep(2500); }
+        // If the press didn't reach the service, answer the way the bar does.
+        // "No question is waiting" means the press worked.
+        await client.call("session.answer", { sessionId: sid, id: ev.id, grant: true }).then(
+          () => log("the bar's button didn't answer; answered through session.answer"),
+          (e) => log("answer:", e.message, allow ? "(the bar's button answered it)" : ""));
       }
       if (ev.type === "question" && !answered.has(ev.id)) {
         answered.add(ev.id);
@@ -383,6 +432,8 @@ async function searchFor(port, SITE, word, label) {
 }
 
 async function verifyArchive({ client, sid, SITE }) {
+  const review = kitReview(state.preview.parts);
+  check("the AI's page code uses the kit as briefed", state.preview.parts.some((p) => p.kind === "web") && !review.issues.length, JSON.stringify(review));
   let pid = chromiumPid(), port = debugPort(pid);
   check("Chromium is reachable for the checks (Morse reopened it with a local debugging port)", port, `pid ${pid}`);
   if (!port) return;
@@ -443,24 +494,45 @@ async function verifyArchive({ client, sid, SITE }) {
   log("service log tail:\n" + sh("tail", ["-n", "30", path.join(HOME, "logs", "service.log")]));
 }
 
+// How the AI's page code uses Morse's kit (bug 9 of the first runs): a JSON
+// body arrives parsed; only what goes through the kit, or is registered with
+// morse.cleanup, is undone.
+function kitReview(parts) {
+  const js = parts.filter((p) => p.kind === "web" && p.js).map((p) => p.js).join("\n");
+  const issues = [];
+  if (/JSON\.parse\([^)]*\.body/.test(js)) issues.push("JSON.parse of a reply body");
+  if (/\bmorse\.onRevert\b/.test(js)) issues.push("morse.onRevert (doesn't exist)");
+  const raw = (re) => (js.match(re) || []).length;
+  const cleanups = raw(/\bmorse\.cleanup\(/g);
+  for (const [what, re] of [["addEventListener", /(?<!morse\.on\()(?<![.\w]on\()\baddEventListener\(/g], ["MutationObserver", /new MutationObserver\(/g], ["setInterval", /(?<!morse\.)\bsetInterval\(/g]]) {
+    const n = raw(re);
+    if (n && !cleanups) issues.push(`${n} plain ${what} with no morse.cleanup`);
+  }
+  const kit = [...new Set((js.match(/\bmorse\.(\w+)/g) || []))];
+  return { issues, kit, cleanups };
+}
+
 async function verifyTabs({ client, sid, SITE, READS }) {
-  const pid = chromiumPid(), port = debugPort(pid);
+  let pid = chromiumPid(), port = debugPort(pid);
   const parts = state.preview.parts;
   const ui = parts.some((p) => p.kind === "ui"), web = parts.some((p) => p.kind === "web");
   log("the control is", ui ? "drawn over the window (ui)" : "", web ? "in pages (web)" : "");
+  const declared = parts.filter((p) => p.kind === "web" && Array.isArray(p.program)).flatMap((p) => p.program);
+  check("the AI declared the program capability (tabs.list and tabs.open) on its web part", declared.includes("tabs.list") && declared.includes("tabs.open"), JSON.stringify(declared));
+  const review = kitReview(parts);
+  log("kit use:", JSON.stringify(review));
   const ax = await import(path.join(ROOT, "src/adapters/ui/ax.js"));
-  const shellPid = () => Number(sh("xdotool", ["getwindowpid", sh("xdotool", ["search", "--onlyvisible", "--name", "^Morse parts$"]).trim().split(/\s+/)[0] || "0"]).trim()) || null;
+  const shellPid = shellMainPid;
   // Find and press a control whose label matches `re`: a drawn part first, then the pages.
-  async function press(re, what) {
+  async function pressOnce(re, what, not = null) {
     if (ui) {
       const sp = shellPid();
       const node = sp && await until(`${what} on the parts window`, async () => {
-        const t = await ax.readTree({ pid: sp, platform: "linux" });
+        const t = await ax.readTree({ pid: sp, platform: "linux" }, { run: (f, a, o = {}) => ax.defaultRun(f, a, { ...o, env }) });
         return t.ok ? ax.findNodes(t.tree, "", { role: "push button", limit: 200 }).find((n) => re.test(n.name || "") && n.bounds?.width > 0) : null;
       }, 10000).catch(() => null);
       if (node) {
-        sh("xdotool", ["mousemove", "--sync", String(Math.round(node.bounds.x + node.bounds.width / 2)), String(Math.round(node.bounds.y + node.bounds.height / 2))]);
-        await sleep(200); sh("xdotool", ["click", "1"]);
+        await clickAt(node.bounds);
         log("pressed", what, `"${node.name}" (drawn over the window)`);
         return true;
       }
@@ -468,58 +540,108 @@ async function verifyTabs({ client, sid, SITE, READS }) {
     if (port) {
       for (const t of (await targets(port)).filter((x) => x.type === "page")) {
         const p = await cdp(t.webSocketDebuggerUrl);
+        // A control's words: its text, label and tooltip (an icon button has only a tooltip).
+        const match = `(el) => (el.tagName === "BUTTON" || el.getAttribute?.("role") === "button" || el.tagName === "A") && ((w) => ${re}.test(w) && !(${not || "/$^/"}).test(w))([el.innerText, el.getAttribute("aria-label"), el.title].filter(Boolean).join(" "))`;
         try {
-          const b = await p.evaluate(boxOf(`(el) => (el.tagName === "BUTTON" || el.getAttribute?.("role") === "button" || el.tagName === "A") && ${re}.test(el.innerText || el.getAttribute("aria-label") || el.title || "")`));
-          if (b) { await p.send("Page.bringToFront"); await p.click(b.x, b.y); log("pressed", what, `"${b.text}" in ${t.url}`); return true; }
-        } finally { p.close(); }
+          const b = await p.evaluate(boxOf(match));
+          if (b) { await p.send("Page.bringToFront"); await sleep(300); const b2 = await p.evaluate(boxOf(match)) || b; await p.click(b2.x, b2.y); log("pressed", what, `"${b2.text}" in ${t.url}`); return true; }
+        } catch {} finally { p.close(); }
       }
     }
     return false;
   }
+  // The control may sit in a panel behind a toggle: open it when it doesn't show.
+  // The panel's toggle is never the save control itself (pressing that saves again).
+  const SAVE = /^\W*save\b|save (all|open|tabs)/i, REOPEN = /reopen|restore|open all|^\W*open\b/i;
+  const press = async (re, what, toggle = /tabs?|lists?|saved|sessions?/i) =>
+    (await pressOnce(re, what)) || ((await pressOnce(toggle, `the panel (for ${what})`, SAVE)) && (await sleep(1000), await pressOnce(re, what)));
+  const pages = async () => (await targets(port)).filter((x) => x.type === "page").map((x) => x.url);
+  // How many stored rows mention each tab's address.
+  const mentions = () => READS.map((u) => Object.values(featureData()).flat().filter((row) => JSON.stringify(row).includes(u)).length);
+  const pageSays = async (url, re) => {
+    const t = (await targets(port)).find((x) => x.type === "page" && x.url === url); if (!t) return false;
+    const p = await cdp(t.webSocketDebuggerUrl);
+    try { return await p.evaluate(`${ALL}.some((el) => ${re}.test((el.shadowRoot ? el.shadowRoot.textContent : el.innerText) || ""))`); } catch { return false; } finally { p.close(); }
+  };
+  // Close the saved tabs (the person keeps one tab of their own open, since
+  // closing every tab would quit the browser), then reopen them with ONE press.
+  async function closeAndReopen(label) {
+    for (const t of (await targets(port)).filter((x) => x.type === "page" && READS.includes(x.url))) await fetch(`http://127.0.0.1:${port}/json/close/${t.id}`);
+    await until("the saved tabs to close", async () => !(await pages()).some((u) => READS.includes(u)), 8000).catch(() => {});
+    log(`${label}: open pages after closing`, await pages());
+    const again = await press(REOPEN, "reopen");
+    if (!check(`${label}: there is a reopen control`, again)) return false;
+    const back = await until("the tabs to come back", async () => { const u = await pages(); return READS.every((r) => u.includes(r)) ? u : null; }, 12000).catch(() => null);
+    const now = await pages();
+    return check(`${label}: one press reopens ALL ${READS.length} saved tabs`, back, `${READS.filter((r) => now.includes(r)).length}/${READS.length} back: ${JSON.stringify(now)}`);
+  }
+
   shot("control-preview");
   const before = JSON.stringify(featureData());
-  // How many stored rows mention each tab's address (a feature may also keep a live list of open tabs).
-  const mentions = () => READS.map((u) => Object.values(featureData()).flat().filter((row) => JSON.stringify(row).includes(u)).length);
   const m0 = mentions();
-  // The control may sit in a panel behind a toggle: open it when no save control shows.
-  let pressed = await press(/^\s*save\b/i, "save") || await press(/save/i, "save");
-  if (!pressed && await press(/tabs?|lists?|saved/i, "the panel")) { await sleep(800); pressed = await press(/^\s*save\b/i, "save") || await press(/save/i, "save"); }
-  if (!check("there is a save-tabs control", pressed, "")) return;
-  await sleep(2500);
-  shot("after-save");
+  if (!check("there is a save-tabs control", await press(SAVE, "save"), "")) return;
+  await until("the saved tabs in the feature's data", () => mentions().every((n, i) => n > m0[i]), 8000).catch(() => {});
   const m1 = mentions();
-  check("pressing it stores every open tab in the Morse feature", m1.every((n, i) => n > m0[i]), `rows mentioning each tab: before ${JSON.stringify(m0)}, after ${JSON.stringify(m1)}`);
-  // The person opens their own site in a new tab (closing every tab would quit
-  // the browser), closes the saved tabs, then reopens them from the list.
+  check("pressing it stores every open tab (both sites) in the Morse feature's database", m1.every((n, i) => n > m0[i]), `rows mentioning each tab: before ${JSON.stringify(m0)}, after ${JSON.stringify(m1)}`);
+  // Show the saved list (a panel may need its toggle) for the screenshot.
+  const listShown = () => until("the saved list", () => pageSays(READS[0], REOPEN), 3000).catch(() => false);
+  // (A toggle may first close a panel that shows only "Saved", so up to twice.)
+  for (let i = 0; i < 2 && !(await listShown()); i++) await pressOnce(/tabs?|lists?|saved|sessions?/i, "the saved lists", SAVE);
+  await sleep(800);
+  shot("saved-list");
+  // A tab of the person's own, then close the saved ones and reopen.
   await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(SITE + "/")}`, { method: "PUT" });
   await sleep(2500);
-  for (const t of (await targets(port)).filter((x) => x.type === "page" && READS.includes(x.url))) await fetch(`http://127.0.0.1:${port}/json/close/${t.id}`);
+  if (await closeAndReopen("preview")) { await sleep(1500); shot("all-reopened"); }
+
+  // Keep.
+  const kept = await client.call("session.keep", { sessionId: sid });
+  log("kept", kept.id, kept.title);
   await sleep(1500);
-  const open = async () => (await targets(port)).filter((x) => x.type === "page").map((x) => x.url);
-  log("open pages after closing", await open());
-  let again = await press(/reopen|restore|open all|^\s*open\b/i, "reopen");
-  if (!again && await press(/saved|lists?|history/i, "the list")) { await sleep(1500); again = await press(/reopen|restore|open all|^\s*open\b/i, "reopen"); }
-  check("there is a reopen control", again);
-  await sleep(4000);
-  const reopened = await open();
-  shot("after-reopen");
-  check("reopening brings the saved tabs back", READS.every((u) => reopened.includes(u)), JSON.stringify(reopened));
-  // Undo.
-  await client.call("session.undo", { sessionId: sid });
+  sh("xdotool", ["key", "--clearmodifiers", "ctrl+shift+space"]);
   await sleep(3000);
+  check("kept: the mod is saved, with its program capability", (await client.call("mods.list")).some((m) => m.id === kept.id && m.active !== false && m.parts.some((p) => p.program?.includes("tabs.open"))));
+
+  // Restart Chromium the way the person would: close it, open it again.
+  process.kill(pid, "SIGTERM");
+  await until("Chromium to close", () => !chromiumPid(), 15000);
+  log("Chromium closed; the person opens it again");
+  startChromium([`${SITE}/`]);
+  pid = await until("Chromium", () => chromiumPid());
+  await until("Chromium's window", () => chromeWindow(pid), 30000);
+  const backAfter = await until("the feature to come back", async () => {
+    port = debugPort(chromiumPid());
+    if (!port) return null;
+    for (const t of (await targets(port)).filter((x) => x.type === "page")) {
+      const p = await cdp(t.webSocketDebuggerUrl);
+      try { if (await p.evaluate(`${ALL}.some((el) => (el.tagName === "BUTTON") && /save|tabs?|lists?/i.test(el.innerText || el.getAttribute("aria-label") || ""))`)) return t.url; } catch {} finally { p.close(); }
+    }
+    return null;
+  }, 90000, 1000).catch(() => null);
+  pid = chromiumPid();
+  check("after a Chromium restart: the feature comes back", backAfter, port ? String(backAfter) : "Chromium has no debugging port after the restart");
+  if (backAfter) {
+    await sleep(1500);
+    await closeAndReopen("after a Chromium restart");
+  }
+
+  // Undo: the person removes the kept change (the bar's Remove).
+  await client.call("mods.remove", { id: kept.id });
+  await sleep(4000);
   shot("after-undo");
   const overlays = await client.call("ui.overlays");
   check("undo: nothing is drawn over the window", !overlays.length, JSON.stringify(overlays).slice(0, 200));
   const left = [];
   for (const t of (await targets(port)).filter((x) => x.type === "page")) {
     const p = await cdp(t.webSocketDebuggerUrl);
-    try { if (await p.evaluate(`${ALL}.some((el) => /save.*tab|saved tabs/i.test(el.innerText || ""))`)) left.push(t.url); } catch {} finally { p.close(); }
+    try { if (await p.evaluate(`${ALL}.some((el) => el.tagName === "BUTTON" && /save.*tab|saved|tab lists?|reopen/i.test(el.innerText || el.getAttribute("aria-label") || ""))`)) left.push(t.url); } catch {} finally { p.close(); }
   }
   check("undo: no control left in any page", !left.length, left.join(", "));
   const features = await backendFeatures();
   const mine = parts.filter((p) => p.kind === "backend").map((p) => p.feature);
   check("undo: the feature is gone from the Morse Backend", features && !mine.some((f) => features.includes(f)), JSON.stringify(features));
-  check("undo: its stored data is gone", JSON.stringify(featureData()) === before || !READS.some((u) => dataHas(u).length), JSON.stringify(READS.map((u) => dataHas(u))));
+  check("undo: its stored data is gone", !READS.some((u) => dataHas(u).length), JSON.stringify(READS.map((u) => dataHas(u))));
+  log("service log tail:\n" + sh("tail", ["-n", "30", path.join(HOME, "logs", "service.log")]));
 }
 
 // A recorded run's steps for the fake `claude`: its file writes (relative to

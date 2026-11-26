@@ -14,7 +14,7 @@ and the Morse Backend in Node mode.
 
 ```bash
 node demo/e2e-real/run.mjs archive      # feature 1, with your signed-in Claude Code
-node demo/e2e-real/run.mjs tabs         # feature 2
+node demo/e2e-real/run.mjs tabs         # feature 2 (Chromium's own tabs)
 MORSE_E2E_REPLAY=<claude transcript .jsonl> node demo/e2e-real/run.mjs archive
                                         # no model: replays a recorded run's file
                                         # writes and morse tool calls through the
@@ -30,7 +30,9 @@ entries in memory and shows only the five newest.
 ### 1. "Keep a searchable archive of everything I write here, and add a search box that finds old entries."
 
 **Works end to end.** Run 4 passed all 15 checks, and a replay of it without the
-model passed all 15 again.
+model passed all 15 again. In the second round, run 10 (a new AI, same request) passed all
+17, including the two below: the bar showed its "Restart chrome?" prompt and
+was answered with its own button, and the page code used the kit as briefed.
 
 What the AI built (`archive/`):
 
@@ -64,49 +66,49 @@ The bar during the run:
 |---|---|---|---|
 | ![](../../docs/screenshots/v2/e2e-archive-bar-typed.png) | ![](../../docs/screenshots/v2/e2e-archive-bar-permission-relaunch.png) | ![](../../docs/screenshots/v2/e2e-archive-bar-working.png) | ![](../../docs/screenshots/v2/e2e-archive-bar-done.png) |
 
-The "Asked to restart" shot is from the replay of run 4. In the real runs the
-bar hid that prompt (bug 6 below), so the real shot shows the working screen.
+The "Asked to restart" shot is from the second round's real run 10 (below): the
+prompt is on the bar, and the driver answered it by pressing the bar's own
+"Restart" button, found through the accessibility tree.
 
 ### 2. "Add a button that saves all my open tabs to a list I can reopen later."
 
-**Partly works.** The button, the saved lists and Undo work. Reopening brought
-back only one tab of three.
+**Works end to end** since Morse gained the program capability
+(`docs/dev/program-capability.md`). Runs 9 and 11 of the second round passed
+every check; in the first round reopening brought back 1 tab of 3.
 
-What the AI built in run 6 (`tabs/`). Run 5 built nearly the same design:
+What the AI built in run 11 (`tabs/`). Runs 8 and 9 built nearly the same
+design, unprompted:
 
-- **In every page of the site** (`web-part.js`, scoped to the site's origin):
-  each tab sends a heartbeat (`/beat`, `/gone`) to the feature. A floating
-  "Tab lists" button opens a panel with "Save all open tabs" and, for each
-  saved list, "Reopen all" and "Delete". Reopening uses `window.open`.
-- **On the Morse server** (`backend-feature/`, id `tab-sessions`): `/beat`,
-  `/gone`, `POST /save` (snapshots the live tabs), `GET /sessions`,
-  `DELETE /sessions/:id`.
-- **Its data**: `live_tabs`, `sessions` and `session_tabs` tables in SQLite.
+- **In every page** (`web-part.js`, `web-part.css`, `where: { all: true }`,
+  `program: ["tabs.list", "tabs.open"]`): two buttons, "Save all tabs" and
+  "Saved lists". Save calls `morse.program.tabs.list()` and posts the tabs to the
+  feature. Each saved list has "Reopen all", which calls
+  `morse.program.tabs.open(url)` for each tab, and "Delete".
+- **On the Morse server** (`backend-feature/`, id `tab-sessions`):
+  `POST /save`, `GET /sessions`, `DELETE /sessions/:id`.
+- **Its data**: `sessions` and `session_tabs` tables in SQLite.
 
-| Check (run 6, then a model-free replay of run 6 with a fixed checker) | Result |
+The three tabs are two pages of the local site and one on another origin
+(`localhost` instead of `127.0.0.1`), so "all my open tabs" isn't one site's
+pages.
+
+| Check (run 11; run 9 passed the same) | Result |
 |---|---|
-| A control appears | pass |
-| Pressing it stores every open tab in a saved list | pass (replay; the real run's checker pressed a hidden button) |
-| A "Reopen all" control appears | **fail**: the AI's client code `JSON.parse`s an already-parsed body, so the list never draws (bug 9, a briefing gap, now fixed) |
-| With that one line corrected (diagnostic only), reopening brings the tabs back | **fail: 1 of 3**. Chromium's popup blocker lets a page open one tab per click |
-| Undo: nothing left in any page, nothing drawn, the feature **and its data** gone from the Morse server | pass (bug 3's fix, seen working) |
+| The AI declared the program capability (`tabs.list`, `tabs.open`) on its web part | pass |
+| A save control appears in the page | pass |
+| Pressing it stores all 3 tabs, both origins, in `tab-sessions.sqlite` | pass |
+| The person opens a tab of their own and closes the 3. **One** press of "Reopen all" brings all 3 back | pass (3/3) |
+| Keep: the mod is saved with its `program` declaration | pass |
+| Chromium closed and opened again the person's way: the watcher reopens it once, the buttons come back, one press of "Reopen all" brings all 3 back | pass (3/3) |
+| Undo (the bar's Remove on the kept change): nothing drawn, no button in any page, `tab-sessions` gone from the Morse server, and its data | pass (needed bug 10's fix) |
 
-| The control | Its panel (replay) | After Undo |
+| The saved list | All three tabs back from one press |
+|---|---|
+| ![The saved list with Reopen all](../../docs/screenshots/v2/e2e-tabs-saved-list.png) | ![All three tabs reopened](../../docs/screenshots/v2/e2e-tabs-all-reopened.png) |
+
+| Asked to restart Chromium | Done: Keep, Change, Undo | After Undo |
 |---|---|---|
-| ![](../../docs/screenshots/v2/e2e-tabs-control-preview.png) | ![](../../docs/screenshots/v2/e2e-tabs-panel.png) | ![](../../docs/screenshots/v2/e2e-tabs-after-undo.png) |
-
-**Why it can't fully work yet:** while the AI works, it has tools that list
-and open the browser's tabs (`web_pages`, `web_open`). The feature it leaves
-behind has nothing like them. A mod part can run JS in pages it is installed on
-(no tab list, and popups are limited) or draw overlay buttons that press the
-app's own controls (no backend calls). So both AIs, independently, rebuilt
-"open tabs" from heartbeats of the pages they could reach. That only sees the
-site's own pages, and it can't reopen several tabs at once. The fix is a
-runtime capability for mod parts: list the program's pages, open a page, through
-the web adapter's existing program actions. Morse would run it on the service
-side, never as a function any script in the page could call. It needs a
-security design first (a page's scripts must not read other tabs), so it was
-not rushed in here.
+| ![](../../docs/screenshots/v2/e2e-tabs-bar-permission-relaunch.png) | ![](../../docs/screenshots/v2/e2e-tabs-bar-done.png) | ![](../../docs/screenshots/v2/e2e-tabs-after-undo.png) |
 
 ## Runs
 
@@ -119,7 +121,37 @@ not rushed in here.
 | 5 | tabs | 0.9 min | 4/4, then the checker crashed | $0.29 (16 turns, 6.5k out, 1.43M cache read) | My checker closed every tab, which quits Chromium |
 | 6 | tabs | 1.1 min | 7/10 | $0.31 (18 turns, 6.6k out, 1.74M cache read) | Checker pressed a hidden button; the AI's list never drew (bug 9); reopening is limited (see above) |
 
-Six real runs in all, about $2.39 of tokens (Claude Code's `total_cost_usd`;
+Second round, after the program capability, with the same driver extended (the
+tabs checks above, a second origin, Keep and a restart for tabs, the bar's
+prompt read and pressed through its accessibility tree):
+
+| Run | Feature | AI's time | Checks | Cost (Claude Code's estimate) | What broke |
+|---|---|---|---|---|---|
+| 7 | tabs | — | — | not reported (died before its result; 9.8k out, 1.49M cache read, 74k cache write) | Another agent on this machine killed every Xvfb, Electron, Chromium and Morse service at 40 s. Not counted |
+| 8 | tabs | 0.6 min | 14/16 | $0.17 (10 turns, 3.6k out, 1.08M cache read) | The AI's feature worked; my checker pressed "💾 Save tabs" as the panel toggle, saved a second list of one tab, and reopened that. A replay of run 8 with the fixed checker passed 16/16 |
+| 9 | tabs | 0.6 min | **16/16** | $0.18 (11 turns, 3.7k out, 1.08M cache read) | nothing |
+| 10 | archive | 1.0 min | **17/17** | $0.37 (24 turns, 6.2k out, 2.12M cache read) | nothing |
+| 11 | tabs | 0.8 min | **16/16** | $0.28 (18 turns, 4.5k out, 1.61M cache read) | nothing |
+
+Check counts include the bar's prompt. Four counted real runs in the second round,
+$1.00 of tokens, plus the killed run 7. The two fixes the first round could
+only test without the model, checked in run 10 (and in 8, 9, 11):
+
+- **The bar shows its permission prompt** (bug 6): in every run the driver read
+  the bar's accessibility tree 4 s after the prompt, found "Restart" and "Not
+  now", and answered by pressing the bar's own "Restart". The service then said
+  "No question is waiting" to the driver's fallback answer, so the bar's button
+  answered it. In these runs the AI did not call tools while it waited (0 events
+  in the 4 s), so the race that hid the prompt in the first round did not come
+  up; the visible prompt is real, the race is still covered only by the tests.
+- **The page kit** (bug 9): run 10's page code uses `morse.el`, `morse.on`,
+  `morse.observe`, `morse.backend` and three `morse.cleanup`s for its timers and
+  elements, and reads `r.body` as the parsed value. All three tabs runs did the
+  same (no `JSON.parse` of a body, no `morse.onRevert`, no unregistered
+  listeners or observers). The driver checks this statically
+  (`kitReview` in `run.mjs`); I read the code too.
+
+First round: six real runs in all, about $2.39 of tokens (Claude Code's `total_cost_usd`;
 on a subscription this is not billed per run). Each whole run, including the
 checks and the restart, took 1–3 minutes. Input tokens are tiny because almost
 everything is a cache read of the briefing, the tool list and the conversation.
@@ -184,6 +216,26 @@ Each fix has a test.
    your own controls to test is fine (`src/agent/briefing.js`,
    `src/agent/tools.js`; `tests/agent/briefing.test.js`).
 
+10. **Removing a kept change left its Morse server feature, and its data,
+    behind** (second round). Undo of a preview already removed a new feature,
+    but once kept, the bar's Remove only took the parts off the app: the
+    feature kept running with the saved tabs, owned by nothing. `mods.remove`
+    now removes the backend features the mod used, with their data, unless
+    another saved mod uses them, and returns `removedFeatures`
+    (`src/service/service.js`; `tests/service/service.test.js`). The bar's
+    confirmation says so when the mod has a backend part: "What it saved on your
+    Morse Backend is deleted too." (`app/renderer/src/overlay/Overlay.tsx`,
+    rebuilt into `app/ui/overlay.js`).
+
+The driver's own bugs, fixed in `run.mjs` (second round): it read the
+accessibility tree with its own environment instead of the test desktop's, so
+it never saw a drawn part or the bar; Electron publishes its renderer's controls
+only when accessibility is asked for, so the shell now starts with
+`--force-renderer-accessibility` (as a screen reader would turn it on); with
+another Morse shell on the machine it picked the wrong one, so it now finds its
+own shell by parent process; a panel toggle could match the save button; it
+starts its displays at :150, away from other desktops.
+
 Also: the runner now passes Claude Code's token and cost report through to the
 `done` event (`src/agent/runners/claude-code.js`, `cli.js`; the figures above
 come from it), and the fake `claude` used in tests can replay file writes,
@@ -191,8 +243,15 @@ which the replay mode uses.
 
 ## What still doesn't work, or isn't known
 
-- **Mod parts can't act on the program at runtime** (list or open tabs and
-  windows). That is why feature 2 is limited (see above).
+- **Removing a kept change now deletes its server data.** That is what the
+  test asked for and the confirmation now says, but nothing keeps a copy: a
+  person who removes the tab feature loses their saved lists.
+- **The prompt-hiding race (bug 6) did not occur in the second round's real
+  runs**, so it is covered by tests only; the prompt itself was seen and
+  pressed for real.
+- The program capability's `tabs.close` and `tabs.focus` were not used by any
+  AI here. "Reopen all" opens tabs one after another (each `await`s), about
+  0.3 s for three.
 - **Run 3's lost posts are unexplained.** In run 3, entries posted in the live
   page during the preview never reached the feature; after a reload they did.
   The same mod, replayed four ways (with the relaunch, real input events, the
@@ -200,8 +259,6 @@ which the replay mode uses.
   worked. It may have been a bug in that AI's code that the replays hide, or a
   timing problem in Morse's page bridge. The driver now logs the page's console,
   its errors, and a round trip through the bridge, so a repeat shows which.
-- **The fixes for bugs 6 and 9 were checked by tests and replays, not by a new
-  real run.** Six real runs was the budget.
 - The app shows as "chrome" (the executable's name) in the bar.
 - The `screenshot` tool timed out on a background tab once ("Page.captureScreenshot
   timed out"). The AI carried on without it.
