@@ -185,9 +185,19 @@ public class UiaNode : MorseNode {
   public override string Role { get { return e.Current.ControlType.ProgrammaticName.Replace("ControlType.", ""); } }
   public override string Name { get { return e.Current.Name; } }
   public override bool Secret { get { return e.Current.IsPassword; } }
-  public override string Value { get { var v = Pat(ValuePattern.Pattern) as ValuePattern; return v == null ? null : v.Current.Value; } }
+  public override string Value { get {
+    if (e.Current.IsPassword) return null;
+    var v = Pat(ValuePattern.Pattern) as ValuePattern; if (v != null) return v.Current.Value;
+    // A document (Notepad's text area on Windows 11 / Server 2025) offers its text, not a value.
+    var t = Pat(TextPattern.Pattern) as TextPattern; if (t != null) { try { return t.DocumentRange.GetText(4000); } catch { } }
+    return null; } }
+  IntPtr EditHwnd { get { var h = new IntPtr(e.Current.NativeWindowHandle); return h != IntPtr.Zero && MorseWin.ClassOf(h).IndexOf("edit", StringComparison.OrdinalIgnoreCase) >= 0 ? h : IntPtr.Zero; } }
   public override double[] Rect { get { var r = e.Current.BoundingRectangle; return r.IsEmpty ? null : new double[] { r.X, r.Y, r.Width, r.Height }; } }
-  public override string[] Patterns { get { return Array.ConvertAll(e.GetSupportedPatterns(), p => p.ProgrammaticName.Replace("PatternIdentifiers.Pattern", "")); } }
+  public override string[] Patterns { get {
+    var p = new List<string>(Array.ConvertAll(e.GetSupportedPatterns(), x => x.ProgrammaticName.Replace("PatternIdentifiers.Pattern", "")));
+    // A classic edit box can take a value even when UIA shows it as a text document.
+    if (!p.Contains("Value") && EditHwnd != IntPtr.Zero && !e.Current.IsPassword) p.Add("Value");
+    return p.ToArray(); } }
   public override List<string> States { get {
     var c = e.Current; var s = new List<string>();
     if (c.HasKeyboardFocus) s.Add("focused"); if (c.IsKeyboardFocusable) s.Add("focusable");
@@ -218,14 +228,17 @@ public class UiaNode : MorseNode {
     return "not pressable: the control offers no invoke, expand, toggle or select";
   }
   public override string SetValue(string v) {
-    var p = Pat(ValuePattern.Pattern) as ValuePattern; if (p == null) return "this control has no value to set";
-    try { p.SetValue(v); return "ok"; }
-    catch (Exception) {
-      // A classic edit box whose UIA value is read-only to other processes: set its text the Win32 way.
-      var h = new IntPtr(e.Current.NativeWindowHandle);
-      if (h != IntPtr.Zero && MorseWin.ClassOf(h).IndexOf("edit", StringComparison.OrdinalIgnoreCase) >= 0 && !MorseWin.PasswordEdit(h)) { MorseWin.SetText(h, v); return "ok"; }
-      throw;
+    if (e.Current.IsPassword) return "refused: Morse does not fill password fields";
+    var h = EditHwnd;
+    var p = Pat(ValuePattern.Pattern) as ValuePattern;
+    if (p == null && h == IntPtr.Zero) return "this control has no value to set";
+    if (p != null) {
+      try { p.SetValue(v); return "ok"; }
+      catch (Exception) { if (h == IntPtr.Zero) throw; }
     }
+    // A classic edit box UIA shows as a document, or whose UIA value is read-only: set its text the Win32 way.
+    if (MorseWin.PasswordEdit(h)) return "refused: Morse does not fill password fields";
+    MorseWin.SetText(h, v); return "ok";
   }
   public override string Focus() { e.SetFocus(); return "ok"; }
 }

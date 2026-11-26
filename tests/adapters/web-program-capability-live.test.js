@@ -63,11 +63,7 @@ test("web program capability: a saved feature lists, opens, focuses and closes t
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "morse-prog-cap-"));
   const args = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", `${origin}/start`];
   if (process.platform === "linux") args.unshift("--no-sandbox");
-  // Windows: started detached, as a person (or Morse's relaunch) starts it. A
-  // child Node keeps attached is inside Node's job object, and there Chromium's
-  // renderers never started: the first page stayed "" forever (seen on the
-  // Windows runner; the same browser reopened detached loaded fine).
-  const proc = spawn(exe, args, { stdio: "ignore", detached: process.platform === "win32" });
+  const proc = spawn(exe, args, { stdio: "ignore" });
   let exited = false;
   proc.on("exit", () => { exited = true; });
   const port = await until(() => !exited && readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0], 20000, 100);

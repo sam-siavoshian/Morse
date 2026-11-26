@@ -68,11 +68,7 @@ async function startChromium(url, { debugPort = true } = {}) {
     // (Ubuntu 24.04, GitHub's runners), Chromium's sandbox can't start and the
     // browser exits at once. Playwright passes this flag by default for the same reason.
     ...(process.platform === "linux" ? ["--no-sandbox"] : []), ...(debugPort ? ["--remote-debugging-port=0"] : []), url];
-  // Windows: started detached, as a person (or Morse's relaunch) starts it. A
-  // child Node keeps attached is inside Node's job object, and there Chromium's
-  // renderers never started: the first page stayed "" forever (seen on the
-  // Windows runner; the same browser reopened detached loaded fine).
-  const child = spawn(CHROME, args, { stdio: "ignore", detached: process.platform === "win32" });
+  const child = spawn(CHROME, args, { stdio: "ignore", detached: false });
   child.on("error", () => {});
   if (debugPort) await waitUntil(() => existsSync(path.join(profile, "DevToolsActivePort")), 15000, "Chromium up");
   else await new Promise((r) => setTimeout(r, 1500));
