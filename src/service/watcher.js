@@ -15,7 +15,9 @@
 // (which reads executables) is rebuilt only when the set of running
 // executables changes, and a new instance of a known app costs one fromPid.
 
-export function createWatcher({ comp, attachments, emit = () => {}, log = () => {}, interval = 4000, crashWindowMs = 20_000, retryMs = 60_000 } = {}) {
+import { isSystemProcess } from "../targets/discover.js";
+
+export function createWatcher({ comp, attachments, emit = () => {}, log = () => {}, interval = 4000, crashWindowMs = 20_000, retryMs = 60_000, platform = process.platform } = {}) {
   const tracked = new Map();   // "<targetId>:<instance pid>" -> { target, sessions: {name: Promise<lease>}, applied: Map<modId, { tx, sessions, key, at }>, unreachable }
   let timer = null;
   let modsCache = null;
@@ -161,7 +163,12 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     const gone = (pid) => (procs.length ? !live.has(pid) : !alive(pid));
     for (const entry of [...tracked.values()]) if (gone(entry.target.pid)) await exited(entry);
 
-    const mains = procs.filter((p) => !HELPER.test(p.cmd || ""));
+    // OS plumbing isn't an app instance. On Windows this matters for cost: each
+    // pass's own PowerShell and its console host come and go, and counted as
+    // apps they changed the key every pass, so every pass re-listed (and
+    // re-classified) everything, slow enough there that a mod toggled off took
+    // longer than 10s to come off the page.
+    const mains = procs.filter((p) => !HELPER.test(p.cmd || "") && !(p.exe && isSystemProcess(p.exe, platform, p)));
     // Re-list (the costly step) when the set of running executables changes,
     // or when an app with saved mods gains or loses a main process: a new
     // instance of it started.

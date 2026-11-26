@@ -512,3 +512,29 @@ test("closing a session stops its REA pass", async (t) => {
   await s.client.call("session.close", { sessionId: s.sessionId });
   assert.equal(signal.aborted, true);
 });
+
+// Seen on the Windows runner: each pass's own PowerShell (and its console host)
+// showed up in the next listing as a new "app", so every pass re-listed and
+// re-classified everything, and a toggled-off mod took over 10s to come off.
+test("watcher on Windows: OS plumbing coming and going doesn't make a pass re-list the apps", async () => {
+  const { createWatcher } = await import("../../src/service/watcher.js");
+  const comp = fakeComposition();
+  await comp.mods.save({ morse: 2, id: "m", title: "M", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:nobody" }, parts: [{ kind: "web", css: "b{}" }] });
+  let n = 0;
+  const base = comp.targets.processes;
+  comp.targets.processes = async () => {
+    const rows = await base();
+    n++;
+    // present in one listing, gone by the next, as a pass's own helpers are
+    return n % 2 ? rows : [...rows,
+      { pid: 9000 + n, ppid: 1, exe: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", cmd: "powershell -EncodedCommand x", session: 1, windowed: false },
+      { pid: 9500 + n, ppid: 9000 + n, exe: "C:\\Windows\\System32\\conhost.exe", cmd: "conhost.exe 0xffffffff", session: 1, windowed: false }];
+  };
+  const watcher = createWatcher({ comp, attachments: { acquire: async () => ({}) }, platform: "win32" });
+  for (let i = 0; i < 4; i++) await watcher.tick();
+  assert.equal(comp.targets._calls.list, 1, "listed once: the plumbing isn't an app");
+  const linux = createWatcher({ comp, attachments: { acquire: async () => ({}) }, platform: "linux" });
+  comp.targets._calls.list = 0;
+  for (let i = 0; i < 3; i++) await linux.tick();
+  assert.equal(comp.targets._calls.list, 3, "(the same churn as unknown programs does re-list: the filter is what saves it)");
+});
