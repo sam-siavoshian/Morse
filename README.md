@@ -12,6 +12,10 @@
 
 </div>
 
+<p align="center">
+  <img src="docs/screenshots/v2/01-bar.png" alt="The Morse bar over an app: the app's name, what Morse can change in it, and a field that says Tell Morse what to change" width="900" />
+</p>
+
 ---
 
 Your apps shipped the vendor's version. Morse lets you keep your own. Press the
@@ -53,6 +57,19 @@ morse doctor                  # what works on this machine, and why not
 Morse needs a coding agent to do the work. Install one and sign in:
 [Claude Code](https://claude.com/claude-code) (`claude`) or Codex (`codex`).
 `morse doctor` tells you what it found.
+
+## What it looks like
+
+The overlay is Morse's own window, drawn over whatever app is in front. These
+are real captures of the overlay in each state, taken over a stand-in window.
+
+| Working | Preview ready |
+| --- | --- |
+| ![Morse working: the step it is on in plain words, elapsed time, and a progress log](docs/screenshots/v2/02-working.png) | ![A live change with Keep, Change it and Undo](docs/screenshots/v2/05-preview.png) |
+
+| A question | A permission | Your mods for this app |
+| --- | --- | --- |
+| ![Morse asking the person a question with choices](docs/screenshots/v2/03-question.png) | ![Morse asking to reopen the app once, with what will happen](docs/screenshots/v2/04-permission.png) | ![The list of saved mods for this app with toggles](docs/screenshots/v2/07-mods.png) |
 
 ## How Morse works
 
