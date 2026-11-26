@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import {
-  createMod, validateMod, validatePart, createStore, modMatches, modsForTarget, matchFor,
+  createMod, validateMod, validatePart, PROGRAM_ACTIONS, createStore, modMatches, modsForTarget, matchFor,
   applyMod, revertTransaction, fakeBackend, migrateMod, isV1,
   exportMod, importMod, exportFilename, recordCrash, recordClean, isSafeToApply, clearSafeStart, CRASH_LIMIT,
 } from "../../src/mods/index.js";
@@ -16,13 +16,16 @@ function webMod(over = {}) {
 // An adapter-session double that records what it was asked to do.
 function recorder(name, { failApply = false, failRevert = 0 } = {}) {
   const log = [];
-  let n = 0, revertFailures = failRevert;
+  let n = 0, revertFailures = failRevert, pt = 0;
   return {
     log,
     grants: [],
-    async apply(part) { if (failApply) throw new Error(`${name} hook failed`); const handle = { adapter: name, id: `${name}${++n}` }; log.push(["apply", handle.id]); return { handle }; },
+    applied: [],
+    programTokens: [],
+    async apply(part) { if (failApply) throw new Error(`${name} hook failed`); this.applied.push(part); const handle = { adapter: name, id: `${name}${++n}` }; log.push(["apply", handle.id]); return { handle }; },
     async revert(h) { if (revertFailures-- > 0) return false; log.push(["revert", h.id]); return true; },
     grantBackend(feature, endpoint) { this.grants.push(feature); log.push(["grant", feature, endpoint.url]); return () => log.push(["release", feature]); },
+    grantProgram(actions) { const token = `prog-token-${++pt}`; this.programTokens.push(token); log.push(["grantProgram", actions.join(","), token]); return { token, release: () => log.push(["releaseProgram", token]) }; },
   };
 }
 
@@ -118,6 +121,29 @@ test("applyMod: backend parts go first, are granted to the web session, and reve
   const r = await revertTransaction(tx);
   assert.equal(r.ok, true);
   assert.deepEqual(web.log.slice(2), [["revert", "web1"], ["release", "transcribe"]]);
+});
+
+test("validatePart: a web part may declare the program capability; bad declarations are refused", () => {
+  assert.equal(validatePart({ kind: "web", js: "morse.program.tabs.list()", program: ["tabs.list", "tabs.open"] }).ok, true);
+  assert.equal(validatePart({ kind: "web", js: "x", program: [] }).ok, false, "an empty program is refused");
+  assert.equal(validatePart({ kind: "web", js: "x", program: ["tabs.list", "tabs.spy"] }).ok, false, "an unknown action is refused");
+  assert.equal(validatePart({ kind: "web", css: ".x{}", program: ["tabs.list"] }).ok, false, "program needs js to use it");
+  assert.deepEqual(PROGRAM_ACTIONS, ["tabs.list", "tabs.open", "tabs.close", "tabs.focus"]);
+});
+
+test("applyMod: a web part's program capability is granted to the web session and its token injected; revert revokes it", async () => {
+  const web = recorder("web");
+  const mod = createMod({ match: { id: "a" }, parts: [
+    { kind: "web", js: "morse.program.tabs.list()", program: ["tabs.list", "tabs.open"] },
+  ] });
+  const tx = await applyMod(mod, { web });
+  assert.equal(tx.ok, true, tx.error);
+  assert.deepEqual(tx.program, [{ index: 0, actions: ["tabs.list", "tabs.open"] }], "the transaction records the granted capability");
+  assert.deepEqual(web.log.slice(0, 2), [["grantProgram", "tabs.list,tabs.open", "prog-token-1"], ["apply", "web1"]], "granted before the part is applied");
+  assert.equal(web.applied[0].programToken, "prog-token-1", "the capability token is injected into that part only");
+  const r = await revertTransaction(tx);
+  assert.equal(r.ok, true);
+  assert.deepEqual(web.log.slice(2), [["revert", "web1"], ["releaseProgram", "prog-token-1"]], "revert reverts the part, then revokes the program grant");
 });
 
 test("applyMod: a backend feature that isn't there fails the mod (and no backend at all is a clear error)", async () => {

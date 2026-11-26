@@ -117,6 +117,14 @@ function installKit() {
       // features a mod declared (a backend part) are reachable.
       backend(featureId) { return backendApi(featureId); },
     };
+    // The program capability, through the adapter — list and open the program's
+    // own tabs. Present ONLY when this part declared `program` on its web part:
+    // Morse injected a secret capability token into this part's record, which
+    // this closure carries into each call (program-bridge.js). A part that
+    // didn't declare it has no `morse.program` at all, and the token never
+    // reaches the page's own globals, so arbitrary page scripts can't use it.
+    const token = parts.get(id)?.program;
+    if (token) m.program = programApi(token);
     return m;
   }
 
@@ -178,6 +186,26 @@ function installKit() {
     },
   });
 
+  // The program capability (program-bridge.js). Each call carries this part's
+  // secret token; the Node side checks it, so a page script that never got the
+  // token (every script but this mod's) can't reach it.
+  const programCall = (token, action, args) => {
+    if (typeof W.__morseProgramCall !== "function") return Promise.reject(new Error("Morse's program capability isn't available on this page."));
+    return W.__morseProgramCall(token, action, args || {});
+  };
+  // morse.program.tabs: list() -> [{ id, title, url, windowId }] of the
+  // program's own pages (no page content); open(url) -> { id, windowId, url };
+  // close(id) -> { closed, id } (only a tab this feature opened); focus(id) ->
+  // { focused, id }.
+  const programApi = token => ({
+    tabs: {
+      list: () => programCall(token, "tabs.list").then(r => r.tabs),
+      open: url => programCall(token, "tabs.open", { url: String(url) }).then(r => r.tab),
+      close: id => programCall(token, "tabs.close", { id: String(id) }),
+      focus: id => programCall(token, "tabs.focus", { id: String(id) }),
+    },
+  });
+
   function off(id) {
     const r = parts.get(id);
     if (!r) return false;
@@ -187,10 +215,13 @@ function installKit() {
   }
 
   // Run one part's body. Returns {ok} or {ok:false, error}; a body that throws
-  // (now, or by rejecting its promise) is fully undone.
-  function run(id, fn) {
+  // (now, or by rejecting its promise) is fully undone. opts.program is this
+  // part's program-capability token (kit code reads it back in api()); it is
+  // kept on the part's record, never on a page global.
+  function run(id, fn, opts) {
     off(id);
-    record(id);
+    const r = record(id);
+    if (opts && opts.program) r.program = String(opts.program);
     let out;
     try { out = fn(api(id)); }
     catch (e) { off(id); return { ok: false, error: String((e && e.message) || e) }; }
@@ -214,6 +245,9 @@ function installKit() {
     delete W.__morseBackendCall;
     delete W.__morseBackendResolve;
     try { delete W.__morseBackendBinding; } catch {}
+    delete W.__morseProgramCall;
+    delete W.__morseProgramResolve;
+    try { delete W.__morseProgramBinding; } catch {}
   }
 
   Object.defineProperty(W, "__morseKit", {
@@ -237,10 +271,15 @@ function partFunction(part) {
   return `function (morse) {\n${part.js}\n}`;
 }
 
+// The third argument to run(): the part's options, carrying its program token
+// when it has one. The token is Node-built and reaches the page only inside
+// these evaluate/new-document sources (never readable by page scripts).
+const runOpts = programToken => (programToken ? `, { program: ${q(programToken)} }` : "");
+
 // Source to run a part in the CURRENT document now. Evaluates to {ok,error?}
 // (or a promise of it for an async body).
-export function runNowSource(id, part) {
-  return `${KIT_SOURCE}\nglobalThis.__morseKit.run(${q(id)}, ${partFunction(part)});`;
+export function runNowSource(id, part, programToken) {
+  return `${KIT_SOURCE}\nglobalThis.__morseKit.run(${q(id)}, ${partFunction(part)}${runOpts(programToken)});`;
 }
 
 // Source registered for every NEW document (reloads, navigations): top frame
@@ -256,8 +295,8 @@ export function runNowSource(id, part) {
 // same-origin page then replaces keeps its window, and the browser runs
 // new-document scripts once for both; so on about:blank the source also waits
 // for the next document's DOMContentLoaded (a window listener survives the swap).
-export function onNewDocumentSource(id, part, guard = {}) {
-  const body = `globalThis.__morseKit.run(${q(id)}, ${partFunction(part)})`;
+export function onNewDocumentSource(id, part, guard = {}, programToken) {
+  const body = `globalThis.__morseKit.run(${q(id)}, ${partFunction(part)}${runOpts(programToken)})`;
   const start = part.kind === "css" ? `${body};` : `globalThis.__morseKit.whenReady(() => ${body});`;
   const tests = ["!(globalThis.__morseKit && globalThis.__morseKit.has(" + q(id) + "))"];
   if (guard.url) tests.push(`new RegExp(${q(guard.url)}, "i").test(location.href)`);

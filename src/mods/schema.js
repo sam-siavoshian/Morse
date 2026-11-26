@@ -27,6 +27,14 @@ import { ACTION_KINDS as UI_ACTIONS } from "../adapters/ui/ax.js";
 export const MOD_VERSION = 2;
 export const PART_KINDS = ["web", "native", "ui", "backend"];
 
+// The runtime "program" capability a web part may declare to let a SAVED
+// feature's own code act on the program's tabs through Morse at runtime
+// (src/adapters/web/program-bridge.js). Kept in sync with PROGRAM_ACTIONS
+// there: a short, auditable allowlist. tabs.list gives only id/title/url/
+// windowId of the program's own pages — never page content, cookies, passwords
+// or other sites' data — and a feature may close only tabs it opened.
+export const PROGRAM_ACTIONS = ["tabs.list", "tabs.open", "tabs.close", "tabs.focus"];
+
 export function newId() {
   return "mod_" + randomBytes(6).toString("hex");
 }
@@ -85,6 +93,13 @@ export function validatePart(part) {
     if (!part.css && !part.js) errors.push("web part needs css and/or js");
     if (part.css != null && typeof part.css !== "string") errors.push("web part css must be a string");
     if (part.js != null && typeof part.js !== "string") errors.push("web part js must be a string");
+    if (part.program != null) {
+      if (!Array.isArray(part.program) || part.program.length === 0) errors.push("web part program must be a non-empty array of actions");
+      else {
+        for (const a of part.program) if (!PROGRAM_ACTIONS.includes(a)) errors.push(`unknown program action "${a}" (one of ${PROGRAM_ACTIONS.join(", ")})`);
+        if (!part.js) errors.push("a web part that declares program needs js to use it");
+      }
+    }
     return { ok: errors.length === 0, errors, adapter: "web" };
   }
   if (part.kind === "native") return { ...validateNativePart(part), adapter: "native" };

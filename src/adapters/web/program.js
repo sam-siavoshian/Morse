@@ -37,6 +37,8 @@
 // the program's saved settings: every action is a live action on what is open,
 // or a session override the channel itself scopes to Morse's connection.
 
+import { classify } from "./pages.js";
+
 export const ACTIONS = ["open", "close", "focus", "navigate", "reload", "move", "window", "downloads", "permission", "badge"];
 
 // Site permissions Morse may set for a site the person owns. Nothing that
@@ -241,7 +243,51 @@ export function createProgram(ctx) {
     },
   };
 
+  // Runtime primitives for a SAVED feature's own code, through the program
+  // bridge (program-bridge.js). Unlike the handlers above (the agent's
+  // web_open / web_program actions, which record an undo so the session can
+  // reverse them), these are the FEATURE acting at runtime: like a backend
+  // call, nothing here is added to the mod's revert set. A feature sees only
+  // id/title/url/windowId of the program's own pages — never page content,
+  // cookies or other sites' data — and opens/closes/focuses through the same
+  // channel the agent's actions use. Ownership of a closed tab is enforced by
+  // the caller (program-bridge.js tracks which tabs each grant opened).
+  const feature = {
+    // Writable top-level pages, as id/title/url/windowId. Pages Morse never
+    // touches — passwords, payment pages (access "none"), the program's own
+    // security settings (access "read"), DevTools, extension pages — are left
+    // out, so a feature cannot even learn they are open.
+    async listTabs() {
+      const out = [];
+      for (const info of ctx.pages()) {
+        if (info.type !== "page" && info.type !== "webview") continue;
+        const c = classify(info);
+        if (c.access !== "write" || c.kind === "extension") continue;
+        const w = await ctx.windowOf(info.id);
+        out.push({ id: info.id, title: info.title || "", url: info.url || "", windowId: w?.windowId ?? null });
+      }
+      return out;
+    },
+    async openTab(url) {
+      const u = checkUrl(url);
+      const p = await open(u, null, false);
+      return { id: p.id, windowId: p.window, url: u };
+    },
+    async closeTab(id) {
+      if (!id) return false;
+      return close(String(id));
+    },
+    async focusTab(id) {
+      if (!id || !ctx.pages().some(p => p.id === String(id))) return false;
+      await root.send("Target.activateTarget", { targetId: String(id) });
+      const w = await ctx.windowOf(String(id));
+      if (w && w.bounds?.windowState === "minimized") await root.send("Browser.setWindowBounds", { windowId: w.windowId, bounds: { windowState: "normal" } }).catch(() => {});
+      return true;
+    },
+  };
+
   return {
+    feature,
     async act(action = {}) {
       const kind = action?.kind;
       if (kind === "undo") return { ok: await this.undo(action.handle?.id || action.handle) };

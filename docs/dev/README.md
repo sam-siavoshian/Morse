@@ -8,6 +8,8 @@ of the code is built against. Read it first. This page is the short, practical
 version.
 
 - [Testing](testing.md): how the tests are laid out, and what runs for real.
+- [The program capability](program-capability.md): how a saved feature lists
+  and opens the browser's tabs through Morse, safely.
 - [backend/README.md](../../backend/README.md): writing a Morse Backend
   feature.
 - [app/README.md](../../app/README.md): the desktop app and its pages.

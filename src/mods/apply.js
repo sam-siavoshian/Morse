@@ -14,8 +14,16 @@
 // takes the grant back. It does not undeploy the feature: features are shared,
 // idle when unused, and another mod may use the same one.
 //
-// Returns { ok:true, mod, parts:[{ index, adapter, handle }], backend:[{ index, feature }] }
-//      or { ok:false, error, failedIndex? }.
+// A web part may also declare `program: [actions]` — the runtime capability a
+// saved feature uses to list and open the program's own tabs through Morse
+// (src/adapters/web/program-bridge.js). Like a backend grant, applying it mints
+// a secret capability token via sessions.web.grantProgram(actions); the token
+// is handed to that part's apply() (as part.programToken) so it reaches only
+// that mod's kit code, and the release is stored on the transaction so revert
+// revokes it. A page script that never received the token gets nothing.
+//
+// Returns { ok:true, mod, parts:[{ index, adapter, handle }], backend:[{ index, feature }],
+//           program:[{ index, actions }] }  or { ok:false, error, failedIndex? }.
 // revertTransaction(tx, sessions?) undoes a transaction; calling it again only
 // retries what didn't revert the first time.
 
@@ -33,7 +41,7 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
   const modScreen = screenPart({ intent: mod.intent, title: mod.title, request: mod.request, description: mod.description });
   if (!modScreen.ok) return { ok: false, error: modScreen.reason };
 
-  const tx = { ok: true, mod, parts: [], backend: [] };
+  const tx = { ok: true, mod, parts: [], backend: [], program: [] };
   Object.defineProperty(tx, STATE, { value: { sessions, releases: [] } });
   const order = mod.parts.map((part, index) => ({ part, index }))
     .sort((a, b) => (a.part.kind === "backend" ? 0 : 1) - (b.part.kind === "backend" ? 0 : 1));
@@ -51,7 +59,17 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
       const adapter = adapterForPart(part);
       const session = sessions[adapter];
       if (!session) throw new Error(`no ${adapter} adapter is attached for this part`);
-      const { handle } = await session.apply(part);
+      // A web part's declared program capability: mint the grant and hand its
+      // token to this part (like the backend endpoint grant above), so the
+      // saved feature's own code — and only it — can use morse.program.
+      let applied = part;
+      if (part.kind === "web" && Array.isArray(part.program) && part.program.length && typeof session.grantProgram === "function") {
+        const grant = session.grantProgram(part.program);
+        tx[STATE].releases.push(grant.release);
+        applied = { ...part, programToken: grant.token };
+        tx.program.push({ index, actions: [...part.program] });
+      }
+      const { handle } = await session.apply(applied);
       tx.parts.push({ index, adapter, handle });
     } catch (e) {
       await revertTransaction(tx);

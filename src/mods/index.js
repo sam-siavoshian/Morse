@@ -8,7 +8,7 @@
 // interface and the small backend interface in backend.js. The service
 // (src/service/compose.js) wires these into its store / apply / safe-start flow.
 
-export { MOD_VERSION, PART_KINDS, ID_PATTERN, createMod, newId, validateMod, validatePart, adapterForPart, normalizeMatch } from "./schema.js";
+export { MOD_VERSION, PART_KINDS, PROGRAM_ACTIONS, ID_PATTERN, createMod, newId, validateMod, validatePart, adapterForPart, normalizeMatch } from "./schema.js";
 export { createStore } from "./store.js";
 export { modMatches, modsForTarget, matchFor } from "./match.js";
 export { applyMod, revertMod, revertTransaction } from "./apply.js";

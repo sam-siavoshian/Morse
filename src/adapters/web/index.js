@@ -24,6 +24,12 @@
 //     on(event, fn)           "detached", "navigated" {url, page}, "page-opened",
 //                             "page-closed", "error"
 //     grantBackend(feature, endpoint) -> release
+//     grantProgram(actions)   -> { token, release }: the runtime program
+//                             capability a saved feature's web part may use
+//                             (morse.program, program-bridge.js). The token is
+//                             injected into that part's kit code only; a web
+//                             part that declares `program` also mints one on
+//                             apply. revert / detach revoke it.
 //
 // The debugging transport (transport.js, discovery.js) is internal to this
 // directory. The adapter holds one connection to the program and lets the
@@ -38,11 +44,13 @@
 // protocol; they are left to the native and ui adapters.
 
 import { EventEmitter } from "node:events";
+import { randomBytes } from "node:crypto";
 import { authorizeTarget, screenPart } from "../boundaries.js";
 import { BrowserConnection, targetInfo } from "./transport.js";
 import { discoverEndpoint, versionAt } from "./discovery.js";
 import { runNowSource, onNewDocumentSource, offSource, DISPOSE_SOURCE } from "./kit.js";
 import { createBackendBridge } from "./backend-bridge.js";
+import { createProgramBridge, PROGRAM_ACTIONS } from "./program-bridge.js";
 import { classify, writableUrl, normalizeWhere, reachesNewPages, matches, urlMatches, globsSource, screenCode, primaryTarget, resolvePageRef, PROTECTED_PAGE, SECURITY_PAGE } from "./pages.js";
 import { createProgram } from "./program.js";
 
@@ -100,6 +108,11 @@ export async function attach(target, opts = {}) {
   const parts = new Map();   // part id -> { id, where, internal, bodies:[{id, body}], on: Map(page id -> [{ bodyId, identifier }]) }
   const grants = new Map();  // shared by every page's backend bridge
   for (const f of opts.features || []) grants.set(f, { count: 1, endpoint: null });
+  // The runtime program capability (program-bridge.js): a secret token per
+  // granted web part -> { actions, opened tab ids }. Shared by every page's
+  // program bridge (one program, one set of grants). A grant is minted when a
+  // web part that declared `program` is applied, and revoked when it is removed.
+  const programGrants = new Map();
   const limits = [];         // what this program's channel would not do
   const initial = new Set(); // pages open when Morse connected
   let current = null, gone = false, seq = 0;
@@ -118,7 +131,7 @@ export async function attach(target, opts = {}) {
     const info = raw.targetId ? targetInfo(raw) : raw;
     if (!PAGE_TYPES.has(info.type)) return null;
     let p = pages.get(info.id);
-    if (!p) { pages.set(info.id, p = { id: info.id, info, session: null, ready: null, engaged: null, bridge: null }); emit("page-opened", { page: info.id, url: info.url }); }
+    if (!p) { pages.set(info.id, p = { id: info.id, info, session: null, ready: null, engaged: null, bridge: null, progBridge: null }); emit("page-opened", { page: info.id, url: info.url }); }
     else p.info = { ...p.info, ...info };
     return p;
   }
@@ -139,7 +152,7 @@ export async function attach(target, opts = {}) {
 
   function setSession(p, s) {
     p.session = s;
-    s.on("close", () => { if (p.session === s) { p.session = null; p.ready = p.engaged = null; p.bridge = null; } });
+    s.on("close", () => { if (p.session === s) { p.session = null; p.ready = p.engaged = null; p.bridge = null; p.progBridge = null; } });
     s.on("Page.frameNavigated", ({ frame }) => {
       if (!frame || frame.parentId) return;
       p.info = { ...p.info, url: frame.url };
@@ -168,13 +181,18 @@ export async function attach(target, opts = {}) {
       return s;
     })().catch(e => { p.ready = null; throw e; });
   }
-  // Ready, plus the backend bridge (a page a part goes on).
+  // Ready, plus the bridges a page a part goes on needs: the backend bridge
+  // (morse.backend) and the program bridge (morse.program). Both route page
+  // calls through Morse so the page holds no token and no privilege.
   function engage(p) {
     return p.engaged ??= (async () => {
       const s = await ready(p);
       const bridge = createBackendBridge(s, { endpoint: opts.backend || null, grants, allow: () => backendRefusal(p) });
       await bridge.install();
       p.bridge = bridge;
+      const progBridge = createProgramBridge(s, { grants: programGrants, program, allow: () => backendRefusal(p) });
+      await progBridge.install();
+      p.progBridge = progBridge;
       return s;
     })().catch(e => { p.engaged = null; throw e; });
   }
@@ -261,11 +279,11 @@ export async function attach(target, opts = {}) {
     const regs = rec.on.get(p.id) || [];
     rec.on.set(p.id, regs);
     for (const { id, body } of rec.bodies) {
-      const source = onNewDocumentSource(id, body, guardFor(rec));
+      const source = onNewDocumentSource(id, body, guardFor(rec), rec.programToken);
       const reg = await s.send("Page.addScriptToEvaluateOnNewDocument", { source });
       regs.push({ bodyId: id, identifier: reg.identifier, source });
       if (runNow) {
-        const r = await evaluate(s, runNowSource(id, body), true);
+        const r = await evaluate(s, runNowSource(id, body, rec.programToken), true);
         if (r.exceptionDetails) throw new Error(describeException(r.exceptionDetails));
         if (r.result?.value?.ok === false) throw new Error(`mod code threw: ${r.result.value.error}`);
       } else if (inDocument) await evaluate(s, source).catch(() => {});
@@ -276,6 +294,10 @@ export async function attach(target, opts = {}) {
     const rec = parts.get(partId);
     if (!rec) return;
     parts.delete(partId);
+    // Revoke this part's program grant: the token stops working at once, on
+    // every page, whoever minted it (the adapter here, or apply.js via
+    // grantProgram). Idempotent with any release the caller also holds.
+    if (rec.programToken) programGrants.delete(rec.programToken);
     for (const [pageId, regs] of rec.on) {
       const s = pages.get(pageId)?.session;
       if (!s) continue;
@@ -313,7 +335,18 @@ export async function attach(target, opts = {}) {
     const internal = targets.some(p => classify(p.info).internal) || (!!where && !where.page && (where.all || where.window != null || (where.url || []).some(g => /^[a-z-]+:\/\/?/i.test(g) && !/^(https?|file):/i.test(g))));
     for (const b of bodies) if (b.kind === "js") { const c = screenCode(b.js, { internal }); if (!c.ok) throw new Error(c.reason); }
 
-    const rec = { id, where, bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map() };
+    // The program capability this part declared. The actions are validated
+    // against the allowlist; the token is either one minted here (direct
+    // session.apply, e.g. tests) or one apply.js already minted via
+    // grantProgram and passed as part.programToken (the mod flow, mirroring how
+    // a backend endpoint's token is granted). Either way the token is injected
+    // into this part's kit code only (installOn), never a page global.
+    const programActions = normalizeProgram(part.program);
+    const programToken = programActions
+      ? (typeof part.programToken === "string" && part.programToken ? part.programToken : grantProgram(programActions).token)
+      : null;
+
+    const rec = { id, where, programToken, bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map() };
     parts.set(id, rec);
     try {
       for (const p of targets) {
@@ -324,7 +357,28 @@ export async function attach(target, opts = {}) {
       await removePart(id);
       throw e;
     }
-    return { handle: { adapter: name, id, ids: rec.bodies.map(b => b.id), pages: [...rec.on.keys()], ...(where && { where }) } };
+    return { handle: { adapter: name, id, ids: rec.bodies.map(b => b.id), pages: [...rec.on.keys()], ...(where && { where }), ...(programActions && { programActions }) } };
+  }
+
+  // Validate a web part's `program` declaration -> the action list, or null.
+  function normalizeProgram(decl) {
+    if (decl == null) return null;
+    if (!Array.isArray(decl) || !decl.length) throw new Error("a web part's `program` must be a non-empty array of actions");
+    const actions = [...new Set(decl.map(String))];
+    for (const a of actions) if (!PROGRAM_ACTIONS.has(a)) throw new Error(`unknown program action "${a}" (one of ${[...PROGRAM_ACTIONS].join(", ")})`);
+    return actions;
+  }
+
+  // Mint a program-capability grant (mirrors grantBackend). Returns the secret
+  // token and a release that revokes it. The token lives only here in Node and
+  // is injected into one mod's kit code; a page script that never received it
+  // cannot use the capability.
+  function grantProgram(actions) {
+    const list = normalizeProgram(actions) || [];
+    const token = randomBytes(18).toString("hex");
+    programGrants.set(token, { actions: new Set(list), opened: new Set() });
+    let released = false;
+    return { token, release: () => { if (released) return; released = true; programGrants.delete(token); } };
   }
 
   // ---- listing -------------------------------------------------------------------
@@ -351,6 +405,17 @@ export async function attach(target, opts = {}) {
   }
 
   // ---- connect -------------------------------------------------------------------
+
+  // Program-level actions (program.js), used both by the agent's web_open /
+  // web_program (program.act / undo) and, at runtime, by a saved feature's own
+  // code through the program bridge (program.feature.*). Defined before connect
+  // so engage() can install the program bridge on the first page.
+  const program = createProgram({
+    root,
+    pages: () => pageList().map(p => p.info),
+    page: ref => pageByRef(ref).info,
+    windowOf, sessionFor, waitForPage,
+  });
 
   try {
     root.on("Target.targetCreated", ({ targetInfo: t }) => { upsert(t); });
@@ -380,13 +445,6 @@ export async function attach(target, opts = {}) {
     throw e;
   }
   conn.root.on("close", () => ended("the app closed its debugging connection"));
-
-  const program = createProgram({
-    root,
-    pages: () => pageList().map(p => p.info),
-    page: ref => pageByRef(ref).info,
-    windowOf, sessionFor, waitForPage,
-  });
 
   return {
     name,
@@ -441,6 +499,14 @@ export async function attach(target, opts = {}) {
       };
     },
 
+    // Grant a web part the runtime program capability for `actions` (a subset of
+    // PROGRAM_ACTIONS). Returns { token, release }; apply.js passes the token to
+    // apply() as part.programToken so it reaches that part's kit code, and
+    // stores release in the mod's transaction so revert revokes it. Mirrors
+    // grantBackend. (A direct session.apply of a part that declares `program`
+    // mints its own token; this is the path src/mods uses.)
+    grantProgram,
+
     async detach() {
       if (gone) return;
       for (const id of [...parts.keys()].reverse()) await removePart(id);
@@ -452,6 +518,7 @@ export async function attach(target, opts = {}) {
         if (p.engaged) {
           await evaluate(p.session, DISPOSE_SOURCE).catch(() => {});
           await p.bridge?.dispose().catch(() => {});
+          await p.progBridge?.dispose().catch(() => {});
         }
         try { p.session.detachTarget(); } catch {}
       }
