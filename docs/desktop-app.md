@@ -1,68 +1,65 @@
-# The desktop app
+# The Morse app
 
-Morse's desktop shell is a small tray app (Electron, in `app/`). It gives you
-the global hotkey and the overlay with no terminal. It is a thin client of the
-Morse service — the same service the `morse` command talks to, with the same
-folder (`~/.morse`), the same agent and the same mods.
+The Morse app gives you the shortcut, the bar that opens over your apps, and
+a window for settings. It puts an icon in your menu bar or tray.
 
-The shell owns only three things: the tray icon, the global hotkey, and the
-overlay window.
-
-## Run it
-
-From a checkout:
+To open it, from the `morse` folder:
 
 ```bash
-npm run desktop               # node app/main.js
+cd app
+npm install                   # first time only
+npm start
 ```
 
-The shell starts (or connects to) the background service, registers the global
-hotkey, and pre-creates the overlay window hidden so it paints in well under
-100 ms when you press the shortcut.
+It starts Morse in the background if it isn't running yet.
 
-## The overlay
+## The bar
 
-Press the shortcut — **⌥Space** on macOS, **Ctrl+Shift+Space** elsewhere — over
-any app. The overlay is Morse's own window: frameless, transparent,
-always-on-top, and click-through except over the bar itself. It appears over
-the frontmost app, shows the app's name, and is where you describe a feature
-and watch it being built.
+Press **⌥Space** on macOS, or **Ctrl+Shift+Space** on Windows and Linux. A bar
+opens at the bottom of the app in front. Type the feature you want.
 
-![The overlay bar](screenshots/v2/overlay-bar-light.png)
-![The overlay working on a request](screenshots/v2/overlay-working-light.png)
+![The Morse bar over an app](screenshots/v2/overlay-bar-light.png)
 
-While the agent works, the overlay shows its progress, asks a question when it
-needs one, asks permission before a sensitive step, and shows the preview to
-keep or undo.
+While Morse works, the bar shows each step.
 
-| | |
+![Morse working on a feature](screenshots/v2/overlay-working-light.png)
+
+It may stop to ask you something. Answer, or allow or deny the step.
+
+| A question | Asking before a step |
 |---|---|
-| ![A question from the agent](screenshots/v2/overlay-question-light.png) | ![A permission prompt](screenshots/v2/overlay-permission-feature-light.png) |
-| ![A live preview](screenshots/v2/overlay-preview-light.png) | ![An error](screenshots/v2/overlay-error-light.png) |
+| ![Morse asks a question](screenshots/v2/overlay-question-light.png) | ![Morse asks before a step](screenshots/v2/overlay-permission-feature-light.png) |
 
-The overlay follows your system's light and dark setting.
+When it's done, try the feature in the app. Then choose **Keep**,
+**Change** or **Undo**. If something goes wrong, the bar says what
+happened and what to try.
 
-The Morse window has three pages: a first-run page, your Morse Backend (every
-feature it hosts, its state, the data it keeps, the hosts and keys it uses),
-and Settings.
+| Ready to try | Something went wrong |
+|---|---|
+| ![The feature, ready to keep or undo](screenshots/v2/overlay-preview-light.png) | ![An error message](screenshots/v2/overlay-error-light.png) |
 
-| | | |
+The bar follows your computer's light or dark mode.
+
+## The Morse window
+
+Click the menu bar or tray icon to open it. It has three pages:
+
+| Welcome | The Morse Backend | Settings |
 |---|---|---|
-| ![First run](screenshots/v2/window-welcome-light.png) | ![The Morse Backend](screenshots/v2/window-backend-light.png) | ![Settings](screenshots/v2/window-settings-light.png) |
+| ![The first-run page](screenshots/v2/window-welcome-light.png) | ![The Morse Backend page](screenshots/v2/window-backend-light.png) | ![Settings](screenshots/v2/window-settings-light.png) |
 
-![The overlay in dark mode](screenshots/v2/overlay-bar-dark.png)
+- **Welcome:** shown the first time.
+- **The Morse Backend:** every feature it runs, and the data each one keeps.
+  See [The Morse Backend](morse-backend.md).
+- **Settings:** which AI tool and model to use, where the Morse Backend runs,
+  speech to text, starting Morse when you sign in, and less motion.
 
-## Settings
-
-The shell has a small settings window for the hotkey, the agent and model,
-backend mode, transcription, start-at-login and reduced motion. These are the
-service's settings (`~/.morse/settings.json`); the `morse` command and the
-shell share them.
+Settings are kept in `~/.morse/settings.json`. The `morse` command uses the
+same ones.
 
 ## Safety
 
-- The window only ever loads Morse's own pages, served from a private
-  `morse-app://` scheme with a strict content-security-policy. It loads nothing
-  from the internet and can't be navigated.
-- Morse never changes an app's files or signatures.
-- To see what Morse sends to your agent, and when, read [Privacy](privacy.md).
+- The Morse window only shows Morse's own pages. It loads nothing from the
+  internet.
+- Morse never edits an app's files.
+- What Morse sends, and when: see [Privacy](privacy.md).

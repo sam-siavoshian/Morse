@@ -18,19 +18,19 @@ tests/app/        the desktop shell plumbing
 tests/integration/ end-to-end over the real service
 ```
 
-`npm test` runs `tests/helpers/disk.js` first: browser profiles and Electron
-app copies are big, and a full temp disk makes Chromium crash in ways that look
-like real failures, so the run stops when the temp folder has less than 2 GB
-free (`MORSE_TEST_MIN_FREE_GB` changes that). Every test has a 5-minute limit,
-so a hung test fails instead of blocking the run.
+`npm test` first checks free disk space (`tests/helpers/disk.js`). Browser
+profiles and app copies are big, and a full disk makes Chromium crash in ways
+that look like real failures. So the run stops if the temp folder has less
+than 2 GB free (change it with `MORSE_TEST_MIN_FREE_GB`). Each test has a
+5-minute limit, so a stuck test fails instead of blocking the run.
 
 CI (`.github/workflows/ci.yml`) runs `npm test`.
 
 ## What runs for real, and what skips
 
-Most tests are pure: they run against fixtures and fakes on any machine,
-including Linux CI with no display and no optional dependencies. The tests that
-need something real **skip cleanly, with a reason**, when it isn't there:
+Most tests use fixtures and fakes, so they run anywhere, including Linux CI
+with no display and no optional dependencies. Tests that need something real
+**skip with a reason** when it isn't there:
 
 | Test | Needs | Skip reason when absent |
 |---|---|---|
@@ -41,9 +41,9 @@ need something real **skip cleanly, with a reason**, when it isn't there:
 | `integration/e2e.test.js` (real agent) | Claude Code signed in | skipped unless `claudeSignedIn()` |
 | `targets/real.test.js` | a platform/`/proc` | skips on the wrong platform, or cleanly when `/proc`/`ps` are absent |
 
-So a plain `npm test` on a headless box exercises the pure logic for every
-area and skips the live paths with a message; a machine with Frida, Chromium,
-REA, Docker or a signed-in agent exercises those for real too.
+On a machine with none of these, `npm test` checks the logic of every area
+and skips the live tests. With Frida, Chromium, REA, Docker or a signed-in
+agent, those run for real too.
 
 ## Test helpers
 

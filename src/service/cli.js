@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { isMain } from "../shared/is-main.js";
 import { createClient, ping } from "./client.js";
 import { paint as P, shown, logo } from "./term.js";
+import { paths } from "../shared/paths.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON = path.join(HERE, "index.js");
@@ -49,7 +50,7 @@ async function ensureDaemon() {
     if (r.up) return;
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error("The Morse service didn't come up. Run `morse doctor`.");
+  throw new Error(`Morse didn't start. See what went wrong in ${path.join(paths.logs, "service.log")}`);
 }
 
 async function withClient(fn) {
@@ -64,9 +65,9 @@ async function cmdStatus() {
   if (!up) { console.log(`${P.d("○")} Morse is not running. Start it with ${P.b("morse start")}.`); return; }
   console.log(logo() + "\n");
   console.log(`  ${P.g("●")} running   ${P.d(`pid ${status.pid} · up ${fmtDuration(status.uptimeMs)}`)}`);
-  console.log(`  hotkey    ${P.b(status.hotkey)}`);
-  console.log(`  agent     ${status.agent}${status.model && status.model !== "auto" ? ` · ${status.model}` : ""}`);
-  console.log(`  sessions  ${status.sessions}   watching ${status.watching} app(s)`);
+  console.log(`  shortcut  ${P.b(status.hotkey)}`);
+  console.log(`  AI tool   ${status.agent}${status.model && status.model !== "auto" ? ` · ${status.model}` : ""}`);
+  console.log(`  working   ${status.sessions} request(s) · watching ${status.watching} app(s)`);
   console.log(P.d(`  memory    ${status.memoryMb} MB`));
 }
 
@@ -74,14 +75,14 @@ async function cmdStart() {
   const { up } = await ping();
   if (up) { console.log("Morse is already running."); return; }
   await ensureDaemon();
-  console.log(`${P.g("●")} Morse is running. Press ${P.b((await ping()).status?.hotkey || "the hotkey")} over any app.`);
+  console.log(`${P.g("●")} Morse is running.\n  Open the Morse app, then press ${P.b((await ping()).status?.hotkey || "the shortcut")} over any app.\n  Or use: morse do "what you want"`);
 }
 
 async function cmdStop() {
   const { up, status } = await ping();
   if (!up) { console.log("Morse is not running."); return; }
   try { process.kill(status.pid, "SIGTERM"); }
-  catch (e) { console.error(`Couldn't stop pid ${status.pid}: ${e.message}`); process.exitCode = 1; return; }
+  catch (e) { console.error(`Couldn't stop Morse (process ${status.pid}): ${e.message}`); process.exitCode = 1; return; }
   // It puts every app back as it was before it exits; wait for that.
   for (let i = 0; i < 100 && (await ping({ timeout: 300 })).up; i++) await new Promise((r) => setTimeout(r, 100));
   console.log("Morse stopped.");
@@ -89,7 +90,7 @@ async function cmdStop() {
 
 async function cmdDo(f) {
   const request = f._.join(" ").trim();
-  if (!request) { console.error("Say what you want: morse do \"remove the sidebar\""); process.exitCode = 1; return; }
+  if (!request) { console.error("Say what you want. Example: morse do \"add a word count to this note\""); process.exitCode = 1; return; }
   await withClient(async (client) => {
     await client.open();
     await client.call("subscribe");
@@ -97,7 +98,7 @@ async function cmdDo(f) {
     if (f.app) {
       const list = await client.call("targets.list");
       const hit = list.find((t) => t.name?.toLowerCase() === String(f.app).toLowerCase());
-      if (!hit) throw new Error(`No open app named "${f.app}". Try: morse apps`);
+      if (!hit) throw new Error(`No open app called "${f.app}". See open apps with: morse apps`);
       pid = hit.pid;
     }
     const { sessionId, target } = await client.call("session.open", pid != null ? { pid } : {});
@@ -116,10 +117,10 @@ async function cmdDo(f) {
           try {
             if (e.type === "progress") console.log(P.d(`  … ${shown(e.line)}`));
             else if (e.type === "tool") console.log(P.d(`  · ${shown(e.label || e.name)}`));
-            else if (e.type === "preview") console.log(`  ${P.g("✓")} Live in the app: ${P.b(shown(e.mod?.title || "change"))}`);
+            else if (e.type === "preview") console.log(`  ${P.g("✓")} Ready to try in the app: ${P.b(shown(e.mod?.title || "change"))}`);
             else if (e.type === "permission") {
               const grant = interactive ? /^y/i.test(await prompt(rl, `  ${P.y("?")} ${shown(describePermission(e.permission))} Allow? [y/N] `)) : f.yes === true;
-              if (!interactive) console.log(P.d(`  · ${shown(describePermission(e.permission))} ${grant ? "(allowed by --yes)" : "(not allowed; pass --yes to allow)"}`));
+              if (!interactive) console.log(P.d(`  · ${shown(describePermission(e.permission))} ${grant ? "(allowed, because of --yes)" : "(not allowed. Add --yes to allow it)"}`));
               await client.call("session.answer", { sessionId, id: e.id, grant });
             } else if (e.type === "question") {
               const ans = interactive ? await prompt(rl, `  ${P.y("?")} ${shown(e.question)} `) : (e.choices?.[0] || "");
@@ -129,8 +130,8 @@ async function cmdDo(f) {
               if (e.summary) console.log(`  ${P.g("✓")} ${shown(e.summary)}`);
               if (e.mod) {
                 const keep = interactive ? !/^n/i.test(await prompt(rl, `  Keep "${shown(e.mod.title)}"? [Y/n] `)) : true;
-                if (!keep) { await client.call("session.undo", { sessionId }); console.log("  Undone."); }
-                else { const saved = await client.call("session.keep", { sessionId }); console.log(`  ${P.g("●")} Saved as a mod. ${P.d(`Undo it with: morse mods rm ${saved.id}`)}`); }
+                if (!keep) { await client.call("session.undo", { sessionId }); console.log("  Undone. The app is as it was."); }
+                else { const saved = await client.call("session.keep", { sessionId }); console.log(`  ${P.g("●")} Saved. It comes back each time you open the app. ${P.d(`To remove it: morse mods rm ${saved.id}`)}`); }
               } else if (!e.summary) console.log(`  ${P.g("✓")} Done`);
               resolve();
             } else if (e.type === "error") {
@@ -154,8 +155,8 @@ async function cmdApps() {
     if (!list.length) { console.log(P.d("No open apps Morse can change right now.")); return; }
     for (const t of list) {
       const caps = t.capabilities || {};
-      const ways = ["web", "native", "ui"].filter((k) => caps[k]?.ok).join(", ") || P.d("ui only");
-      console.log(`${P.b(shown(t.name))} ${P.d(`pid ${t.pid} · ${t.kind || "?"}`)}  ${P.d(ways)}`);
+      const ways = [["web", "web"], ["native", "code"], ["ui", "screen"]].filter(([k]) => caps[k]?.ok).map(([, w]) => w).join(", ") || "screen only";
+      console.log(`${P.b(shown(t.name))} ${P.d(`pid ${t.pid}`)}  ${P.d(`can change: ${ways}`)}`);
     }
   });
 }
@@ -165,20 +166,20 @@ async function cmdMods(f) {
   await withClient(async (client) => {
     if (!sub) {
       const mods = await client.call("mods.list");
-      if (!mods.length) { console.log(P.d("No mods yet. Press the hotkey over an app and ask for a change.")); return; }
+      if (!mods.length) { console.log(P.d("Nothing saved yet. Press the shortcut over an app and describe a feature.")); return; }
       for (const m of mods) {
         console.log(`${m.active === false ? P.d("○") : P.w("●")} ${P.b(shown(m.title))} ${P.d(m.id)}  ${P.d(shown(m.match?.name || ""))}`);
         if (m.request) console.log(P.d(`    “${shown(m.request)}”`));
       }
       return;
     }
-    if (!arg) { console.error(`Which mod? morse mods ${shown(sub)} <id>  (ids are in: morse mods)`); process.exitCode = 1; return; }
+    if (!arg) { console.error(`Which one? Use: morse mods ${shown(sub)} <id>. Run morse mods to see the ids.`); process.exitCode = 1; return; }
     if (sub === "rm" || sub === "remove") { await client.call("mods.remove", { id: arg }); console.log(`Removed ${arg}.`); }
     else if (sub === "off") { await client.call("mods.toggle", { id: arg, active: false }); console.log(`Turned off ${arg}.`); }
     else if (sub === "on") { await client.call("mods.toggle", { id: arg, active: true }); console.log(`Turned on ${arg}.`); }
     else if (sub === "export") console.log(await client.call("mods.export", { id: arg }));
     else if (sub === "import") { const payload = await fs.readFile(arg, "utf8"); const m = await client.call("mods.import", { payload }); console.log(`Imported ${P.b(shown(m.title))} (${m.id}).`); }
-    else { console.error(`Unknown: morse mods ${shown(sub)}`); process.exitCode = 1; }
+    else { console.error(`Unknown option: morse mods ${shown(sub)}. Use on, off, rm, export or import.`); process.exitCode = 1; }
   });
 }
 
@@ -191,13 +192,16 @@ async function cmdBackend(f) {
   });
 }
 
+// Plain names for the doctor rows (the row labels themselves stay stable).
+const DOCTOR_NAMES = { node: "Node.js", system: "computer", folder: "Morse folder", hotkey: "shortcut", claude: "Claude Code", codex: "Codex", agent: "AI tool", rea: "app reader", frida: "Frida", docker: "Docker", display: "screen" };
+
 async function cmdDoctor() {
   await withClient(async (client) => {
     const { ok, rows } = await client.call("doctor");
     console.log(logo() + "\n");
     for (const r of rows) {
       const mark = r.ok === true ? P.g("✓") : r.ok === false ? P.y("!") : " ";
-      console.log(`  ${r.label.padEnd(12)} ${mark} ${r.ok === false ? r.text : P.d(r.text)}`);
+      console.log(`  ${(DOCTOR_NAMES[r.label] || r.label).padEnd(12)} ${mark} ${r.ok === false ? r.text : P.d(r.text)}`);
     }
     if (!ok) process.exitCode = 1;
   });
@@ -278,35 +282,36 @@ function prompt(rl, q) { return new Promise((resolve) => rl.question(q, (a) => r
 function describePermission(p = {}) {
   const map = {
     relaunch: "Morse needs to reopen this app once to change it.",
-    accessibility: "Morse needs macOS Accessibility permission to drive this app.",
+    accessibility: "Morse needs macOS permission to use this app's buttons and menus.",
     automation: "Morse needs permission to control this app.",
     native: "Morse will look inside this app for the first time.",
-    hosts: `This feature wants to reach: ${(p.hosts || []).join(", ")}.`,
-    secret: `This feature needs a secret: ${p.name || ""}.`,
+    hosts: `This feature wants to connect to: ${(p.hosts || []).join(", ")}.`,
+    secret: `This feature needs a key: ${p.name || ""}.`,
   };
   return map[p.kind] || p.message || "Morse needs your permission.";
 }
 
 const HELP = `${logo()}
 
-${P.b("the shortcut")}
-  morse                      is Morse running, and how
-  morse start | stop         start or stop the background service
-  morse do "<request>"       change the frontmost app from here  [--app name | --pid n] [--yes]
-  morse apps                 apps Morse can change right now
+${P.b("use Morse")}
+  morse                      is Morse running?
+  morse start | stop         start or stop Morse in the background
+  morse do "<what you want>" build a feature in the app in front  [--app name | --pid n] [--yes]
+  morse apps                 open apps Morse can change
 
-${P.b("your mods")}
-  morse mods                 list your mods
-  morse mods on|off|rm <id>  turn a mod on/off, or remove it
-  morse mods export <id>     share a mod
-  morse mods import <file>   add a shared mod
+${P.b("your saved features")}
+  morse mods                 list them
+  morse mods on|off <id>     turn one on or off
+  morse mods rm <id>         remove one
+  morse mods export <id>     print one, to share
+  morse mods import <file>   add one someone shared
 
-${P.b("this machine")}
-  morse backend [start|stop] the local Morse Backend
-  morse doctor               what works here, and why not
-  morse install-login-item   start Morse at login  [--remove]
+${P.b("this computer")}
+  morse backend [start|stop] the Morse Backend: runs your features' behind-the-scenes work
+  morse doctor               check what works here
+  morse install-login-item   start Morse when you log in  [--remove]
 
-${P.d("Press the hotkey over any app and say what you want. No app list, no setup.")}`;
+${P.d("Open the Morse app, press the shortcut over any app, and describe a feature.")}`;
 
 export async function main(argv = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;

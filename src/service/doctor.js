@@ -28,53 +28,53 @@ export async function doctor({ comp = null, settings = null, env = process.env, 
   // The Morse folder holds settings and keys.
   try {
     const st = await fs.stat(home);
-    if (platform !== "win32" && (st.mode & 0o077)) row("folder", null, `${home} (readable by other users; chmod 700 to lock it down)`);
+    if (platform !== "win32" && (st.mode & 0o077)) row("folder", null, `${home} (other people on this computer can open it. To fix: chmod 700 ${home})`);
     else row("folder", true, `${home} (only you can open it)`);
-  } catch { row("folder", null, `${home} (made on first save)`); }
+  } catch { row("folder", null, `${home} (made the first time Morse saves something)`); }
 
   // Hotkey
   const hk = settings ? (await settings.resolved()).effectiveHotkey : defaultHotkey();
-  row("hotkey", null, `${hk} opens Morse over any app`);
+  row("hotkey", null, `${hk} opens Morse over any app, while the Morse app is open`);
 
   // Agents
   const claude = await which("claude", env);
   const codex = await which("codex", env);
-  row("claude", claude ? true : null, claude || "not found (install Claude Code, or set an API key)");
-  row("codex", codex ? true : null, codex || "not found");
+  row("claude", claude ? true : null, claude || "not installed");
+  row("codex", codex ? true : null, codex || "not installed");
   if (!claude && !codex && !env.ANTHROPIC_API_KEY && !env.OPENAI_API_KEY)
-    row("agent", false, "No coding agent found. Install Claude Code or Codex, or set an API key, so Morse has something to write with.");
-  else row("agent", true, claude ? "Claude Code" : codex ? "Codex" : "API key");
+    row("agent", false, "None found. Install Claude Code or Codex and sign in, or set ANTHROPIC_API_KEY or OPENAI_API_KEY.");
+  else row("agent", true, `Morse will use ${claude ? "Claude Code" : codex ? "Codex" : "your API key"}`);
 
   // REA
   if (comp?.rea?.ensureRea) {
-    try { const r = await comp.rea.ensureRea(); row("rea", r.ok, r.ok ? `ready${r.version ? ` (${r.version})` : ""}` : (r.reason || "not available")); }
-    catch (e) { row("rea", false, e?.message || "not available"); }
+    try { const r = await comp.rea.ensureRea(); row("rea", r.ok, r.ok ? `ready${r.version ? ` (${r.version})` : ""}` : (r.reason || "not ready")); }
+    catch (e) { row("rea", false, e?.message || "not ready"); }
   } else {
     const npx = await which("npx", env);
-    row("rea", npx ? null : false, npx ? "will be provisioned on first use (via npx)" : "needs Node/npx to provision REA");
+    row("rea", npx ? null : false, npx ? "will be downloaded the first time it's needed" : "can't be downloaded: npx is missing. Reinstall Node.js 22.13 or newer.");
   }
 
   // Native instrumentation (Frida) — the native adapter uses the `frida` Node
   // module (an optional dependency), not the `frida` CLI, so probe the module.
-  let frida = false, fridaDetail = "not installed (native app changes need Frida; web and UI changes don't)";
+  let frida = false, fridaDetail = "not installed. Only needed for apps that aren't built like web pages. To add it: npm install frida, in the Morse folder.";
   // Resolve, don't load: loading frida would keep its native core resident in
   // the daemon for nothing.
-  try { import.meta.resolve("frida"); frida = true; fridaDetail = "installed (frida Node module)"; }
+  try { import.meta.resolve("frida"); frida = true; fridaDetail = "installed"; }
   catch { /* optional dependency absent */ }
   row("frida", frida ? true : null, fridaDetail);
 
   // Backend (Docker, else a plain Node child)
   const docker = await which("docker", env);
-  row("docker", docker ? true : null, docker ? `${docker} (Morse Backend runs in a container)` : "not found (Morse Backend runs as a Node process instead)");
+  row("docker", docker ? true : null, docker ? `${docker} (the Morse Backend will run inside Docker)` : "not installed. That's fine: the Morse Backend runs as a normal program instead.");
 
   // OS permissions
   if (platform === "darwin") {
-    row("permissions", null, "macOS asks for Accessibility/Automation the first time Morse drives an app's UI; grant it in System Settings › Privacy.");
+    row("permissions", null, "The first time Morse uses an app's buttons and menus, macOS asks for permission. Allow it in System Settings › Privacy & Security.");
   } else if (platform === "linux") {
     const display = env.WAYLAND_DISPLAY ? `Wayland (${env.WAYLAND_DISPLAY})` : env.DISPLAY ? `X11 (${env.DISPLAY})` : "";
-    row("display", display ? true : false, display || "No DISPLAY/WAYLAND_DISPLAY: the overlay can't draw its window here.");
+    row("display", display ? true : false, display || "No screen found (DISPLAY and WAYLAND_DISPLAY aren't set), so Morse can't show its bar. Run Morse from your desktop, not over SSH.");
   } else {
-    row("permissions", null, "Windows needs no extra permission for the overlay or the hotkey.");
+    row("permissions", null, "None needed on Windows.");
   }
 
   const ok = rows.every((r) => r.ok !== false);

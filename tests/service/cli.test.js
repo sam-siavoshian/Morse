@@ -50,12 +50,12 @@ test("cli: status reports when Morse is not running, then when it is", async () 
     assert.match(apps.out, /Spotify/);
 
     const doctor = await run(["doctor"], env);
-    assert.match(doctor.out, /agent/);
+    assert.match(doctor.out, /AI tool/);
 
     // A full request from the terminal, keeping the result.
     const did = await run(["do", "hide the sidebar"], { ...env });
     assert.match(did.out, /Spotify/);
-    assert.match(did.out, /Preview ready|Saved as a mod/);
+    assert.match(did.out, /Saved\. It comes back each time you open the app/);
 
     const mods = await run(["mods"], env);
     assert.match(mods.out, /Hide the sidebar/);

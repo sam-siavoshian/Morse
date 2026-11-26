@@ -1,46 +1,51 @@
 # The Morse Backend
 
-Some changes need server-side work. You can't change a vendor's backend — but
-Morse can add a **third box**: a small backend it runs locally, beside the
-app's client and the vendor's own backend. The vendor's backend stays
-untouched and keeps doing everything it already did. New features that need a
-server live on the Morse Backend.
+Some features need work done behind the scenes: saving things, doing a job
+later, turning speech into text. The app company's own servers won't do that
+for you. So Morse runs its own small program on your computer to do it. That
+program is the **Morse Backend**.
 
-For example: *"add synced lyrics to a song that has none."* The client part of
-the mod sends the audio you're already playing to a Morse Backend feature,
-which transcribes it with timestamps and hands back lines the client displays.
+- It runs only on your computer.
+- Each feature gets its own space and its own data, kept apart from the
+  others.
+- The app keeps working with its own servers as before. Morse never touches
+  them.
 
-## What it is
+**Example:** "Add synced lyrics to songs that don't have any." The part in
+Spotify sends the song you're playing to the Morse Backend. The Morse Backend
+turns it into lyrics with timings and saves them. The part in Spotify shows
+them in time with the song.
 
-- It listens on **`127.0.0.1` only**, with a per-install bearer token. Nothing
-  off your machine can reach it.
-- It runs as a **Docker container** when Docker is available, otherwise as a
-  plain **Node child process** — same code, same API.
-- A **feature** is a folder under `~/.morse/backend/features/<id>/`:
-  `feature.json` (its id, title, routes, and permissions — the outbound hosts
-  it may reach, secrets it needs, resource limits) plus a handler module.
-  Features hot-load.
-- A feature gets a scoped key-value / blob store and a `fetch` limited to the
-  hosts it declared. Built-in capabilities a feature can use include
-  `transcribe` (Whisper, local when present), `kv`, `blob` and `jobs`.
+You don't need to set it up. Morse starts it when a feature needs it.
 
-The agent writes a feature when a change needs one, and Morse hosts it. You
-don't normally run the backend by hand.
+## See what it's running
 
-## From the terminal
+Open the Morse window from the menu bar or tray icon. It lists every feature
+the Morse Backend runs, which app it's for, whether it's running, and the data
+it keeps. You can remove a feature there.
+
+![The Morse Backend in the Morse window](screenshots/v2/window-backend-light.png)
+
+Or use the terminal:
 
 ```bash
-morse backend            # is the Morse Backend running, and how
-morse backend start      # start it
-morse backend stop       # stop it
+morse backend                 # is it running?
+morse backend start           # start it
+morse backend stop            # stop it
 ```
 
-`morse doctor` shows whether Docker is present, which decides how the backend
-runs.
+## Docker
 
-## Boundaries
+If [Docker](https://www.docker.com) is installed, the Morse Backend runs
+inside it, walled off from the rest of your computer. If not, it runs as a
+normal program. Both work the same. You can choose in Settings, or turn the
+Morse Backend off.
 
-The Morse Backend is a supplementary server for features **you** asked for, on
-your own machine. It never touches the vendor's backend, and a feature can only
-reach the outbound hosts it declares in `feature.json`. See the developer notes
-in [backend/README.md](../backend/README.md).
+## Safety
+
+- Only programs on your computer can reach it, and only with a secret key
+  Morse makes for you.
+- A feature can only connect to the websites it lists. Nothing else.
+- Its data stays in `~/.morse/backend/` on your computer.
+
+For developers: [backend/README.md](../backend/README.md).
