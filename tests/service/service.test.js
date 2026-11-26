@@ -393,3 +393,38 @@ test("a follow-up sent while the last run is still closing is not ended by that 
   await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(s.c.byType("error"), []);
 });
+
+test("watcher: each running instance of an app gets its saved mods; helper processes are not instances", async (t) => {
+  const comp = fakeComposition();
+  const exe = "/usr/lib/firefox/firefox";
+  const inst = (pid) => ({ ...fakeTarget({ pid, exe }), pids: [pid, pid + 1] });
+  const running = [inst(4242)];
+  const app = () => ({ ...fakeTarget({ pid: 4242, exe }), pids: running.flatMap((i) => i.pids) });
+  comp.targets.list = async () => [app()];
+  comp.targets.fromPid = async (pid) => running.find((i) => i.pids.includes(pid)) || Promise.reject(new Error("gone"));
+  comp.targets.processes = async () => [{ pid: 1, ppid: 0, exe: "", cmd: "/sbin/init" }, ...running.flatMap((i) => [
+    { pid: i.pid, ppid: 1, exe: "", cmd: exe },
+    { pid: i.pid + 1, ppid: i.pid, exe: "", cmd: `${exe} -contentproc -childID 1 -isForBrowser` },
+  ])];
+  await comp.mods.save({ morse: 2, id: "m", title: "M", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: "x{}" }] });
+  const { service, stop } = await startTestService({ composition: comp });
+  t.after(stop);
+  await service.watcher.tick();
+  assert.deepEqual(service.watcher.instances().map((i) => i.pid), [4242], "the content process is not an instance");
+  running.push(inst(6000));                   // the person starts a second one
+  await service.watcher.tick();
+  await service.watcher.tick();
+  assert.deepEqual(service.watcher.instances().map((i) => i.pid).sort(), [4242, 6000]);
+  assert.equal(comp.adapters._log.filter(([, op]) => op === "apply").length, 2);
+});
+
+test("closing a session stops its REA pass", async (t) => {
+  const comp = fakeComposition({ cachedDossier: false });
+  let signal = null;
+  comp.rea.buildDossier = (_t, o) => { signal = o.signal; return new Promise(() => {}); };
+  const s = await openSession(t, { composition: comp });
+  await waitUntil(() => signal, 1000, "REA pass started");
+  assert.equal(signal.aborted, false);
+  await s.client.call("session.close", { sessionId: s.sessionId });
+  assert.equal(signal.aborted, true);
+});

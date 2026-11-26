@@ -56,7 +56,8 @@ function makeTargets(opts) {
       return t;
     },
     async list() { calls.list++; return list.slice(); },
-    async processes() { calls.processes++; return list.map((t) => ({ pid: t.pid, ppid: 1, exe: t.exe, cmd: t.exe })); },
+    // pid 1 is always there, as on a real machine: an empty listing means the listing failed.
+    async processes() { calls.processes++; return [{ pid: 1, ppid: 0, exe: "/sbin/init", cmd: "/sbin/init" }, ...list.map((t) => ({ pid: t.pid, ppid: 1, exe: t.exe, cmd: t.exe }))]; },
     async relaunch(target, spec, { ready }) {
       calls.relaunch.push({ target: target.id, spec });
       const next = { ...target, pid: target.pid + 100, pids: [target.pid + 100] };

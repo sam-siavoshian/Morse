@@ -131,7 +131,9 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     if (!wanted.length && !tracked.size) return;
     const procs = await comp.targets.processes().catch(() => []);
     const live = new Set(procs.map((p) => p.pid));
-    for (const entry of [...tracked.values()]) if (!live.has(entry.target.pid) && !alive(entry.target.pid)) await exited(entry);
+    // Trust the listing; ask the OS directly only when the listing came back empty (it failed).
+    const gone = (pid) => (procs.length ? !live.has(pid) : !alive(pid));
+    for (const entry of [...tracked.values()]) if (gone(entry.target.pid)) await exited(entry);
 
     const mains = procs.filter((p) => !HELPER.test(p.cmd || ""));
     // Re-list (the costly step) when the set of running executables changes,
