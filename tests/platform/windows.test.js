@@ -80,7 +80,9 @@ async function act(t, target, action) {
   return r;
 }
 
-const editorOf = (tree) => ax.findNodes(tree, "").find((n) => /^(Edit|Document)$/.test(n.role) && n.actions.includes("Value"));
+// The text area: the largest editable control (the status bar's parts are editable-looking cells too).
+const area = (n) => (n.bounds ? n.bounds.width * n.bounds.height : 0);
+const editorOf = (tree) => ax.findNodes(tree, "", { limit: 500 }).filter((n) => /^(Edit|Document)$/.test(n.role) && n.actions.includes("Value")).sort((a, b) => area(b) - area(a))[0];
 const textOf = async (target) => { const tree = await treeOf(target); return tree && editorOf(tree)?.value; };
 
 // ---- targets ----------------------------------------------------------------
@@ -137,6 +139,7 @@ test("windows: Notepad: fromPid, the UIA tree, setValue, type, key, a menu, boun
   assert.equal(tree.role, "Window");
   assert.ok(tree.states.includes("showing"));
   const edit = editorOf(tree);
+  note(t, "nodes", ax.findNodes(tree, "", { limit: 80 }).map((n) => [n.path.join("."), n.role, n.name.slice(0, 30), n.actions.join("+"), n.bounds && n.bounds.width + "x" + n.bounds.height]));
   note(t, "editor", { role: edit.role, name: edit.name, path: edit.path, actions: edit.actions, value: edit.value });
 
   // setValue, read back through the tree
