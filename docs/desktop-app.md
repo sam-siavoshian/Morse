@@ -52,7 +52,7 @@ Click the menu bar or tray icon to open it. It has three pages:
 - **Features:** the server, every feature it runs, and the data each one keeps.
   See [The Morse server](morse-backend.md).
 - **Settings:** which AI tool and model to use, how the server runs,
-  speech to text, starting Morse when you sign in, and less motion.
+  voice to text, starting Morse when you sign in, and less motion.
 
 Settings are kept in `~/.morse/settings.json`. The `morse` command uses the
 same ones.
