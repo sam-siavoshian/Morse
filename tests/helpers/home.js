@@ -8,20 +8,16 @@
 // removed when the test process ends, however it ends: passed, failed, timed
 // out, or stopped with Ctrl+C or SIGTERM. Browsers and apps still running
 // from one of them are stopped first, so they can't write into it again.
-import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { checkDisk } from "./disk.js";
 
 const made = [];
-// The temp folder by its long name: on Windows os.tmpdir() can be a short 8.3
-// path (C:\\Users\\RUNNER~1\\…), and Chromium given a profile under it never
-// committed its first page (seen on the Windows runner).
-const TMP = process.platform === "win32" ? (() => { try { return realpathSync.native(os.tmpdir()); } catch { return os.tmpdir(); } })() : os.tmpdir();
 
 // A scratch directory removed when the test process exits.
 export function tempDir(prefix = "morse-test-") {
-  const dir = mkdtempSync(path.join(TMP, prefix));
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
   made.push(dir);
   return dir;
 }
