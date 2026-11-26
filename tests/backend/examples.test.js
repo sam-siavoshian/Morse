@@ -36,24 +36,34 @@ test("send-later: queue in the client, stored and scheduled in the backend, push
   const app = { send: async (conversation, text) => { sent.push({ conversation, text, at: Date.now() }); } };
   const client = startSendLater(bridgeHandle(S, "send-later"), app, { pollWaitMs: 2000, retryMs: 50 });
 
-  const t0 = Date.now();
-  const m1 = await client.queue({ conversation: "general", text: "standup in 5", sendAt: new Date(t0 + 700).toISOString() });
-  const m2 = await client.queue({ conversation: "random", text: "cancel me", sendAt: t0 + 800 });
-  const m3 = await client.queue({ conversation: "general", text: "moved earlier", sendAt: t0 + 60_000 });
-  assert.equal(m1.status, "scheduled");
-  await client.cancel(m2.id);
-  const moved = await bridgeHandle(S, "send-later").call(`/messages/${m3.id}`, { method: "PATCH", body: { sendAt: t0 + 400 } });
-  assert.equal(moved.body.sendAt, t0 + 400);
+  try {
+    // Times are relative to when each step happens, with wide gaps, so a slow
+    // machine can't reorder them: "moved earlier" is set to fire ~1.5s after
+    // the move, "standup in 5" ~3s after that.
+    const m1sendAt = Date.now() + 60_000;
+    const m1 = await client.queue({ conversation: "general", text: "standup in 5", sendAt: new Date(m1sendAt).toISOString() });
+    const m2 = await client.queue({ conversation: "random", text: "cancel me", sendAt: Date.now() + 1500 });
+    const m3 = await client.queue({ conversation: "general", text: "moved earlier", sendAt: Date.now() + 120_000 });
+    assert.equal(m1.status, "scheduled");
+    await client.cancel(m2.id);
+    const movedAt = Date.now() + 1500;
+    const moved = await bridgeHandle(S, "send-later").call(`/messages/${m3.id}`, { method: "PATCH", body: { sendAt: movedAt } });
+    assert.equal(moved.body.sendAt, movedAt);
+    const standupAt = movedAt + 3000;
+    await bridgeHandle(S, "send-later").call(`/messages/${m1.id}`, { method: "PATCH", body: { sendAt: standupAt } });
 
-  await until(() => sent.length === 2, { timeoutMs: 6000 });
-  assert.deepEqual(sent.map((s) => s.text), ["moved earlier", "standup in 5"]);
-  assert.ok(sent[1].at >= t0 + 690, "not before its time");
-  await until(async () => (await client.list("general")).every((m) => m.status === "sent"));
-  assert.equal((await client.list("random"))[0].status, "cancelled");
-  await sleep(300);
-  assert.equal(sent.length, 2, "each message sent exactly once; the cancelled one never");
-  await client.stop();
-  await S.app.close();
+    await until(() => sent.length === 2, { timeoutMs: 20_000 });
+    assert.deepEqual(sent.map((s) => s.text), ["moved earlier", "standup in 5"]);
+    assert.ok(sent[0].at >= movedAt - 10, "not before its time");
+    assert.ok(sent[1].at >= standupAt - 10, "not before its time");
+    await until(async () => (await client.list("general")).every((m) => m.status === "sent"));
+    assert.equal((await client.list("random"))[0].status, "cancelled");
+    await sleep(300);
+    assert.equal(sent.length, 2, "each message sent exactly once; the cancelled one never");
+  } finally {
+    await client.stop();
+    await S.app.close();
+  }
 });
 
 test("send-later: a message falling due while the server is down and the app closed is sent when both come back", async () => {
