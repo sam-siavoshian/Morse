@@ -1,0 +1,149 @@
+// Locate REA (the pinned rea-agents) and report its readiness: version, where
+// it resolved from, and which analysis providers are present. Morse never
+// auto-installs an analysis engine — it reports what's there and gives a clear
+// diagnostic for what isn't.
+//
+//   reaCommand()     → { command, args, env, source }  how to run `rea <cmd>`
+//   reaMcpConfig()   → { command, args, env }          the MCP server entry the
+//                      agent runner hands to the coding-agent CLI
+//   ensureRea()      → { available, version, source, providers, engines,
+//                        diagnostics }                 (runs `rea doctor --json`)
+
+import { createRequire } from "node:module";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import path from "node:path";
+
+const execFileP = promisify(execFile);
+
+// The pinned major/version line. Prefer the locally installed version; fall
+// back to this when resolving an npx invocation.
+export const REA_PIN = "6.10.1";
+
+// Resolve the local rea-agents install (its bin script), or null.
+export function localReaScript({ cwd = process.cwd() } = {}) {
+  try {
+    const require = createRequire(path.join(cwd, "noop.js"));
+    const pkgPath = require.resolve("rea-agents/package.json");
+    const pkg = require("rea-agents/package.json");
+    const binRel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.rea || pkg.bin?.["rea-agents"];
+    if (!binRel) return null;
+    return { script: path.join(path.dirname(pkgPath), binRel), version: pkg.version || null };
+  } catch { return null; }
+}
+
+// How to run REA with a given subcommand argv. Local install first (run the
+// script with this Node), then `npx -y rea-agents@<pin>`.
+export function reaCommand(subArgs = ["mcp"], { cwd = process.cwd(), env = process.env } = {}) {
+  const local = localReaScript({ cwd });
+  if (local) {
+    return { command: process.execPath, args: [local.script, ...subArgs], env, source: "local", version: local.version };
+  }
+  return { command: "npx", args: ["-y", `rea-agents@${REA_PIN}`, ...subArgs], env, source: "npx", version: null };
+}
+
+// The MCP server entry (command, args, env) for a coding-agent CLI's config.
+// E.g. Claude Code's mcpServers / Codex's config both take this shape.
+export function reaMcpConfig({ cwd = process.cwd(), env = process.env } = {}) {
+  const { command, args } = reaCommand(["mcp"], { cwd, env });
+  // Only forward the REA-relevant env the user set, plus what's needed to run.
+  const forward = {};
+  for (const k of REA_ENV_KEYS) if (env[k] != null) forward[k] = env[k];
+  return { command, args, env: forward };
+}
+
+// Environment variables REA reads to find optional analysis engines. Forwarded
+// to the MCP server; Morse never sets them itself.
+export const REA_ENV_KEYS = [
+  "GHIDRA_INSTALL_DIR", "HOPPER_LAUNCHER_PATH", "REA_IDA_MCP_CONFIG",
+  "REA_KUNA_COMMAND", "REA_JADX_MCP_JAR", "REA_PWNTOOLS_PYTHON",
+  "JAVA_HOME", "PATH",
+];
+
+// Is a tool on PATH? (objdump / rizin, which REA shells to.)
+function onPath(bin) {
+  try {
+    const finder = process.platform === "win32" ? "where" : "which";
+    const out = execFileSync(finder, [bin], { encoding: "utf8", windowsHide: true }).trim();
+    return out ? out.split(/\r?\n/)[0] : null;
+  } catch { return null; }
+}
+
+// Run `rea doctor --json` and report readiness. Bounded, never installs.
+export async function ensureRea({ cwd = process.cwd(), env = process.env, timeoutMs = 60000 } = {}) {
+  const cmd = reaCommand(["doctor", "--json"], { cwd, env });
+  let doctor = null, error = null;
+  try {
+    const { stdout } = await execFileP(cmd.command, cmd.args, { env, cwd, timeout: timeoutMs, maxBuffer: 16 << 20, windowsHide: true });
+    doctor = JSON.parse(firstJson(stdout));
+  } catch (e) {
+    // `rea doctor` exits non-zero when unhealthy but still prints the JSON
+    // report to stdout; use it rather than treating this as a hard failure.
+    error = e;
+    if (e.stdout) { try { doctor = JSON.parse(firstJson(e.stdout)); error = null; } catch {} }
+  }
+
+  if (!doctor) {
+    return {
+      available: false,
+      source: cmd.source,
+      version: cmd.version || REA_PIN,
+      providers: {},
+      engines: [],
+      diagnostics: [cmd.source === "npx"
+        ? `REA isn't installed locally. Morse will fetch rea-agents@${REA_PIN} via npx on first use; that needs network and npm. (${error?.message || "doctor failed"})`
+        : `REA is installed but \`rea doctor\` failed: ${error?.message || "unknown error"}.`],
+    };
+  }
+
+  const engines = mapEngines(doctor);
+  const objdump = onPath("objdump");
+  const rizin = onPath("rizin") || onPath("rz-bin");
+  const providers = {};
+  for (const e of engines) providers[e.id] = { available: e.available, detail: e.detail, remediation: e.remediation };
+  providers.objdump = { available: !!objdump, detail: objdump || "objdump not on PATH" };
+  providers.rizin = { available: !!rizin, detail: rizin || "rizin not on PATH" };
+
+  const present = engines.filter(e => e.available).map(e => e.id);
+  const diagnostics = [];
+  if (!present.length && !objdump && !rizin) {
+    diagnostics.push("No decompilation/analysis provider is present (Ghidra, Hopper, IDA, Kuna, objdump, rizin). REA can still read static facts — headers, exports, imports, hardening, Electron/JS graphs, .NET metadata — but no pseudocode or function-boundary analysis. Install one and point REA at it (e.g. GHIDRA_INSTALL_DIR); Morse won't install it for you.");
+  }
+  for (const e of engines) if (!e.available && e.remediation) diagnostics.push(`${e.id}: ${e.remediation}`);
+
+  return {
+    available: true,
+    source: cmd.source,
+    version: doctor.identity?.cli_package_version || cmd.version || REA_PIN,
+    healthy: !!doctor.healthy,
+    providers,
+    engines: present,
+    staticOnly: present.length === 0,
+    objdump: !!objdump,
+    rizin: !!rizin,
+    diagnostics,
+  };
+}
+
+// doctor JSON → [{ id, available, detail, remediation }] for the decompile
+// engines (ghidra, hopper, ida, kuna, jadx).
+function mapEngines(doctor) {
+  const out = new Map();
+  const add = (id, ok, detail, remediation) => {
+    const prev = out.get(id);
+    out.set(id, { id, available: prev?.available || ok, detail: detail ?? prev?.detail ?? null, remediation: remediation ?? prev?.remediation ?? null });
+  };
+  for (const c of doctor.scope_checks || doctor.checks || []) {
+    const id = String(c.name || "").replace(/-(registration|installation)$/, "");
+    if (["ghidra", "hopper", "ida", "kuna", "jadx"].includes(id)) add(id, c.ok === true, c.detail, c.remediation);
+  }
+  for (const p of doctor.providerInspections || []) {
+    if (p.id) add(p.id, p.available === true, p.checks?.[0]?.detail, p.checks?.[0]?.remediation);
+  }
+  return [...out.values()];
+}
+
+function firstJson(s) {
+  const i = s.indexOf("{");
+  return i >= 0 ? s.slice(i) : s;
+}
