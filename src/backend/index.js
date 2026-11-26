@@ -24,9 +24,25 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { paths } from "../shared/paths.js";
 
-const SERVER_ENTRY = fileURLToPath(new URL("../../backend/server.js", import.meta.url));
-const IMAGE = process.env.MORSE_BACKEND_IMAGE || "morse-backend:local";
+const PKG_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const SERVER_ENTRY = path.join(PKG_ROOT, "backend", "server.js");
+const DOCKERFILE = path.join(PKG_ROOT, "backend", "Dockerfile");
 const CONTAINER = "morse-backend";
+
+// Resolved at call time, not import time, so a caller (or a test) that sets
+// MORSE_BACKEND_IMAGE after this module loads is still honoured.
+function imageName() { return process.env.MORSE_BACKEND_IMAGE || "morse-backend:local"; }
+
+// Build the image if it isn't present. The Dockerfile copies both `backend/`
+// and `src/shared/`, so the build context is the package root, not backend/.
+// Skipped when the caller pinned a prebuilt image via MORSE_BACKEND_IMAGE.
+async function ensureImage() {
+  if (process.env.MORSE_BACKEND_IMAGE) return;
+  const image = imageName();
+  const have = await execP("docker", ["image", "inspect", image]).then(() => true, () => false);
+  if (have) return;
+  await execP("docker", ["build", "-f", DOCKERFILE, "-t", image, PKG_ROOT]);
+}
 
 let state = null; // { mode, url, port, token, pid, container? }
 
@@ -104,10 +120,20 @@ async function startProcess(tok, dataDir, opts) {
 
 async function startDocker(tok, dataDir, opts) {
   const port = opts.port || (await freePort());
+  await ensureImage();
+  // The bind-mounted /data is owned by the host user, so the container must run
+  // as that user to create features/ and state/ inside it (the image's `node`
+  // user, uid 1000, would hit EACCES on a read-only rootfs with this mount).
+  // Pre-create the subdirs host-side so a first run has them.
+  await fs.mkdir(path.join(paths.backend, "features"), { recursive: true });
+  await fs.mkdir(path.join(paths.backend, "state"), { recursive: true });
+  const asUser = process.platform !== "win32" && typeof process.getuid === "function"
+    ? ["--user", `${process.getuid()}:${process.getgid()}`] : [];
   // Remove any stale container, then run detached with the volume mounted.
   await execP("docker", ["rm", "-f", CONTAINER]).catch(() => {});
   await execP("docker", [
     "run", "-d", "--name", CONTAINER,
+    ...asUser,
     "--read-only", "--tmpfs", "/tmp",
     "-p", `127.0.0.1:${port}:8787`,
     "-e", `MORSE_BACKEND_TOKEN=${tok}`,
@@ -116,7 +142,7 @@ async function startDocker(tok, dataDir, opts) {
     "-e", "MORSE_BACKEND_FEATURES=/data/features",
     "-e", "MORSE_BACKEND_DATA=/data/state",
     "-v", `${paths.backend}:/data`,
-    IMAGE,
+    imageName(),
   ]);
   return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: CONTAINER, pid: null };
 }

@@ -37,7 +37,9 @@ test("with docker:false the manager uses process mode", async () => {
 
 test("docker run end-to-end", { skip: !(await dockerOk()) ? "docker daemon not available" : false }, async () => {
   // Build and run through the manager in docker mode, then hit /health.
-  await new Promise((res, rej) => execFile("docker", ["build", "-t", "morse-backend:test", path.join(ROOT, "backend")], { timeout: 180000 }, (e) => e ? rej(e) : res()));
+  // The Dockerfile copies both backend/ and src/shared/, so the build context
+  // is the repo root with -f pointing at the Dockerfile — not backend/.
+  await new Promise((res, rej) => execFile("docker", ["build", "-f", path.join(ROOT, "backend", "Dockerfile"), "-t", "morse-backend:test", ROOT], { timeout: 180000 }, (e) => e ? rej(e) : res()));
   process.env.MORSE_BACKEND_IMAGE = "morse-backend:test";
   const a = await mgr.ensureRunning({ mode: "docker" });
   assert.equal(a.mode, "docker");
