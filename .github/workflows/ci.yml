@@ -66,3 +66,38 @@ jobs:
           name: test-log
           path: test.log
           if-no-files-found: ignore
+
+  # The macOS and Windows code paths (host facts, signing, UI Automation / JXA,
+  # the service socket / named pipe, discovery) run here on real OSes.
+  # tests/platform/ holds live tests that run only on their own OS.
+  test-os:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Playwright (global) and Chromium
+        shell: bash
+        run: |
+          npm install -g "playwright@${PLAYWRIGHT_VERSION}"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          playwright install chromium
+      - name: npm test
+        shell: bash
+        run: npm test 2>&1 | tee test.log; exit ${PIPESTATUS[0]}
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log-${{ matrix.os }}
+          path: test.log
+          if-no-files-found: ignore
