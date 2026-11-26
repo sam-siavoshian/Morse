@@ -21,9 +21,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
-import { existsSync, promises as fs, readFileSync } from "node:fs";
+import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
+// The temp folder by its long name: on Windows os.tmpdir() can be a short
+// 8.3 path (C:\\Users\\RUNNER~1\\…), and Chromium given a profile there
+// never committed its first page.
+const TMP = process.platform === "win32" ? realpathSync.native(os.tmpdir()) : os.tmpdir();
 import path from "node:path";
 import * as web from "../../src/adapters/web/index.js";
 import { BrowserConnection } from "../../src/adapters/web/transport.js";
@@ -61,8 +65,8 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
   await new Promise(r => site.listen(0, "127.0.0.1", r));
   const origin = `http://127.0.0.1:${site.address().port}`;
 
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), "morse-program-"));
-  const downloads = await fs.mkdtemp(path.join(os.tmpdir(), "morse-dl-"));
+  const profile = await fs.mkdtemp(path.join(TMP, "morse-program-"));
+  const downloads = await fs.mkdtemp(path.join(TMP, "morse-dl-"));
   // --no-sandbox: this test's own Chromium runs as root in a container, where
   // Chromium's sandbox can't start. Morse never adds or asks for it.
   const args = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", `${origin}/start`];
