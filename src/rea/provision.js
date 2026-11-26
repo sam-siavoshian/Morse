@@ -61,7 +61,8 @@ export function reaMcpConfig({ cwd = process.cwd(), env = process.env } = {}) {
 // to the MCP server; Morse never sets them itself.
 export const REA_ENV_KEYS = [
   "GHIDRA_INSTALL_DIR", "HOPPER_LAUNCHER_PATH", "REA_IDA_MCP_CONFIG",
-  "REA_KUNA_COMMAND", "REA_JADX_MCP_JAR", "REA_PWNTOOLS_PYTHON",
+  "REA_KUNA_COMMAND", "REA_JADX_MCP_JAR", "REA_PWNTOOLS_PYTHON", "REA_RIZIN_COMMAND",
+  "GHIDRA_MAXMEM", "REA_GHIDRA_STARTUP_TIMEOUT_MS", "REA_GHIDRA_DECOMPILE_TIMEOUT_SECONDS",
   "JAVA_HOME",
   // Not REA settings, but what a Node/npx child needs to run at all.
   "PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TEMP", "TMP", "SystemRoot",
@@ -105,7 +106,7 @@ export async function ensureRea({ cwd = process.cwd(), env = process.env, timeou
 
   const engines = mapEngines(doctor);
   const objdump = onPath("objdump");
-  const rizin = onPath("rizin") || onPath("rz-bin");
+  const rizin = (env.REA_RIZIN_COMMAND && onPath(env.REA_RIZIN_COMMAND)) || onPath("rizin") || onPath("rz-bin");
   const providers = {};
   for (const e of engines) providers[e.id] = { available: e.available, detail: e.detail, remediation: e.remediation };
   providers.objdump = { available: !!objdump, detail: objdump || "objdump not on PATH" };
@@ -157,4 +158,36 @@ function parseDoctor(stdout) {
   const d = JSON.parse(i >= 0 ? s.slice(i) : s);
   if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error("rea doctor printed no report");
   return d;
+}
+
+// What `morse doctor` says about REA's analysis engines: one row for the
+// decompiler (function boundaries, pseudocode) and one for Rizin (disassembly
+// of single functions in binaries too large to decompile whole), each with
+// how to set it up when it's missing. `report` is ensureRea()'s result.
+// Morse never installs these; setting them up is the person's step.
+export const DECOMPILER_SETUP =
+  "To read a program's own functions and pseudocode, set up a decompiler for REA. Ghidra 12.2 or newer (12.x): " +
+  "download the release from github.com/NationalSecurityAgency/ghidra/releases, unzip it, install a JDK it accepts " +
+  "(Ghidra/application.properties names the minimum: application.java.min), then set " +
+  "GHIDRA_INSTALL_DIR to the unzipped folder (and JAVA_HOME to the JDK) where Morse starts. Hopper, IDA or Kuna also work " +
+  "(HOPPER_LAUNCHER_PATH, REA_IDA_MCP_CONFIG, REA_KUNA_COMMAND). Without one, Morse still finds code by its strings " +
+  "and references, without pseudocode.";
+export const RIZIN_SETUP =
+  "Rizin shows the disassembly of one function in a binary too large to decompile whole (a browser, say). " +
+  "Install it from your package manager or rizin.re and put `rizin` on PATH (or set REA_RIZIN_COMMAND).";
+
+export function analysisRows(report) {
+  const rows = [];
+  if (!report?.available) return rows;
+  const engines = report.engines || [];
+  if (engines.length) {
+    const p = report.providers?.[engines[0]];
+    rows.push({ label: "decompiler", ok: true, text: `${engines.join(", ")}${p?.detail ? ` (${p.detail})` : ""}` });
+  } else {
+    rows.push({ label: "decompiler", ok: null, text: `none set up. ${DECOMPILER_SETUP}` });
+  }
+  rows.push(report.rizin
+    ? { label: "rizin", ok: true, text: report.providers?.rizin?.detail || "on PATH" }
+    : { label: "rizin", ok: null, text: `not found. ${RIZIN_SETUP}` });
+  return rows;
 }

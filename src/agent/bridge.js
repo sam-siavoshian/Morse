@@ -21,6 +21,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import { boundText, MAX_IMAGE_BASE64_CHARS } from "./tools.js";
+import { codeFor } from "../rea/code.js";
 
 export class ToolError extends Error {}
 
@@ -35,6 +36,8 @@ const WEB_ACTIONS = new Set(["focus", "navigate", "reload", "move", "window", "d
 //             inspect({what:"program", action}), which the web adapter answers too.
 //   mods: { preview(parts), revert(handle), save({title}) }
 //   backend: { deployFeature(absDir), call({feature, method, path, body, headers}), logs({feature, limit?}) }
+//   code(file)?  → a CodeView (src/rea/code.js) for one binary; default: a
+//                  shared one from codeFor(). Used by the native code tools.
 // A missing capability is a ToolError the model can read, never a crash.
 
 export function createToolHandlers(deps) {
@@ -106,11 +109,14 @@ export function createToolHandlers(deps) {
 
     async ui_tree(args = {}) { return need(sessions.ui, "The ui adapter").tree(args); },
     async ui_act(args = {}) {
-      required(args, "kind", "path");
-      let where = args.path;
+      required(args, "kind");
+      const pathless = (args.kind === "type" || args.kind === "key") && (args.path == null || args.path === "");
+      if (!pathless) required(args, "path");
+      let where = pathless ? null : args.path;
       if (typeof where === "string") { try { where = JSON.parse(where); } catch {} }
-      if (!Array.isArray(where) || !where.every((i) => Number.isInteger(i) && i >= 0)) throw new ToolError("`path` must be a control's id from ui_tree, like \"[0,2]\".");
-      return need(sessions.ui, "The ui adapter").act({ kind: args.kind, path: where, value: args.value });
+      if (!pathless && (!Array.isArray(where) || !where.every((i) => Number.isInteger(i) && i >= 0))) throw new ToolError("`path` must be a control's id from ui_tree, like \"[0,2]\".");
+      const value = args.kind === "type" ? (args.text ?? args.value) : args.kind === "key" ? (args.combo ?? args.value) : args.value;
+      return need(sessions.ui, "The ui adapter").act({ kind: args.kind, path: where, value });
     },
     async screenshot() { return asImage(await need(sessions.ui, "Screenshots").screenshot()); },
 
@@ -162,6 +168,92 @@ export function createToolHandlers(deps) {
       const choices = Array.isArray(args.choices) ? args.choices.map(String) : undefined;
       const answer = await deps.ask({ question: String(args.question), ...(choices && { choices }) });
       return { answer: answer ?? null };
+    },
+
+    ...nativeCodeHandlers(deps, { need, required }),
+  };
+}
+
+// ---- native code tools --------------------------------------------------------
+// REA's (or the quick index's) view of a binary, joined to the running process
+// through the native adapter. The binary read is always the app's executable or
+// a module loaded in its process, never an arbitrary path.
+
+function nativeCodeHandlers(deps, { need, required }) {
+  const native = () => need(deps.sessions?.native, "The native adapter");
+  const codeOf = deps.code || ((file) => codeFor(file));
+  const parse = (a, what = "address") => {
+    const s = String(a ?? "").trim();
+    if (!/^(0x)?[0-9a-f]+$/i.test(s)) throw new ToolError(`\`${what}\` must be a hex address like 0x101410.`);
+    return BigInt(s.startsWith("0x") || s.startsWith("0X") ? s : "0x" + s);
+  };
+  const hex = (n) => "0x" + n.toString(16);
+
+  // { file, module? } for the binary to read. Without `module`: the app's
+  // executable (no process needed). With it: that loaded module's own file.
+  const binary = async (module) => {
+    if (!module) {
+      if (!deps.target?.exe) throw new ToolError("This app has no executable path to read; pass `module`.");
+      return { file: deps.target.exe, module: null };
+    }
+    const m = await native().inspect({ what: "module", module: String(module) });
+    if (!m?.path) throw new ToolError(`No loaded module ${module}.`);
+    return { file: m.path, module: m };
+  };
+  const view = async (module) => { const b = await binary(module); return { ...b, view: await codeOf(b.file) }; };
+
+  return {
+    async native_find_function(args = {}) {
+      const by = ["string", "name", "ref"].filter((k) => args[k] != null && args[k] !== "");
+      if (by.length !== 1) throw new ToolError("Give exactly one of `string`, `name` or `ref`.");
+      const { file, view: v } = await view(args.module);
+      const r = await v.find({ [by[0]]: by[0] === "ref" ? hex(parse(args.ref, "ref")) : String(args[by[0]]), regex: !!args.regex, limit: args.limit });
+      return { binary: file, ...r };
+    },
+
+    async native_function_code(args = {}) {
+      required(args, "address");
+      const { file, view: v } = await view(args.module);
+      const r = await v.read(hex(parse(args.address)), { view: args.view || "pseudocode" });
+      return { binary: file, ...r };
+    },
+
+    async native_resolve(args = {}) {
+      required(args, "address");
+      const addr = parse(args.address);
+      const m = args.module ? (await binary(args.module)).module : await native().inspect({ what: "module" });
+      if (!m?.path) throw new ToolError("The native adapter couldn't say where the app's executable is loaded.");
+      const v = await codeOf(m.path);
+      const imageBase = parse(await v.imageBase(), "imageBase");
+      const offset = addr - imageBase;
+      if (offset < 0n || (m.size && offset >= BigInt(m.size))) {
+        throw new ToolError(`${hex(addr)} is outside ${m.name} (image base ${hex(imageBase)}, ${m.size} bytes loaded). Is it from another module? Pass \`module\`.`);
+      }
+      const base = parse(m.base, "base");
+      return {
+        module: m.name, path: m.path, base: hex(base), imageBase: hex(imageBase),
+        offset: hex(offset), runtime: hex(base + offset),
+        target: { kind: "offset", module: m.name, offset: hex(offset) },
+      };
+    },
+
+    async native_call(args = {}) {
+      required(args, "target");
+      const action = { kind: "call" };
+      for (const k of ["retType", "argTypes", "args", "thread", "when", "every", "times", "timeoutMs", "undo"]) if (args[k] !== undefined) action[k] = args[k];
+      action.retType ??= "void"; action.argTypes ??= []; action.args ??= [];
+      const r = await native().hook({ target: args.target, action });
+      if (r?.result && r.result.ok === false) throw new ToolError(`The call failed inside the app: ${r.result.error}`);
+      return {
+        handle: r?.handle ?? null,
+        ...(r?.result && { result: r.result.value ?? null }),
+        ...(r?.pending && { pending: true, note: "Waiting for its trigger; the result arrives in native_events." }),
+        ...(action.every && { note: "Repeats are reported in native_events." }),
+      };
+    },
+
+    async native_events(args = {}) {
+      return native().inspect({ what: "events", ...(args.since != null && { since: args.since }), ...(args.id && { id: String(args.id) }), ...(args.limit && { limit: args.limit }) });
     },
   };
 }

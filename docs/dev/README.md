@@ -141,9 +141,52 @@ plain names for the labels.
 | `hotkey` | The effective shortcut (registered by the desktop app) |
 | `claude`, `codex`, `agent` | Which agents are on `PATH`; `agent` fails if none and no API key |
 | `rea` | REA is ready, or will be fetched with `npx` |
+| `decompiler` | Which decompiler REA can use (Ghidra, Hopper, IDA, Kuna), or how to set one up |
+| `rizin` | Rizin on `PATH` (or `REA_RIZIN_COMMAND`), for disassembly in very large binaries |
 | `frida` | The `frida` Node module resolves |
 | `docker` | `docker` is on `PATH` |
 | `display` (Linux), `permissions` (macOS, Windows) | A display for the bar; OS permission notes |
+
+## Reading a program's code (decompiler setup)
+
+The native tools (`native_find_function`, `native_function_code`,
+`native_resolve`, `native_call`, `native_events`) find the code behind a
+behaviour in any native binary and work on it in the running process. Their
+code view is `src/rea/code.js`, with two engines:
+
+- **REA with a decompiler**: names, function boundaries, references and
+  pseudocode. Used when one is set up and the binary is at most 64 MB
+  (`MORSE_DECOMPILE_MAX_MB`). The first call analyses the whole binary
+  (about 15 s for a small program).
+- **The quick index** (`src/rea/quick.js`, `src/rea/image.js`): Morse reads the
+  file itself — strings, RIP-relative / ADRP references and calls, function
+  starts from `.eh_frame_hdr`, `.pdata` or `LC_FUNCTION_STARTS` (else a guess
+  from padding and prologues, marked as one) — in about 2 s for a 300 MB
+  browser, and asks REA's Rizin provider for one function's disassembly at a
+  time. No pseudocode.
+
+Morse never installs an analysis engine. To set one up on your machine:
+
+1. **Ghidra 12.2 or newer (12.x)**, which REA requires. Download the release
+   from github.com/NationalSecurityAgency/ghidra/releases and unzip it.
+   Install the JDK its `Ghidra/application.properties` asks for
+   (`application.java.min`).
+2. Set `GHIDRA_INSTALL_DIR` to the unzipped folder and `JAVA_HOME` to the JDK
+   where Morse (or the test run) starts. `GHIDRA_MAXMEM` sets the analysis
+   heap (REA's default is 2G).
+3. **Rizin** (optional, for very large binaries): put `rizin` on `PATH` or set
+   `REA_RIZIN_COMMAND`.
+4. `morse doctor` shows `decompiler` and `rizin` as ready.
+
+`tests/adapters/native-code.test.js` runs the whole path on a stripped program
+compiled from `tests/adapters/fixtures/tally.c`: once on the quick index, and
+once through the decompiler when one is set up.
+
+Sizes to expect: Ghidra analyses a small program in seconds, but a whole
+300 MB browser executable needs far more memory than 16 GB (it was killed for
+memory after about 9 minutes with an 11 GB heap); that is what the quick index
+is for. Rizin's full loader also takes more than 10 minutes on such a binary,
+so the quick index uses Rizin in raw mode, with the image's segments mapped.
 
 ## Boundaries
 

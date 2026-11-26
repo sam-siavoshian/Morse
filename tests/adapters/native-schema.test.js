@@ -35,3 +35,21 @@ test("sigscan: parse, scan, and Frida's syntax for IDA-style wildcards", () => {
   assert.throws(() => sig.parsePattern("?? ??"), /all wildcards/);
   assert.throws(() => sig.parsePattern("4"), /bad pattern token/);
 });
+
+test("validateNativePart: call actions", () => {
+  const T = { kind: "offset", module: "m", offset: "0x1410" };
+  const ok = (action, why) => assert.equal(validateNativePart({ kind: "native", target: T, action }).ok, true, why);
+  const no = (action, why) => assert.equal(validateNativePart({ kind: "native", target: T, action }).ok, false, why);
+  ok({ kind: "call", retType: "int", argTypes: ["int", "int"], args: [1000, 25] }, "numbers");
+  ok({ kind: "call" }, "no arguments, void");
+  ok({ kind: "call", retType: "pointer", argTypes: ["pointer", "pointer", "int64"], args: [{ utf8: "hi" }, null, "0x10"], thread: "main" }, "strings, NULL, 64-bit hex, main thread");
+  ok({ kind: "call", argTypes: ["pointer"], args: [{ hookArg: 0 }], when: { target: T }, undo: { argTypes: ["int"], args: [1] } }, "hookArg with when, and an undo");
+  ok({ kind: "call", every: 100, times: 5 }, "repeat");
+  no({ kind: "call", argTypes: ["int"], args: [] }, "one value per type");
+  no({ kind: "call", argTypes: ["pointer"], args: ["hello"] }, "text must be { utf8 }");
+  no({ kind: "call", argTypes: ["pointer"], args: [{ hookArg: 0 }] }, "hookArg needs when");
+  no({ kind: "call", thread: "ui" }, "unknown thread");
+  no({ kind: "call", when: { target: T }, thread: "main" }, "when and main don't combine");
+  no({ kind: "call", every: 10 }, "every ≥ 50");
+  no({ kind: "call", undo: { argTypes: ["void"], args: [1] } }, "undo is validated too");
+});

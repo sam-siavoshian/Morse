@@ -5,10 +5,15 @@
 //   session: inspect(query), apply(part) -> { handle }, revert(handle),
 //            detach(), on(event, fn)        events: detached, error, mod, tap, output
 //
-// inspect: query.what = modules | exports | imports | ranges | read | scan |
-//          objc-classes | objc-methods (see agent.js). No screenshots here.
-// apply:   one native part (observe | replace | advanced on export | signature |
-//          offset). Each hook is try/caught in the target and revertible.
+// inspect: query.what = modules | module | exports | imports | ranges | read |
+//          scan | objc-classes | objc-methods (see agent.js), and events: what
+//          the hooks and calls reported (their emit/log/results), kept here in
+//          a bounded buffer: { since?, id?, limit? } → { events, next }.
+//          No screenshots here.
+// apply:   one native part (observe | replace | advanced | call on export |
+//          signature | offset). Each hook is try/caught in the target and
+//          revertible. A call's immediate result comes back as `result`.
+// input:   write to the stdin of a process this adapter spawned (tests).
 // detach:  reverts every hook and leaves the process running, as found.
 
 import { EventEmitter } from "node:events";
@@ -47,6 +52,17 @@ export async function attach(target, opts = {}) {
   for (const ev of ["mod", "tap", "output", "error"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });
   fsess.on("detached", e => { emitter.emit("detached", e); emitter.removeAllListeners(); });
 
+  // What hooks and calls report, for the agent to read back (native_events).
+  const events = [];
+  let eventSeq = 0;
+  const EVENTS_MAX = 1000;
+  const record = (type, e) => {
+    events.push({ seq: ++eventSeq, time: Date.now(), type, id: e.id ?? null, ...(type === "tap" ? { data: e.data } : { level: e.level, message: e.message }) });
+    if (events.length > EVENTS_MAX) events.splice(0, events.length - EVENTS_MAX);
+  };
+  fsess.on("tap", e => record("tap", e));
+  fsess.on("mod", e => record("log", e));
+
   const res = await fsess.attach({ spawn: opts.spawn || null });
   if (!res.ok) throw new Error(res.diagnostics || res.reason || "attach failed");
 
@@ -57,6 +73,12 @@ export async function attach(target, opts = {}) {
     get pid() { return fsess.pid; },
 
     async inspect(query = {}) {
+      if (query.what === "events") {
+        const since = Number(query.since) || 0, limit = Math.max(1, Math.min(Number(query.limit) || 100, 500));
+        const sel = events.filter(e => e.seq > since && (!query.id || e.id === query.id));
+        const out = sel.slice(0, limit);
+        return { events: out, next: out.length ? out[out.length - 1].seq : since, more: sel.length > out.length, dropped: eventSeq > events.length && since < events[0]?.seq - 1 };
+      }
       if ((query.what || "") === "screenshot") throw Object.assign(new Error("the native adapter can't take screenshots; use the web or ui adapter"), { code: "unavailable" });
       return fsess.inspect(query.what === "scan" && query.pattern ? { ...query, pattern: toFridaPattern(query.pattern) } : query);
     },
@@ -69,13 +91,16 @@ export async function attach(target, opts = {}) {
       const id = typeof part.id === "string" && part.id ? part.id : `native-${++seq}-${Date.now().toString(36)}`;
       const [r] = await fsess.apply([{ id, target: fridaTarget(part.target), action: part.action }]);
       if (!r || r.status !== "applied") throw new Error(r?.error || "the process wouldn't take that hook");
-      return { handle: { adapter: name, id } };
+      return { handle: { adapter: name, id }, ...(r.result && { result: r.result }), ...(r.pending && { pending: true }) };
     },
 
     async revert(handle) {
       if (!handle?.id) return false;
       return fsess.revert(handle.id);
     },
+
+    // stdin of a process this adapter spawned.
+    input: data => fsess.input(data),
 
     detach: () => fsess.detach(),
 

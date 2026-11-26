@@ -10,6 +10,7 @@ import { execFile } from "node:child_process";
 import { paths } from "../shared/paths.js";
 import { defaultHotkey } from "./settings.js";
 import { linuxReadiness } from "../adapters/ui/ax.js";
+import { analysisRows } from "../rea/provision.js";
 
 const which = (bin, env = process.env) =>
   new Promise((resolve) => {
@@ -48,7 +49,12 @@ export async function doctor({ comp = null, settings = null, env = process.env, 
 
   // REA
   if (comp?.rea?.ensureRea) {
-    try { const r = await comp.rea.ensureRea(); row("rea", r.ok, r.ok ? `ready${r.version ? ` (${r.version})` : ""}` : (r.reason || "not ready")); }
+    try {
+      const r = await comp.rea.ensureRea();
+      const ok = r.ok ?? r.available;
+      row("rea", ok, ok ? `ready${r.version ? ` (${r.version})` : ""}` : (r.reason || r.diagnostics?.[0] || "not ready"));
+      for (const a of analysisRows(r)) row(a.label, a.ok, a.text);
+    }
     catch (e) { row("rea", false, e?.message || "not ready"); }
   } else {
     const npx = await which("npx", env);

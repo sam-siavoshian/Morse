@@ -193,7 +193,7 @@ async function cmdBackend(f) {
 }
 
 // Plain names for the doctor rows (the row labels themselves stay stable).
-const DOCTOR_NAMES = { node: "Node.js", system: "computer", folder: "Morse folder", hotkey: "shortcut", claude: "Claude Code", codex: "Codex", agent: "AI tool", rea: "app reader", frida: "Frida", docker: "Docker", display: "screen" };
+const DOCTOR_NAMES = { node: "Node.js", system: "computer", folder: "Morse folder", hotkey: "shortcut", claude: "Claude Code", codex: "Codex", agent: "AI tool", rea: "app reader", decompiler: "decompiler", rizin: "Rizin", frida: "Frida", docker: "Docker", display: "screen" };
 
 async function cmdDoctor() {
   await withClient(async (client) => {

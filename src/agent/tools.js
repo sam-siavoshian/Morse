@@ -23,7 +23,7 @@ const PART = {
   description:
     "One part of a mod. web: { kind:'web', css?, js?, deep?, where? }. native: { kind:'native', target:{kind:'export',symbol,module?} | " +
     "{kind:'signature',module,pattern} | {kind:'offset',module,offset}, action:{kind:'observe',onEnter?,onLeave?} | " +
-    "{kind:'replace',retType,argTypes,body} }. ui: { kind:'ui', overlay:{ anchor?, elements:[{type:'button'|'panel'|'text'|'label'|'toggle'|'group',…}] } }. " +
+    "{kind:'replace',retType,argTypes,body} | {kind:'call',retType,argTypes,args,thread?,when?,every?,times?,undo?} }. ui: { kind:'ui', overlay:{ anchor?, elements:[{type:'button'|'panel'|'text'|'label'|'toggle'|'group',…}] } }. " +
     "backend: { kind:'backend', feature:'<id>', dir?:'<folder in your workspace>' }.",
   properties: {
     kind: { type: "string", enum: ["web", "native", "ui", "backend"] },
@@ -183,7 +183,7 @@ export const TOOL_DEFS = [
     description:
       "Install a live, read-only observe hook to confirm a function is the one you want (when it runs, with what " +
       "arguments). Only action kind 'observe' is accepted here; to change behaviour put a native part with a " +
-      "'replace' action in mod_preview, so it is tracked and revertible.",
+      "'replace' action in mod_preview, so it is tracked and revertible. What emit()/log() report is read back with native_events.",
     inputSchema: obj({
       target: {
         type: "object",
@@ -221,13 +221,16 @@ export const TOOL_DEFS = [
     name: "ui_act",
     label: "Using the app's controls",
     description:
-      "Act on one control through the accessibility layer: press it, set its value, or focus it. Identify it by the " +
-      "node's `id` (or `path`) from ui_tree. A one-off action, not part of a mod.",
+      "Act on one control through the accessibility layer: press it, set its value, focus it, type text into it, or " +
+      "send it a key combination. Identify it by the node's `id` (or `path`) from ui_tree; type and key may omit it " +
+      "and go to whatever has focus in the app. A one-off action, not part of a mod.",
     inputSchema: obj({
-      kind: str("The action.", { enum: ["press", "setValue", "focus"] }),
-      path: { anyOf: [{ type: "string" }, { type: "array", items: { type: "integer" } }], description: "The control's `id` from ui_tree (a JSON path such as \"[0,2]\"), or its `path` array." },
+      kind: str("The action.", { enum: ["press", "setValue", "focus", "type", "key"] }),
+      path: { anyOf: [{ type: "string" }, { type: "array", items: { type: "integer" } }], description: "The control's `id` from ui_tree (a JSON path such as \"[0,2]\"), or its `path` array. Optional for type and key." },
       value: str("Value for setValue."),
-    }, ["kind", "path"]),
+      text: str("Text to type (type)."),
+      combo: str("Key combination (key), e.g. ctrl+t."),
+    }, ["kind"]),
   },
   {
     name: "screenshot",
@@ -309,6 +312,118 @@ export const TOOL_DEFS = [
     }, ["question"]),
   },
 ];
+
+// ---- native code tools (REA's view of the binary, joined to the process) ---
+// How the agent goes from a behaviour to the code behind it in a native
+// program it has never seen, and then works on that code in the running
+// process: find the function (REA, or Morse's quick index for binaries too big
+// to decompile whole), read it, map its static address into the process, then
+// observe it (native_hook), call it (native_call) or change it (a replace part
+// in mod_preview). Handlers: bridge.js, "native code tools". Kept apart from
+// the table above so other areas can change theirs without touching these.
+
+const ADDR = (d) => str(d + " Hex, e.g. 0x101410.");
+const MODULE = str("The module (binary) to read: a loaded module's name or path from native_inspect what=modules. Default: the app's main executable.");
+const NATIVE_TARGET = {
+  type: "object",
+  description: "{kind:'offset', module, offset} (what native_resolve returns) | {kind:'export', symbol, module?} | {kind:'signature', module, pattern}.",
+  properties: {
+    kind: { type: "string", enum: ["export", "signature", "offset"] },
+    module: { type: "string" }, symbol: { type: "string" }, pattern: { type: "string" },
+    offset: { type: "string", description: "0x-hex offset from the module base." },
+  },
+  required: ["kind"],
+  additionalProperties: false,
+};
+const CALL_ARGS = {
+  type: "array",
+  description: "One value per argType: a number, a 0x-hex string (pointers, 64-bit integers), null (NULL/0), or " +
+    "{utf8:'text'} | {utf16:'text'} (a string Morse allocates), {bytes:'hex'} | {alloc:n} (a buffer), " +
+    "{hookArg:i} (argument i of the call that triggered it; needs `when`).",
+};
+const CALL_TYPE = str("Return type: void, int, uint, long, ulong, int64, uint64, pointer, bool, double, float, …");
+const ARG_TYPES = { type: "array", items: { type: "string" }, description: "Argument types, in order (int, pointer, int64, double, …)." };
+
+const NATIVE_CODE_TOOLS = [
+  {
+    name: "native_find_function",
+    label: "Finding the code behind it",
+    description:
+      "Find the functions in the app's binary behind a behaviour, with evidence. string: functions whose code uses a " +
+      "string that contains this text (a message, label, log or metrics name the behaviour shows or records). " +
+      "name: functions whose name matches (symbols, or the decompiler's names). ref: functions that refer to this " +
+      "static address (callers of a function, users of data). Returns static addresses (REA's), each function's " +
+      "`why`, the engine used and the image base. Works without the app attached. Next: native_function_code to " +
+      "read one, native_resolve to find it in the running process.",
+    inputSchema: obj({
+      string: str("Text the behaviour shows or records."),
+      name: str("A function name (literal, or a regex with regex:true)."),
+      ref: ADDR("A static address to find references to."),
+      regex: { type: "boolean", description: "Treat `name` as a regex." },
+      module: MODULE,
+      limit: int("Maximum functions (default 20, at most 100)."),
+    }),
+  },
+  {
+    name: "native_function_code",
+    label: "Reading the app's code",
+    description:
+      "Read one function of the app's binary by a static address in it (from native_find_function). view=pseudocode " +
+      "(default; decompiled C-like code when a decompiler took the binary, else disassembly) | disassembly | info " +
+      "(boundaries, callers, callees, signature). Call targets in the text are static addresses you can read next.",
+    inputSchema: obj({
+      address: ADDR("Any address inside the function."),
+      view: str("What to read.", { enum: ["pseudocode", "disassembly", "info"] }),
+      module: MODULE,
+    }, ["address"]),
+  },
+  {
+    name: "native_resolve",
+    label: "Finding the code in the running app",
+    description:
+      "Map a static address from native_find_function / native_function_code to the running process: the module's " +
+      "load base, the offset (address − image base), the live address, and a ready `target` " +
+      "({kind:'offset', module, offset}) for native_hook, native_call and native parts. Offsets stay valid across " +
+      "runs of the same build; live addresses don't.",
+    inputSchema: obj({ address: ADDR("The static address."), module: MODULE }, ["address"]),
+  },
+  {
+    name: "native_call",
+    label: "Calling a function in the app",
+    description:
+      "Call a function inside the running app with the arguments you give, and get its return value. Tracked like a " +
+      "hook: it is undone with the preview's other investigation steps (a pending or repeating call stops; `undo` " +
+      "runs). thread:'main' runs it on the app's main thread (UI code needs this) the next time that thread waits; " +
+      "when:{target} runs it on the thread that next enters that function, with {hookArg:i} for that call's " +
+      "arguments. A call with no immediate result reports through native_events. The same call can be a mod part: " +
+      "{kind:'native', target, action:{kind:'call', …}} in mod_preview.",
+    inputSchema: obj({
+      target: NATIVE_TARGET,
+      retType: CALL_TYPE,
+      argTypes: ARG_TYPES,
+      args: CALL_ARGS,
+      thread: str("Where to run it.", { enum: ["any", "main"] }),
+      when: { type: "object", description: "{ target }: run on the thread that next enters this function.", additionalProperties: true },
+      every: int("Repeat every this many ms (≥ 50)."),
+      times: int("How many times in all (default 1)."),
+      timeoutMs: int("How long a thread/when trigger may wait (default 15000)."),
+      undo: { type: "object", description: "A call made when this is reverted: { target?, retType, argTypes, args }.", additionalProperties: true },
+    }, ["target"]),
+  },
+  {
+    name: "native_events",
+    label: "Reading what the app's code did",
+    description:
+      "What your native hooks and calls reported since `since`: emit()/log() output of observe hooks, call results " +
+      "and errors, each with `seq`, `time` and the hook's id. Pass the returned `next` as `since` to read only newer ones.",
+    inputSchema: obj({
+      since: int("Only events after this seq (default 0)."),
+      id: str("Only this hook's or call's events (its handle id)."),
+      limit: int("Maximum events (default 100, at most 500)."),
+    }),
+  },
+];
+TOOL_DEFS.push(...NATIVE_CODE_TOOLS);
 
 export const TOOL_NAMES = TOOL_DEFS.map((t) => t.name);
 const BY_NAME = new Map(TOOL_DEFS.map((t) => [t.name, t]));

@@ -154,7 +154,7 @@ No help with DRM, licensing, entitlement or anti-cheat checks.
   match: { id, name, kind, versions? },
   parts: [
     { kind:"web",     css?, js?, where? },
-    { kind:"native",  target:{ kind:"export"|"signature"|"offset", … }, action:{ kind:"observe"|"replace", … } },
+    { kind:"native",  target:{ kind:"export"|"signature"|"offset", … }, action:{ kind:"observe"|"replace"|"call", … } },
     { kind:"ui",      overlay?, automation? },
     { kind:"backend", feature:"<feature id>" }      // see below
   ],
@@ -202,7 +202,8 @@ the user already has (Claude Code, Codex; an API fallback) as a subprocess:
   (`mcp-server.js`), plus file tools confined to a per-session workspace under
   `~/.morse/work/<session>/`. Nothing else: no general shell, no web.
 - **`morse` MCP tools**: `target_info`, `dossier`, `web_inspect`, `web_eval`,
-  `native_inspect`, `native_hook`, `ui_tree`, `ui_act`, `screenshot`,
+  `native_inspect`, `native_hook`, `native_find_function`, `native_function_code`,
+  `native_resolve`, `native_call`, `native_events`, `ui_tree`, `ui_act`, `screenshot`,
   `backend_deploy_feature`, `backend_call`, `backend_logs`, `mod_preview`
   (apply live, unsaved), `mod_revert`, `mod_save`, `report` (progress line
   shown in the overlay), `ask_user`.

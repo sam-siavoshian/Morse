@@ -26,7 +26,7 @@ test("initialize echoes a supported protocol version, else the latest", async ()
 test("tools/list is exactly the tool table, each with an object schema that names real properties", async () => {
   const res = await handleRpc(rpc(1, "tools/list"), { call: async () => null });
   assert.deepEqual(res.result.tools.map((t) => t.name), TOOL_NAMES);
-  assert.equal(TOOL_NAMES.length, 21);
+  assert.equal(TOOL_NAMES.length, 26);
   for (const t of res.result.tools) {
     assert.deepEqual(Object.keys(t).sort(), ["description", "inputSchema", "name"]);
     assert.equal(t.inputSchema.type, "object");
@@ -251,4 +251,56 @@ test("every tool in the table has a handler, a label decision and a description"
   const h = createToolHandlers(deps);
   assert.deepEqual(Object.keys(h), TOOL_NAMES);
   for (const t of TOOL_DEFS) assert.ok(t.description.length > 40 && "label" in t, t.name);
+});
+
+test("native code tools: find/read through the code view, resolve into the process, call through hook", async () => {
+  const views = [];
+  const view = {
+    imageBase: async () => "0x100000",
+    find: async (q) => ({ engine: "rea", functions: [{ address: "0x101450", why: q }] }),
+    read: async (a, o) => ({ engine: "rea", function: { address: a }, view: o.view, text: "int f(void)" }),
+  };
+  const hooks = [];
+  const { deps } = fakeDeps({
+    target: { name: "tally", kind: "native", exe: "/bin/tally" },
+    code: (file) => { views.push(file); return view; },
+  });
+  deps.sessions.native = {
+    inspect: async (q) => (q.what === "module" ? { name: q.module || "tally", path: q.module ? "/lib/libx.so" : "/bin/tally", base: "0x5500000000", size: 0x10000 } : q.what === "events" ? { events: [], next: 0, q } : q),
+    hook: async (s) => { hooks.push(s); return s.action.when ? { handle: { id: "c2" }, pending: true } : { handle: { id: "c1" }, result: { ok: true, value: 750 } }; },
+  };
+  const h = createToolHandlers(deps);
+
+  const f = await h.native_find_function({ string: "price: " });
+  assert.equal(f.binary, "/bin/tally");
+  assert.deepEqual(f.functions[0].why, { string: "price: ", regex: false, limit: undefined });
+  await assert.rejects(h.native_find_function({ string: "a", name: "b" }), /exactly one/);
+  assert.equal((await h.native_find_function({ ref: "101410" })).functions[0].why.ref, "0x101410", "ref normalised to hex");
+  await h.native_function_code({ address: "0x101450", module: "libx.so" });
+  assert.equal(views.at(-1), "/lib/libx.so", "a module's own file is read");
+
+  assert.deepEqual(await h.native_resolve({ address: "0x101410" }), {
+    module: "tally", path: "/bin/tally", base: "0x5500000000", imageBase: "0x100000",
+    offset: "0x1410", runtime: "0x5500001410", target: { kind: "offset", module: "tally", offset: "0x1410" },
+  });
+  await assert.rejects(h.native_resolve({ address: "0x50" }), /outside tally/);
+  await assert.rejects(h.native_resolve({ address: "zz" }), /hex address/);
+
+  const T = { kind: "offset", module: "tally", offset: "0x1410" };
+  assert.deepEqual(await h.native_call({ target: T, retType: "int", argTypes: ["int", "int"], args: [1000, 25] }), { handle: { id: "c1" }, result: 750 });
+  assert.deepEqual(hooks[0], { target: T, action: { kind: "call", retType: "int", argTypes: ["int", "int"], args: [1000, 25] } });
+  const p = await h.native_call({ target: T, when: { target: T } });
+  assert.equal(p.pending, true);
+  assert.deepEqual(hooks[1].action, { kind: "call", when: { target: T }, retType: "void", argTypes: [], args: [] });
+  assert.equal((await h.native_events({ since: 3, id: "c2" })).q.what, "events");
+});
+
+test("ui_act: type and key go to the focused control without a path", async () => {
+  const { deps, calls } = fakeDeps();
+  const h = createToolHandlers(deps);
+  await h.ui_act({ kind: "key", combo: "ctrl+t" });
+  assert.deepEqual(calls.at(-1), ["act", { kind: "key", path: null, value: "ctrl+t" }]);
+  await h.ui_act({ kind: "type", text: "hi", path: "[0,1]" });
+  assert.deepEqual(calls.at(-1), ["act", { kind: "type", path: [0, 1], value: "hi" }]);
+  await assert.rejects(h.ui_act({ kind: "press" }), /Missing `path`/);
 });

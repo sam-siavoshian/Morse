@@ -36,7 +36,7 @@ export class NativeFridaSession extends EventEmitter {
   }
 
   // Attach and load the agent. { ok } | { ok:false, reason, diagnostics }.
-  // `spawn` ({ program, argv? }) starts the program under Frida instead of
+  // `spawn` ({ program, argv?, env?, cwd?, stdio? }) starts the program under Frida instead of
   // attaching to target.pid: same hooking path, used where the OS refuses
   // attach-to-running (a container's ptrace policy). The spawned process is
   // ours, and detach() ends it.
@@ -50,7 +50,7 @@ export class NativeFridaSession extends EventEmitter {
         const onOutput = (pid, fd, data) => { if (pid === this.spawnedPid) this.emit("output", { fd, data: data ? Buffer.from(data).toString("utf8") : "" }); };
         this.device.output.connect(onOutput);
         this.offs.push(() => this.device.output.disconnect(onOutput));
-        this.spawnedPid = await this.device.spawn(spawn.program, { argv: spawn.argv || [spawn.program], stdio: "pipe" });
+        this.spawnedPid = await this.device.spawn(spawn.program, { argv: spawn.argv || [spawn.program], stdio: spawn.stdio || "pipe", ...(spawn.env && { env: spawn.env }), ...(spawn.cwd && { cwd: spawn.cwd }) });
         this.session = await this.device.attach(this.spawnedPid);
       } else {
         this.session = await this.device.attach(this.target.pid);
@@ -92,6 +92,12 @@ export class NativeFridaSession extends EventEmitter {
   // Per-spec results [{ id, status: "applied"|"errored", error? }]; a spec that
   // errors is isolated and reverted inside the target.
   apply(specs) { return this.#live().apply(specs); }
+
+  // Write to the stdin of a process we spawned (stdio: "pipe").
+  async input(data) {
+    if (this.spawnedPid == null || this.ended) throw new Error("input only goes to a process the native adapter spawned");
+    await this.device.input(this.spawnedPid, Buffer.from(String(data)));
+  }
 
   async revert(id) {
     if (this.ended) return true; // the process (or our connection to it) is gone, and with it every hook
