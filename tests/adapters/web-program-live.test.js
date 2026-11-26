@@ -116,7 +116,8 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
     });
     const sitePart = await session.apply({ kind: "web", id: "site-look", where: { url: `${origin}/*` }, css: "#h { color: rgb(7, 8, 9) !important; }" });
     assert.deepEqual(sitePart.handle.pages, [start.id], "applied to the matching page open now");
-    assert.equal((await session.inspect({ page: start.id, what: "computed", selector: "#h", props: ["color"] })).computed.color, "rgb(7, 8, 9)");
+    // (the page's address is committed before its document has loaded: wait for #h, seen on Windows)
+    assert.equal(await until(async () => (await session.inspect({ page: start.id, what: "computed", selector: "#h", props: ["color"] })).computed?.color, 10000), "rgb(7, 8, 9)");
 
     // ---- open the browser's own pages as tabs (program actions) ----
     const openSettings = await session.program({ kind: "open", url: "chrome://settings/" });
