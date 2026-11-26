@@ -29,7 +29,7 @@ async function build() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-tally-"));
   const exe = path.join(dir, "tally");
   execFileSync("cc", ["-O2", "-o", exe, SRC]);
-  execFileSync("strip", ["-s", exe]);
+  execFileSync("strip", process.platform === "darwin" ? [exe] : ["-s", exe]);
   return { dir, exe };
 }
 
@@ -62,6 +62,7 @@ function check(r) {
 test("native code path on a stripped program: quick index → resolve → call / observe / replace → revert", async t => {
   if (!(await loadFrida())) return t.skip("frida not installed");
   if (!haveCC()) return t.skip("no C compiler");
+  if (process.platform === "win32") return t.skip("the test program is built with cc and strip, as on Linux and macOS");
   const { dir, exe } = await build();
   try {
     const r = await runChild(exe, "quick", 90000);
@@ -77,6 +78,7 @@ test("native code path with REA's decompiler: pseudocode of the function, then t
   if (!localReaScript()) return t.skip("rea-agents is not installed");
   const rea = await ensureRea({ timeoutMs: 60000 });
   if (!rea.engines?.length) return t.skip("no decompiler is set up for REA (see `morse doctor`)");
+  if (process.platform === "win32") return t.skip("the test program is built with cc and strip, as on Linux and macOS");
   const { dir, exe } = await build();
   try {
     const r = await runChild(exe, "rea", 600000);

@@ -24,6 +24,7 @@ import * as ax from "../../src/adapters/ui/ax.js";
 import * as ui from "../../src/adapters/ui/index.js";
 import * as web from "../../src/adapters/web/index.js";
 import { paths, windowsPipe } from "../../src/shared/paths.js";
+import { psArgs } from "../../src/shared/powershell.js";
 import { probe } from "../../src/service/transport.js";
 import { createService } from "../../src/service/service.js";
 import { createSettings } from "../../src/service/settings.js";
@@ -36,6 +37,7 @@ const skip = !WIN && "Windows only";
 const ROOT = process.env.SystemRoot || "C:\\Windows";
 const NOTEPAD = [path.join(ROOT, "System32", "notepad.exe"), path.join(ROOT, "notepad.exe")].find((p) => WIN && existsSync(p));
 const CSC = [path.join(ROOT, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), path.join(ROOT, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe")].find((p) => WIN && existsSync(p));
+const MSBUILD = [path.join(ROOT, "Microsoft.NET", "Framework64", "v4.0.30319", "MSBuild.exe"), path.join(ROOT, "Microsoft.NET", "Framework", "v4.0.30319", "MSBuild.exe")].find((p) => WIN && existsSync(p));
 const EDGE = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles].filter(Boolean)
   .map((d) => path.join(d, "Microsoft", "Edge", "Application", "msedge.exe")).find((p) => WIN && existsSync(p));
 
@@ -52,8 +54,14 @@ async function windowedPid(exeName, before) {
   }, 30000, 300);
 }
 
-async function treeOf(target, ready = () => true) {
-  return waitFor(async () => { const r = await ax.readTree(target); return r.ok && ready(r.tree) ? r.tree : null; }, 30000, 500);
+async function treeOf(target, ready = () => true, t = null) {
+  const tree = await waitFor(async () => { const r = await ax.readTree(target); return r.ok && ready(r.tree) ? r.tree : null; }, 30000, 500);
+  if (!tree && t) {
+    // What PowerShell itself said, so a failure in CI shows the cause.
+    const raw = await exec("powershell", psArgs(ax.winUiaTreeScript(target.pid)), { timeout: 60000 });
+    note(t, "UIA tree script", typeof raw === "string" ? raw.slice(0, 1500) : { error: raw.error, stderr: String(raw.stderr).slice(0, 1500), stdout: String(raw.stdout).slice(0, 500) });
+  }
+  return tree;
 }
 
 const editorOf = (tree) => ax.findNodes(tree, "").find((n) => /^(Edit|Document)$/.test(n.role) && n.actions.includes("Value"));
@@ -72,13 +80,20 @@ test("windows: classify Notepad: a signed native PE", { skip }, (t) => {
   assert.equal(c.signing.signed, true);
 });
 
-test("windows: classify a .NET Framework program (csc.exe itself)", { skip }, (t) => {
-  if (!CSC) return t.skip("the .NET Framework compiler (csc.exe) isn't on this Windows");
-  const c = classify(CSC);
-  note(t, "csc", { kind: c.kind, format: c.format, signing: c.signing });
+test("windows: classify a .NET Framework program (MSBuild.exe)", { skip }, (t) => {
+  if (!MSBUILD) return t.skip("the .NET Framework's MSBuild.exe isn't on this Windows");
+  const c = classify(MSBUILD);
+  note(t, "MSBuild", { kind: c.kind, format: c.format, signing: c.signing });
   assert.equal(c.format, "pe");
   assert.equal(c.kind, "dotnet", "the CLR header marks it managed");
   assert.equal(c.signing.signed, true);
+});
+
+test("windows: the .NET Framework's csc.exe is a native program (the old compiler is C++), and says so", { skip }, (t) => {
+  if (!CSC) return t.skip("csc.exe isn't on this Windows");
+  const c = classify(CSC);
+  assert.equal(c.format, "pe");
+  assert.equal(c.kind, "native", "no CLR header: not mistaken for .NET by its folder");
 });
 
 // ---- Notepad, through UI Automation -------------------------------------------
@@ -100,7 +115,7 @@ test("windows: Notepad: fromPid, the UIA tree, setValue, type, key, a menu, boun
   assert.equal(target.owner.isCurrentUser, true, "tasklist names this user as the owner");
   assert.ok(list().some((a) => a.pids.includes(pid)), "list() shows Notepad");
 
-  const tree = await treeOf(target, (tr) => !!editorOf(tr));
+  const tree = await treeOf(target, (tr) => !!editorOf(tr), t);
   assert.ok(tree, "UI Automation read Notepad's window");
   note(t, "roles", [...new Set(ax.findNodes(tree, "").map((n) => n.role))]);
   assert.equal(tree.role, "Window");
@@ -195,7 +210,7 @@ test("windows: a .NET WinForms program: classify the running process, fill and p
   assert.equal(target.signing.signed, false, "built here, unsigned: " + JSON.stringify(target.signing));
   assert.equal(target.owner.isCurrentUser, true);
 
-  const tree = await treeOf(target, (tr) => ax.findNodes(tr, "Apply", { role: "Button" }).length > 0);
+  const tree = await treeOf(target, (tr) => ax.findNodes(tr, "Apply", { role: "Button" }).length > 0, t);
   assert.ok(tree, "the form's controls are in the tree");
   const box = ax.findNodes(tree, "Item", { role: "Edit" })[0];
   const button = ax.findNodes(tree, "Apply", { role: "Button" })[0];

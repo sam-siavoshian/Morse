@@ -14,6 +14,30 @@
 // for the person) holds off the idle timer; the overall timeout still applies.
 
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+// What to start for an agent CLI. On Windows a program found on PATH is often
+// not an .exe: npm installs `claude` and `codex` as .cmd shims, and Node can't
+// start a .cmd or a script without a shell (spawn fails with EINVAL / EFTYPE).
+// A shell is not an option either: the briefing and the MCP config are
+// arguments, and cmd.exe would reinterpret them. So a JavaScript entry point
+// runs under this Node, and an npm shim is read for the script it runs.
+export function spawnable(bin, args = [], { platform = process.platform, read = (f) => readFileSync(f, "utf8"), node = process.execPath } = {}) {
+  if (platform !== "win32") return { file: bin, args };
+  if (/\.(m|c)?js$/i.test(bin)) return { file: node, args: [bin, ...args] };
+  if (/\.(cmd|bat)$/i.test(bin)) {
+    let text = "";
+    try { text = read(bin); } catch {}
+    // npm's cmd-shim:  "%_prog%"  "%dp0%\node_modules\pkg\cli.js" %*
+    const m = /"%~?dp0%?\\?([^"]+?\.(?:m|c)?js)"/i.exec(text);
+    if (m) return { file: node, args: [path.win32.join(path.win32.dirname(bin), m[1]), ...args] };
+    const exe = /"%~?dp0%?\\?([^"]+?\.exe)"/i.exec(text);
+    if (exe) return { file: path.win32.join(path.win32.dirname(bin), exe[1]), args };
+    return { file: bin, args, problem: `${bin} is a batch file Morse can't run safely without a shell; install the CLI's .exe, or point Morse at its JavaScript entry point` };
+  }
+  return { file: bin, args };
+}
 
 const live = new Set();
 // If the service exits, take every agent process tree with it.
@@ -29,7 +53,8 @@ function killTree(child, sig) {
 }
 
 export function runCli(config, { emit, signal, idleMs = 10 * 60_000, maxMs = 60 * 60_000, isBusy = () => false } = {}) {
-  const child = spawn(config.bin, config.args, {
+  const run = spawnable(config.bin, config.args);
+  const child = spawn(run.file, run.args, {
     cwd: config.cwd,
     env: config.env || process.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -104,7 +129,7 @@ export function runCli(config, { emit, signal, idleMs = 10 * 60_000, maxMs = 60 
       if (stopReason === "abort") emit({ type: "error", message: "Cancelled." });
       else if (stopReason === "idle") emit({ type: "error", message: "The agent went quiet for too long and was stopped." });
       else if (stopReason === "timeout") emit({ type: "error", message: "The agent ran past its time limit and was stopped." });
-      else if (spawnError) emit({ type: "error", message: `Could not start ${config.bin}: ${spawnError.message}` });
+      else if (spawnError) emit({ type: "error", message: `Could not start ${config.bin}: ${run.problem || spawnError.message}` });
       else if (!sawResult && stopReason !== "guard") emit({ type: "error", message: lastLine(stderr) || `The agent exited (code ${code}) without finishing.` });
       emit({ type: "exit", code, reason: stopReason });
       resolve({ code, reason: stopReason, stderr });

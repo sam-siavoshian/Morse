@@ -82,7 +82,7 @@ export function isHelperProcess(row) {
 // narrow: it only drops daemons and system services, never an app because of
 // where it is installed (Firefox and Slack live in /usr/lib on Linux; Notes
 // and Finder live under /System on macOS and are still UI targets).
-export function isSystemProcess(exe, platform) {
+export function isSystemProcess(exe, platform, row = null) {
   if (platform === "linux") {
     return /^\/(usr\/)?(sbin|libexec|lib\/systemd)\//.test(exe) || /^\/usr\/lib\/(systemd|polkit-1|udisks2|upower|bluetooth|NetworkManager|xorg)\//.test(exe)
       || /\/(dbus-daemon|dbus-broker\S*|Xorg|Xwayland|pipewire\S*|wireplumber|pulseaudio|gvfsd\S*|at-spi\S*)$/.test(exe);
@@ -94,7 +94,14 @@ export function isSystemProcess(exe, platform) {
     if (/^\/System\//.test(exe)) return !/^\/System\/(Applications\/|Library\/CoreServices\/Finder\.app\/)/.test(exe);
     return false;
   }
-  if (platform === "win32") return /\\Windows\\(System32|SysWOW64|WinSxS)\\/i.test(exe);
+  if (platform === "win32") {
+    // Session 0 is services. In the Windows folder only programs with a window
+    // count: Notepad, Paint and the like live in System32 next to svchost,
+    // conhost and dllhost, and only the window tells them apart.
+    if (row?.session === 0) return true;
+    if (/\\Windows\\(System32|SysWOW64|WinSxS)\\/i.test(exe)) return row?.windowed !== true;
+    return false;
+  }
   return false;
 }
 

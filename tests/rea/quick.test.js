@@ -12,7 +12,7 @@ import { readImage, findStrings, findRefs, containingFunction } from "../../src/
 const SRC = fileURLToPath(new URL("../adapters/fixtures/tally.c", import.meta.url));
 const haveCC = (() => { try { execFileSync("cc", ["--version"], { stdio: "ignore" }); return true; } catch { return false; } })();
 
-test("ELF: strings → references → the function, from the binary alone", { skip: !haveCC && "no C compiler" }, async () => {
+test("ELF: strings → references → the function, from the binary alone", { skip: (process.platform !== "linux" && "builds an ELF program (Linux)") || (!haveCC && "no C compiler") }, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-quick-"));
   try {
     const exe = path.join(dir, "tally");

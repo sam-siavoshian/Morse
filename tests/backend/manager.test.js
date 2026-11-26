@@ -28,7 +28,8 @@ test("ensureRunning starts a process-mode backend once, with a 0600 token", asyn
   assert.equal(a.mode, "process");
   assert.match(a.url, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(a.token.length, 64);
-  assert.equal(statSync(path.join(home, "backend", "token")).mode & 0o777, 0o600);
+  // Windows has no POSIX modes; the token sits in the user's own profile folder there.
+  if (process.platform !== "win32") assert.equal(statSync(path.join(home, "backend", "token")).mode & 0o777, 0o600);
   const [b, c] = await Promise.all([mgr.ensureRunning(), mgr.ensureRunning()]);
   assert.equal(b.pid, a.pid, "reused, and concurrent callers share one start");
   assert.equal(c.pid, a.pid);

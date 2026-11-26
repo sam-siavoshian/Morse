@@ -3,11 +3,12 @@
 import { tempDir } from "../helpers/home.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import net from "node:net";
 import crypto from "node:crypto";
 import { createServer } from "../../backend/src/server.js";
 
-export const EXAMPLES = path.resolve(new URL("../../backend/examples", import.meta.url).pathname);
+export const EXAMPLES = fileURLToPath(new URL("../../backend/examples", import.meta.url));
 
 // A fake transcriber that proves it got the posted bytes: the audio is read
 // as text, "|" separates lines, each line lasts one second.

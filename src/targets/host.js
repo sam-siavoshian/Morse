@@ -110,8 +110,11 @@ function realProc(platform, run, env) {
     // listing doesn't need them.
     listProcesses({ owners = false } = {}) {
       if (platform === "win32") {
-        const q = "Get-CimInstance Win32_Process | " +
-          "Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
+        // Windowed: the process has a top-level window (Get-Process's
+        // MainWindowHandle), which tells an app in System32 from OS plumbing.
+        const q = "$w=@{}; Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { $w[[int]$_.Id]=$true }\n" +
+          "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine,SessionId," +
+          "@{n='Windowed';e={[bool]$w[[int]$_.ProcessId]}} | ConvertTo-Json -Compress";
         const rows = parseWinProcesses(run("powershell", psArgs(q), { timeout: 20000 }) || "");
         if (owners) {
           const users = parseTasklist(run("tasklist", ["/v", "/fo", "csv", "/nh"], { timeout: 20000 }) || "");
@@ -218,6 +221,8 @@ export function parseWinProcesses(json) {
   return list.filter(p => p && Number.isInteger(p.ProcessId)).map(p => ({
     pid: p.ProcessId, ppid: p.ParentProcessId ?? null, uid: null,
     exe: p.ExecutablePath || "", cmd: p.CommandLine || p.ExecutablePath || "",
+    ...(Number.isInteger(p.SessionId) && { session: p.SessionId }),
+    ...(typeof p.Windowed === "boolean" && { windowed: p.Windowed }),
   }));
 }
 

@@ -155,7 +155,7 @@ export function list({ host = defaultHost() } = {}) {
   for (const p of procs) {
     if (isHelperProcess(p)) continue;
     const exe = exeOf(host, p.pid, p);
-    if (!exe || isSystemProcess(exe, host.platform)) continue;
+    if (!exe || isSystemProcess(exe, host.platform, p)) continue;
     const key = (host.platform === "darwin" && bundleOf(exe)) || exe;
     if (seen.has(key)) continue;
     seen.add(key);

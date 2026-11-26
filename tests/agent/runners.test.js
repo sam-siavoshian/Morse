@@ -257,3 +257,17 @@ test("api runner: refusals and step limits are errors", async () => {
   await assert.rejects(runApi({ ...base, maxSteps: 2, sdk: sdk({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "x", name: "report", input: {} }] }) }), /all 2 steps/);
 });
 
+
+// ---- starting the CLI on Windows -----------------------------------------------------
+
+test("spawnable: on Windows a script runs under Node and an npm .cmd shim is read for its script", async () => {
+  const { spawnable } = await import("../../src/agent/runners/cli.js");
+  assert.deepEqual(spawnable("/usr/bin/claude", ["-p"], { platform: "linux" }), { file: "/usr/bin/claude", args: ["-p"] });
+  assert.deepEqual(spawnable("C:\\t\\fake.mjs", ["-p"], { platform: "win32", node: "node.exe" }), { file: "node.exe", args: ["C:\\t\\fake.mjs", "-p"] });
+  const shim = '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n';
+  assert.deepEqual(spawnable("C:\\npm\\claude.cmd", ["--x"], { platform: "win32", node: "node.exe", read: () => shim }),
+    { file: "node.exe", args: ["C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js", "--x"] });
+  assert.deepEqual(spawnable("C:\\npm\\tool.cmd", [], { platform: "win32", read: () => '"%dp0%\\bin\\tool.exe" %*' }), { file: "C:\\npm\\bin\\tool.exe", args: [] });
+  assert.match(spawnable("C:\\x\\odd.bat", [], { platform: "win32", read: () => "echo hi" }).problem, /batch file/);
+  assert.equal(spawnable("C:\\x\\claude.exe", ["a"], { platform: "win32" }).file, "C:\\x\\claude.exe");
+});

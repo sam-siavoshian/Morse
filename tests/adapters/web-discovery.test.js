@@ -94,6 +94,7 @@ test("pickFreePort gives a bindable loopback port", async () => {
 test("defaultUserDataDirs: per platform", () => {
   assert.ok(defaultUserDataDirs("Slack", "darwin", { home: "/Users/me" }).includes("/Users/me/Library/Application Support/Slack"));
   assert.ok(defaultUserDataDirs("Slack", "linux", { home: "/home/me", env: {} }).includes("/home/me/.config/Slack"));
+  assert.ok(defaultUserDataDirs("Slack", "win32", { home: "C:\\Users\\me", env: {} }).includes("C:\\Users\\me\\AppData\\Roaming\\Slack"));
   assert.deepEqual(defaultUserDataDirs(null, "linux"), []);
 });
 

@@ -8,12 +8,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { execFileSync } from "node:child_process";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import * as web from "../../src/adapters/web/index.js";
+import { createHost } from "../../src/targets/index.js";
 
 const require = createRequire(import.meta.url);
 function loadChromium() {
@@ -25,13 +25,10 @@ function loadChromium() {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // The browser process: the one whose command line has our port and no --type.
+// Read through Morse's own process listing, so it works on every OS.
 function browserPid(port) {
-  const out = execFileSync("ps", ["-A", "-ww", "-o", "pid=,command="], { encoding: "utf8" });
-  for (const line of out.split("\n")) {
-    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (m && m[2].includes(`--remote-debugging-port=${port}`) && !/\s--type=/.test(m[2])) return Number(m[1]);
-  }
-  return null;
+  const row = createHost().process.listProcesses().find(p => p.cmd.includes(`--remote-debugging-port=${port}`) && !/\s"?--type=/.test(p.cmd));
+  return row ? row.pid : null;
 }
 
 async function waitFor(fn, ms = 3000) {

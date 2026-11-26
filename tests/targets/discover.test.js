@@ -133,6 +133,15 @@ test("list on macOS: apps under /System/Applications count, system daemons don't
   assert.equal(isSystemProcess("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", "darwin"), false);
 });
 
+test("isSystemProcess on Windows: services and windowless System32 plumbing drop; Notepad with a window stays", () => {
+  const np = "C:\\Windows\\System32\\notepad.exe", svc = "C:\\Windows\\System32\\svchost.exe";
+  assert.equal(isSystemProcess(np, "win32", { session: 1, windowed: true }), false, "an app in System32 with a window");
+  assert.equal(isSystemProcess(svc, "win32", { session: 1, windowed: false }), true, "plumbing without one");
+  assert.equal(isSystemProcess(svc, "win32"), true, "unknown: not listed");
+  assert.equal(isSystemProcess("C:\\Program Files\\App\\app.exe", "win32", { session: 0 }), true, "session 0 is services");
+  assert.equal(isSystemProcess("C:\\Program Files\\App\\app.exe", "win32", { session: 1 }), false);
+});
+
 test("find: by name (exact beats prefix), ambiguity, by path whether running or not", () => {
   const procs = [
     { pid: 30, ppid: 1, exe: "/opt/code/code", cmd: "/opt/code/code" },

@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import http from "node:http";
 import path from "node:path";
 import { promises as fs, readFileSync, existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
@@ -55,7 +55,7 @@ test("the renderer's source passes the design system's check, and speaks plain w
   await walk(SRC);
   const check = path.join(APP, "renderer", "node_modules", "@sam", "design-system", "check", "kit-check.mjs");
   if (existsSync(check)) {
-    const { scan } = await import(check);
+    const { scan } = await import(pathToFileURL(check).href);
     if (typeof scan === "function") {
       const found = scan({ roots: ["src"], cwd: path.join(APP, "renderer") });
       const list = found.offences || [];
@@ -70,7 +70,7 @@ test("the renderer's source passes the design system's check, and speaks plain w
 });
 
 test("the overlay's model: steps, done with and without a change, undo and stop", async () => {
-  const { initial, reduce, stepOf, stepStates } = await import(path.join(SRC, "overlay", "model.ts"));
+  const { initial, reduce, stepOf, stepStates } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
   let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1", settings: {} });
   assert.equal(s.screen, "bar"); assert.equal(s.offline, false);
   assert.equal(reduce(initial, { type: "open", sessionId: null }).offline, true);

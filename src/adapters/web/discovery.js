@@ -119,10 +119,11 @@ export function readDevToolsActivePort(userDataDir, { read = p => readFileSync(p
 export function defaultUserDataDirs(appName, platform = process.platform, { home = os.homedir(), env = process.env } = {}) {
   if (!appName) return [];
   const names = [...new Set([appName, appName.replace(/\s+/g, ""), appName.toLowerCase()])];
-  const roots = platform === "darwin" ? [path.join(home, "Library", "Application Support")]
-    : platform === "win32" ? [env.APPDATA || path.join(home, "AppData", "Roaming"), env.LOCALAPPDATA || path.join(home, "AppData", "Local")]
-    : [env.XDG_CONFIG_HOME || path.join(home, ".config")];
-  return roots.flatMap(r => names.map(n => path.join(r, n)));
+  const pp = platform === "win32" ? path.win32 : path.posix; // that OS's paths, whatever this one is
+  const roots = platform === "darwin" ? [pp.join(home, "Library", "Application Support")]
+    : platform === "win32" ? [env.APPDATA || pp.join(home, "AppData", "Roaming"), env.LOCALAPPDATA || pp.join(home, "AppData", "Local")]
+    : [env.XDG_CONFIG_HOME || pp.join(home, ".config")];
+  return roots.flatMap(r => names.map(n => pp.join(r, n)));
 }
 
 // ---- the endpoint ---------------------------------------------------------

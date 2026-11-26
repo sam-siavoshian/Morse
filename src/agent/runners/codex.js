@@ -9,6 +9,7 @@
 // session are restated in the prompt instead of resuming a conversation.
 
 import { execFile } from "node:child_process";
+import { spawnable } from "./cli.js";
 import { which } from "./detect.js";
 
 export const name = "codex";
@@ -17,7 +18,8 @@ export const bin = "codex";
 export function detect({ path = which("codex") } = {}) {
   if (!path) return Promise.resolve({ name, installed: false, signedIn: false, reason: "The `codex` CLI isn't on PATH." });
   return new Promise((resolve) => {
-    execFile(path, ["--version"], { encoding: "utf8", timeout: 8000 }, (_e, stdout) => {
+    const r = spawnable(path, ["--version"]);
+    execFile(r.file, r.args, { encoding: "utf8", timeout: 8000, windowsHide: true }, (_e, stdout) => {
       // Sign-in is not cheaply queryable; the first run reports it.
       resolve({ name, installed: true, signedIn: true, path, version: (stdout || "").trim() || null, reason: null, unverified: true });
     });

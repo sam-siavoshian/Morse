@@ -26,6 +26,7 @@
 // against the installed CLI.
 
 import { execFile } from "node:child_process";
+import { spawnable } from "./cli.js";
 import { which } from "./detect.js";
 
 export const name = "claude-code";
@@ -39,7 +40,8 @@ const SERVERS = new Set(["rea", "morse"]);
 const DROP_ENV = [/^CLAUDECODE$/, /^CLAUDE_CODE_ADDITIONAL_DIRECTORIES/, /^CLAUDE_ADDITIONAL_DIRECTORIES$/, /^MORSE_BRIDGE_/];
 
 const run = (file, args, timeout) => new Promise((resolve) => {
-  execFile(file, args, { encoding: "utf8", timeout }, (error, stdout) => resolve({ error, stdout: stdout || "" }));
+  const r = spawnable(file, args);
+  execFile(r.file, r.args, { encoding: "utf8", timeout, windowsHide: true }, (error, stdout) => resolve({ error, stdout: stdout || "" }));
 });
 
 export async function detect({ path = which("claude") } = {}) {

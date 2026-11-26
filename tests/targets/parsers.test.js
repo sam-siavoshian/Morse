@@ -76,6 +76,8 @@ test("parseWinProcesses accepts one object or an array; parseTasklist strips the
   assert.deepEqual(parseWinProcesses('{"ProcessId":4,"ParentProcessId":0,"ExecutablePath":null,"CommandLine":null}'),
     [{ pid: 4, ppid: 0, uid: null, exe: "", cmd: "" }]);
   assert.equal(parseWinProcesses("\uFEFF[{\"ProcessId\":10,\"ParentProcessId\":4,\"ExecutablePath\":\"C:\\\\a.exe\",\"CommandLine\":\"a\"}]")[0].exe, "C:\\a.exe");
+  assert.deepEqual(parseWinProcesses('[{"ProcessId":12,"ParentProcessId":4,"ExecutablePath":"C:\\\\Windows\\\\System32\\\\notepad.exe","CommandLine":"notepad","SessionId":1,"Windowed":true}]')[0],
+    { pid: 12, ppid: 4, uid: null, exe: "C:\\Windows\\System32\\notepad.exe", cmd: "notepad", session: 1, windowed: true }, "the session and whether it has a window");
   assert.deepEqual(parseWinProcesses("not json"), []);
   const users = parseTasklist([
     '"System","4","Services","0","144 K","Unknown","N/A","0:10:00","N/A"',

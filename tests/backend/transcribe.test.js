@@ -66,7 +66,7 @@ test("whisper.cpp -ojf output becomes segments with words, in seconds", () => {
   ] });
 });
 
-test("local CLI: runs an installed openai-whisper-compatible binary on the posted audio", async () => {
+test("local CLI: runs an installed openai-whisper-compatible binary on the posted audio", { skip: process.platform === "win32" && "the stand-in whisper is a #! script, which Windows can't run" }, async () => {
   const bin = tempDir("morse-whisper-");
   // A stand-in `whisper`: checks its arguments and writes <name>.json like the real CLI.
   await fs.writeFile(path.join(bin, "whisper"), `#!${process.execPath}

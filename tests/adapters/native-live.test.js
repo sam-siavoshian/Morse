@@ -30,6 +30,8 @@ function haveCC() { try { execFileSync("cc", ["--version"], { stdio: "ignore" })
 test("native adapter: observe → replace → revert on a stripped process", async t => {
   if (!(await loadFrida())) return t.skip("frida not installed");
   if (!haveCC()) return t.skip("no C compiler");
+  // The signature below is compute_total's x86-64 bytes, and the checks read an ELF header.
+  if (process.platform !== "linux" || process.arch !== "x64") return t.skip("an x86-64 Linux test program (tests/platform covers attach on macOS)");
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-native-"));
   const src = path.join(dir, "t.c"), exe = path.join(dir, "t");

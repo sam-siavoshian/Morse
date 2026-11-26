@@ -10,6 +10,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fakeComposition, fakeTarget } from "./fakes.js";
 import { RPC } from "../../src/service/errors.js";
+import { endpoint } from "../../src/service/transport.js";
 
 async function openSession(t, opts) {
   const ctx = await startTestService(opts);
@@ -43,7 +44,7 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   await assert.rejects(client.call("settings.set", { notAKey: 1 }), (e) => e.code === RPC.invalidParams);
 
   // Raw lines: a parse error and a non-object params each get an error reply.
-  const raw = net.connect(sock);
+  const raw = net.connect(endpoint(sock)); // a named pipe on Windows
   let got = "";
   raw.on("data", (d) => (got += d));
   raw.on("error", () => {}); // the oversized write below is cut off mid-way
@@ -272,6 +273,20 @@ test("closing a session without Keep removes the features its agent deployed new
   await s.c.waitFor("done");
   await s.client.call("session.close", { sessionId: s.sessionId });
   assert.deepEqual((await s.client.call("backend.status")).features, ["existing"]);
+});
+
+test("removing a kept mod removes the Morse Backend features only it used, with their data", async (t) => {
+  const { client, composition, stop } = await startTestService();
+  t.after(stop);
+  for (const f of ["solo", "shared", "other"]) await composition.backend.deployFeature(`/x/${f}`);
+  const base = { morse: 2, request: "t", createdAt: new Date().toISOString(), match: { id: "app:spotify", name: "Spotify" }, active: true };
+  await client.call("mods.save", { mod: { ...base, id: "a", title: "A", parts: [{ kind: "backend", feature: "solo" }, { kind: "backend", feature: "shared" }, { kind: "web", js: "1" }] } });
+  await client.call("mods.save", { mod: { ...base, id: "b", title: "B", parts: [{ kind: "backend", feature: "shared" }, { kind: "web", js: "2" }] } });
+  const r = await client.call("mods.remove", { id: "a" });
+  assert.deepEqual(r.removedFeatures, ["solo"]);
+  assert.deepEqual((await client.call("backend.status")).features.sort(), ["other", "shared"], "a feature another mod uses, and one no mod named, stay");
+  await client.call("mods.remove", { id: "b" });
+  assert.deepEqual((await client.call("backend.status")).features, ["other"]);
 });
 
 test("settings: the agent and model chosen are what the run uses; bad values are refused", async (t) => {

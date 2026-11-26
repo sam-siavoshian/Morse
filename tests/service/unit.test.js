@@ -1,4 +1,5 @@
 import { home } from "../helpers/home.js";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
@@ -58,7 +59,24 @@ async function staleSocket(sock) {
   assert.ok((await fs.lstat(sock)).isSocket(), "the killed daemon left its socket");
 }
 
-test("transport: one daemon at a time; a killed daemon's socket and lock are recovered; 0600", async () => {
+// On Windows the socket is a named pipe: no file, no mode, and the OS removes
+// it when its owner dies, so there is nothing stale to recover.
+test("transport on Windows: a named pipe per socket path, one daemon at a time, gone on close", { skip: process.platform !== "win32" && "Windows only" }, async () => {
+  const dir = await tmp("morse-tp-");
+  const sock = path.join(dir, "t.sock");
+  const first = await listen(sock, (s) => s.end());
+  try {
+    assert.equal(await probe(sock), true);
+    assert.equal(await fs.stat(sock).then(() => true, () => false), false, "no file: the pipe lives in the pipe namespace");
+    await assert.rejects(listen(sock, () => {}), (e) => e.code === "ALREADY_RUNNING");
+  } finally { await first.close(); }
+  assert.equal(await probe(sock), false);
+  const second = await listen(sock, (s) => s.end());
+  await second.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("transport: one daemon at a time; a killed daemon's socket and lock are recovered; 0600", { skip: process.platform === "win32" && "unix sockets (Windows has the test above)" }, async () => {
   const dir = await tmp("morse-tp-");
   const sock = path.join(dir, "t.sock");
   const first = await listen(sock, (s) => s.end());
@@ -154,7 +172,7 @@ test("isMain: true through a symlink to the script (how npm installs the morse b
   const real = path.join(dir, "real.js");
   await fs.writeFile(real, "");
   await fs.symlink(real, path.join(dir, "morse"));
-  const url = new URL(`file://${await fs.realpath(real)}`).href;
+  const url = pathToFileURL(await fs.realpath(real)).href;
   assert.ok(isMain(url, path.join(dir, "morse")));
   assert.ok(!isMain(url, path.join(dir, "other")));
   await fs.rm(dir, { recursive: true, force: true });
@@ -187,7 +205,8 @@ test("relaunch: when the app doesn't come back with a port, it is opened again a
   const code = "if (process.argv.some((a) => a.startsWith('--remote-debugging-port='))) process.exit(1); setTimeout(() => {}, 30000)";
   const fromPid = async (pid) => { started.push(pid); return { pid, name: "App" }; };
   const err = await relaunch({ pid: old.pid, name: "App" }, { exe: process.execPath, args: ["-e", code, "--", "--keep-me", "--remote-debugging-port=9"] },
-    { ready: async () => false, fromPid, upMs: 1500 }).catch((e) => e);
+    // A windowless program can't be asked to close on Windows (taskkill without /F); the stand-in app is ended instead.
+    { ready: async () => false, fromPid, upMs: 1500, ...(process.platform === "win32" && { close: (pid) => process.kill(pid) }) }).catch((e) => e);
   assert.match(err.message, /opened it again as it was/);
   const now = err.data.target;
   assert.ok(now?.pid && now.pid !== old.pid);

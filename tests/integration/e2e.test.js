@@ -29,6 +29,7 @@ import http from "node:http";
 import path from "node:path";
 
 import { createService } from "../../src/service/service.js";
+import { createHost } from "../../src/targets/index.js";
 import { createClient } from "../../src/service/client.js";
 import { createSettings } from "../../src/service/settings.js";
 import { realComposition } from "../../src/service/compose.js";
@@ -78,7 +79,11 @@ async function startChromium(url, { debugPort = true } = {}) {
 // `where` is the Chromium profile (port in DevToolsActivePort), or { pid } of a
 // process started with --remote-debugging-port=N (which writes no such file).
 async function devtoolsPort(where) {
-  if (where.pid) return Number(/--remote-debugging-port=(\d+)/.exec(await fs.readFile(`/proc/${where.pid}/cmdline`, "utf8"))[1]);
+  if (where.pid) {
+    // the command line through Morse's own process listing, so this works on every OS
+    const row = createHost().process.listProcesses().find((p) => p.pid === where.pid);
+    return Number(/--remote-debugging-port=(\d+)/.exec(row?.cmd || "")[1]);
+  }
   return Number((await fs.readFile(path.join(where, "DevToolsActivePort"), "utf8")).split("\n")[0]);
 }
 async function pageEval(where, expression) {
@@ -97,6 +102,8 @@ async function pageEval(where, expression) {
     return (await send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
   } finally { ws.close(); }
 }
+let lastLook = null; // the last reason looks() failed, for a timeout's message
+const seen = (where) => looks(where).catch((e) => { lastLook = e?.message || String(e); return null; });
 const looks = (where) => pageEval(where, `JSON.stringify({ ad: getComputedStyle(document.getElementById("ad")).display, banner: document.getElementById("morse-banner")?.textContent || null, title: getComputedStyle(document.getElementById("title")).color })`).then(JSON.parse);
 const CLEAN = { ad: "block", banner: null, title: "rgb(0, 0, 0)" };
 
@@ -148,7 +155,7 @@ test("a running Chromium page: preview, undo, keep, survive close and reload, to
   const url = await pageServer(t);
   const { child, profile } = await startChromium(url);
   t.after(() => child.kill("SIGKILL"));
-  await waitUntil(async () => (await looks(profile).catch(() => null))?.ad === "block", 10000, "page loaded");
+  await waitUntil(async () => (await seen(profile))?.ad === "block", 10000, "page loaded").catch((e) => { throw new Error(`${e.message} (${lastLook})`); });
   const { service, client, sdk, gate } = await startService(t);
 
   const opened = await client.call("session.open", { pid: child.pid });
@@ -232,5 +239,5 @@ test("an app started without a debugging port: Morse asks, reopens it once, and 
   const [info] = (await client.call("session.list")).filter((s) => s.id === opened.sessionId);
   assert.notEqual(info.target.pid, child.pid, "the session follows the reopened process");
   t.after(() => { try { process.kill(info.target.pid, "SIGKILL"); } catch {} });
-  await waitUntil(async () => (await looks({ pid: info.target.pid }).catch(() => null))?.ad === "none", 10000, "the reopened app shows the change");
+  await waitUntil(async () => (await seen({ pid: info.target.pid }))?.ad === "none", 10000, "the reopened app shows the change").catch((e) => { throw new Error(`${e.message} (${lastLook})`); });
 });
