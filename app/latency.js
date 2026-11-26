@@ -21,7 +21,7 @@ app.whenReady().then(async () => {
   const { fakeComposition } = await import("../tests/service/fakes.js");
   const { createClient } = await import("../src/service/client.js");
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-lat-"));
-  const svc = await createService({ composition: fakeComposition({ cachedDossier: true }), socketPath: path.join(dir, "s.sock"), bridgeSocketPath: path.join(dir, "b.sock"), workRoot: path.join(dir, "w") });
+  const svc = await createService({ composition: fakeComposition({ cachedDossier: true }), socketPath: path.join(dir, "s.sock"), workRoot: path.join(dir, "w") });
   await svc.start();
   const client = createClient({ socketPath: path.join(dir, "s.sock") });
   await client.open();

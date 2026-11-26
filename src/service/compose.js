@@ -1,182 +1,231 @@
-// compose.js — the ONE place src/service talks to the other build areas.
+// compose.js — the one place src/service meets the other areas.
 //
-// Every cross-module call the daemon makes goes through the object this module
-// returns. Nothing else in src/service imports src/targets, src/rea,
-// src/adapters, src/mods, src/agent or src/backend directly. That keeps the
-// real modules behind a single, lazily-imported seam that tests swap for fakes
-// (tests/service/fakes.js) and the integrator reconciles against real
-// signatures without touching the rest of the daemon.
+// Each wrapper below turns one area's real exports into the small shape the
+// daemon uses. Nothing else in src/service imports src/targets, src/rea,
+// src/adapters, src/mods, src/agent or src/backend. Tests build the same shape
+// from fakes, or wrap a real module with these same functions.
 //
-// ─────────────────────────────────────────────────────────────────────────
-// The shape each area must provide (the contract the integrator reconciles):
+// The shape (every method may be async):
 //
-//   targets:  {
-//     frontmost(): Promise<TargetContext|null>
-//     fromPid(pid): Promise<TargetContext|null>
-//     find(nameOrPath): Promise<TargetContext|null>
-//     list(): Promise<TargetContext[]>
-//     classify(exe): Promise<Partial<TargetContext>>
-//   }
-//
-//   rea: {
-//     ensureRea(): Promise<{ ok, version?, reason? }>
-//     buildDossier(target, { depth } ): Promise<Dossier>
-//     loadDossier(target): Promise<Dossier|null>
-//     reaMcpConfig(): object            // MCP server entry handed to the agent
-//   }
-//
-//   adapters: {
-//     // one object per adapter name; the service attaches lazily.
-//     get(name): Adapter                // name: "web" | "native" | "ui"
-//     names(): string[]
-//     // Adapter: { name, probe(target)->{ok,reason,permission?},
-//     //            attach(target)->Promise<AdapterSession> }
-//     // AdapterSession: { inspect(q), apply(part)->{handle}, revert(handle),
-//     //                   detach(), on(event, fn) }
-//   }
-//
-//   mods: createStore() -> {
-//     list(): Promise<Mod[]>
-//     get(id): Promise<Mod|null>
-//     forApp(targetId): Promise<Mod[]>  // saved mods whose match fits a target
-//     save(mod): Promise<Mod>
-//     toggle(id, active): Promise<Mod>
-//     remove(id): Promise<void>
-//     export(id): Promise<{ json, share? }>
-//     import(payload): Promise<Mod>
-//     // apply/revert run a mod's parts through adapter sessions (keyed by name):
-//     applyMod(mod, { sessions }): Promise<{ handles }>
-//     revertMod(mod, { sessions, handles }): Promise<void>
-//   }
-//
-//   agent: {
-//     // The coding agent, run as a subprocess in real life; returns an async
-//     // event stream. deps carries everything it needs (below).
-//     runAgent({ request, attachments, deps, signal }): AsyncIterable<AgentEvent>
-//     // The `morse` MCP server's handler table, built from the per-session
-//     // capability object the service provides. The service serves it over the
-//     // bridge socket; the real agent subprocess calls back into it.
-//     createToolHandlers(caps): Record<string, (args)=>Promise<any>>
-//   }
-//
-//   backend: createManager() -> {
-//     ensureRunning(): Promise<{ url, token }>
-//     status(): Promise<{ running, mode, url?, features? }>
-//     stop(): Promise<void>
-//     deployFeature(dir): Promise<{ id }>
-//     removeFeature(id): Promise<void>
-//     call(featureId, req): Promise<any>
-//     logs(featureId, opts?): Promise<string[]>
-//     url(): string|null
-//     token(): string|null
-//   }
-//
-// AgentEvent: { type: "progress"|"tool"|"preview"|"question"|"done"|"error", ... }
-//   progress  { line }
-//   tool      { name, label }           // label: plain words for the overlay
-//   preview   { mod }                   // a live, unsaved mod is applied
-//   question  { id, question, kind?, choices? }
-//   done      { summary, mod? }
-//   error     { message, hint? }
-//
-// caps (what createToolHandlers closes over, and what deps.caps carries):
-//   { target, dossier()->Promise<Dossier|null>, adapter(name)->Promise<Session>,
-//     backend, mods: { preview(mod), revert(), save(mod) },
-//     screenshot()->Promise<{png}>, report(line), ask(question)->Promise<answer>,
-//     signal }
-// ─────────────────────────────────────────────────────────────────────────
+//   targets   frontmost() / fromPid(pid) -> TargetContext, or throw RpcError{ data: { hint } }
+//             list() -> TargetContext[]
+//             processes() -> [{ pid, ppid, exe, cmd }]   one cheap process listing
+//             relaunch(target, { exe, args }, { ready(t) }) -> the new TargetContext
+//   rea       ensureRea() -> { ok, version?, reason? }
+//             loadDossier(target) -> Dossier|null
+//             buildDossier(target, { signal }) -> Dossier   (signal: the session closed)
+//             reaMcpConfig({ cwd }) -> MCP server entry for the agent
+//   adapters  get(name) -> { probe(target) -> { ok, reason, needsRelaunch?, relaunch? },
+//                            attach(target) -> AdapterSession }
+//   mods      list() get(id) forTarget(target) matches(mod, target) isSafeToApply(mod)
+//             create({ target, request, title, parts }) -> Mod (unsaved)
+//             save(mod) setActive(id, on) remove(id) export(id)->string import(payload)
+//             apply(mod, sessions, backend) -> tx      (throws when any part fails)
+//             revert(tx, sessions) -> { ok, failures }
+//             noteCrash(id) -> Mod   noteClean(id)
+//   agent     runAgent({ request, attachments?, deps, signal, runner?, model? }) -> AgentRun,
+//             returned at once: an async iterable of events (ready, progress, tool,
+//             preview, saved, done, error, exit; setup failures arrive as error)
+//             plus cancel(). One run per request; src/agent keeps the
+//             conversation in <deps.workspace>.agent.json. deps is built by
+//             sessions.js agentDeps(): sessionId, workspace, target, dossier,
+//             sessions {web, native, ui}, mods {list, preview, revert, save},
+//             backend, reaMcpConfig({ cwd }), ask({ question, choices }).
+//   backend   ensureRunning() status() stop() deployFeature(dir) removeFeature(id) features()
+//             call(feature, path, init) -> { status, body }   logs(feature)
+//             forMods: the { ensureRunning, deployFeature(idOrDir) } a mod's backend part needs
 
-// Lazily import each real area the first time it's needed. If an area isn't
-// built yet, the import throws and the daemon surfaces a clear diagnostic
-// rather than crashing at startup.
-async function lazy(spec, pick) {
-  const mod = await import(spec);
-  return pick(mod);
+import { promises as fs } from "node:fs";
+import { spawn } from "node:child_process";
+import { RpcError, RPC } from "./errors.js";
+
+// ---------------------------------------------------------------- targets
+// The real functions answer a miss with { error, hint }; the daemon throws it
+// so the overlay can say why (e.g. "install xdotool").
+export function wrapTargets(m) {
+  const must = (r) => {
+    if (r && !r.error) return r;
+    throw new RpcError(r?.error || "Couldn't find that app", RPC.app, r?.hint ? { hint: r.hint } : undefined);
+  };
+  const host = m.createHost();
+  return {
+    frontmost: async () => must(await m.frontmost()),
+    fromPid: async (pid) => must(await m.fromPid(pid)),
+    list: async () => m.list(),
+    processes: async () => host.process.listProcesses(),
+    relaunch: (target, spec, opts) => relaunch(target, spec, { ...opts, fromPid: async (pid) => must(await m.fromPid(pid)) }),
+  };
 }
 
-export function realComposition() {
-  let _targets, _rea, _adapters, _agent;
+// Close a running app and start it again with new arguments (the web
+// adapter's one-time offer). Waits for the old process to go and for the new
+// one to be `ready`. The app's files are never touched.
+export async function relaunch(target, { exe, args = [] } = {}, { ready = async () => true, fromPid, closeMs = 10_000, upMs = 20_000, log = () => {} } = {}) {
+  if (!exe) throw new RpcError("Morse doesn't know how to reopen this app", RPC.unsupported);
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+  const until = async (ms, fn) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      let v = null;
+      try { v = await fn(); } catch {}
+      if (v) return v;
+      if (Date.now() > end) return null;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  };
+  // Ask the app to quit, as closing its window would. On Windows SIGTERM is a
+  // hard kill; taskkill without /F asks the app to close instead.
+  if (process.platform === "win32") spawn("taskkill", ["/PID", String(target.pid)], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+  else { try { process.kill(target.pid, "SIGTERM"); } catch {} }
+  if (!(await until(closeMs, () => !alive(target.pid)))) throw new RpcError(`${target.name} didn't close. Close it yourself, then ask again.`, RPC.app);
+  const child = spawn(exe, args, { detached: true, stdio: "ignore" });
+  child.on("error", (e) => log("relaunch", e?.message || e));
+  child.unref();
+  const next = await until(upMs, async () => {
+    if (!child.pid) return null;
+    const t = await fromPid(child.pid);
+    return (await ready(t)) ? t : null;
+  });
+  if (!next) throw new RpcError(`${target.name} reopened, but Morse still can't reach it.`, RPC.unsupported);
+  return next;
+}
+
+// ---------------------------------------------------------------- rea
+export function wrapRea(m) {
   return {
-    get targets() {
-      // frontmost/fromPid/find return { error, hint } on a miss; the service
-      // wants TargetContext | null.
-      const nz = (fn) => async (...a) => { const r = await fn(...a); return r && r.error ? null : r; };
-      return (_targets ??= lazy("../targets/index.js", (m) => ({
-        frontmost: nz(m.frontmost), fromPid: nz(m.fromPid), find: nz(m.find), list: m.list, classify: m.classify,
-      })));
+    async ensureRea() {
+      const r = await m.ensureRea();
+      return { ok: !!r.available, version: r.version || undefined, reason: r.available ? undefined : (r.diagnostics?.[0] || "REA is not available") };
     },
-    get rea() {
-      // ensureRea returns { available, version, diagnostics, … }; map to { ok, version?, reason? }.
-      return (_rea ??= lazy("../rea/index.js", (m) => ({
-        ensureRea: async (o) => {
-          const r = await m.ensureRea(o);
-          return { ok: !!r.available, version: r.version || undefined, reason: r.available ? undefined : (r.diagnostics?.[0] || "REA is not available") };
-        },
-        buildDossier: m.buildDossier, loadDossier: m.loadDossier, reaMcpConfig: m.reaMcpConfig,
-      })));
+    loadDossier: (target) => m.loadDossier(target),
+    buildDossier: (target, { signal } = {}) => m.buildDossier(target, { signal }),
+    reaMcpConfig: (o) => m.reaMcpConfig(o),
+  };
+}
+
+// ---------------------------------------------------------------- adapters
+export function wrapAdapters(m) {
+  return { get: (name) => m.adapters[name] || null };
+}
+
+// ---------------------------------------------------------------- mods
+export function wrapMods(m, { store = m.createStore(), log = () => {} } = {}) {
+  const bad = (msg) => new RpcError(msg, RPC.invalidParams);
+  const must = async (id) => {
+    const mod = await store.get(id);
+    if (!mod) throw new RpcError(`No mod ${id}`, RPC.app);
+    return mod;
+  };
+  const check = (mod) => {
+    if (m.isV1(mod)) mod = m.migrateMod(mod);
+    const v = m.validateMod(mod);
+    if (!v.ok) throw bad(`That isn't a valid mod: ${[...v.errors, ...v.partErrors.map((p) => `part ${p.index}: ${p.errors.join(", ")}`)].join("; ")}`);
+    return mod;
+  };
+  const list = async () => {
+    const { mods, skipped } = await store.list();
+    for (const s of skipped) log("mods: skipped unreadable", s.file, s.error);
+    return mods;
+  };
+  return {
+    list,
+    get: (id) => store.get(id),
+    matches: (mod, target) => m.modMatches(mod, target),
+    forTarget: async (target) => m.modsForTarget(await list(), target),
+    isSafeToApply: (mod) => m.isSafeToApply(mod),
+    create: ({ target, request, title, parts }) => m.createMod({ request, title, parts, match: m.matchFor(target), active: false }),
+    save: (mod) => store.save(check(mod)),
+    async setActive(id, on) {
+      let mod = { ...(await must(id)), active: !!on };
+      if (on) mod = m.clearSafeStart(mod);
+      return store.save(mod);
     },
-    get adapters() {
-      // The module exports { adapters:{web,native,ui}, ORDER, … }; the service
-      // wants { get(name), names() }.
-      return (_adapters ??= lazy("../adapters/index.js", (m) => ({
-        get: (name) => m.adapters[name],
-        names: () => m.ORDER || Object.keys(m.adapters),
-      })));
+    async remove(id) { await must(id); await store.remove(id); },
+    async export(id) { return m.exportMod(await must(id)); },
+    async import(payload) {
+      const r = m.importMod(payload);
+      if (!r.ok) throw bad(r.error);
+      return store.save(r.mod);
     },
-    async mods() {
-      // Lift the module-level helpers onto the store and normalise the
-      // transactional apply/revert to the service-facing contract.
-      const m = await import("../mods/index.js");
-      const store = m.createStore();
-      const listAll = async () => { const r = await store.list(); return Array.isArray(r) ? r : (r?.mods || []); };
-      return {
-        createMod: m.createMod,
-        matchFor: m.matchFor,
-        list: listAll,
-        get: (id) => store.get(id),
-        forApp: async (target) => m.modsForTarget(await listAll(), target),
-        save: (mod) => store.save(mod),
-        toggle: async (id, active) => { const mod = await store.get(id); if (!mod) throw new Error(`no mod ${id}`); mod.active = active; return store.save(mod); },
-        remove: (id) => store.remove(id),
-        export: async (id) => { const mod = await store.get(id); if (!mod) throw new Error(`no mod ${id}`); return m.exportMod(mod); },
-        import: async (payload) => { const mod = m.importMod(payload); return store.save(mod.mod || mod); },
-        async applyMod(mod, { sessions = {}, backend } = {}) {
-          const tx = await m.applyMod(mod, sessions, { backend });
-          if (tx && tx.ok === false) { const e = new Error(tx.error || "couldn't apply the change"); e.failed = tx; throw e; }
-          return { handles: (tx.parts || []).map((p) => p.handle), revert: tx.revert, tx, parts: tx.parts, backend: tx.backend };
-        },
-        async revertMod(txOrMod, { sessions = {} } = {}) { return m.revertMod(txOrMod?.tx || txOrMod, sessions); },
-      };
+    async apply(mod, sessions, backend) {
+      const tx = await m.applyMod(mod, sessions, { backend });
+      if (!tx.ok) throw new RpcError(tx.error || "Couldn't apply the change", RPC.app);
+      return tx;
     },
-    get agent() {
-      return (_agent ??= lazy("../agent/index.js", (m) => ({
-        runAgent: m.runAgent, createToolHandlers: m.createToolHandlers,
-      })));
+    revert: (tx, sessions) => m.revertTransaction(tx, sessions),
+    async noteCrash(id) { const mod = await store.get(id); return mod ? store.save(m.recordCrash(mod)) : null; },
+    async noteClean(id) { const mod = await store.get(id); return mod ? store.save(m.recordClean(mod)) : null; },
+  };
+}
+
+// ---------------------------------------------------------------- backend
+// settings: the service settings; backendMode picks docker / a Node process, or
+// turns the backend off.
+export function wrapBackend(m, { settings = null } = {}) {
+  const mode = async () => (settings ? (await settings.resolved()).backendMode : "auto");
+  const ensureRunning = async () => {
+    const want = await mode();
+    if (want === "off") throw new RpcError("The Morse Backend is turned off in Settings.", RPC.unsupported);
+    return m.ensureRunning(want === "docker" ? { mode: "docker" } : want === "node" ? { mode: "process", docker: false } : {});
+  };
+  const deployFeature = async (dir) => {
+    await ensureRunning();
+    const r = await m.deployFeature(dir);
+    if (!r.ok) throw new RpcError(`The feature wasn't deployed: ${(r.errors || ["invalid feature"]).join("; ")}`, RPC.app);
+    return r;
+  };
+  return {
+    ensureRunning,
+    status: () => m.status(),
+    stop: () => m.stop(),
+    deployFeature,
+    removeFeature: async (id) => { await ensureRunning(); return m.removeFeature(id); },
+    features: async () => ((await m.status()).running ? m.listFeatures() : []),
+    logs: async (feature) => { await ensureRunning(); return m.logs(feature); },
+    // The manager returns a fetch Response, which does not survive JSON; the
+    // agent gets status, content type and body.
+    async call(feature, path, { method = "GET", body, headers = {} } = {}) {
+      await ensureRunning();
+      const init = { method, headers: { ...headers } };
+      if (body !== undefined) {
+        init.body = typeof body === "string" ? body : JSON.stringify(body);
+        if (typeof body !== "string") init.headers["content-type"] ||= "application/json";
+      }
+      const res = await m.call(feature, path, init);
+      const type = res.headers.get("content-type") || "";
+      const text = await res.text();
+      let parsed = text;
+      if (/json/.test(type)) { try { parsed = JSON.parse(text); } catch {} }
+      return { status: res.status, contentType: type, body: parsed };
     },
-    async backend() {
-      const m = await import("../backend/index.js");
-      if (m.createManager) return m.createManager();
-      // The backend exports module-level functions; present them as a manager.
-      return {
-        ensureRunning: m.ensureRunning, status: m.status, stop: m.stop,
-        deployFeature: m.deployFeature, removeFeature: m.removeFeature, listFeatures: m.listFeatures,
-        logs: m.logs, call: m.call, url: m.url, token: m.token,
-      };
+    // A mod's backend part names a feature id. src/mods asks the manager to
+    // deploy `part.dir || part.feature`; the manager only deploys folders, so an
+    // id is accepted when that feature is already deployed.
+    forMods: {
+      ensureRunning,
+      async deployFeature(idOrDir) {
+        if (typeof idOrDir === "string" && await fs.stat(idOrDir).then((s) => s.isDirectory(), () => false)) return deployFeature(idOrDir);
+        await ensureRunning();
+        const have = await m.listFeatures();
+        if (have.some((f) => (f.id || f) === idOrDir)) return { id: idOrDir };
+        throw new Error(`the Morse Backend has no feature "${idOrDir}"; deploy it first`);
+      },
     },
   };
 }
 
-// The daemon takes a composition that resolves each area to a concrete value.
-// Real areas are promises (lazy import); fakes are supplied directly. This
-// normaliser lets the service `await` every area uniformly.
-export function resolveComposition(src = realComposition()) {
-  const val = (x) => (typeof x === "function" ? x() : x);
+// ---------------------------------------------------------------- all of it
+export async function realComposition({ settings = null, log = () => {} } = {}) {
+  const [targets, rea, adapters, mods, agent, backend] = await Promise.all([
+    import("../targets/index.js"), import("../rea/index.js"), import("../adapters/index.js"),
+    import("../mods/index.js"), import("../agent/index.js"), import("../backend/index.js"),
+  ]);
   return {
-    targets: () => Promise.resolve(val(src.targets)),
-    rea: () => Promise.resolve(val(src.rea)),
-    adapters: () => Promise.resolve(val(src.adapters)),
-    mods: () => Promise.resolve(val(src.mods)),
-    agent: () => Promise.resolve(val(src.agent)),
-    backend: () => Promise.resolve(val(src.backend)),
+    targets: wrapTargets(targets),
+    rea: wrapRea(rea),
+    adapters: wrapAdapters(adapters),
+    mods: wrapMods(mods, { log }),
+    agent: { runAgent: agent.runAgent },
+    backend: wrapBackend(backend, { settings }),
   };
 }

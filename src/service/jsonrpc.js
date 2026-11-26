@@ -2,24 +2,29 @@
 //
 // One peer type for both ends. The service makes a peer per connection with a
 // `methods` table; the client makes a peer with no methods and only calls out.
-// Notifications (no id) never get a reply. Subscribers receive server-pushed
-// notifications through `onNotify`.
+// Notifications (no id) never get a reply; server-pushed notifications reach
+// the client through `onNotify`.
 //
-// Pure wire logic: the socket is injected as `send(line)` plus `feed(chunk)`,
-// so the framing is tested without a real socket.
+// The socket is injected as `send(line)` plus `feed(chunk)`, so the framing is
+// tested without a real socket. Bad input gets the error the spec names (parse
+// error, invalid request, unknown method, invalid params); a line longer than
+// `maxLine` is a protocol error and the caller should drop the connection.
 
 import { RpcError, RPC } from "./errors.js";
 
-export function createPeer({ send, methods = {}, onNotify = () => {}, onError = () => {} } = {}) {
+export const MAX_LINE = 8 * 1024 * 1024;
+
+export function createPeer({ send, methods = {}, onNotify = () => {}, onError = () => {}, onProtocolError = onError, maxLine = MAX_LINE } = {}) {
   let nextId = 1;
   const pending = new Map();
   let buffer = "";
   let closed = false;
 
-  function post(obj) {
-    try { send(JSON.stringify(obj) + "\n"); }
-    catch (e) { onError(e); }
-  }
+  const post = (obj) => { try { send(JSON.stringify(obj) + "\n"); } catch (e) { onError(e); } };
+  const fail = (id, code, message) => post({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+  const hasId = (msg) => msg.id !== undefined && msg.id !== null;
+  // Only the table's own functions are methods: never "constructor", "toString"…
+  const methodFor = (name) => (typeof name === "string" && Object.hasOwn(methods, name) && typeof methods[name] === "function" ? methods[name] : null);
 
   function request(method, params) {
     if (closed) return Promise.reject(new RpcError("connection closed", RPC.internal));
@@ -35,32 +40,35 @@ export function createPeer({ send, methods = {}, onNotify = () => {}, onError = 
     post({ jsonrpc: "2.0", method, ...(params !== undefined && { params }) });
   }
 
-  async function handleRequest(msg) {
-    const { id, method, params } = msg;
-    const fn = methods[method];
-    if (typeof fn !== "function") {
-      if (id !== undefined && id !== null) post({ jsonrpc: "2.0", id, error: { code: RPC.methodNotFound, message: `Unknown method: ${method}` } });
+  async function handleRequest(msg, fn) {
+    const { id, params } = msg;
+    if (params !== undefined && (params === null || typeof params !== "object")) {
+      if (hasId(msg)) fail(id, RPC.invalidParams, "params must be an object");
       return;
     }
     try {
       const result = await fn(params ?? {}, msg);
-      if (id !== undefined && id !== null) post({ jsonrpc: "2.0", id, result: result === undefined ? null : result });
+      if (hasId(msg) && !closed) post({ jsonrpc: "2.0", id, result: result === undefined ? null : result });
     } catch (e) {
-      if (id === undefined || id === null) { onError(e); return; } // notification handler threw
+      if (!hasId(msg)) { onError(e); return; }
+      if (closed) return;
       const err = e instanceof RpcError ? e.toJSON() : { code: RPC.internal, message: e?.message || String(e) };
       post({ jsonrpc: "2.0", id, error: err });
     }
   }
 
   function handle(msg) {
-    if (!msg || msg.jsonrpc !== "2.0") return; // tolerate junk
+    if (!msg || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0") {
+      // Batches are not supported; anything else is not a request.
+      fail(msg && typeof msg === "object" && !Array.isArray(msg) ? msg.id : null, RPC.invalidRequest, Array.isArray(msg) ? "batches are not supported" : "not a JSON-RPC 2.0 message");
+      return;
+    }
     if (msg.method !== undefined) {
-      if (msg.id === undefined || msg.id === null) {
-        // Server-to-client notification, or client-to-server fire-and-forget.
-        if (methods[msg.method]) handleRequest(msg); else onNotify(msg.method, msg.params);
-      } else {
-        handleRequest(msg);
-      }
+      if (typeof msg.method !== "string") { if (hasId(msg)) fail(msg.id, RPC.invalidRequest, "method must be a string"); return; }
+      const fn = methodFor(msg.method);
+      if (fn) { handleRequest(msg, fn); return; }
+      if (hasId(msg)) fail(msg.id, RPC.methodNotFound, `Unknown method: ${msg.method}`);
+      else onNotify(msg.method, msg.params);
       return;
     }
     // A response to one of our requests.
@@ -72,6 +80,7 @@ export function createPeer({ send, methods = {}, onNotify = () => {}, onError = 
   }
 
   function feed(chunk) {
+    if (closed) return;
     buffer += chunk.toString("utf8");
     let nl;
     while ((nl = buffer.indexOf("\n")) >= 0) {
@@ -79,8 +88,12 @@ export function createPeer({ send, methods = {}, onNotify = () => {}, onError = 
       buffer = buffer.slice(nl + 1);
       if (!line) continue;
       let msg;
-      try { msg = JSON.parse(line); } catch { onError(new RpcError("bad JSON line", RPC.parse)); continue; }
+      try { msg = JSON.parse(line); } catch { fail(null, RPC.parse, "Parse error"); continue; }
       handle(msg);
+    }
+    if (buffer.length > maxLine) {
+      buffer = "";
+      onProtocolError(new RpcError("message too large", RPC.invalidRequest));
     }
   }
 

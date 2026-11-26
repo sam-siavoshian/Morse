@@ -1,5 +1,4 @@
-// JSON-RPC error codes and a small typed error the service and CLI share.
-// Kept local to src/service (the daemon owns its wire protocol).
+// JSON-RPC error codes and the typed error the service and its clients share.
 
 export const RPC = {
   parse: -32700,
@@ -27,7 +26,3 @@ export class RpcError extends Error {
     return { code: this.code, message: this.message, ...(this.data !== undefined && { data: this.data }) };
   }
 }
-
-export const notFound = (what) => new RpcError(what, RPC.methodNotFound);
-export const badParams = (msg) => new RpcError(msg, RPC.invalidParams);
-export const noSession = (id) => new RpcError(`No session ${id}`, RPC.noSession);

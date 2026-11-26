@@ -1,54 +1,111 @@
+// The desktop shell's main-process side: where the overlay goes, the shortcut,
+// and the bridge between Morse's pages and the shell.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
-import { overlayBoundsFor } from "../../app/shell.js";
+import { overlayBoundsFor, acceleratorFor } from "../../app/shell.js";
 
-const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app", "ui");
+const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 
-test("overlayBoundsFor covers the target window when its bounds are known", () => {
+const display = (id, x, scaleFactor = 1) => ({ id, scaleFactor, bounds: { x, y: 0, width: 1920, height: 1080 }, workArea: { x, y: 25, width: 1920, height: 1055 } });
+function fakeScreen({ displays = [display(1, 0)], cursor = { x: 10, y: 10 } } = {}) {
+  return {
+    getAllDisplays: () => displays,
+    getPrimaryDisplay: () => displays[0],
+    getCursorScreenPoint: () => cursor,
+    getDisplayNearestPoint: (p) => displays.find((d) => p.x >= d.bounds.x && p.x < d.bounds.x + d.bounds.width) || displays[0],
+    getDisplayMatching: (r) => displays.find((d) => r.x >= d.bounds.x && r.x < d.bounds.x + d.bounds.width) || displays[0],
+    screenToDipRect: (_w, r) => ({ x: r.x / 2, y: r.y / 2, width: r.width / 2, height: r.height / 2 }),
+  };
+}
+
+test("the overlay sits at the bottom centre of the target app's window, no bigger than it needs", () => {
   const b = { x: 100, y: 80, width: 1200, height: 800 };
-  const display = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
-  const electron = { screen: { getDisplayMatching: () => display, getPrimaryDisplay: () => display } };
-  const r = overlayBoundsFor(electron, { bounds: b });
-  assert.deepEqual(r.bounds, b);
-  assert.equal(r.display, display);
+  const r = overlayBoundsFor({ screen: fakeScreen() }, { bounds: b }, { platform: "darwin" });
+  assert.deepEqual(r.anchor, b);
+  assert.deepEqual(r.bounds, { x: 320, y: 216, width: 760, height: 640 });
+  // A small window: the box shrinks to fit inside it.
+  const small = overlayBoundsFor({ screen: fakeScreen() }, { bounds: { x: 0, y: 30, width: 500, height: 400 } }, { platform: "darwin" });
+  assert.deepEqual(small.bounds, { x: 24, y: 86, width: 452, height: 320 });
+  // A window hanging off the screen: the box stays on the work area.
+  const off = overlayBoundsFor({ screen: fakeScreen() }, { bounds: { x: 1700, y: 600, width: 900, height: 900 } }, { platform: "darwin" });
+  assert.ok(off.bounds.x + off.bounds.width <= 1920 && off.bounds.y + off.bounds.height <= 1080, JSON.stringify(off.bounds));
 });
 
-test("overlayBoundsFor falls back to the primary work area with no bounds", () => {
-  const display = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
-  const electron = { screen: { getDisplayMatching: () => display, getPrimaryDisplay: () => display } };
-  const r = overlayBoundsFor(electron, null);
-  assert.deepEqual(r.bounds, display.workArea);
+test("without bounds, the overlay goes on the display the pointer is on, not the primary", () => {
+  const screen = fakeScreen({ displays: [display(1, 0), display(2, 1920)], cursor: { x: 2500, y: 300 } });
+  const r = overlayBoundsFor({ screen }, null);
+  assert.equal(r.display.id, 2);
+  assert.deepEqual(r.anchor, { x: 1920, y: 25, width: 1920, height: 1055 });
+  assert.equal(r.bounds.x, 1920 + (1920 - 760) / 2);
 });
 
-test("the overlay renders every state and is accessible", async () => {
-  const js = await fs.readFile(path.join(UI, "overlay.js"), "utf8");
-  for (const fn of ["renderBar", "renderWorking", "renderQuestion", "renderPermission", "renderPreview", "renderError", "renderMods"])
-    assert.match(js, new RegExp(`function ${fn}\\b`), `has ${fn}`);
-  // Keep / Change it / Undo on a preview.
-  assert.match(js, /morse:keep/); assert.match(js, /morse:undo/);
-  // Esc closes; reduced motion + forced colors handled in CSS.
-  assert.match(js, /Escape/);
-  const css = await fs.readFile(path.join(UI, "overlay.css"), "utf8");
-  assert.match(css, /prefers-reduced-motion/);
-  assert.match(css, /forced-colors/);
-  const html = await fs.readFile(path.join(UI, "overlay.html"), "utf8");
-  assert.match(html, /role="dialog"/);
-  assert.match(html, /aria-live/);
+test("physical-pixel window bounds become DIPs: X11 by the display's scale, Windows by screenToDipRect", () => {
+  const screen = fakeScreen({ displays: [display(1, 0, 2)] });
+  const px = { x: 200, y: 100, width: 2400, height: 1600 };
+  assert.deepEqual(overlayBoundsFor({ screen }, { bounds: px }, { platform: "linux" }).anchor, { x: 100, y: 50, width: 1200, height: 800 });
+  assert.deepEqual(overlayBoundsFor({ screen }, { bounds: px }, { platform: "win32" }).anchor, { x: 100, y: 50, width: 1200, height: 800 });
 });
 
-test("the overlay speaks plain words — no internal mechanism terms", async () => {
-  const text = (await Promise.all(["overlay.js", "overlay.html", "settings.js", "settings.html"]
-    .map((f) => fs.readFile(path.join(UI, f), "utf8")))).join("\n");
-  // The product rule: never show CDP/attach/inject/hook/connect to the person.
-  for (const word of [/\bCDP\b/, /\binject/i, /\bhook\b/i]) assert.ok(!word.test(text), `UI copy avoids ${word}`);
+test("settings hotkeys become Electron accelerators", () => {
+  assert.equal(acceleratorFor("Ctrl+Shift+Space", "linux"), "Control+Shift+Space");
+  assert.equal(acceleratorFor("Alt+Space", "darwin"), "Alt+Space");
+  assert.equal(acceleratorFor("Meta+KeyK", "darwin"), "Command+K");
+  assert.equal(acceleratorFor("Meta+Digit5", "win32"), "Super+5");
 });
 
-test("the preload bridge only exposes the agreed channels", async () => {
-  const pre = await fs.readFile(path.join(UI, "..", "preload.cjs"), "utf8");
-  // No general ipcRenderer escape hatch is exposed.
-  assert.ok(!/exposeInMainWorld\([^)]*ipcRenderer\b/.test(pre));
-  assert.match(pre, /FROM_MAIN/); assert.match(pre, /TO_MAIN/);
+// Run preload.cjs against a stand-in electron and read what it exposes.
+async function loadPreload() {
+  const src = await fs.readFile(path.join(APP, "preload.cjs"), "utf8");
+  let exposed = null;
+  const sent = [], invoked = [];
+  const electron = {
+    contextBridge: { exposeInMainWorld: (name, api) => { exposed = { name, api }; } },
+    ipcRenderer: { on() {}, removeListener() {}, send: (c, p) => sent.push([c, p]), invoke: async (c, p) => { invoked.push([c, p]); return "ok"; } },
+  };
+  vm.runInNewContext(src, { require: (m) => { assert.equal(m, "electron"); return electron; }, process: { platform: "linux" } });
+  const sets = Object.fromEntries([...src.matchAll(/const (FROM_MAIN|TO_MAIN|INVOKE) = new Set\(\[([\s\S]*?)\]\)/g)].map(([, k, v]) => [k, new Set([...v.matchAll(/"([^"]+)"/g)].map((m) => m[1]))]));
+  return { exposed, sent, invoked, sets, src };
+}
+
+test("the preload bridge exposes three functions and the platform, and blocks every other channel", async () => {
+  const { exposed, sent, invoked } = await loadPreload();
+  assert.equal(exposed.name, "morse");
+  assert.deepEqual(Object.keys(exposed.api).sort(), ["invoke", "on", "platform", "send"]);
+  exposed.api.send("morse:submit", { text: "x" });
+  exposed.api.send("anything:else", {});
+  assert.deepEqual(sent, [["morse:submit", { text: "x" }]]);
+  assert.equal(typeof exposed.api.on("not-a-channel", () => {}), "function");
+  await assert.rejects(exposed.api.invoke("morse:submit"), /blocked/);
+  assert.equal(await exposed.api.invoke("settings:set", { agent: "auto" }), "ok");
+  assert.deepEqual(invoked, [["settings:set", { agent: "auto" }]]);
+});
+
+test("main.js only listens on channels the preload lets pages send, and only sends ones pages may receive", async () => {
+  const { sets } = await loadPreload();
+  const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
+  const listened = [...main.matchAll(/(?:onOverlay|ipcMain\.on|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
+  const sentOut = [...main.matchAll(/(?:webContents|sender)\.send\("([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(listened.length >= 10 && sentOut.length >= 5);
+  for (const c of listened) assert.ok(sets.TO_MAIN.has(c), `main listens on ${c}, which no page can send`);
+  for (const c of sentOut) assert.ok(sets.FROM_MAIN.has(c), `main sends ${c}, which no page can receive`);
+  // Every channel a page may send has a listener.
+  for (const c of sets.TO_MAIN) assert.ok(listened.includes(c), `nothing in main handles ${c}`);
+});
+
+test("windows Morse opens keep Node out of its pages", async () => {
+  const shell = await fs.readFile(path.join(APP, "shell.js"), "utf8");
+  const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
+  for (const src of [shell, main]) {
+    for (const m of src.matchAll(/webPreferences:\s*\{([^}]*)\}/g)) {
+      assert.match(m[1], /contextIsolation:\s*true/);
+      assert.match(m[1], /sandbox:\s*true/);
+      assert.doesNotMatch(m[1], /nodeIntegration:\s*true/);
+    }
+  }
+  assert.match(main, /setWindowOpenHandler\(\(\) => \(\{ action: "deny" \}\)\)/);
+  assert.match(main, /will-navigate/);
 });

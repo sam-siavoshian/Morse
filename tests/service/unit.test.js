@@ -1,103 +1,175 @@
+import { home } from "../helpers/home.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
+import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { createPeer } from "../../src/service/jsonrpc.js";
-import { listen, probe, connect } from "../../src/service/transport.js";
-import { createSettings } from "../../src/service/settings.js";
+import { listen, probe } from "../../src/service/transport.js";
+import { createSettings, validHotkey } from "../../src/service/settings.js";
 import { doctor } from "../../src/service/doctor.js";
 import { installLoginItem } from "../../src/service/cli.js";
+import { toolLabel, oneLine, titleFrom, nativeQuery } from "../../src/service/sessions.js";
+import { isMain } from "../../src/shared/is-main.js";
+import { RPC } from "../../src/service/errors.js";
 
-test("jsonrpc: request/response round-trip across a pipe", async () => {
-  // Two peers that feed each other.
+void home;
+const tmp = (p) => fs.mkdtemp(path.join(os.tmpdir(), p));
+
+test("jsonrpc: round-trip, remote errors, unknown and inherited method names", async () => {
   let a, b;
-  a = createPeer({ send: (line) => b.feed(Buffer.from(line)), methods: {} });
+  a = createPeer({ send: (line) => b.feed(Buffer.from(line)) });
   b = createPeer({ send: (line) => a.feed(Buffer.from(line)), methods: { add: ({ x, y }) => x + y, boom: () => { throw new Error("nope"); } } });
   assert.equal(await a.request("add", { x: 2, y: 3 }), 5);
-  await assert.rejects(() => a.request("boom"), /nope/);
-  await assert.rejects(() => a.request("missing"), /Unknown method/);
+  await assert.rejects(a.request("boom"), /nope/);
+  await assert.rejects(a.request("missing"), (e) => e.code === RPC.methodNotFound);
+  await assert.rejects(a.request("constructor"), (e) => e.code === RPC.methodNotFound);
+  await assert.rejects(a.request("add", 5), (e) => e.code === RPC.invalidParams);
 });
 
-test("jsonrpc: notifications and partial frames", async () => {
+test("jsonrpc: notifications survive split frames; closing rejects what is pending", async () => {
   const got = [];
-  const server = createPeer({ methods: {}, onNotify: (m, p) => got.push([m, p]) });
-  const client = createPeer({ send: (line) => {
-    // split each line into two chunks to prove reassembly
-    const mid = Math.floor(line.length / 2);
-    server.feed(Buffer.from(line.slice(0, mid))); server.feed(Buffer.from(line.slice(mid)));
-  } });
+  const server = createPeer({ onNotify: (m, p) => got.push([m, p]) });
+  const client = createPeer({ send: (line) => { const mid = Math.floor(line.length / 2); server.feed(Buffer.from(line.slice(0, mid))); server.feed(Buffer.from(line.slice(mid))); } });
   client.notify("hello", { a: 1 });
-  await new Promise((r) => setImmediate(r));
   assert.deepEqual(got, [["hello", { a: 1 }]]);
+  const p = client.request("never");
+  client.close("gone");
+  await assert.rejects(p, /gone/);
 });
 
-test("jsonrpc: junk lines are tolerated", () => {
-  const peer = createPeer({ methods: {} });
-  assert.doesNotThrow(() => peer.feed(Buffer.from("not json\n{bad}\n")));
+test("jsonrpc: junk gets a parse error reply; an oversized line is a protocol error", () => {
+  const out = [];
+  let overflow = null;
+  const peer = createPeer({ send: (l) => out.push(JSON.parse(l)), onProtocolError: (e) => (overflow = e), maxLine: 64 });
+  peer.feed(Buffer.from("not json\n{bad}\n"));
+  assert.deepEqual(out.map((m) => m.error.code), [RPC.parse, RPC.parse]);
+  peer.feed(Buffer.from("x".repeat(100)));
+  assert.match(overflow.message, /too large/);
 });
 
-test("transport: single instance + stale socket recovery", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-tp-"));
+// A socket file left behind by a daemon that was killed: bind in a child, SIGKILL it.
+async function staleSocket(sock) {
+  const child = spawn(process.execPath, ["-e", `require("net").createServer().listen(${JSON.stringify(sock)}, () => console.log("up"))`], { stdio: ["ignore", "pipe", "ignore"] });
+  await new Promise((r) => child.stdout.once("data", r));
+  child.kill("SIGKILL");
+  await new Promise((r) => child.once("exit", r));
+  assert.ok((await fs.lstat(sock)).isSocket(), "the killed daemon left its socket");
+}
+
+test("transport: one daemon at a time; a killed daemon's socket and lock are recovered; 0600", async () => {
+  const dir = await tmp("morse-tp-");
   const sock = path.join(dir, "t.sock");
-  const server = await listen(sock, (s) => s.end(), {});
+  const first = await listen(sock, (s) => s.end());
   assert.equal(await probe(sock), true);
-  // A second listen while the first is alive fails.
-  await assert.rejects(() => listen(sock, () => {}, {}), (e) => e.code === "ALREADY_RUNNING");
-  await new Promise((r) => server.close(r));
-  // Socket file lingers but nobody answers -> stale -> recovered.
-  await fs.writeFile(sock, ""); // leave a stale file
-  const server2 = await listen(sock, (s) => s.end(), {});
+  assert.equal((await fs.stat(sock)).mode & 0o777, 0o600);
+  await assert.rejects(listen(sock, () => {}), (e) => e.code === "ALREADY_RUNNING");
+  await first.close();
+  await assert.rejects(fs.stat(sock), "close removes the socket");
+  await assert.rejects(fs.stat(sock + ".lock"), "and the lock");
+
+  await staleSocket(sock);
+  await fs.writeFile(sock + ".lock", "999999"); // a lock whose owner is gone
+  const second = await listen(sock, (s) => s.end());
   assert.equal(await probe(sock), true);
-  await new Promise((r) => server2.close(r));
+  await second.close();
+
+  // Something that isn't a socket is not deleted.
+  await fs.writeFile(sock, "data");
+  await assert.rejects(listen(sock, () => {}), /not a socket/);
+  assert.equal(await fs.readFile(sock, "utf8"), "data");
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test("settings: defaults, platform hotkey, persist + reload", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-set-"));
+test("transport: two daemons starting at the same moment, exactly one wins", async () => {
+  const dir = await tmp("morse-race-");
+  const sock = path.join(dir, "r.sock");
+  const results = await Promise.allSettled([listen(sock, () => {}), listen(sock, () => {}), listen(sock, () => {})]);
+  const won = results.filter((r) => r.status === "fulfilled");
+  assert.equal(won.length, 1);
+  assert.ok(results.filter((r) => r.status === "rejected").every((r) => r.reason.code === "ALREADY_RUNNING"));
+  await won[0].value.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("settings: defaults, validation, persist + reload, 0600", async () => {
+  const dir = await tmp("morse-set-");
   const file = path.join(dir, "settings.json");
   const s = createSettings({ file });
   const r = await s.resolved();
-  assert.ok(r.effectiveHotkey); // non-empty platform default
+  assert.ok(r.effectiveHotkey);
   assert.equal(r.agent, "auto");
-  await s.set({ agent: "claude-code", hotkey: "Ctrl+Alt+KeyM", notAKey: 1 });
-  const s2 = createSettings({ file });
-  const r2 = await s2.resolved();
-  assert.equal(r2.agent, "claude-code");
+  await s.set({ agent: "claude-code", hotkey: "Ctrl+Alt+KeyM" });
+  await assert.rejects(s.set({ agent: "codex", notAKey: 1 }), /Unknown setting/);
+  await assert.rejects(s.set({ startAtLogin: "yes" }), /Invalid value/);
+  const r2 = await createSettings({ file }).resolved();
+  assert.equal(r2.agent, "claude-code", "a refused patch writes nothing");
   assert.equal(r2.effectiveHotkey, "Ctrl+Alt+KeyM");
-  assert.ok(!("notAKey" in r2));
-  if (process.platform !== "win32") assert.equal((await fs.stat(file)).mode & 0o077, 0); // 0600
+  if (process.platform !== "win32") assert.equal((await fs.stat(file)).mode & 0o077, 0);
+  // The older settings page's agent name still lands.
+  assert.equal((await s.set({ agent: "anthropic" })).agent, "api");
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test("settings: corrupt file falls back to defaults", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-set2-"));
+test("settings: hotkeys need a modifier and a real key", () => {
+  for (const ok of ["", "Ctrl+Shift+Space", "Alt+Space", "Meta+KeyK", "Ctrl+Alt+Digit5", "Ctrl+F5"]) assert.ok(validHotkey(ok), ok);
+  for (const bad of ["Space", "Ctrl+", "Ctrl+Ctrl+Space", "Hyper+Space", "Ctrl+Space; rm", 42, "Ctrl+Shift+Space+Space"]) assert.ok(!validHotkey(bad), String(bad));
+});
+
+test("settings: a corrupt or hand-broken file falls back to defaults per key", async () => {
+  const dir = await tmp("morse-set2-");
   const file = path.join(dir, "settings.json");
   await fs.writeFile(file, "{ not json");
-  const s = createSettings({ file });
-  assert.equal((await s.load()).agent, "auto");
+  assert.equal((await createSettings({ file }).load()).agent, "auto");
+  await fs.writeFile(file, JSON.stringify({ agent: "codex", hotkey: "nonsense", startAtLogin: "x" }));
+  const s = await createSettings({ file }).load();
+  assert.deepEqual([s.agent, s.hotkey, s.startAtLogin], ["codex", "", false]);
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test("doctor: returns structured rows and reports the hotkey", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-doc-"));
+test("doctor: structured rows, the hotkey, and no coding agent is a failure", async () => {
+  const dir = await tmp("morse-doc-");
   const settings = createSettings({ file: path.join(dir, "s.json") });
-  const r = await doctor({ settings, home: dir, env: {} });
-  assert.ok(Array.isArray(r.rows));
-  assert.ok(r.rows.find((x) => x.label === "node"));
-  assert.ok(r.rows.find((x) => x.label === "hotkey"));
-  assert.equal(typeof r.ok, "boolean");
+  const r = await doctor({ settings, home: dir, env: { PATH: "/nonexistent" } });
+  assert.ok(r.rows.find((x) => x.label === "hotkey").text.includes((await settings.resolved()).effectiveHotkey));
+  assert.equal(r.rows.find((x) => x.label === "agent").ok, false);
+  assert.equal(r.ok, false);
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test("cli: install-login-item writes and removes a per-platform entry", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-login-"));
+test("sessions helpers: plain labels, one-line text, titles, native queries", () => {
+  assert.equal(toolLabel("mcp__morse__web_inspect"), "Looking at the page");
+  assert.equal(toolLabel("mcp__rea__decompile"), "Studying how the app works");
+  assert.equal(toolLabel("mcp__morse__report"), null);
+  assert.equal(oneLine("a\n\u001b[31mb c"), "a [31mb c");
+  assert.equal(oneLine("x".repeat(300), 10).length, 10);
+  assert.equal(titleFrom("  hide   the sidebar "), "Hide the sidebar");
+  assert.deepEqual(nativeQuery({ module: "libc.so", symbol: "open" }), { what: "exports", module: "libc.so", filter: "open" });
+  assert.deepEqual(nativeQuery({ what: "ranges" }), { what: "ranges" });
+});
+
+test("isMain: true through a symlink to the script (how npm installs the morse bin)", async () => {
+  const dir = await tmp("morse-main-");
+  const real = path.join(dir, "real.js");
+  await fs.writeFile(real, "");
+  await fs.symlink(real, path.join(dir, "morse"));
+  const url = new URL(`file://${await fs.realpath(real)}`).href;
+  assert.ok(isMain(url, path.join(dir, "morse")));
+  assert.ok(!isMain(url, path.join(dir, "other")));
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("cli: install-login-item writes and removes a per-platform entry, quoting paths", async () => {
+  const dir = await tmp("morse-login-");
   for (const platform of ["darwin", "win32", "linux"]) {
-    const r = await installLoginItem({ platform, home: dir, exec: "/usr/bin/node" });
-    assert.ok(r.ok);
-    assert.ok(await fs.stat(r.file).then(() => true).catch(() => false), `${platform} wrote ${r.file}`);
-    const rm = await installLoginItem({ platform, home: dir, remove: true });
-    assert.ok(rm.ok);
+    const r = await installLoginItem({ platform, home: dir, exec: "/opt/my node/bin/node" });
+    assert.ok(await fs.stat(r.file).then(() => true, () => false), `${platform} wrote ${r.file}`);
+    const text = await fs.readFile(r.file, "utf8");
+    if (platform === "linux") assert.match(text, /ExecStart="\/opt\/my node\/bin\/node" "/);
+    if (platform === "darwin") assert.match(text, /<string>\/opt\/my node\/bin\/node<\/string>/);
+    await installLoginItem({ platform, home: dir, remove: true });
+    assert.equal(await fs.stat(r.file).then(() => true, () => false), false);
   }
   await fs.rm(dir, { recursive: true, force: true });
 });

@@ -12,8 +12,6 @@ import { defaultHotkey } from "./settings.js";
 
 const which = (bin, env = process.env) =>
   new Promise((resolve) => {
-    const cmd = process.platform === "win32" ? "where" : "command";
-    const args = process.platform === "win32" ? [bin] : ["-v", bin];
     const file = process.platform === "win32" ? "where" : "/bin/sh";
     const run = process.platform === "win32" ? [bin] : ["-c", `command -v ${bin}`];
     execFile(file, run, { env, timeout: 4000 }, (err, out) => resolve(err ? null : String(out).trim().split(/\r?\n/)[0] || null));
@@ -59,7 +57,9 @@ export async function doctor({ comp = null, settings = null, env = process.env, 
   // Native instrumentation (Frida) — the native adapter uses the `frida` Node
   // module (an optional dependency), not the `frida` CLI, so probe the module.
   let frida = false, fridaDetail = "not installed (native app changes need Frida; web and UI changes don't)";
-  try { await import("frida"); frida = true; fridaDetail = "ready (frida Node module)"; }
+  // Resolve, don't load: loading frida would keep its native core resident in
+  // the daemon for nothing.
+  try { import.meta.resolve("frida"); frida = true; fridaDetail = "installed (frida Node module)"; }
   catch { /* optional dependency absent */ }
   row("frida", frida ? true : null, fridaDetail);
 

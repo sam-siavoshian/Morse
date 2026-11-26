@@ -1,178 +1,233 @@
-// End-to-end reconciliation test: the real daemon, composed from the REAL
-// modules (compose.js realComposition), driven over its actual socket. It
-// proves the seams the integrator reconciled — the service builds the agent's
-// deps, the agent's fake runner exercises deps.sessions / deps.mods against the
-// REAL mods transaction and a controllable adapter, and preview → keep saves a
-// real mod file while undo reverts through the transaction.
+// End to end, with nothing between the person and the app stubbed out except
+// the model and REA:
 //
-// Real adapters (web against Chromium, native via Frida) are proven live in
-// tests/adapters; here the adapter is a small in-memory double so the test is
-// hermetic, but everything else — targets contract, rea.ensureRea mapping,
-// mods apply/revert transaction, backend manager, the service session
-// lifecycle and the socket API — is the real code.
+//   a real Chromium, started the way a person starts an app (Morse does not
+//   launch it), showing a page from a local server  →  the real daemon over its
+//   socket  →  session.open on that process (the real targets area classifies
+//   it)  →  the real runAgent with its real API runner and real tool handlers,
+//   driven by a scripted model  →  the real web adapter  →  the real mods
+//   transaction  →  the page itself, read back through its own DevTools target.
+//
+// It proves: a visible change is applied live and read back from the page;
+// undo restores the page; keep saves a mod that the watcher takes over, so it
+// survives the session closing and a page reload; toggling the mod off and on
+// takes it off and puts it back; cancel mid-run restores the page and the
+// stale run can't touch it; shutdown leaves the page exactly as it was; and
+// the one-time reopen: an app started WITHOUT a debugging port is reopened
+// with one after the person says yes, and changed.
+//
+// REA is a stub (tests/rea covers it); the dossier is not what this tests.
+// Skips only when no Chromium binary can be found.
 
+import { home, tempDir } from "../helpers/home.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { promises as fs } from "node:fs";
-import os from "node:os";
+import { createRequire } from "node:module";
+import { spawn } from "node:child_process";
+import { existsSync, promises as fs } from "node:fs";
+import http from "node:http";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 
-// Hermetic home BEFORE anything reads paths.
-const HOME = await fs.mkdtemp(path.join(os.tmpdir(), "morse-e2e-"));
-process.env.MORSE_HOME = HOME;
+import { createService } from "../../src/service/service.js";
+import { createClient } from "../../src/service/client.js";
+import { createSettings } from "../../src/service/settings.js";
+import { realComposition } from "../../src/service/compose.js";
+import { runAgent } from "../../src/agent/index.js";
+import { scriptedSdk, tool, reply, say } from "../service/fakes.js";
+import { collect, waitUntil } from "../service/helper.js";
 
-const { realComposition } = await import("../../src/service/compose.js");
-const { createService } = await import("../../src/service/service.js");
-const { createClient } = await import("../../src/service/client.js");
-const { createSettings } = await import("../../src/service/settings.js");
+void home;
 
-// A target the adapter double can "attach" to.
-function target() {
-  return {
-    id: "app:e2e", name: "E2EApp", pid: process.pid, pids: [process.pid],
-    exe: process.execPath, bundle: null, version: "1.0.0",
-    platform: process.platform, arch: process.arch, format: "elf", kind: "electron",
-    runtimes: [{ type: "electron", version: "30.0.0" }],
-    signing: null, owner: { uid: process.getuid?.() ?? 0, isCurrentUser: true },
-    window: { title: "E2EApp", bounds: { x: 0, y: 0, width: 800, height: 600 }, display: 0 },
-    capabilities: { web: { ok: true, reason: "" }, native: { ok: false, reason: "n/a" }, ui: { ok: true, reason: "" } },
-  };
-}
-
-// An in-memory adapter double: records applies and supports real revert, so the
-// REAL mods applyMod/revertMod transaction runs against it exactly as it would
-// against a live adapter session.
-function adapterDouble(log) {
-  const mk = (name) => ({
-    name,
-    probe: async () => ({ ok: name !== "native", reason: name === "native" ? "no native here" : "" }),
-    attach: async () => ({
-      name,
-      async inspect(q) { log.push([name, "inspect", q?.what || q?.eval || JSON.stringify(q).slice(0, 40)]); return { ok: true, name, what: q?.what }; },
-      async apply(part) { const id = `${name}-${log.length}`; log.push([name, "apply", part?.kind]); return { handle: { name, id, part } }; },
-      async revert(handle) { log.push([name, "revert", handle?.id]); },
-      async detach() { log.push([name, "detach"]); },
-      on() {},
-    }),
-  });
-  const map = { web: mk("web"), native: mk("native"), ui: mk("ui") };
-  return { get: (n) => map[n], names: () => Object.keys(map) };
-}
-
-// A fake agent runner that drives the service's REAL deps wrappers the way the
-// real agent would: it looks at the app through deps.sessions.web, then previews
-// a mod through deps.mods (which runs the REAL applyMod transaction).
-function fakeAgentRunner() {
-  async function* runAgent({ request, deps }) {
-    yield { type: "tool", name: "web_inspect", label: "Looking at the app" };
-    // Exercises the service's agentSessions wrapper → lazy adapter attach.
-    await deps.sessions.web.inspect({ what: "outline" });
-    await deps.sessions.web.eval("document.title");
-    yield { type: "progress", line: "Writing the change" };
-    const parts = [{ kind: "web", css: ".ad{display:none}", where: "renderer" }];
-    const { mod } = await deps.mods.preview(parts);     // REAL applyMod transaction
-    yield { type: "preview", mod };
-    yield { type: "done", summary: "Previewed", mod };
+function chromiumPath() {
+  const require = createRequire(import.meta.url);
+  const roots = [process.env.NODE_PATH, "/opt/node22/lib/node_modules", "/opt/node-tools/node_modules", "/usr/local/lib/node_modules", "/usr/lib/node_modules"].filter(Boolean);
+  for (const spec of ["playwright", "playwright-core", ...roots.map((r) => path.join(r, "playwright"))]) {
+    try { const p = require(spec).chromium.executablePath(); if (p && existsSync(p)) return p; } catch {}
   }
-  return { runAgent, createToolHandlers: () => ({}) };
+  return null;
+}
+const CHROME = chromiumPath();
+const skip = CHROME ? false : "no Chromium binary (install playwright's chromium)";
+
+const PAGE = `<!doctype html><title>Shop</title>
+<body><h1 id="title">A shop</h1><div id="ad" style="display:block">BUY NOW</div><p id="text">Real content.</p></body>`;
+
+async function pageServer(t) {
+  const srv = http.createServer((_q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end(PAGE); });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(() => srv.close());
+  return `http://127.0.0.1:${srv.address().port}/`;
 }
 
-async function startService(over = {}) {
-  const real = realComposition();
-  const log = [];
-  const composition = {
-    targets: { frontmost: async () => target(), fromPid: async () => target(), find: async () => target(), list: async () => [target()], classify: async () => ({ kind: "electron" }) },
-    rea: await real.rea,                 // REAL ensureRea mapping + dossier (degrades cleanly)
-    adapters: over.adapters || adapterDouble(log),
-    mods: await real.mods(),             // REAL store + transaction normalization
-    agent: over.agent || fakeAgentRunner(),
-    backend: await real.backend(),       // REAL backend manager (started only if a backend part needs it)
+// Start Chromium as a person would; Morse is not involved.
+async function startChromium(url, { debugPort = true } = {}) {
+  const profile = tempDir("morse-e2e-chrome-");
+  const args = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", `--user-data-dir=${profile}`,
+    ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), ...(debugPort ? ["--remote-debugging-port=0"] : []), url];
+  const child = spawn(CHROME, args, { stdio: "ignore", detached: false });
+  child.on("error", () => {});
+  if (debugPort) await waitUntil(() => existsSync(path.join(profile, "DevToolsActivePort")), 15000, "Chromium up");
+  else await new Promise((r) => setTimeout(r, 1500));
+  return { child, profile };
+}
+
+// Read the page through its own DevTools target: what the person would see.
+// `where` is the Chromium profile (port in DevToolsActivePort), or { pid } of a
+// process started with --remote-debugging-port=N (which writes no such file).
+async function devtoolsPort(where) {
+  if (where.pid) return Number(/--remote-debugging-port=(\d+)/.exec(await fs.readFile(`/proc/${where.pid}/cmdline`, "utf8"))[1]);
+  return Number((await fs.readFile(path.join(where, "DevToolsActivePort"), "utf8")).split("\n")[0]);
+}
+async function pageEval(where, expression) {
+  const port = await devtoolsPort(where);
+  const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const page = list.find((x) => x.type === "page" && /^http/.test(x.url));
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+  const send = (method, params) => new Promise((resolve) => {
+    const id = Math.floor(Math.random() * 1e9);
+    ws.addEventListener("message", function on(m) { const d = JSON.parse(m.data); if (d.id === id) { ws.removeEventListener("message", on); resolve(d.result); } });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  try {
+    if (expression === "reload") { await send("Page.reload", {}); return null; }
+    return (await send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
+  } finally { ws.close(); }
+}
+const looks = (where) => pageEval(where, `JSON.stringify({ ad: getComputedStyle(document.getElementById("ad")).display, banner: document.getElementById("morse-banner")?.textContent || null, title: getComputedStyle(document.getElementById("title")).color })`).then(JSON.parse);
+const CLEAN = { ad: "block", banner: null, title: "rgb(0, 0, 0)" };
+
+// The model's side of the conversation, per request.
+function script(gate) {
+  return async ({ request, step, results }) => {
+    if (/slow/.test(request)) {
+      return [
+        () => reply(tool("mod_preview", { parts: [{ kind: "web", css: "#title{color:rgb(255, 0, 0)!important}" }] })),
+        async () => { await gate.promise; return reply(tool("mod_preview", { parts: [{ kind: "web", css: "#text{display:none}" }] })); },
+        () => say("Done."),
+      ][Math.min(step, 2)]();
+    }
+    const banner = /banner/.test(request);
+    return [
+      () => reply(tool("report", { message: "Looking for the ad" }), tool("web_inspect", { what: "computed", selector: "#ad", props: ["display"] })),
+      () => reply(tool("mod_preview", { parts: [
+        { kind: "web", css: "#ad{display:none!important}" },
+        ...(banner ? [{ kind: "web", js: "document.body.prepend(morse.el('div', { id: 'morse-banner', textContent: 'Hidden by Morse' }))" }] : []),
+      ] })),
+      () => reply(tool("web_eval", { expression: "getComputedStyle(document.getElementById('ad')).display" })),
+      () => say(results[0]?.text.includes("none") ? "The ad is gone.\n\nIt's live now: keep it or undo it." : "That didn't take."),
+    ][Math.min(step, 3)]();
   };
-  const settings = createSettings({ file: path.join(HOME, "settings.json") });
-  const sock = path.join(HOME, `svc-${Math.random().toString(36).slice(2)}.sock`);
-  const service = await createService({ composition, socketPath: sock, workRoot: path.join(HOME, "work"), settings, watchInterval: 1000 });
+}
+
+async function startService(t) {
+  const dir = tempDir("morse-e2e-svc-");
+  const settings = createSettings({ file: path.join(dir, "settings.json") });
+  const real = await realComposition({ settings });
+  const gate = {}; gate.promise = new Promise((r) => (gate.open = r));
+  const sdk = scriptedSdk(script(gate));
+  const composition = {
+    ...real,
+    rea: { ensureRea: async () => ({ ok: true }), loadDossier: async () => null, buildDossier: async (tg) => ({ summary: `${tg.name}: a browser page`, limits: [] }), reaMcpConfig: () => null },
+    agent: { runAgent: (o) => runAgent({ ...o, runner: "api", deps: { ...o.deps, sdk, detectOpts: { api: { apiKey: "scripted" } } } }) },
+  };
+  const sock = path.join(dir, "s.sock");
+  const service = await createService({ log: process.env.MORSE_DEBUG ? (...a) => console.error("[svc]", ...a) : undefined, composition, socketPath: sock, workRoot: path.join(dir, "work"), settings, watchInterval: 60_000 });
   await service.start();
   const client = createClient({ socketPath: sock });
   await client.open();
   await client.call("subscribe");
-  const events = [];
-  client.on((m, p) => { if (m === "session.event") events.push(p.event); });
-  const stop = async () => { try { client.close(); } catch {} try { await service.stop(); } catch {} };
-  return { service, client, events, log, stop };
+  t.after(async () => { client.close(); await service.stop(); });
+  return { service, client, sdk, gate };
 }
 
-const waitFor = async (events, type, ms = 4000) => {
-  const t0 = Date.now();
-  while (Date.now() - t0 < ms) { const e = events.find((e) => e.type === type); if (e) return e; await new Promise((r) => setTimeout(r, 20)); }
-  throw new Error(`timed out waiting for ${type}; saw ${events.map((e) => e.type).join(",")}`);
-};
+test("a running Chromium page: preview, undo, keep, survive close and reload, toggle, cancel, shut down clean", { skip, timeout: 120_000 }, async (t) => {
+  const url = await pageServer(t);
+  const { child, profile } = await startChromium(url);
+  t.after(() => child.kill("SIGKILL"));
+  await waitUntil(async () => (await looks(profile).catch(() => null))?.ad === "block", 10000, "page loaded");
+  const { service, client, sdk, gate } = await startService(t);
 
-test("real daemon: open → request → preview applies through the real mods transaction → keep saves a real mod", async () => {
-  const { client, events, log, stop } = await startService();
-  try {
-    const opened = await client.call("session.open", {});
-    assert.equal(opened.target.name, "E2EApp");
-    assert.ok(opened.capabilities.web.ok);
+  const opened = await client.call("session.open", { pid: child.pid });
+  assert.equal(opened.target.kind, "browser", "the real targets area classified the process");
+  assert.ok(opened.capabilities.web.ok);
+  const c = collect(client, opened.sessionId);
+  const sid = opened.sessionId;
 
-    await client.call("session.request", { sessionId: opened.sessionId, text: "hide the ads" });
-    const preview = await waitFor(events, "preview");
-    assert.ok(preview.mod, "preview carries the mod");
-    assert.equal(preview.mod.parts[0].kind, "web");
+  // 1. A change, live on the page.
+  await client.call("session.request", { sessionId: sid, text: "hide the ad" });
+  const done = await c.waitFor("done", { timeout: 20000 });
+  assert.equal(done.summary, "It's live now: keep it or undo it.");
+  assert.ok(done.mod, "done carries the live preview");
+  assert.deepEqual(await looks(profile), { ...CLEAN, ad: "none" });
+  assert.ok(sdk.calls.some((x) => x.results.some((r) => /"display":"block"/.test(r.text) || /block/.test(r.text))), "the model read the real page through web_inspect");
 
-    // The REAL applyMod ran: the adapter double saw the web part applied.
-    assert.ok(log.some(([n, op]) => n === "web" && op === "apply"), "web part applied through the real transaction");
+  // 2. Undo puts the page back.
+  await client.call("session.undo", { sessionId: sid });
+  await c.waitFor("reverted");
+  assert.deepEqual(await looks(profile), CLEAN);
 
-    // Keep saves a real mod file via the real store.
-    const saved = await client.call("session.keep", { sessionId: opened.sessionId, title: "Hide the ads" });
-    assert.equal(saved.title, "Hide the ads");
-    const list = await client.call("mods.list");
-    assert.ok(list.find((m) => m.id === saved.id), "saved mod is listed");
+  // 3. A follow-up with JS too, then keep.
+  let mark = c.mark();
+  await client.call("session.request", { sessionId: sid, text: "hide the ad and add a banner" });
+  await c.waitFor("done", { from: mark, timeout: 20000 });
+  assert.deepEqual(await looks(profile), { ...CLEAN, ad: "none", banner: "Hidden by Morse" });
+  const saved = await client.call("session.keep", { sessionId: sid });
+  assert.deepEqual(await looks(profile), { ...CLEAN, ad: "none", banner: "Hidden by Morse" }, "kept: applied once, by the watcher");
+  assert.equal(await pageEval(profile, "document.querySelectorAll('#morse-banner').length"), 1, "not applied twice");
+  const onDisk = JSON.parse(await fs.readFile(path.join(process.env.MORSE_HOME, "mods", `${saved.id}.json`), "utf8"));
+  assert.equal(onDisk.parts.length, 2);
+  assert.deepEqual(service.watcher.appliedTo(opened.target.id), [saved.id]);
 
-    // And it is on disk under the hermetic home.
-    const onDisk = await fs.readdir(path.join(HOME, "mods")).catch(() => []);
-    assert.ok(onDisk.length >= 1, "a mod file was written");
-  } finally { await stop(); }
+  // 4. It outlives the session, and a reload.
+  await client.call("session.close", { sessionId: sid });
+  assert.deepEqual(await looks(profile), { ...CLEAN, ad: "none", banner: "Hidden by Morse" });
+  await pageEval(profile, "reload");
+  await waitUntil(async () => (await looks(profile).catch(() => null))?.banner === "Hidden by Morse", 10000, "re-applied after reload");
+  assert.equal((await looks(profile)).ad, "none");
+
+  // 5. Off and on again, from the mods list.
+  await client.call("mods.toggle", { id: saved.id, active: false });
+  await waitUntil(async () => (await looks(profile)).ad === "block", 10000, "toggled off");
+  assert.deepEqual(await looks(profile), CLEAN);
+  await client.call("mods.toggle", { id: saved.id, active: true });
+  await waitUntil(async () => (await looks(profile)).ad === "none", 15000, "toggled on");
+
+  // 6. Cancel mid-run: the preview goes, and the stuck run can't add anything.
+  const second = await client.call("session.open", { pid: child.pid });
+  const c2 = collect(client, second.sessionId);
+  await client.call("session.request", { sessionId: second.sessionId, text: "make the title red, slow" });
+  await c2.waitFor("preview", { timeout: 20000 });
+  assert.equal((await looks(profile)).title, "rgb(255, 0, 0)");
+  await client.call("session.cancel", { sessionId: second.sessionId });
+  assert.equal((await looks(profile)).title, "rgb(0, 0, 0)");
+  gate.open();
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await pageEval(profile, "getComputedStyle(document.getElementById('text')).display"), "block", "the cancelled run's late preview was refused");
+  assert.equal((await looks(profile)).ad, "none", "the kept mod is untouched by the cancel");
+
+  // 7. Shutdown puts the page back exactly as it was.
+  await service.stop();
+  assert.deepEqual(await looks(profile), CLEAN);
+  assert.equal(await pageEval(profile, "document.querySelectorAll('style,script').length"), 0, "no Morse style or script left in the page");
 });
 
-test("real daemon: undo reverts the live preview through the transaction (nothing saved)", async () => {
-  const { client, events, log, stop } = await startService();
-  try {
-    const opened = await client.call("session.open", {});
-    const before = (await client.call("mods.list")).length;
-    await client.call("session.request", { sessionId: opened.sessionId, text: "dim the header" });
-    await waitFor(events, "preview");
-    await client.call("session.undo", { sessionId: opened.sessionId });
-    await waitFor(events, "reverted");
-    assert.ok(log.some(([n, op]) => n === "web" && op === "revert"), "the transaction reverted the web part");
-    const after = (await client.call("mods.list")).length;
-    assert.equal(after, before, "undo saved nothing");
-  } finally { await stop(); }
+test("an app started without a debugging port: Morse asks, reopens it once, and changes it", { skip, timeout: 120_000 }, async (t) => {
+  const url = await pageServer(t);
+  const { child } = await startChromium(url, { debugPort: false });
+  t.after(() => child.kill("SIGKILL"));
+  const { client } = await startService(t);
+  const opened = await client.call("session.open", { pid: child.pid });
+  const c = collect(client, opened.sessionId);
+  await client.call("session.request", { sessionId: opened.sessionId, text: "hide the ad" });
+  const perm = await c.waitFor("permission", { timeout: 20000 });
+  assert.equal(perm.permission.kind, "relaunch");
+  await client.call("session.answer", { sessionId: opened.sessionId, id: perm.id, grant: true });
+  const end = await Promise.race([c.waitFor("done", { timeout: 40000 }), c.waitFor("error", { timeout: 40000 })]);
+  assert.equal(end.type, "done", JSON.stringify(c.events));
+  await waitUntil(() => child.exitCode !== null || child.signalCode !== null, 5000, "the original process closed");
+  const [info] = (await client.call("session.list")).filter((s) => s.id === opened.sessionId);
+  assert.notEqual(info.target.pid, child.pid, "the session follows the reopened process");
+  t.after(() => { try { process.kill(info.target.pid, "SIGKILL"); } catch {} });
+  await waitUntil(async () => (await looks({ pid: info.target.pid }).catch(() => null))?.ad === "none", 10000, "the reopened app shows the change");
 });
-
-test("real daemon: rea.ensureRea is mapped to { ok } and doctor reports it", async () => {
-  const { client, stop } = await startService();
-  try {
-    const d = await client.call("doctor");
-    const rea = d.rows.find((r) => r.label === "rea");
-    assert.ok(rea, "doctor has a rea row");
-  } finally { await stop(); }
-});
-
-// Real coding-agent run: only when Claude Code is installed AND signed in.
-// Proven live in tests/agent; here it is opportunistic and skips cleanly.
-test("real claude run (opt-in)", { skip: !claudeSignedIn() }, async () => {
-  const { runAgent } = await import("../../src/agent/index.js");
-  assert.equal(typeof runAgent, "function");
-  // A full real run is exercised in tests/agent; this guard keeps the e2e honest
-  // about whether the environment could do it.
-});
-
-function claudeSignedIn() {
-  try {
-    const r = spawnSync("claude", ["auth", "status"], { encoding: "utf8", timeout: 8000 });
-    return r.status === 0 && /logged in|signed in|true/i.test((r.stdout || "") + (r.stderr || ""));
-  } catch { return false; }
-}
-
-test.after(async () => { await fs.rm(HOME, { recursive: true, force: true }).catch(() => {}); });

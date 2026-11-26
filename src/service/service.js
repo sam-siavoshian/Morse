@@ -1,51 +1,71 @@
 // The Morse service: one daemon per user. JSON-RPC 2.0 over the local socket,
 // newline-delimited, with notifications pushed to subscribers. It owns the
-// session manager, the process watcher, settings, and the doctor.
-// The agent layer (runAgent) owns its own bridge for the `morse` MCP server. The CLI and the desktop shell are both
-// thin clients of the methods here.
+// sessions, the process watcher, the settings and the doctor. The CLI and the
+// desktop shell are both thin clients of the methods here.
+//
+// Notifications: session.event · mods.changed · settings.changed ·
+// target.changed · ui.overlay (an overlay part for the shell to draw or remove).
 
 import { paths } from "../shared/paths.js";
-import { listen, removeSocket } from "./transport.js";
+import { listen } from "./transport.js";
 import { createPeer } from "./jsonrpc.js";
-import { resolveComposition } from "./compose.js";
+import { realComposition } from "./compose.js";
 import { createSettings } from "./settings.js";
 import { createSessionManager } from "./sessions.js";
 import { createWatcher } from "./watcher.js";
+import { createAttachments } from "./attach.js";
 import { doctor as runDoctor } from "./doctor.js";
 import { RpcError, RPC } from "./errors.js";
 
 export const VERSION = "2.0.0";
 
+const str = (p, k, { optional = false } = {}) => {
+  const v = p?.[k];
+  if (v == null && optional) return undefined;
+  if (typeof v !== "string" || !v) throw new RpcError(`${k} is required (a string)`, RPC.invalidParams);
+  return v;
+};
+const bool = (p, k) => {
+  if (typeof p?.[k] !== "boolean") throw new RpcError(`${k} is required (true or false)`, RPC.invalidParams);
+  return p[k];
+};
+const withTimeout = (p, ms, what, log) => {
+  let t;
+  return Promise.race([p, new Promise((r) => { t = setTimeout(() => { log("shutdown", `${what} took over ${ms} ms; going on`); r(); }, ms); })]).finally(() => clearTimeout(t));
+};
+
 export async function createService({
-  composition,
+  composition = null,
   socketPath = paths.socket,
   workRoot = paths.work,
   settings = createSettings(),
   log = () => {},
   watchInterval = 4000,
+  sweepInterval = 60_000,
+  sessionIdleMs,
   startedAt = Date.now(),
 } = {}) {
-  const comp = await resolveAreas(composition);
-  const subscribers = new Set();     // peers that asked for notifications
+  const comp = composition || (await realComposition({ settings, log }));
+  const subscribers = new Set();
   const connections = new Set();
-  let server = null;
+  let listener = null;
+  let sweeper = null;
 
-  // Broadcast a notification to every subscriber.
   function broadcast(method, params) {
     for (const peer of subscribers) { try { peer.notify(method, params); } catch {} }
   }
 
+  const attachments = createAttachments({ comp, log });
+  const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
   const sessions = createSessionManager({
-    comp, settings, log, workRoot,
+    comp, settings, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
+    notify: broadcast,
   });
 
-  const watcher = createWatcher({
-    comp, log, interval: watchInterval,
-    emit: (event) => broadcast("mods.changed", event),
-  });
+  const modsChanged = (type, modId) => { watcher.invalidate(); watcher.kick(); broadcast("mods.changed", { type, modId }); };
+  const session = (p) => sessions.get(str(p, "sessionId"));
 
-  // ---- method table ----
   const methods = {
     async status() {
       const s = await settings.resolved();
@@ -63,47 +83,58 @@ export async function createService({
     "targets.frontmost": () => comp.targets.frontmost(),
     "targets.list": () => comp.targets.list(),
 
-    "session.open": (p) => sessions.open(p || {}),
-    "session.request": (p) => need(p, "sessionId") && sessions.request(p.sessionId, p),
-    "session.cancel": (p) => need(p, "sessionId") && sessions.cancel(p.sessionId),
-    "session.answer": (p) => need(p, "sessionId") && sessions.answer(p.sessionId, p),
-    "session.keep": (p) => need(p, "sessionId") && sessions.keep(p.sessionId, p),
-    "session.undo": (p) => need(p, "sessionId") && sessions.undo(p.sessionId),
+    "session.open": (p) => sessions.open({ pid: p.pid }),
+    "session.request": (p) => session(p).request(p),
+    "session.cancel": (p) => session(p).cancel(),
+    "session.answer": (p) => session(p).answer(p),
+    "session.keep": (p) => session(p).keep(p),
+    "session.undo": (p) => session(p).undo(),
+    "session.close": (p) => sessions.close(str(p, "sessionId")),
     "session.list": () => sessions.list(),
 
     "mods.list": () => comp.mods.list(),
-    async "mods.save"(p) { const m = await comp.mods.save(p?.mod || p); broadcast("mods.changed", { type: "saved", modId: m.id }); return m; },
-    async "mods.toggle"(p) { const m = await comp.mods.toggle(p.id, p.active); broadcast("mods.changed", { type: "toggled", modId: p.id }); return m; },
-    async "mods.remove"(p) { await comp.mods.remove(p.id); broadcast("mods.changed", { type: "removed", modId: p.id }); return { ok: true }; },
-    "mods.export": (p) => comp.mods.export(p.id),
-    async "mods.import"(p) { const m = await comp.mods.import(p?.payload ?? p); broadcast("mods.changed", { type: "imported", modId: m.id }); return m; },
+    async "mods.save"(p) {
+      const mod = p.mod;
+      if (!mod || typeof mod !== "object") throw new RpcError("mod is required", RPC.invalidParams);
+      const m = await comp.mods.save(mod);
+      modsChanged("saved", m.id);
+      return m;
+    },
+    async "mods.toggle"(p) { const m = await comp.mods.setActive(str(p, "id"), bool(p, "active")); modsChanged("toggled", m.id); return m; },
+    async "mods.remove"(p) { const id = str(p, "id"); await comp.mods.remove(id); modsChanged("removed", id); return { ok: true }; },
+    "mods.export": (p) => comp.mods.export(str(p, "id")),
+    async "mods.import"(p) {
+      if (p.payload == null) throw new RpcError("payload is required (the exported mod)", RPC.invalidParams);
+      const m = await comp.mods.import(p.payload);
+      modsChanged("imported", m.id);
+      return m;
+    },
 
-    async "backend.status"() { return comp.backend.status(); },
-    async "backend.start"() { return comp.backend.ensureRunning(); },
+    "backend.status": () => comp.backend.status(),
+    // The bearer token stays in the daemon; clients get where it runs.
+    async "backend.start"() { const r = await comp.backend.ensureRunning(); return { url: r.url, mode: r.mode, port: r.port }; },
     async "backend.stop"() { await comp.backend.stop(); return { ok: true }; },
+    "backend.features": () => comp.backend.features(),
+    async "backend.removeFeature"(p) { await comp.backend.removeFeature(str(p, "id")); return { ok: true }; },
 
     "settings.get": () => settings.resolved(),
-    async "settings.set"(p) { const next = await settings.set(p || {}); broadcast("settings.changed", next); return { ...next, effectiveHotkey: next.hotkey || settings.defaultHotkey() }; },
+    async "settings.set"(p) { const next = await settings.set(p); broadcast("settings.changed", next); return next; },
 
     doctor: () => runDoctor({ comp, settings }),
 
-    // Subscription control for notifications.
-    subscribe(_p, _msg, ctx) { if (ctx) { ctx.subscribed = true; subscribers.add(ctx.peer); } return { ok: true }; },
-    unsubscribe(_p, _msg, ctx) { if (ctx) { ctx.subscribed = false; subscribers.delete(ctx.peer); } return { ok: true }; },
+    subscribe(_p, _msg, ctx) { subscribers.add(ctx.peer); return { ok: true }; },
+    unsubscribe(_p, _msg, ctx) { subscribers.delete(ctx.peer); return { ok: true }; },
   };
-
-  function need(p, key) {
-    if (!p || p[key] == null) throw new RpcError(`Missing ${key}`, RPC.invalidParams);
-    return true;
-  }
 
   function onConnection(sock) {
     connections.add(sock);
-    const ctx = { subscribed: false, peer: null };
+    const ctx = { peer: null };
+    const bound = Object.fromEntries(Object.entries(methods).map(([k, fn]) => [k, (params, msg) => fn(params, msg, ctx)]));
     const peer = createPeer({
-      send: (line) => { try { sock.write(line); } catch {} },
-      methods: new Proxy(methods, { get: (t, k) => (typeof t[k] === "function" ? (params, msg) => t[k](params, msg, ctx) : t[k]) }),
+      send: (line) => { if (!sock.destroyed) sock.write(line); },
+      methods: bound,
       onError: (e) => log("conn", e?.message || e),
+      onProtocolError: (e) => { log("conn", e?.message || e); sock.destroy(); },
     });
     ctx.peer = peer;
     sock.on("data", (d) => peer.feed(d));
@@ -112,44 +143,38 @@ export async function createService({
   }
 
   async function start() {
-    server = await listen(socketPath, onConnection, { log });
+    listener = await listen(socketPath, onConnection, { log, privateDir: paths.home });
     watcher.start();
+    sweeper = setInterval(() => sessions.sweep().catch((e) => log("sweep", e?.message || e)), sweepInterval);
+    sweeper.unref?.();
     log("service up", socketPath);
     return { socketPath };
   }
 
-  // Clean shutdown: detach every adapter session and revert unsaved previews,
-  // stop watching, close the sockets.
-  async function stop() {
-    try { watcher.stop(); } catch {}
-    try { await sessions.closeAll(); } catch (e) { log("shutdown sessions", e?.message || e); }
-    for (const s of connections) { try { s.destroy(); } catch {} }
-    connections.clear(); subscribers.clear();
-    if (server) { await new Promise((r) => server.close(r)); server = null; }
-    await removeSocket(socketPath).catch(() => {});
-    log("service down");
+  // Clean shutdown: stop taking connections, revert every unsaved preview and
+  // every applied mod, detach every adapter session, close the socket. Each
+  // step is bounded so a wedged adapter can't keep the daemon from exiting.
+  let stopping = null;
+  function stop() {
+    stopping ??= (async () => {
+      clearInterval(sweeper);
+      await withTimeout(sessions.closeAll(), 8000, "closing sessions", log);
+      await withTimeout(watcher.stop(), 8000, "reverting mods", log);
+      for (const s of connections) { try { s.destroy(); } catch {} }
+      connections.clear(); subscribers.clear();
+      if (listener) await listener.close();
+      log("service down");
+    })();
+    return stopping;
   }
 
   return {
-    start, stop,
-    methods,               // exposed for in-process tests
-    get sessions() { return sessions; },
-    get watcher() { return watcher; },
-    settings, comp,
-    broadcast,
-    socketPath,
-    call: (method, params, ctx) => {
-      const fn = methods[method];
-      if (typeof fn !== "function") throw new RpcError(`Unknown method: ${method}`, RPC.methodNotFound);
-      return fn(params || {}, { method }, ctx);
+    start, stop, methods, sessions, watcher, attachments, settings, comp, broadcast, socketPath,
+    // Call a method in-process, the way a connection would.
+    call(method, params = {}, ctx = { peer: null }) {
+      const fn = Object.hasOwn(methods, method) ? methods[method] : null;
+      if (!fn) throw new RpcError(`Unknown method: ${method}`, RPC.methodNotFound);
+      return fn(params, { method }, ctx);
     },
   };
-}
-
-async function resolveAreas(composition) {
-  const r = resolveComposition(composition);
-  const [targets, rea, adapters, mods, agent, backend] = await Promise.all([
-    r.targets(), r.rea(), r.adapters(), r.mods(), r.agent(), r.backend(),
-  ]);
-  return { targets, rea, adapters, mods, agent, backend };
 }

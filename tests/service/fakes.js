@@ -1,12 +1,25 @@
-// A full set of in-memory fakes for the five areas src/service composes,
-// matching the contracts in ARCHITECTURE.md and documented in
-// src/service/compose.js. Everything in src/service is built and tested
-// against these; the integrator swaps them for the real modules.
+// A composition for service tests that is real wherever it can be hermetic:
 //
-// fakeComposition(opts) returns an object shaped exactly like what
-// resolveComposition expects: each area is a value (not a lazy import).
+//   agent     the REAL runAgent (src/agent) with its REAL api runner and the
+//             REAL morse tool handlers; only the model is scripted (a fake
+//             Anthropic client that answers with tool calls).
+//   mods      the REAL src/mods, wrapped by the REAL compose.wrapMods, storing
+//             in a temp folder.
+//   targets, rea, adapters, backend
+//             in-memory doubles with the exact shapes compose.js documents.
+//             The adapter double keeps a "page" per target so tests can assert
+//             what is applied right now.
+//
+// The real adapters against a real Chromium page are in tests/integration.
 
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
+import * as modsArea from "../../src/mods/index.js";
+import { runAgent } from "../../src/agent/index.js";
+import { wrapMods } from "../../src/service/compose.js";
+import { RpcError, RPC } from "../../src/service/errors.js";
 
 // ---------------------------------------------------------------- targets
 export function fakeTarget(over = {}) {
@@ -18,217 +31,229 @@ export function fakeTarget(over = {}) {
     exe: over.exe || `/Applications/${name}.app/Contents/MacOS/${name}`,
     bundle: over.bundle ?? `/Applications/${name}.app`,
     version: over.version || "1.2.3",
-    platform: over.platform || "darwin",
-    arch: over.arch || "arm64",
-    format: over.format || "macho",
+    platform: "darwin", arch: "arm64", format: "macho",
     kind: over.kind || "electron",
-    runtimes: over.runtimes || [{ type: "electron", version: "30.0.0" }],
-    signing: over.signing || { signed: true, hardened: true, sip: false },
-    owner: over.owner || { uid: 501, isCurrentUser: true },
+    runtimes: [{ type: "electron", version: "30.0.0" }],
+    signing: { signed: true, hardened: false, sip: false },
+    owner: { uid: 501, isCurrentUser: true },
     window: over.window || { title: `${name} — Home`, bounds: { x: 100, y: 80, width: 1200, height: 800 }, display: 0 },
-    capabilities: over.capabilities || {
-      web: { ok: true, reason: "" },
-      native: { ok: true, reason: "" },
-      ui: { ok: true, reason: "" },
-    },
+    capabilities: { web: { ok: true, reason: "" }, native: { ok: true, reason: "" }, ui: { ok: true, reason: "" } },
   };
 }
 
 function makeTargets(opts) {
   const list = opts.targets || [fakeTarget(), fakeTarget({ name: "Slack", id: "app:slack", pid: 5000 })];
+  const calls = { processes: 0, list: 0, relaunch: [] };
+  const miss = (msg, hint) => new RpcError(msg, RPC.app, hint ? { hint } : undefined);
   return {
-    async frontmost() { return opts.frontmost ?? list[0] ?? null; },
-    async fromPid(pid) { return list.find((t) => (t.pids || [t.pid]).includes(Number(pid))) || null; },
-    async find(q) { return list.find((t) => t.name.toLowerCase() === String(q).toLowerCase() || t.exe === q) || null; },
-    async list() { return list; },
-    async classify(exe) { return { exe, kind: "electron", format: "macho" }; },
+    async frontmost() {
+      if (opts.frontmost === null || !list.length) throw miss("no frontmost window", "Install xdotool (and run under X11), or target by name/PID.");
+      return opts.frontmost || list[0];
+    },
+    async fromPid(pid) {
+      const t = list.find((x) => (x.pids || [x.pid]).includes(pid));
+      if (!t) throw miss(`couldn't resolve the executable for pid ${pid}`);
+      return t;
+    },
+    async list() { calls.list++; return list.slice(); },
+    async processes() { calls.processes++; return list.map((t) => ({ pid: t.pid, ppid: 1, exe: t.exe, cmd: t.exe })); },
+    async relaunch(target, spec, { ready }) {
+      calls.relaunch.push({ target: target.id, spec });
+      const next = { ...target, pid: target.pid + 100, pids: [target.pid + 100] };
+      const i = list.indexOf(target); if (i >= 0) list[i] = next;
+      if (!(await ready(next))) throw new Error("not ready");
+      return next;
+    },
+    _list: list, _calls: calls,
   };
 }
 
 // ---------------------------------------------------------------- rea
 function makeRea(opts) {
-  const built = [];
   return {
-    async ensureRea() { return opts.reaOk === false ? { ok: false, reason: "rea-agents not installed" } : { ok: true, version: "0.9.0" }; },
-    async loadDossier(target) { return opts.cachedDossier ? dossierFor(target) : null; },
-    async buildDossier(target, { depth } = {}) { built.push({ target: target.id, depth }); return dossierFor(target); },
-    reaMcpConfig() { return { command: "npx", args: ["rea-agents", "mcp"], env: {} }; },
-    _built: built,
+    async ensureRea() { return opts.reaOk === false ? { ok: false, reason: "rea-agents not installed" } : { ok: true, version: "6.10.1" }; },
+    async loadDossier(target) { return opts.cachedDossier === false ? null : dossierFor(target); },
+    async buildDossier(target) { if (opts.dossierMs) await new Promise((r) => setTimeout(r, opts.dossierMs)); return dossierFor(target); },
+    reaMcpConfig() { return { command: "rea", args: ["mcp"] }; },
   };
 }
-function dossierFor(target) {
-  return {
-    target, createdAt: Date.now(), reaVersion: "0.9.0",
-    summary: `${target.name} is an Electron app; its renderer hosts the UI.`,
-    components: [{ type: "electron", version: "30" }],
-    js: { modules: ["player", "sidebar"], ipc: ["play", "pause"], bridges: [], routes: ["/home"], commands: [] },
-    native: null, evidence: [{ id: "e1", kind: "module", note: "sidebar.js" }], limits: [],
-  };
-}
+const dossierFor = (target) => ({
+  target: { id: target.id, name: target.name }, createdAt: new Date().toISOString(), reaVersion: "6.10.1",
+  summary: `${target.name} is an Electron app; its renderer hosts the UI.`,
+  components: [], js: { modules: ["sidebar"] }, native: null, evidence: [], limits: [],
+});
 
 // ---------------------------------------------------------------- adapters
-function makeAdapterSession(name, events) {
-  const handlers = {};
-  let detached = false;
-  return {
-    name,
-    async inspect(q) { events.push([name, "inspect", q]); return { ok: true, screenshot: q?.screenshot ? { png: Buffer.from("png") } : undefined, name }; },
-    async apply(part) { events.push([name, "apply", part?.kind]); return { handle: { name, id: randomUUID(), part } }; },
-    async revert(handle) { events.push([name, "revert", handle?.id]); },
-    async detach() { detached = true; events.push([name, "detach"]); handlers.detached?.(); },
-    on(event, fn) { handlers[event] = fn; },
-    get detached() { return detached; },
-  };
-}
+// pages: targetId -> Map(partId -> part). What is "on screen" right now.
 function makeAdapters(opts) {
-  const events = [];
-  const granted = new Set();          // targets that already relaunched
-  const mk = (name, cfg = {}) => ({
+  const log = [];
+  const pages = new Map();
+  const page = (t) => pages.get(t.id) || pages.set(t.id, new Map()).get(t.id);
+  const relaunched = new Set();
+  let attaches = 0, detaches = 0;
+  const mk = (name) => ({
     name,
-    async probe(target, ctx = {}) {
-      if (cfg.needsPermission && !granted.has(target.id) && !ctx.afterPermission) {
-        return { ok: false, reason: cfg.reason || "needs permission", permission: cfg.permission };
+    async probe(target) {
+      if (name === "web" && opts.webNeedsRelaunch && !relaunched.has(target.pid)) {
+        if (target.pid !== 4242) { relaunched.add(target.pid); return { ok: true, reason: "" }; }
+        return { ok: false, needsRelaunch: true, reason: "This app isn't exposing a local debugging endpoint.", relaunch: { exe: target.exe, args: ["--remote-debugging-port=0"] } };
       }
-      if (cfg.needsPermission && ctx.afterPermission) granted.add(target.id);
-      if (cfg.unavailable) return { ok: false, reason: cfg.reason || `${name} can't attach` };
+      if (name === "native" && opts.nativeUnavailable) return { ok: false, reason: "not a native target" };
       return { ok: true, reason: "" };
     },
-    async attach(target) { return makeAdapterSession(name, events); },
+    async attach(target) {
+      attaches++;
+      const handles = new Set();
+      let detached = false;
+      const listeners = {};
+      return {
+        name, target,
+        async inspect(q) {
+          log.push([name, "inspect", q]);
+          if (q?.what === "screenshot") {
+            if (name === "web") return { mime: "image/png", base64: "iVBORw0KGgo=" };
+            throw Object.assign(new Error("unavailable"), { code: "unavailable", reason: "No screen capture on this machine (fake)." });
+          }
+          return q?.what === "eval" ? { value: { count: 1, matches: [{ tag: "div", id: "ad" }] } } : { ok: true, outline: { tag: "body" } }; },
+        async apply(part) {
+          if (detached) throw new Error("detached");
+          if (part.js && /throw/.test(part.js)) throw new Error("mod JS threw");
+          const handle = { adapter: name, id: randomUUID() };
+          handles.add(handle);
+          page(target).set(handle.id, part);
+          log.push([name, "apply", part.css || part.js || part.kind]);
+          return { handle };
+        },
+        async revert(handle) { handles.delete(handle); page(target).delete(handle.id); log.push([name, "revert"]); return true; },
+        async detach() {
+          if (detached) return; detached = true; detaches++;
+          for (const h of handles) page(target).delete(h.id);
+          handles.clear();
+          log.push([name, "detach"]);
+          listeners.detached?.({ reason: "requested" });
+        },
+        on(ev, fn) { listeners[ev] = fn; },
+      };
+    },
   });
-  const web = mk("web", opts.webNeedsRelaunch ? { needsPermission: true, reason: "needs a one-time reopen", permission: { kind: "relaunch", app: "the app" } } : {});
-  const native = mk("native", opts.nativeUnavailable ? { unavailable: true, reason: "not a native target" } : {});
-  const ui = mk("ui");
-  const map = { web, native, ui };
-  return { get: (n) => map[n], names: () => Object.keys(map), _events: events, _granted: granted };
-}
-
-// ---------------------------------------------------------------- mods
-export function makeModStore(opts = {}) {
-  const mods = new Map((opts.initial || []).map((m) => [m.id, m]));
-  const applied = [];
+  const map = { web: mk("web"), native: mk("native"), ui: mk("ui") };
   return {
-    async list() { return [...mods.values()]; },
-    async get(id) { return mods.get(id) || null; },
-    async forApp(target) { const id = typeof target === "string" ? target : target?.id; const name = typeof target === "string" ? target : target?.name; return [...mods.values()].filter((m) => (id && m.match?.id === id) || (name && m.match?.name === name)); },
-    async save(mod) {
-      const m = { morse: 2, id: mod.id || `mod_${randomUUID().slice(0, 8)}`, createdAt: mod.createdAt || Date.now(), active: mod.active !== false, ...mod };
-      m.id = m.id; mods.set(m.id, m); return m;
-    },
-    async toggle(id, active) { const m = mods.get(id); if (!m) throw new Error(`no mod ${id}`); m.active = active; return m; },
-    async remove(id) { mods.delete(id); },
-    async export(id) { const m = mods.get(id); return { json: JSON.stringify(m), share: `morse://mod/${id}` }; },
-    async import(payload) { const m = { ...payload, id: payload.id || `mod_${randomUUID().slice(0, 8)}` }; mods.set(m.id, m); return m; },
-    async applyMod(mod, { sessions = {}, backend } = {}) {
-      const handles = [];
-      for (const part of mod.parts || []) {
-        if (part.kind === "backend") { const r = await backend.deployFeature(part.feature || part); handles.push({ kind: "backend", id: r.id }); continue; }
-        const sess = sessions[part.kind];
-        if (!sess) throw new Error(`no ${part.kind} session to apply mod`);
-        const { handle } = await sess.apply(part);
-        handles.push(handle);
-      }
-      applied.push(mod.id);
-      return { handles };
-    },
-    async revertMod(mod, { sessions = {}, handles = [], backend } = {}) {
-      for (const h of handles) {
-        if (h?.kind === "backend") { await backend?.removeFeature?.(h.id); continue; }
-        const sess = sessions[h?.name];
-        if (sess) await sess.revert(h);
-      }
-    },
-    _applied: applied,
+    get: (n) => map[n] || null,
+    _log: log,
+    // Everything applied to a target right now, as css/js strings.
+    _page: (targetId) => [...(pages.get(targetId)?.values() || [])].map((p) => p.css || p.js || p.kind),
+    get _attaches() { return attaches; }, get _detaches() { return detaches; },
   };
 }
 
 // ---------------------------------------------------------------- backend
-function makeBackend(opts) {
+function makeBackend() {
   let running = false;
-  const features = new Map();
-  const logs = [];
+  const features = new Set();
+  const ensureRunning = async () => { running = true; return { url: "http://127.0.0.1:8808", token: "tok", mode: "node", port: 8808 }; };
   return {
-    async ensureRunning() { running = true; return { url: "http://127.0.0.1:8808", token: "tok" }; },
-    async status() { return { running, mode: opts.backendMode || (opts.docker ? "docker" : "node"), url: running ? "http://127.0.0.1:8808" : undefined, features: [...features.keys()] }; },
+    ensureRunning,
+    async status() { return { running, mode: running ? "node" : null, url: running ? "http://127.0.0.1:8808" : null, features: [...features] }; },
     async stop() { running = false; },
-    async deployFeature(dir) { const id = typeof dir === "string" ? dir.split("/").pop() : (dir.id || `feat_${randomUUID().slice(0, 6)}`); features.set(id, dir); logs.push(`deploy ${id}`); return { id }; },
-    async removeFeature(id) { features.delete(id); },
-    async call(id, req) { return { ok: true, id, echo: req }; },
-    async logs() { return logs; },
-    url() { return running ? "http://127.0.0.1:8808" : null; },
-    token() { return running ? "tok" : null; },
+    async deployFeature(dir) { await ensureRunning(); const id = path.basename(String(dir)); features.add(id); return { ok: true, id }; },
+    async removeFeature(id) { features.delete(id); return { ok: true }; },
+    async features() { return [...features].map((id) => ({ id, title: id, state: "idle" })); },
+    async logs() { return [{ text: "hello" }]; },
+    async call(feature, p) { return { status: 200, contentType: "application/json", body: { feature, path: p } }; },
+    forMods: {
+      ensureRunning,
+      // Like compose.wrapBackend: a folder is deployed, a bare id must already be.
+      async deployFeature(idOrDir) {
+        if (path.isAbsolute(String(idOrDir))) { features.add(path.basename(idOrDir)); return { id: path.basename(idOrDir) }; }
+        if (!features.has(idOrDir)) throw new Error(`the Morse Backend has no feature "${idOrDir}"`);
+        return { id: idOrDir };
+      },
+    },
   };
 }
 
-// ---------------------------------------------------------------- agent
-// The real runAgent is self-contained: it owns the bridge and the `morse` tool
-// handlers, and drives the person's coding agent. The service hands it a `deps`
-// object exposing the target, the dossier, per-kind adapter sessions
-// (deps.sessions.{web,native,ui}), mod preview/save/revert (deps.mods) and the
-// Morse Backend (deps.backend). This fake drives a representative scenario over
-// those very deps — exercising lazy adapter attach, the permission prompt, a
-// question, a backend part and the live preview — and yields the stream events
-// the runner would emit.
-function makeAgent(opts) {
-  // A minimal handler table, for API parity / direct-call tests. The real one
-  // lives in src/agent/bridge.js and is what runAgent actually uses.
-  function createToolHandlers(deps) {
-    const s = deps.sessions || {};
-    return {
-      async target_info() { return deps.target; },
-      async dossier() { return deps.dossier; },
-      async web_inspect(a) { return s.web.inspect(a); },
-      async web_eval(a) { return s.web.eval(a?.expression ?? a?.expr, a); },
-      async native_inspect(a) { return s.native.inspect(a); },
-      async native_hook(a) { return s.native.hook(a); },
-      async ui_tree(a) { return s.ui.tree(a); },
-      async ui_act(a) { return s.ui.act(a); },
-      async screenshot() { return s.ui.screenshot(); },
-      async backend_deploy_feature(a) { return deps.backend.deployFeature(a?.dir || a); },
-      async backend_call(a) { return deps.backend.call(a); },
-      async backend_logs(a) { return deps.backend.logs(a); },
-      async mod_preview(a) { return deps.mods.preview(a?.parts || a); },
-      async mod_revert(a) { return deps.mods.revert(a?.handle); },
-      async mod_save(a) { return deps.mods.save(a); },
-      async report(a) { deps.emit?.({ type: "progress", text: a?.message ?? a }); return { ok: true }; },
-      async ask_user(a) { return { answer: await deps.ask(a?.question ? a : { question: a }) }; },
-    };
-  }
-
-  async function* runAgent({ request, attachments, deps, signal }) {
-    const say = String(request || "");
-    if (say.includes("fail")) { yield { type: "error", message: "Couldn't find that on the page.", hint: "Point at the exact part and say it another way." }; return; }
-
-    yield { type: "tool", name: "dossier", label: "Reading how this app works" };
-
-    if (say.includes("ask")) {
-      const answer = await deps.ask({ question: "Which sidebar — the left one or the right one?", kind: "choice", choices: ["Left", "Right"] });
-      yield { type: "progress", line: `Using the ${answer} sidebar` };
-    }
-
-    // Touch an adapter the way the real agent would (exercises lazy attach +
-    // any permission prompt), then build and preview a mod.
-    yield { type: "tool", name: "web_eval", label: "Looking at the current layout" };
-    await deps.sessions.web.eval("document.querySelector('.sidebar')");
-
-    const parts = [{ kind: "web", css: ".sidebar{display:none}", where: "renderer" }];
-    if (say.includes("backend")) parts.push({ kind: "backend", feature: "csv-export" });
-    const { mod } = await deps.mods.preview(parts);
-    yield { type: "preview", mod };
-    // The preview is terminal: the overlay now shows Keep / Change it / Undo.
-    if (opts.autoDone) yield { type: "done", summary: "Previewed the change", mod };
-  }
-
-  return { runAgent, createToolHandlers };
+// ---------------------------------------------------------------- the model
+// A fake Anthropic client for the real api runner. `script(ctx)` answers each
+// model call; ctx: { request (this turn's user text), step (calls so far this
+// turn), results (the last tool results, as text), messages }.
+export function scriptedSdk(script) {
+  const calls = [];
+  return {
+    calls,
+    messages: {
+      async create(args) {
+        const msgs = args.messages;
+        // The turn starts at the last user message that is text, not tool results.
+        let start;
+        for (start = msgs.length - 1; start >= 0; start--) {
+          const c = msgs[start].content;
+          if (msgs[start].role === "user" && (typeof c === "string" || (Array.isArray(c) && !c.some((b) => b.type === "tool_result")))) break;
+        }
+        const turnMsg = msgs[start]?.content;
+        const request = typeof turnMsg === "string" ? turnMsg : (turnMsg || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+        const step = msgs.slice(start + 1).filter((m) => m.role === "assistant").length;
+        const last = msgs[msgs.length - 1];
+        const results = Array.isArray(last.content) ? last.content.filter((b) => b.type === "tool_result").map((b) => ({ error: !!b.is_error, text: (b.content || []).map((x) => x.text || "").join("") })) : [];
+        calls.push({ request, step, results, messages: JSON.parse(JSON.stringify(msgs)) });
+        return script({ request, step, results, messages: msgs, system: args.system });
+      },
+    },
+  };
 }
+let tid = 0;
+export const tool = (name, input = {}) => ({ type: "tool_use", id: `tu_${++tid}`, name, input });
+export const reply = (...blocks) => ({ content: blocks, stop_reason: blocks.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn" });
+export const say = (text) => reply({ type: "text", text });
+
+// The scenario most service tests share, chosen by words in the request:
+//   "fail"     the model call fails
+//   "ask"      asks the person first (choices Left / Right)
+//   "backend"  deploys a feature and previews a mod with a backend part
+//   "twice"    previews one change, then a better one (the first must go)
+//   "slow"     previews, then waits on opts.gate before trying another preview
+//   "name it"  previews, then calls mod_save with a title
+export function appScript(opts = {}) {
+  return async ({ request, step, results }) => {
+    const r = request.toLowerCase();
+    if (r.includes("fail")) throw new Error("Couldn't find that on the page.");
+    const css = r.includes("header") ? "header{opacity:.5}" : ".sidebar{display:none}";
+    const steps = [];
+    if (r.includes("ask")) steps.push(() => reply(tool("ask_user", { question: "Which sidebar — the left one or the right one?", choices: ["Left", "Right"] })));
+    steps.push(() => reply(tool("report", { message: "Found the sidebar" }), tool("web_inspect", { selector: ".sidebar", fields: ["styles"] })));
+    if (r.includes("backend")) {
+      steps.push(() => reply(tool("workspace_write", { path: "csv-export/feature.json", content: JSON.stringify({ id: "csv-export", title: "CSV export", routes: [] }) })));
+      steps.push(() => reply(tool("backend_deploy_feature", { dir: "csv-export" })));
+    }
+    if (r.includes("twice")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "first{}" }] })));
+    steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css }, ...(r.includes("backend") ? [{ kind: "backend", feature: "csv-export" }] : [])] })));
+    if (r.includes("slow")) steps.push(async () => { await opts.gate; return reply(tool("mod_preview", { parts: [{ kind: "web", css: "late{}" }] })); });
+    if (r.includes("name it")) steps.push(() => reply(tool("mod_save", { title: "Hide the sidebar for good" })));
+    steps.push(() => say(results.some((x) => x.error) ? `I couldn't: ${results.find((x) => x.error).text}` : "I hid the sidebar.\n\nIt's live now."));
+    return (steps[step] || steps[steps.length - 1])();
+  };
+}
+
+const NO_CLI = { claudeCode: { path: null }, codex: { path: null }, api: { apiKey: "test-key" } };
 
 // ---------------------------------------------------------------- composition
 export function fakeComposition(opts = {}) {
+  const dir = opts.dir || mkdtempSync(path.join(os.tmpdir(), "morse-fake-mods-"));
+  const sdk = scriptedSdk(opts.script || appScript(opts));
+  const agent = {
+    runs: [],
+    runAgent(o) {
+      agent.runs.push({ runner: o.runner, model: o.model, request: o.request });
+      return runAgent({ ...o, runner: "api", deps: { ...o.deps, sdk, detectOpts: NO_CLI } });
+    },
+    sdk,
+  };
   return {
     targets: makeTargets(opts),
     rea: makeRea(opts),
     adapters: makeAdapters(opts),
-    mods: opts.mods || makeModStore(opts),
-    agent: makeAgent(opts),
+    mods: wrapMods(modsArea, { store: modsArea.createStore({ dir: path.join(dir, "mods") }) }),
+    agent,
     backend: makeBackend(opts),
+    _dir: dir,
   };
 }

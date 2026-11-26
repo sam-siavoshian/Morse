@@ -1,101 +1,211 @@
-// The process watcher. When an app with saved mods starts, re-apply its mods
-// (safe start: a mod that crashed its target is disabled); when it exits, clean
-// up the adapter session. Designed for low idle cost: one cheap target list on
-// a slow interval, diffed against what we already track. No work happens while
-// nothing with saved mods is running.
+// The process watcher: saved mods come back whenever their app runs.
+//
+// Each pass reconciles every running instance of an app that has saved mods
+// (two windows of the same browser started separately are two instances, each
+// its own process tree) against what is applied to it: a mod that is on and safe and not applied is applied; a mod
+// that was turned off, removed or changed is reverted. A kept mod is handed over
+// by its session (adopt), so it is applied once, not twice.
+//
+// Safe start: a mod that fails to apply is turned off; an app that exits within
+// crashWindowMs of a mod being applied counts as a crash for that mod, and the
+// mods module turns it off after two.
+//
+// Idle cost: with no saved mods, a pass reads the mod list from memory and
+// stops. With saved mods, a pass is one process listing; the full target list
+// (which reads executables) is rebuilt only when the set of running
+// executables changes, and a new instance of a known app costs one fromPid.
 
-import { RpcError } from "./errors.js";
-
-const ADAPTER_FOR = { web: "web", native: "native", ui: "ui" };
-
-export function createWatcher({ comp, emit = () => {}, log = () => {}, interval = 4000 } = {}) {
-  const applied = new Map(); // targetId -> { target, sessions, handlesByMod, pids }
+export function createWatcher({ comp, attachments, emit = () => {}, log = () => {}, interval = 4000, crashWindowMs = 20_000, retryMs = 60_000 } = {}) {
+  const tracked = new Map();   // "<targetId>:<instance pid>" -> { target, sessions: {name: Promise<lease>}, applied: Map<modId, { tx, sessions, key, at }>, unreachable }
   let timer = null;
-  let running = false;
+  let modsCache = null;
+  let lastKey = null;
+  let lastTargets = [];
   let ticks = 0;
+  let chain = Promise.resolve();  // passes and adopts run one at a time
 
-  async function reapply(target, mods) {
-    const entry = { target, sessions: {}, handlesByMod: new Map(), pids: new Set(target.pids || [target.pid]) };
-    for (const mod of mods) {
-      if (mod.active === false) continue;
+  const serial = (fn) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
+  const partsKey = (mod) => JSON.stringify(mod.parts || []);
+  const keyOf = (t) => `${t.id}:${t.pid}`;
+  // Renderer / content / GPU helpers are part of an instance, never one.
+  const HELPER = /\s(--type=|-contentproc\b|--?utility-sub-type=)/;
+  const argv0 = (p) => p.exe || String(p.cmd || "").trim().split(/\s+/)[0];
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+
+  async function wantedMods() {
+    modsCache ??= await comp.mods.list().catch((e) => { log("watcher: mods", e?.message || e); return []; });
+    return modsCache.filter((m) => comp.mods.isSafeToApply(m));
+  }
+
+  function sessionFor(entry, name) {
+    if (!entry.sessions[name]) {
+      entry.sessions[name] = (async () => {
+        const adapter = comp.adapters.get(name);
+        if (!adapter) throw new Error(`no ${name} adapter`);
+        const probe = await adapter.probe(entry.target);
+        if (!probe.ok) throw new Error(probe.reason || `can't reach this app through ${name}`);
+        return attachments.acquire(entry.target, name);   // shared with sessions on this app
+      })();
+      entry.sessions[name].catch(() => { delete entry.sessions[name]; });
+    }
+    return entry.sessions[name];
+  }
+
+  async function sessionsFor(entry, mod) {
+    const out = {};
+    for (const p of mod.parts || []) if (["web", "native", "ui"].includes(p.kind) && !out[p.kind]) out[p.kind] = (await sessionFor(entry, p.kind)).session;
+    return out;
+  }
+
+  async function revertOne(entry, modId) {
+    const rec = entry.applied.get(modId);
+    entry.applied.delete(modId);
+    if (!rec) return;
+    const r = await comp.mods.revert(rec.tx, rec.sessions).catch((e) => ({ ok: false, failures: [e?.message] }));
+    if (!r.ok) log("watcher: revert", modId, JSON.stringify(r.failures));
+    emit({ type: "mod.reverted", modId, targetId: entry.target.id });
+  }
+
+  async function detachAll(entry) {
+    for (const p of Object.values(entry.sessions)) {
+      try { await (await p).release(); } catch {}
+    }
+    entry.sessions = {};
+  }
+
+  // Make what is applied to this running target match `wanted`.
+  async function reconcile(target, wanted) {
+    let entry = tracked.get(keyOf(target));
+    if (!entry) { entry = { target, sessions: {}, applied: new Map(), unreachable: new Map() }; tracked.set(keyOf(target), entry); }
+    entry.target = target;
+    const want = new Map(wanted.map((m) => [m.id, m]));
+    for (const [id, rec] of [...entry.applied]) if (!want.has(id) || want.get(id) && rec.key !== partsKey(want.get(id))) await revertOne(entry, id);
+    for (const mod of wanted) {
+      if (entry.applied.has(mod.id)) continue;
+      if (Date.now() - (entry.unreachable.get(mod.id) || 0) < retryMs) continue;
+      let sessions;
+      try { sessions = await sessionsFor(entry, mod); }
+      catch (e) {
+        // Couldn't reach the app (yet): not the mod's fault. Try again later.
+        entry.unreachable.set(mod.id, Date.now());
+        log("watcher: attach", mod.id, e?.message || e);
+        continue;
+      }
+      entry.unreachable.delete(mod.id);
       try {
-        for (const part of mod.parts || []) {
-          const name = ADAPTER_FOR[part.kind];
-          if (name && !entry.sessions[name]) entry.sessions[name] = await attach(name, target);
-        }
-        const { handles } = await comp.mods.applyMod(mod, { sessions: entry.sessions, backend: comp.backend });
-        entry.handlesByMod.set(mod.id, handles);
+        const tx = await comp.mods.apply(mod, sessions, comp.backend.forMods);
+        entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now() });
+        emit({ type: "mod.applied", modId: mod.id, targetId: target.id });
       } catch (e) {
-        log("reapply", mod.id, e?.message || e);
-        // Safe start: a mod that fails to apply is disabled so it can't keep
-        // breaking its app on every launch.
-        await comp.mods.toggle(mod.id, false).catch(() => {});
-        emit({ type: "mod.disabled", modId: mod.id, targetId: target.id, reason: e?.message || "failed to apply" });
+        log("watcher: apply", mod.id, e?.message || e);
+        // Safe start: a mod that can't apply is turned off rather than retried forever.
+        await comp.mods.setActive(mod.id, false).catch(() => {});
+        modsCache = null;
+        emit({ type: "mod.disabled", modId: mod.id, targetId: target.id, reason: e?.message || "it couldn't be applied" });
       }
     }
-    applied.set(target.id, entry);
-    emit({ type: "mods.reapplied", targetId: target.id, count: entry.handlesByMod.size });
+    // Nothing applied: let the adapter sessions go, but remember what couldn't
+    // be reached so the next pass doesn't probe it again right away.
+    if (!entry.applied.size) { await detachAll(entry); if (!entry.unreachable.size) tracked.delete(keyOf(target)); }
+    return entry;
   }
 
-  async function attach(name, target) {
-    const adapter = comp.adapters.get?.(name);
-    if (!adapter) throw new RpcError(`No ${name} adapter`);
-    const probe = await adapter.probe(target);
-    if (!probe.ok) throw new RpcError(probe.reason || `can't attach ${name}`);
-    return adapter.attach(target);
-  }
-
-  async function cleanup(targetId) {
-    const entry = applied.get(targetId);
-    if (!entry) return;
-    applied.delete(targetId);
-    for (const [modId, handles] of entry.handlesByMod) {
-      const mod = await comp.mods.get(modId).catch(() => null);
-      if (mod) await comp.mods.revertMod(mod, { sessions: entry.sessions, handles, backend: comp.backend }).catch(() => {});
+  // The app went away: count a quick death as a crash of what was just applied.
+  async function exited(entry) {
+    tracked.delete(keyOf(entry.target));
+    const now = Date.now();
+    for (const [modId, rec] of entry.applied) {
+      if (now - rec.at < crashWindowMs) {
+        const m = await comp.mods.noteCrash(modId).catch(() => null);
+        modsCache = null;
+        if (m && !comp.mods.isSafeToApply(m)) emit({ type: "mod.disabled", modId, targetId: entry.target.id, reason: `${entry.target.name} closed right after this mod was applied, twice` });
+      } else if (rec.at) await comp.mods.noteClean(modId).catch(() => {});
     }
-    for (const s of Object.values(entry.sessions)) { try { await s.detach?.(); } catch {} }
-    emit({ type: "mods.cleanedUp", targetId });
+    await detachAll(entry);
+    emit({ type: "mods.cleanedUp", targetId: entry.target.id });
   }
 
-  async function tick() {
+  async function pass() {
     ticks++;
-    const saved = await comp.mods.list().catch(() => []);
-    if (!saved.length && !applied.size) return; // the cheap path: nothing to do
-    const byApp = new Map();
-    for (const m of saved) {
-      const key = m.match?.id || m.match?.name;
-      if (!key) continue;
-      (byApp.get(key) || byApp.set(key, []).get(key)).push(m);
-    }
-    const targets = await comp.targets.list().catch(() => []);
-    const live = new Map(targets.map((t) => [t.id, t]));
+    const wanted = await wantedMods();
+    if (!wanted.length && !tracked.size) return;
+    const procs = await comp.targets.processes().catch(() => []);
+    const live = new Set(procs.map((p) => p.pid));
+    for (const entry of [...tracked.values()]) if (!live.has(entry.target.pid) && !alive(entry.target.pid)) await exited(entry);
 
-    // started: a target with saved mods that we aren't tracking yet
-    for (const t of targets) {
-      const mods = byApp.get(t.id) || byApp.get(t.name);
-      if (mods && mods.length && !applied.has(t.id)) await reapply(t, mods);
-    }
-    // exited: a tracked target that's no longer live
-    for (const id of [...applied.keys()]) if (!live.has(id)) await cleanup(id);
-  }
-
-  function start() {
-    if (timer) return;
-    const loop = async () => {
-      if (running) return;
-      running = true;
-      try { await tick(); } catch (e) { log("watcher", e?.message || e); }
-      finally { running = false; }
+    const mains = procs.filter((p) => !HELPER.test(p.cmd || ""));
+    // Re-list (the costly step) when the set of running executables changes,
+    // or when an app with saved mods gains or loses a main process: a new
+    // instance of it started.
+    const keyFor = (apps) => {
+      const watchedExes = new Set(procs.filter((p) => apps.some((a) => wanted.some((m) => comp.mods.matches(m, a)) && (a.pids || []).includes(p.pid))).map(argv0));
+      return [...new Set(mains.map(argv0))].sort().join("\n") + "|" + mains.filter((p) => watchedExes.has(argv0(p))).length;
     };
-    timer = setInterval(loop, interval);
-    timer.unref?.();
-    return loop(); // run once immediately
+    if (keyFor(lastTargets) !== lastKey) {
+      lastTargets = await comp.targets.list().catch(() => []);
+      lastKey = keyFor(lastTargets);
+    }
+
+    // Every pid some tracked instance already covers.
+    const covered = new Set([...tracked.values()].flatMap((e) => e.target.pids || [e.target.pid]));
+    for (const app of lastTargets) {
+      const mine = wanted.filter((m) => comp.mods.matches(m, app));
+      const known = [...tracked.values()].filter((e) => e.target.id === app.id);
+      if (!mine.length && !known.length) continue;
+      for (const e of known) await reconcile(e.target, mine);
+      if (!mine.length) continue;
+      // Instances not tracked yet: a main process of this app (same
+      // executable, or in the app's pid list) whose parent isn't one too.
+      const group = mains.filter((p) => (app.pids || [app.pid]).includes(p.pid) || (app.exe && argv0(p) === app.exe));
+      const inGroup = new Set(group.map((p) => p.pid));
+      for (const p of group) {
+        if (covered.has(p.pid) || inGroup.has(p.ppid)) continue;
+        // fromPid, not the list entry: the list's pids cover every instance.
+        const inst = await comp.targets.fromPid(p.pid).catch(() => null);
+        if (!inst || inst.id !== app.id) continue;
+        for (const pid of inst.pids || [inst.pid]) covered.add(pid);
+        await reconcile(inst, mine.filter((m) => comp.mods.matches(m, inst)));
+      }
+    }
   }
 
-  async function stop() {
-    if (timer) { clearInterval(timer); timer = null; }
-    for (const id of [...applied.keys()]) await cleanup(id).catch(() => {});
-  }
-
-  return { start, stop, tick, get tracked() { return applied.size; }, get ticks() { return ticks; } };
+  return {
+    start() {
+      if (timer) return;
+      const loop = () => serial(pass).catch((e) => log("watcher", e?.message || e));
+      timer = setInterval(loop, interval);
+      timer.unref?.();
+      return loop();
+    },
+    // Run a pass now (after mods changed), without waiting for the timer.
+    kick() { return serial(pass).catch((e) => log("watcher", e?.message || e)); },
+    tick() { return serial(pass); },
+    invalidate() { modsCache = null; },
+    // A session kept a mod for a running target: apply it here and own it.
+    // Resolves true when it is applied.
+    adopt(target, mod) {
+      return serial(async () => {
+        modsCache = null;
+        const wanted = (await wantedMods()).filter((m) => comp.mods.matches(m, target));
+        if (!wanted.some((m) => m.id === mod.id)) wanted.push(mod);
+        const entry = await reconcile(target, wanted);
+        return !!entry.applied.get(mod.id);
+      });
+    },
+    async stop() {
+      if (timer) { clearInterval(timer); timer = null; }
+      await serial(async () => {
+        for (const entry of [...tracked.values()]) {
+          for (const id of [...entry.applied.keys()]) await revertOne(entry, id);
+          await detachAll(entry);
+        }
+        tracked.clear();
+      });
+    },
+    get tracked() { return tracked.size; },
+    get ticks() { return ticks; },
+    // The mods applied to an app, over all its instances.
+    appliedTo(targetId) { return [...new Set([...tracked.values()].filter((e) => e.target.id === targetId).flatMap((e) => [...e.applied.keys()]))]; },
+    instances() { return [...tracked.values()].map((e) => ({ id: e.target.id, pid: e.target.pid, mods: [...e.applied.keys()] })); },
+  };
 }

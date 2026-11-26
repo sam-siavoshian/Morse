@@ -1,13 +1,18 @@
-// Morse Desktop (v2): the shell. Morse runs in the background from login; the
-// hotkey opens the overlay over the frontmost app, wherever it is. The shell is
-// a thin client of the service — it owns only the tray, the global hotkey, and
-// the overlay window. No app list, no "open with Morse".
+// Morse Desktop: the shell. Morse runs in the background from login; the
+// shortcut opens the overlay over whatever app is in front, wherever it is.
+// The shell is a thin client of the service. It owns the tray, the global
+// shortcut, the overlay window and the Morse (settings) window; everything else
+// is a service call.
+//
+// One overlay session at a time: the shortcut opens a session on the frontmost
+// app; closing the overlay (Esc, the shortcut again, Keep) closes it, which
+// puts back any change the person didn't keep.
 
-import { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, session as electronSession, screen, protocol } from "electron";
+import { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, clipboard, session as electronSession, screen, protocol } from "electron";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, SETTINGS_URL, spawnDaemon } from "./shell.js";
+import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, spawnDaemon } from "./shell.js";
 import { createClient, ping } from "../src/service/client.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -21,9 +26,10 @@ app.setName("Morse");
 registerScheme({ protocol });
 
 let overlay = null, tray = null, settingsWin = null, client = null, ownService = null;
-let currentSession = null, quitting = false, hotkey = "";
+let current = null;          // { sessionId, target } of the open overlay session
+let hotkey = "", hotkeyOk = true, quitting = false;
 
-app.on("second-instance", () => openOverlay());
+app.on("second-instance", () => toggleOverlay());
 app.on("window-all-closed", () => {}); // the tray keeps Morse running
 
 // Nothing but Morse's own pages, ever.
@@ -34,11 +40,12 @@ app.on("web-contents-created", (_e, c) => {
 
 // ---- service connection ----------------------------------------------------
 async function connectService() {
-  // Screenshots and dev run against an in-process fake-composed service.
   if (process.env.MORSE_FAKE) {
+    // Development only: an in-process service on the test composition (the
+    // real agent and mods code, a scripted model, doubles for the app).
     const { createService } = await import("../src/service/service.js");
     const { fakeComposition } = await import("../tests/service/fakes.js");
-    ownService = await createService({ composition: fakeComposition({ cachedDossier: true }) });
+    ownService = await createService({ composition: fakeComposition({}) });
     await ownService.start();
   } else if (!(await ping()).up) {
     spawnDaemon();
@@ -47,89 +54,197 @@ async function connectService() {
   client = createClient();
   await client.open();
   await client.call("subscribe");
-  client.on((method, params) => {
-    if (method === "session.event" && params.sessionId === currentSession) overlay?.webContents.send("session.event", { event: params.event });
-    if (method === "mods.changed") refreshTray();
-  });
+  client.on(onNotification);
+  client.onClose = () => { if (!quitting) reconnect(); };
 }
+
+// The daemon went away (it crashed, or was restarted): start it again and pick
+// up where we were. An open overlay session is gone with it.
+let reconnecting = false;
+async function reconnect() {
+  if (reconnecting) return; reconnecting = true;
+  log("service connection lost; reconnecting");
+  if (current) { overlay?.webContents.send("session.event", { event: { type: "error", message: "Morse restarted, so this request stopped.", hint: "Press the shortcut again." } }); current = null; }
+  for (let delay = 200; !quitting; delay = Math.min(delay * 2, 5000)) {
+    try { await connectService(); hotkey = ""; await syncHotkey(); await refreshTray(); break; }
+    catch (e) { log("reconnect", e?.message || e); await new Promise((r) => setTimeout(r, delay)); }
+  }
+  reconnecting = false;
+}
+
+function onNotification(method, params) {
+  if (method === "session.event" && current && params.sessionId === current.sessionId) {
+    overlay?.webContents.send("session.event", { event: params.event });
+    if (params.event?.type === "kept") refreshTray();
+  } else if (method === "mods.changed") {
+    refreshTray();
+    if (current) sendMods();
+  } else if (method === "settings.changed") {
+    syncHotkey(); applyLoginItem(params); refreshSettings(params);
+  } else if (method === "ui.overlay") {
+    // An overlay part the ui adapter wants drawn over an app, or removed. Not
+    // drawn yet: that needs a click-through window of its own over the app,
+    // since the overlay window is only as big as the overlay.
+    ensureOverlay().webContents.send("morse:parts", params);
+  }
+}
+
+const call = (m, p) => client.call(m, p).catch((e) => { log(m, e?.message || e); throw e; });
+const quiet = (m, p) => call(m, p).catch(() => undefined);
 
 // ---- overlay ---------------------------------------------------------------
 function ensureOverlay() {
   if (overlay && !overlay.isDestroyed()) return overlay;
   overlay = createOverlayWindow({ BrowserWindow }, { preload: PRELOAD });
+  overlay.on("blur", () => { /* stays until Esc / the shortcut / Keep: the person may be clicking in the app */ });
   return overlay;
+}
+
+function toggleOverlay() {
+  if (current && overlay?.isVisible()) return hideOverlay();
+  return openOverlay();
+}
+
+async function sendMods() {
+  if (!current) return;
+  const all = await quiet("mods.list") || [];
+  const mine = all.filter((m) => (m.match?.id && m.match.id === current.target.id) || (!m.match?.id && m.match?.name === current.target.name));
+  overlay?.webContents.send("morse:mods", { mods: mine });
 }
 
 async function openOverlay() {
   const t0 = performance.now();
-  ensureOverlay();
-  // Show immediately on the primary display; refine to the target window next.
-  const d = screen.getPrimaryDisplay();
-  overlay.setBounds(d.workArea);
-  if (!overlay.isVisible()) overlay.showInactive();
+  const win = ensureOverlay();
+  if (current) await closeSession();
+  // Show at once on the display the person is working on; anchor to the app's
+  // window as soon as the service says where it is. Shown inactive so the app
+  // stays frontmost while the service reads which app that is.
+  win.setBounds(overlayBoundsFor({ screen }, null).bounds);
+  setClickThrough(win, true);
+  if (!win.isVisible()) win.showInactive();
   const tShown = performance.now();
-
+  let settings = {};
   try {
-    const [front, settings] = await Promise.all([client.call("targets.frontmost"), client.call("settings.get")]);
-    if (front?.window?.bounds) {
-      const { bounds } = overlayBoundsFor({ screen }, front.window);
-      overlay.setBounds(bounds);
-    }
-    const open = await client.call("session.open", {});
-    currentSession = open.sessionId;
-    overlay.webContents.send("morse:open", { target: open.target, capabilities: open.capabilities, settings, sessionId: open.sessionId });
-    log("hotkey→bar", `${(tShown - t0).toFixed(1)}ms`, "· session open", `${(performance.now() - t0).toFixed(1)}ms`);
+    settings = await call("settings.get");
+    const open = await call("session.open", {});
+    current = { sessionId: open.sessionId, target: open.target };
+    win.setBounds(overlayBoundsFor({ screen }, open.target.window?.bounds ? open.target.window : null).bounds);
+    win.focus(); // so the person can type straight away
+    win.webContents.send("morse:open", { target: open.target, capabilities: open.capabilities, settings, sessionId: open.sessionId });
+    win.webContents.send("morse:mods", { mods: open.mods || [] });
+    log("shortcut→overlay", `${(tShown - t0).toFixed(1)}ms`, "· session open", `${(performance.now() - t0).toFixed(1)}ms`);
   } catch (e) {
-    log("open failed", e?.message || e);
-    overlay.webContents.send("morse:open", { target: { name: "This app" }, capabilities: {}, settings: {}, sessionId: null });
+    // Say why, in the overlay, rather than showing a bar that can't do anything.
+    current = null;
+    win.focus();
+    win.webContents.send("morse:open", { target: { name: "This app" }, capabilities: {}, settings, sessionId: null });
+    win.webContents.send("session.event", { event: { type: "error", message: e?.message || "Morse couldn't tell which app is in front.", hint: e?.data?.hint || "Click the app you want to change, then press the shortcut again." } });
   }
 }
 
-function hideOverlay() {
-  if (currentSession) client.call("session.cancel", { sessionId: currentSession }).catch(() => {});
-  overlay?.webContents.send("morse:hide");
-  overlay?.hide();
-  currentSession = null;
+async function closeSession() {
+  const s = current;
+  current = null;
+  if (s) await quiet("session.close", { sessionId: s.sessionId });
 }
 
-// ---- IPC from the overlay --------------------------------------------------
+function hideOverlay() {
+  closeSession();
+  if (!overlay || overlay.isDestroyed()) return;
+  overlay.webContents.send("morse:hide");
+  setClickThrough(overlay, true);
+  overlay.hide();
+}
+
+// ---- IPC from the overlay and the Morse window ------------------------------
+// The renderer is Morse's own page, but its input is still checked: strings
+// are strings, ids are ids.
+const str = (v, max = 4000) => (typeof v === "string" && v.length <= max ? v : null);
+const fromOverlay = (e) => overlay && !overlay.isDestroyed() && e.sender === overlay.webContents;
+
 function wireIpc() {
-  const call = (m, p) => client.call(m, p).catch((e) => log(m, e?.message || e));
-  ipcMain.on("morse:submit", (_e, { text }) => currentSession && call("session.request", { sessionId: currentSession, text }));
-  ipcMain.on("morse:cancel", () => currentSession && call("session.cancel", { sessionId: currentSession }));
-  ipcMain.on("morse:answer", (_e, v) => currentSession && call("session.answer", { sessionId: currentSession, ...v }));
-  ipcMain.on("morse:keep", async () => { if (currentSession) await call("session.keep", { sessionId: currentSession }); hideOverlay(); refreshTray(); });
-  ipcMain.on("morse:undo", () => currentSession && call("session.undo", { sessionId: currentSession }));
-  ipcMain.on("morse:close", () => hideOverlay());
-  ipcMain.on("morse:settings", () => openSettings());
-  ipcMain.on("morse:interactive", (_e, { on }) => { if (overlay && !overlay.isDestroyed()) overlay.setIgnoreMouseEvents(!on, { forward: true }); });
-  ipcMain.on("morse:mod", async (_e, { action, id }) => {
-    if (action === "toggle") { const m = (await client.call("mods.list")).find((x) => x.id === id); await call("mods.toggle", { id, active: !(m?.active !== false) }); }
-    else if (action === "remove") await call("mods.remove", { id });
-    else if (action === "share") { const out = await client.call("mods.export", { id }); const { clipboard } = await import("electron"); clipboard.writeText(out.share || out.json || ""); }
-    overlay?.webContents.send("morse:mods", { mods: await client.call("mods.list").catch(() => []) });
+  const onOverlay = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromOverlay(e)) fn(p || {}); });
+  const sid = () => current?.sessionId;
+
+  onOverlay("morse:submit", ({ text }) => { const t = str(text); if (t?.trim() && sid()) quiet("session.request", { sessionId: sid(), text: t }); });
+  onOverlay("morse:cancel", () => { if (sid()) quiet("session.cancel", { sessionId: sid() }); });
+  onOverlay("morse:answer", ({ id, answer, grant }) => {
+    if (!sid()) return;
+    quiet("session.answer", { sessionId: sid(), ...(str(id, 200) && { id }), ...(typeof grant === "boolean" && { grant }), ...(answer != null && { answer: String(answer).slice(0, 2000) }) });
+  });
+  onOverlay("morse:keep", async ({ title }) => {
+    if (!sid()) return;
+    await quiet("session.keep", { sessionId: sid(), ...(str(title, 200) && { title }) });
+    hideOverlay();
     refreshTray();
   });
-  ipcMain.on("settings:set", (_e, patch) => call("settings.set", patch).then(() => { syncHotkey(); refreshSettings(); }));
-  ipcMain.handle("settings:set", (_e, patch) => client.call("settings.set", patch));
+  onOverlay("morse:undo", () => { if (sid()) quiet("session.undo", { sessionId: sid() }); });
+  onOverlay("morse:close", () => hideOverlay());
+  onOverlay("morse:settings", () => openSettings());
+  onOverlay("morse:interactive", ({ on }) => setClickThrough(overlay, !on));
+  onOverlay("morse:ready", () => {});
+  // The renderer reports how tall its card is; the window follows, keeping its
+  // bottom edge, so no empty transparent area sits over the app.
+  onOverlay("morse:size", ({ height }) => {
+    if (!Number.isFinite(height)) return;
+    const b = overlay.getBounds();
+    const h = Math.max(120, Math.min(Math.round(height), OVERLAY_SIZE.height));
+    if (h !== b.height) overlay.setBounds({ ...b, y: b.y + b.height - h, height: h });
+  });
+  onOverlay("morse:mod", async ({ action, id }) => {
+    if (!str(id, 200)) return;
+    if (action === "toggle") {
+      const m = (await quiet("mods.list") || []).find((x) => x.id === id);
+      if (m) await quiet("mods.toggle", { id, active: m.active === false });
+    } else if (action === "remove") await quiet("mods.remove", { id });
+    else if (action === "share") { const json = await quiet("mods.export", { id }); if (typeof json === "string") clipboard.writeText(json); }
+    await sendMods();
+    refreshTray();
+  });
+
+  // The Morse window: settings, and the Morse Backend's page.
+  ipcMain.handle("settings:set", async (_e, patch) => {
+    const next = await client.call("settings.set", patch && typeof patch === "object" ? patch : {});
+    return next;
+  });
+  ipcMain.on("settings:set", (_e, patch) => { quiet("settings.set", patch && typeof patch === "object" ? patch : {}); });
+  ipcMain.on("settings:ready", () => refreshSettings());
+  ipcMain.on("tray:action", async (e, { action, id } = {}) => {
+    try {
+      if (action === "backend.start") await call("backend.start");
+      else if (action === "backend.stop") await call("backend.stop");
+      else if (action === "feature.remove" && str(id, 200)) await call("backend.removeFeature", { id });
+      else if (action !== "backend.status") log("tray:action", "unsupported", action);
+    } catch {}
+    e.sender.send("morse:state", await backendView());
+    refreshTray();
+  });
 }
 
-// ---- hotkey ----------------------------------------------------------------
-function acceleratorFor(combo) {
-  const map = { Ctrl: "Control", Alt: "Alt", Shift: "Shift", Meta: MAC ? "Command" : "Super" };
-  return String(combo || "").split("+").map((p) => map[p] || p.replace(/^Key/, "").replace(/^Digit/, "")).join("+");
+async function backendView() {
+  const status = await quiet("backend.status") || { running: false };
+  const features = status.running ? (await quiet("backend.features") || []) : [];
+  return { backend: { running: !!status.running, mode: status.mode || undefined }, features };
 }
+
+// ---- shortcut and login item -------------------------------------------------
 async function syncHotkey() {
   try {
-    const s = await client.call("settings.get");
-    const next = s.effectiveHotkey;
+    const next = (await call("settings.get")).effectiveHotkey;
     if (next === hotkey) return;
-    if (hotkey) globalShortcut.unregister(acceleratorFor(hotkey));
+    if (hotkey) globalShortcut.unregister(acceleratorFor(hotkey, process.platform));
     hotkey = next;
-    const accel = acceleratorFor(hotkey);
-    const ok = globalShortcut.register(accel, () => openOverlay());
-    log("hotkey", accel, ok ? "registered" : "could not register (another app may own it)");
-  } catch (e) { log("hotkey", e?.message || e); }
+    hotkeyOk = globalShortcut.register(acceleratorFor(hotkey, process.platform), () => toggleOverlay());
+    log("shortcut", hotkey, hotkeyOk ? "registered" : "taken by another app");
+    refreshTray();
+  } catch (e) { log("shortcut", e?.message || e); }
+}
+
+function applyLoginItem(settings) {
+  // macOS and Windows; on Linux `morse install-login-item` writes the entry.
+  if (settings && typeof settings.startAtLogin === "boolean" && (MAC || process.platform === "win32") && app.isPackaged) {
+    app.setLoginItemSettings({ openAtLogin: settings.startAtLogin });
+  }
 }
 
 // ---- tray ------------------------------------------------------------------
@@ -152,23 +267,24 @@ function markImage(size, color = MAC ? [0, 0, 0] : [237, 237, 239]) {
 }
 
 async function buildTrayMenu() {
-  let status = { up: false }, mods = [], backend = { running: false };
-  try { status = { up: true, ...(await client.call("status")) }; } catch {}
-  try { mods = await client.call("mods.list"); } catch {}
-  try { backend = await client.call("backend.status"); } catch {}
+  const up = !!client?.connected();
+  const mods = up ? (await quiet("mods.list") || []) : [];
+  const backend = up ? (await quiet("backend.status") || { running: false }) : { running: false };
   const byApp = new Map();
   for (const m of mods) { const k = m.match?.name || "Other"; (byApp.get(k) || byApp.set(k, []).get(k)).push(m); }
   const modItems = byApp.size ? [...byApp.entries()].map(([appName, list]) => ({
     label: appName,
-    submenu: list.map((m) => ({ label: `${m.active !== false ? "● " : "○ "}${m.title}`, type: "checkbox", checked: m.active !== false,
-      click: () => client.call("mods.toggle", { id: m.id, active: !(m.active !== false) }).then(refreshTray) })),
+    submenu: list.map((m) => ({ label: m.title, type: "checkbox", checked: m.active !== false,
+      click: () => quiet("mods.toggle", { id: m.id, active: m.active === false }).then(refreshTray) })),
   })) : [{ label: "No mods yet", enabled: false }];
 
   return Menu.buildFromTemplate([
-    { label: status.up ? `Morse · ${status.hotkey || hotkey} over any app` : "Morse · starting…", enabled: false },
+    { label: !up ? "Morse is starting…" : hotkeyOk ? `Press ${hotkey} over any app` : `${hotkey} is taken by another app`, enabled: false },
+    ...(up && !hotkeyOk ? [{ label: "Choose another shortcut…", click: openSettings }] : []),
+    { label: "Open Morse here", enabled: up, click: () => openOverlay() },
     { type: "separator" },
     { label: "Your mods", submenu: modItems },
-    { label: `Morse Backend: ${backend.running ? "running" : "off"}`, click: () => client.call(backend.running ? "backend.stop" : "backend.start").then(refreshTray).catch(() => {}) },
+    { label: backend.running ? "Morse Backend: on" : "Morse Backend: off", enabled: up, click: () => quiet(backend.running ? "backend.stop" : "backend.start").then(refreshTray) },
     { type: "separator" },
     { label: "Settings…", click: openSettings },
     { label: "Quit Morse", accelerator: MAC ? "Cmd+Q" : undefined, click: quit },
@@ -176,40 +292,46 @@ async function buildTrayMenu() {
 }
 async function refreshTray() { if (tray && !tray.isDestroyed()) tray.setContextMenu(await buildTrayMenu()); }
 
-// ---- settings window -------------------------------------------------------
+// ---- the Morse window --------------------------------------------------------
 function openSettings() {
   if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.show(); settingsWin.focus(); return; }
   settingsWin = new BrowserWindow({
-    width: 480, height: 560, resizable: false, title: "Morse Settings", show: false,
+    width: 480, height: 560, resizable: false, title: "Morse", show: false,
     backgroundColor: "#0b0b0c", autoHideMenuBar: true,
-    webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, devTools: false },
+    webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false },
   });
   settingsWin.removeMenu?.();
   settingsWin.loadURL(SETTINGS_URL);
   settingsWin.once("ready-to-show", () => settingsWin.show());
   settingsWin.on("closed", () => (settingsWin = null));
 }
-async function refreshSettings() { if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("settings:state", await client.call("settings.get").catch(() => ({}))); }
-
-ipcMain.on("settings:ready", async () => refreshSettings());
+async function refreshSettings(next) {
+  if (!settingsWin || settingsWin.isDestroyed()) return;
+  settingsWin.webContents.send("settings:state", next || await quiet("settings.get") || {});
+}
 
 // ---- lifecycle -------------------------------------------------------------
-async function quit() { quitting = true; try { globalShortcut.unregisterAll(); } catch {} try { if (ownService) await ownService.stop(); } catch {} app.quit(); }
+async function quit() {
+  quitting = true;
+  try { globalShortcut.unregisterAll(); } catch {}
+  await closeSession();
+  try { if (ownService) await ownService.stop(); } catch {}
+  client?.close();
+  app.quit();
+}
 
 app.whenReady().then(async () => {
   serveScheme(electronSession.defaultSession);
   electronSession.defaultSession.setPermissionRequestHandler((_wc, _p, done) => done(false));
-  try { await connectService(); } catch (e) { log("service", e?.message || e); }
   wireIpc();
-  ensureOverlay(); // pre-create so the bar paints fast
+  ensureOverlay(); // pre-created hidden, so the overlay paints fast on the shortcut
   tray = new Tray(markImage(MAC ? 16 : 22));
   tray.setToolTip("Morse");
   tray.on("click", () => tray.popUpContextMenu());
+  try { await connectService(); } catch (e) { log("service", e?.message || e); reconnect(); }
   await refreshTray();
   await syncHotkey();
   log("ready");
 });
 
 app.on("before-quit", () => { quitting = true; });
-
-export { openOverlay, hideOverlay }; // for the screenshot harness

@@ -1,247 +1,395 @@
+// The service over its real socket, with the REAL agent runner, tool handlers
+// and mods code (only the model, the adapters' targets and the backend are
+// doubles; see fakes.js). Each test asserts on what is applied to the app
+// right now (`page`), not just on the events.
+import { startTestService, collect, waitUntil } from "./helper.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startTestService, collect } from "./helper.js";
-import { fakeComposition, makeModStore } from "./fakes.js";
+import net from "node:net";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fakeComposition, fakeTarget } from "./fakes.js";
+import { RPC } from "../../src/service/errors.js";
 
-test("status over the socket", async () => {
+async function openSession(t, opts) {
+  const ctx = await startTestService(opts);
+  t.after(ctx.stop);
+  const opened = await ctx.client.call("session.open", {});
+  const c = collect(ctx.client, opened.sessionId);
+  const page = () => ctx.composition.adapters._page(opened.target.id);
+  return { ...ctx, ...opened, c, page };
+}
+
+test("status over the socket", async (t) => {
   const { client, stop } = await startTestService();
+  t.after(stop);
   const s = await client.call("status");
   assert.equal(s.version, "2.0.0");
   assert.ok(s.hotkey);
-  assert.equal(typeof s.memoryMb, "number");
-  await stop();
+  assert.equal(s.sessions, 0);
 });
 
-test("targets.frontmost / list", async () => {
-  const { client, stop } = await startTestService();
-  const front = await client.call("targets.frontmost");
-  assert.equal(front.name, "Spotify");
-  const list = await client.call("targets.list");
-  assert.ok(list.length >= 2);
-  await stop();
+test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going", async (t) => {
+  const { client, sock, stop } = await startTestService();
+  t.after(stop);
+  await assert.rejects(client.call("nope"), (e) => e.code === RPC.methodNotFound);
+  // Inherited object properties are not methods.
+  for (const m of ["constructor", "toString", "__proto__", "hasOwnProperty"]) await assert.rejects(client.call(m), (e) => e.code === RPC.methodNotFound, m);
+  await assert.rejects(client.call("session.request", { text: "x" }), (e) => e.code === RPC.invalidParams);
+  await assert.rejects(client.call("session.request", { sessionId: "missing", text: "x" }), (e) => e.code === RPC.noSession);
+  await assert.rejects(client.call("session.open", { pid: "12; rm -rf /" }), (e) => e.code === RPC.invalidParams);
+  await assert.rejects(client.call("mods.toggle", { id: "x", active: "yes" }), (e) => e.code === RPC.invalidParams);
+  await assert.rejects(client.call("settings.set", { hotkey: "Space" }), (e) => e.code === RPC.invalidParams && /hotkey/.test(e.message));
+  await assert.rejects(client.call("settings.set", { notAKey: 1 }), (e) => e.code === RPC.invalidParams);
+
+  // Raw lines: a parse error and a non-object params each get an error reply.
+  const raw = net.connect(sock);
+  let got = "";
+  raw.on("data", (d) => (got += d));
+  raw.on("error", () => {}); // the oversized write below is cut off mid-way
+  await new Promise((r) => raw.once("connect", r));
+  raw.write("{not json\n");
+  raw.write(JSON.stringify({ jsonrpc: "2.0", id: 7, method: "status", params: 3 }) + "\n");
+  raw.write(JSON.stringify([{ jsonrpc: "2.0", id: 8, method: "status" }]) + "\n");
+  await waitUntil(() => got.split("\n").filter(Boolean).length >= 3, 2000, "three replies");
+  const replies = got.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(replies[0].error.code, RPC.parse);
+  assert.equal(replies[1].id, 7); assert.equal(replies[1].error.code, RPC.invalidParams);
+  assert.equal(replies[2].error.code, RPC.invalidRequest);
+  // A line over the limit drops that connection only.
+  const closed = new Promise((r) => raw.once("close", r));
+  raw.write("x".repeat(9 * 1024 * 1024));
+  await closed;
+  assert.equal((await client.call("status")).version, "2.0.0");
 });
 
-test("session.open returns target + capabilities without blocking on the dossier", async () => {
+test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
   const { client, stop } = await startTestService();
+  t.after(stop);
   const t0 = Date.now();
-  const { sessionId, target, capabilities } = await client.call("session.open", {});
-  assert.ok(sessionId);
-  assert.equal(target.name, "Spotify");
-  assert.ok(capabilities.web.ok);
-  assert.ok(Date.now() - t0 < 1000); // open is prompt; the dossier builds behind it
-  await stop();
+  const opened = await client.call("session.open", {});
+  assert.ok(Date.now() - t0 < 1000, "opening never waits on the dossier");
+  assert.equal(opened.target.name, "Spotify");
+  assert.ok(opened.capabilities.web.ok);
+  assert.deepEqual(opened.mods, []);
+  const byPid = await client.call("session.open", { pid: 5000 });
+  assert.equal(byPid.target.name, "Slack");
+
+  const none = await startTestService({ fakes: { frontmost: null } });
+  t.after(none.stop);
+  await assert.rejects(none.client.call("session.open", {}), (e) => /frontmost/.test(e.message) && /xdotool/.test(e.data?.hint));
 });
 
-test("full request flow: progress, preview, keep (saves a mod)", async () => {
-  const { client, stop } = await startTestService();
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  await client.call("session.request", { sessionId, text: "hide the sidebar" });
-  const preview = await c.waitFor("preview");
+test("request → plain progress → live preview → done with the mod → keep: the watcher owns it after the session closes", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  const preview = await s.c.waitFor("preview");
   assert.equal(preview.mod.title, "Hide the sidebar");
-  assert.ok(c.byType("progress").length >= 1);
-  assert.ok(c.byType("tool").length >= 1);
-  // Keep -> persisted as a mod.
-  const saved = await client.call("session.keep", { sessionId });
-  assert.ok(saved.id);
-  const mods = await client.call("mods.list");
-  assert.equal(mods.length, 1);
-  assert.equal(mods[0].title, "Hide the sidebar");
-  await stop();
+  assert.deepEqual(s.page(), [".sidebar{display:none}"], "the change is on the page");
+  const done = await s.c.waitFor("done");
+  assert.equal(done.mod.id, preview.mod.id, "done carries the live preview so Keep stays on screen");
+  assert.equal(done.summary, "It's live now.");
+
+  // Progress is plain words: the agent's report line and labelled tools, never raw tool names or token deltas.
+  assert.ok(s.c.byType("progress").some((e) => e.line === "Found the sidebar"));
+  const tools = s.c.byType("tool");
+  assert.ok(tools.length >= 2 && tools.every((e) => e.label && !/[_]|mcp/.test(e.label)), tools.map((e) => e.label).join("|"));
+  assert.ok(!s.c.events.some((e) => /mcp__/.test(JSON.stringify(e))));
+  // The agent's web_inspect query reached the web adapter as it was asked.
+  assert.ok(s.composition.adapters._log.some(([n, op, q]) => n === "web" && op === "inspect" && q.selector === ".sidebar"));
+
+  const saved = await s.client.call("session.keep", { sessionId: s.sessionId });
+  await s.c.waitFor("kept");
+  assert.equal(saved.active, true);
+  assert.equal((await s.client.call("mods.list"))[0].id, saved.id);
+  assert.deepEqual(s.page(), [".sidebar{display:none}"], "applied exactly once: the watcher's copy replaced the preview");
+  assert.deepEqual(s.service.watcher.appliedTo(s.target.id), [saved.id]);
+
+  await s.client.call("session.close", { sessionId: s.sessionId });
+  assert.deepEqual(s.page(), [".sidebar{display:none}"], "a kept mod outlives its session");
+  assert.equal(s.service.sessions.count(), 0);
+
+  // Turning it off takes it off the app now; on puts it back; remove takes it away.
+  await s.client.call("mods.toggle", { id: saved.id, active: false });
+  await waitUntil(() => s.page().length === 0, 2000, "toggle off reverts");
+  await s.client.call("mods.toggle", { id: saved.id, active: true });
+  await waitUntil(() => s.page().length === 1, 2000, "toggle on reapplies");
+  await s.client.call("mods.remove", { id: saved.id });
+  await waitUntil(() => s.page().length === 0, 2000, "remove reverts");
 });
 
-test("request flow: undo reverts the live preview and saves nothing", async () => {
-  const fakes = {};
-  const { client, composition, stop } = await startTestService({ fakes });
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  await client.call("session.request", { sessionId, text: "hide the sidebar" });
-  await c.waitFor("preview");
-  await client.call("session.undo", { sessionId });
-  await c.waitFor("reverted");
-  assert.equal((await client.call("mods.list")).length, 0);
-  // The adapter saw an apply then a revert.
-  const ev = composition.adapters._events.map((e) => e[1]);
-  assert.ok(ev.includes("apply") && ev.includes("revert"));
-  await stop();
+test("undo reverts the preview and saves nothing; a follow-up goes to the same agent with that context", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  await s.c.waitFor("done");
+  await s.client.call("session.undo", { sessionId: s.sessionId });
+  await s.c.waitFor("reverted");
+  assert.deepEqual(s.page(), []);
+  assert.equal((await s.client.call("mods.list")).length, 0);
+
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "dim the header instead" });
+  await s.c.waitFor("done", { from: mark });
+  assert.equal(s.composition.agent.runs.length, 2, "one run per request");
+  const followUp = s.composition.agent.sdk.calls.find((c) => /dim the header/.test(c.request));
+  assert.match(followUp.request, /undid your change "Hide the sidebar"/);
+  assert.ok(JSON.stringify(followUp.messages).includes("hide the sidebar"), "the follow-up run carries the earlier conversation");
+  assert.deepEqual(s.page(), ["header{opacity:.5}"]);
 });
 
-test("request flow: the agent asks, the overlay answers", async () => {
-  const { client, stop } = await startTestService();
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  const run = client.call("session.request", { sessionId, text: "ask and hide the sidebar" });
-  const q = await c.waitFor("question");
+test("a second preview replaces the first instead of stacking on it", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar, try twice" });
+  await s.c.waitFor("done");
+  assert.equal(s.c.byType("preview").length, 2);
+  assert.deepEqual(s.page(), [".sidebar{display:none}"]);
+  await s.client.call("session.cancel", { sessionId: s.sessionId });
+  assert.deepEqual(s.page(), []);
+});
+
+test("the agent asks; the answer reaches the agent and the work goes on", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "ask, then hide the sidebar" });
+  const q = await s.c.waitFor("question");
   assert.match(q.question, /sidebar/);
   assert.deepEqual(q.choices, ["Left", "Right"]);
-  await client.call("session.answer", { sessionId, id: q.id, answer: "Left" });
-  await c.waitFor("preview");
-  await run;
-  assert.ok(c.byType("progress").some((e) => /Left/.test(e.line)));
-  await stop();
+  await assert.rejects(s.client.call("session.answer", { sessionId: s.sessionId, id: "wrong", answer: "Left" }), /No question/);
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: q.id, answer: "Left" });
+  await s.c.waitFor("done");
+  const after = s.composition.agent.sdk.calls.find((c) => c.results.some((r) => /Left/.test(r.text)));
+  assert.ok(after, "the model saw the answer as the ask_user result");
 });
 
-test("permission prompt flows through as an event and is answered", async () => {
-  const { client, stop } = await startTestService({ fakes: { webNeedsRelaunch: true } });
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  const run = client.call("session.request", { sessionId, text: "hide the sidebar" });
-  const perm = await c.waitFor("permission");
+test("the one-time reopen: asked, granted, the app reopened, the change applied to the new process", async (t) => {
+  const s = await openSession(t, { fakes: { webNeedsRelaunch: true } });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  const perm = await s.c.waitFor("permission");
   assert.equal(perm.permission.kind, "relaunch");
-  await client.call("session.answer", { sessionId, id: perm.id, grant: true });
-  await c.waitFor("preview");
-  await run;
-  await stop();
+  assert.equal(perm.permission.app, "Spotify");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: perm.id, grant: true });
+  await s.c.waitFor("done");
+  const calls = s.composition.targets._calls.relaunch;
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].spec.args, ["--remote-debugging-port=0"]);
+  assert.equal(s.service.sessions.get(s.sessionId).target.pid, 4342, "the session follows the new process");
+  assert.deepEqual(s.page(), [".sidebar{display:none}"]);
 });
 
-test("a denied permission surfaces an error, not a fake success", async () => {
-  const { client, stop } = await startTestService({ fakes: { webNeedsRelaunch: true } });
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  const run = client.call("session.request", { sessionId, text: "hide the sidebar" });
-  const perm = await c.waitFor("permission");
-  await client.call("session.answer", { sessionId, id: perm.id, grant: false });
-  await c.waitFor("error");
-  await run;
-  assert.equal((await client.call("mods.list")).length, 0);
-  await stop();
+test("a refused reopen reaches the agent as a tool error and nothing changes", async (t) => {
+  const s = await openSession(t, { fakes: { webNeedsRelaunch: true } });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  const perm = await s.c.waitFor("permission");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: perm.id, grant: false });
+  const done = await s.c.waitFor("done");
+  assert.match(done.summary, /chose not to reopen/);
+  assert.equal(s.c.byType("permission").length, 1, "a no is remembered for the session, not asked again");
+  assert.equal(done.mod, undefined);
+  assert.equal(s.composition.targets._calls.relaunch.length, 0);
+  assert.deepEqual(s.page(), []);
 });
 
-test("a request that can't be done ends in an honest error", async () => {
-  const { client, stop } = await startTestService();
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  await client.call("session.request", { sessionId, text: "fail to find it" });
-  const err = await c.waitFor("error");
+test("a failed run ends in an honest error, and the session can try again", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "fail to find it" });
+  const err = await s.c.waitFor("error");
   assert.match(err.message, /Couldn't find/);
-  assert.ok(err.hint);
-  await stop();
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  await s.c.waitFor("done", { from: mark });
 });
 
-test("cancel aborts the run and reverts an unsaved preview", async () => {
-  const { client, stop } = await startTestService();
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  await client.call("session.request", { sessionId, text: "hide the sidebar" });
-  await c.waitFor("preview");
-  await client.call("session.cancel", { sessionId });
-  await c.waitFor("cancelled");
-  assert.equal((await client.call("mods.list")).length, 0);
-  await stop();
+test("one request at a time per session", async (t) => {
+  let open; const gate = new Promise((r) => (open = r));
+  const s = await openSession(t, { fakes: { gate } });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar slow" });
+  await s.c.waitFor("preview");
+  await assert.rejects(s.client.call("session.request", { sessionId: s.sessionId, text: "again" }), (e) => e.code === RPC.busy);
+  open();
+  await s.c.waitFor("done");
 });
 
-test("follow-up request in the same session", async () => {
-  const { client, stop } = await startTestService();
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  await client.call("session.request", { sessionId, text: "hide the sidebar" });
-  await c.waitFor("preview");
-  await client.call("session.undo", { sessionId });
-  await client.call("session.request", { sessionId, text: "hide the sidebar again" });
-  await c.waitFor("preview");
-  const info = (await client.call("session.list")).find((s) => s.id === sessionId);
-  assert.equal(info.requests, 2);
-  await stop();
+test("cancel mid-run reverts the preview, and the old run can't change the app afterwards", async (t) => {
+  let open; const gate = new Promise((r) => (open = r));
+  const s = await openSession(t, { fakes: { gate } });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar slow" });
+  await s.c.waitFor("preview");
+  assert.equal(s.page().length, 1);
+  await s.client.call("session.cancel", { sessionId: s.sessionId });
+  await s.c.waitFor("cancelled");
+  assert.deepEqual(s.page(), []);
+  open(); // the stuck model call returns and tries to preview again
+  await waitUntil(() => s.composition.agent.sdk.calls.some((c) => c.step === 2), 2000, "the late call ran").catch(() => {});
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(s.page(), [], "a late mod_preview from the cancelled run was refused");
+  assert.equal(s.c.byType("preview").length, 1);
 });
 
-test("backend part deploys a feature through the backend manager", async () => {
-  const { client, stop } = await startTestService();
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  await client.call("session.request", { sessionId, text: "backend csv export" });
-  const preview = await c.waitFor("preview");
-  assert.ok(preview.mod.parts.some((p) => p.kind === "backend"));
-  const status = await client.call("backend.status");
-  assert.ok(status.features.includes("csv-export"));
-  await stop();
+test("mod_save from the agent names the preview; only the person's Keep saves it", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar and name it" });
+  const done = await s.c.waitFor("done");
+  assert.equal(done.mod.title, "Hide the sidebar for good");
+  assert.equal((await s.client.call("mods.list")).length, 0, "nothing saved yet");
+  const kept = await s.client.call("session.keep", { sessionId: s.sessionId });
+  assert.equal(kept.title, "Hide the sidebar for good");
 });
 
-test("mods: save, toggle, export, import, remove, with notifications", async () => {
-  const { client, stop } = await startTestService();
-  await client.call("subscribe");
+test("a backend part needs its feature deployed, then applies with the mod", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "backend csv export" });
+  const preview = await s.c.waitFor("preview");
+  assert.ok(preview.mod.parts.some((p) => p.kind === "backend" && p.feature === "csv-export"));
+  assert.deepEqual((await s.client.call("backend.status")).features, ["csv-export"]);
+  const started = await s.client.call("backend.start");
+  assert.equal(started.token, undefined, "the bearer token never leaves the daemon");
+});
+
+test("settings: the agent and model chosen are what the run uses; bad values are refused", async (t) => {
+  const s = await openSession(t);
   const changes = [];
-  client.on((m, p) => { if (m === "mods.changed") changes.push(p); });
-  const mod = { morse: 2, title: "Test", request: "t", match: { id: "app:spotify", name: "Spotify" }, parts: [{ kind: "web", css: "a{}" }] };
-  const saved = await client.call("mods.save", { mod });
-  assert.ok(saved.id);
-  await client.call("mods.toggle", { id: saved.id, active: false });
-  const out = await client.call("mods.export", { id: saved.id });
-  assert.ok(out.json);
-  const imported = await client.call("mods.import", { payload: { ...mod, id: "mod_other", title: "Other" } });
-  assert.equal(imported.title, "Other");
-  await client.call("mods.remove", { id: saved.id });
-  assert.ok(changes.length >= 4);
-  await stop();
+  s.client.on((m, p) => { if (m === "settings.changed") changes.push(p); });
+  const next = await s.client.call("settings.set", { agent: "codex", model: "o4-mini", hotkey: "Ctrl+Alt+KeyM" });
+  assert.equal(next.effectiveHotkey, "Ctrl+Alt+KeyM");
+  await waitUntil(() => changes.length === 1, 1000, "settings.changed");
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  await s.c.waitFor("done");
+  assert.deepEqual({ runner: s.composition.agent.runs[0].runner, model: s.composition.agent.runs[0].model }, { runner: "codex", model: "o4-mini" });
+  await assert.rejects(s.client.call("settings.set", { agent: "gpt" }), /Invalid value for agent/);
+  assert.equal((await s.client.call("settings.get")).agent, "codex", "a refused write changes nothing");
 });
 
-test("settings.get / settings.set over the socket, with a change notification", async () => {
+test("mods API: invalid mods are refused; export → import round-trips with a new id", async (t) => {
   const { client, stop } = await startTestService();
-  await client.call("subscribe");
-  const changes = [];
-  client.on((m, p) => { if (m === "settings.changed") changes.push(p); });
-  const next = await client.call("settings.set", { agent: "codex", model: "o4" });
-  assert.equal(next.agent, "codex");
-  const got = await client.call("settings.get");
-  assert.equal(got.agent, "codex");
-  assert.ok(changes.length >= 1);
-  await stop();
+  t.after(stop);
+  await assert.rejects(client.call("mods.save", { mod: { morse: 2, id: "x", parts: [] } }), (e) => e.code === RPC.invalidParams && /no parts/.test(e.message));
+  await assert.rejects(client.call("mods.import", { payload: "{not json" }), (e) => e.code === RPC.invalidParams);
+  await assert.rejects(client.call("mods.remove", { id: "ghost" }), /No mod ghost/);
+  const mod = { morse: 2, id: "m1", title: "Test", request: "t", createdAt: new Date().toISOString(), match: { id: "app:spotify", name: "Spotify" }, parts: [{ kind: "web", css: "a{}" }], active: true };
+  await client.call("mods.save", { mod });
+  const json = await client.call("mods.export", { id: "m1" });
+  const imported = await client.call("mods.import", { payload: json });
+  assert.notEqual(imported.id, "m1");
+  assert.equal((await client.call("mods.list")).length, 2);
 });
 
-test("doctor over the socket", async () => {
+test("doctor over the socket", async (t) => {
   const { client, stop } = await startTestService();
+  t.after(stop);
   const d = await client.call("doctor");
-  assert.ok(d.rows.find((r) => r.label === "agent"));
-  assert.ok(d.rows.find((r) => r.label === "rea"));
-  await stop();
+  assert.equal(d.rows.find((r) => r.label === "rea").ok, true);
 });
 
-
-test("process watcher re-applies saved mods when an app appears, cleans up when it goes", async () => {
-  const store = makeModStore({ initial: [{
-    morse: 2, id: "mod_watch", title: "Hide ads", active: true,
-    match: { id: "app:spotify", name: "Spotify" }, parts: [{ kind: "web", css: ".ad{display:none}" }],
-  }] });
-  const targets = [require_target("Spotify", "app:spotify", 4242)];
-  const comp = fakeComposition({ mods: store, targets });
-  const { service, composition, stop } = await startTestService({ composition: comp, watchInterval: 30 });
-  // The watcher ran on start; wait a beat and confirm the mod was applied.
-  await waitUntil(() => service.watcher.tracked === 1, 2000);
-  assert.ok(composition.adapters._events.some((e) => e[1] === "apply"));
-  // App exits -> cleanup reverts + detaches.
+test("watcher: saved mods come back when their app runs, and go when it exits", async (t) => {
+  const targets = [fakeTarget()];
+  const comp = fakeComposition({ targets });
+  await comp.mods.save({ morse: 2, id: "mw", title: "Hide ads", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: ".ad{display:none}" }] });
+  const { service, stop } = await startTestService({ composition: comp, watchInterval: 30 });
+  t.after(stop);
+  await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2000, "applied on start");
   targets.length = 0;
-  await waitUntil(() => service.watcher.tracked === 0, 2000);
-  assert.ok(composition.adapters._events.some((e) => e[1] === "revert"));
-  await stop();
+  await waitUntil(() => service.watcher.tracked === 0, 2000, "cleaned up on exit");
+  assert.ok(comp.adapters._detaches >= 1);
+  // A quick exit after apply counts against the mod; two of them turn it off.
+  targets.push(fakeTarget());
+  await waitUntil(() => service.watcher.tracked === 1, 2000, "re-applied");
+  targets.length = 0;
+  await waitUntil(async () => (await comp.mods.get("mw")).active === false || (await comp.mods.get("mw"))._state?.disabledBySafeStart, 2000, "safe start");
+  assert.equal((await comp.mods.get("mw"))._state.crashes, 2);
 });
 
-function require_target(name, id, pid) {
-  return { id, name, pid, pids: [pid], exe: `/A/${name}`, kind: "electron",
-    capabilities: { web: { ok: true }, native: { ok: true }, ui: { ok: true } } };
-}
-async function waitUntil(fn, timeout = 2000) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeout) { if (await fn()) return; await new Promise((r) => setTimeout(r, 20)); }
-  throw new Error("waitUntil timed out");
-}
+test("watcher: a mod whose code fails is turned off; an unreachable app is retried later, not punished", async (t) => {
+  const comp = fakeComposition({ nativeUnavailable: true });
+  await comp.mods.save({ morse: 2, id: "bad", title: "Bad", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", js: "throw 1" }] });
+  await comp.mods.save({ morse: 2, id: "far", title: "Far", request: "", createdAt: "2026-01-02", active: true, match: { id: "app:spotify" }, parts: [{ kind: "native", target: { kind: "export", module: "a", symbol: "b" }, action: { kind: "observe", onEnter: "1" } }] });
+  const { stop } = await startTestService({ composition: comp, watchInterval: 30 });
+  t.after(stop);
+  await waitUntil(async () => (await comp.mods.get("bad")).active === false, 2000, "bad turned off");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal((await comp.mods.get("far")).active, true);
+  assert.equal(comp.adapters._log.filter(([n, op]) => n === "native" && op === "apply").length, 0);
+});
 
-test("clean shutdown detaches adapters and reverts previews", async () => {
-  const { client, service, composition, stop } = await startTestService();
-  await client.call("subscribe");
-  const { sessionId } = await client.call("session.open", {});
-  const c = collect(client, sessionId);
-  await client.call("session.request", { sessionId, text: "hide the sidebar" });
-  await c.waitFor("preview");
-  await service.stop(); // shutdown with an unsaved preview live
-  assert.ok(composition.adapters._events.some((e) => e[1] === "revert"));
-  assert.ok(composition.adapters._events.some((e) => e[1] === "detach"));
-  await stop();
+test("watcher idle cost: no saved mods, no process listing; an unchanged app set is listed once", async (t) => {
+  const comp = fakeComposition();
+  const { service, stop } = await startTestService({ composition: comp });
+  t.after(stop);
+  for (let i = 0; i < 5; i++) await service.watcher.tick();
+  assert.equal(comp.targets._calls.processes, 0);
+  await comp.mods.save({ morse: 2, id: "m", title: "M", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:slack" }, parts: [{ kind: "web", css: "b{}" }] });
+  service.watcher.invalidate();
+  for (let i = 0; i < 5; i++) await service.watcher.tick();
+  assert.equal(comp.targets._calls.processes, 5);
+  assert.equal(comp.targets._calls.list, 1);
+});
+
+test("idle sessions are closed and leave the app as it was", async (t) => {
+  const s = await openSession(t, { sessionIdleMs: 1 });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  await s.c.waitFor("done");
+  assert.equal(s.page().length, 1);
+  await new Promise((r) => setTimeout(r, 5));
+  await s.service.sessions.sweep();
+  assert.equal(s.service.sessions.count(), 0);
+  assert.deepEqual(s.page(), []);
+  assert.equal(s.composition.adapters._attaches, s.composition.adapters._detaches);
+});
+
+test("shutdown reverts previews and kept mods, detaches everything, and removes the socket", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  await s.c.waitFor("done");
+  await s.client.call("session.keep", { sessionId: s.sessionId });
+  const other = await s.client.call("session.open", { pid: 5000 });
+  const c2 = collect(s.client, other.sessionId);
+  await s.client.call("session.request", { sessionId: other.sessionId, text: "dim the header" });
+  await c2.waitFor("done");
+  assert.equal(s.composition.adapters._page("app:slack").length, 1);
+  await s.service.stop();
+  assert.deepEqual(s.page(), []);
+  assert.deepEqual(s.composition.adapters._page("app:slack"), []);
+  assert.equal(s.composition.adapters._attaches, s.composition.adapters._detaches);
+  await assert.rejects(fs.stat(s.sock));
+  await assert.rejects(fs.stat(s.sock + ".lock"));
+});
+
+test("a second daemon on the same socket refuses to start; the first keeps serving", async (t) => {
+  const s = await startTestService();
+  t.after(s.stop);
+  const { createService } = await import("../../src/service/service.js");
+  const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
+  await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
+  assert.equal((await s.client.call("status")).version, "2.0.0");
+  assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
+});
+
+test("screenshot: the page when the web adapter is attached, else the ui adapter's own reason", async (t) => {
+  const s = await openSession(t);
+  const sess = s.service.sessions.get(s.sessionId);
+  const deps = sess.agentDeps("look");
+  await assert.rejects(deps.sessions.ui.screenshot(), /No screen capture on this machine \(fake\)/);
+  await deps.sessions.web.inspect({ what: "outline" });
+  assert.deepEqual(await deps.sessions.ui.screenshot(), { mime: "image/png", base64: "iVBORw0KGgo=" });
+});
+
+test("a follow-up sent while the last run is still closing is not ended by that run", async (t) => {
+  // A run that says done, then takes a while to close its stream (as a real
+  // one does while it saves the conversation).
+  const comp = fakeComposition();
+  const gates = [];
+  comp.agent.runAgent = () => {
+    let open; const gate = new Promise((r) => (open = r)); gates.push(open);
+    return { cancel() { open(); }, async *[Symbol.asyncIterator]() { yield { type: "done", summary: "ok" }; await gate; yield { type: "exit", code: 0 }; } };
+  };
+  const s = await openSession(t, { composition: comp });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "one" });
+  await s.c.waitFor("done");
+  const mark = s.c.mark();
+  const second = s.client.call("session.request", { sessionId: s.sessionId, text: "two" });
+  await new Promise((r) => setTimeout(r, 50));
+  gates[0]();                       // the first run's stream closes now, after the second turn began
+  await second;
+  await s.c.waitFor("done", { from: mark });
+  gates[1]();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(s.c.byType("error"), []);
 });
