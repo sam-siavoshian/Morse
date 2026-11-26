@@ -16,7 +16,7 @@
 //   parts:result    { id, key, ok, error? }   what a click on a part did
 //   morse:render    { state, data }  screenshot harness only
 //   morse:state     { backend: { running, mode }, features }      the Morse Backend (Morse window)
-//   settings:state  settings         the current settings, plus catalog (Morse's models) and credits (Morse window)
+//   settings:state  settings         the current settings (Morse window)
 //   tray:state      reserved
 // To the shell (window.morse.send):
 //   morse:submit { text } · morse:answer { id, answer } | { id, grant } · morse:keep { title? }

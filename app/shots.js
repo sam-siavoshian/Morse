@@ -39,6 +39,7 @@ const written = [];
 // Morse's models, exactly as the service lists them.
 const { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } = await import("../src/agent/models.js");
 const CATALOG = { models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD };
+const MODEL_SETTINGS_ = () => ({ ...SETTINGS, agent: "openai", model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } });
 // Every example is a full feature: a part in the app, a part on the Morse
 // Backend, and storage. Nothing here is theming.
 
@@ -46,6 +47,7 @@ const HOTKEY = "Ctrl+Shift+Space";
 const TARGET = { name: "Excalidraw", kind: "browser" }; // .icon: the app's own icon, read from the page below as main.js reads it from the app
 const CAPS = { web: { ok: true }, native: { ok: false }, ui: { ok: true } };
 const SETTINGS = { effectiveHotkey: HOTKEY, hotkey: "", agent: "claude-code", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: true, loginSet: true, reduceMotion: false };
+const MODEL_SETTINGS = MODEL_SETTINGS_();
 const REQUEST = "Keep every board I draw and let me search old ones by what’s written on them";
 
 const MODS = [
@@ -82,6 +84,8 @@ const PREVIEW = {
 
 const OVERLAY = [
   ["overlay-bar", "The overlay over Excalidraw: say the feature you want", async (o) => { await open(o); }],
+  ["overlay-models", "Morse's models: the model menu at the foot of the composer, and the credits left", async (o) => { await open(o, { settings: MODEL_SETTINGS }); }],
+  ["overlay-models-open", "The model menu open: top and fast models with their maker's mark, GLM crossed out, or your own agent", async (o) => { await open(o, { settings: MODEL_SETTINGS }); await openSelect(o.win, "Model"); }],
   ["overlay-bar-typed", "A request typed with the keyboard, ready to send", async (o) => { await open(o); await type(o.win, REQUEST); }],
   ["overlay-working", "Building it: the step it's on, across the app, the server and storage", async (o) => { await open(o); await type(o.win, REQUEST); await key(o.win, "Return"); await events(o, WORKING); await sleep(1200); }],
   ["overlay-question", "Morse asks a question with choices", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
@@ -108,8 +112,6 @@ const WINDOW = [
   ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
   ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
   ["window-settings", "Settings: shortcut, built by, model, voice to text, server, sign in, motion", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
-  ["window-settings-models", "Settings with Morse's models on: credits, the top and fast models with their maker's mark, GLM not yet", async (w) => { await settingsState(w, { ...SETTINGS, agent: "openai", model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } }); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
-  ["window-settings-models-list", "Morse's models, scrolled to the list: top models, GLM crossed out, fast models", async (w) => { await settingsState(w, { ...SETTINGS, agent: "openai", model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } }); await click(w, "Settings", "[role=radio],[role=tab],button"); await sleep(300); await w.webContents.executeJavaScript("for (const el of document.querySelectorAll('*')) if (el.scrollHeight > el.clientHeight + 4 && getComputedStyle(el).overflowY !== 'visible') el.scrollTop = el.scrollHeight; true"); await sleep(400); }],
 ];
 
 // ---------------------------------------------------------------- driving
@@ -134,6 +136,19 @@ async function open(o, { mods = [], ...extra } = {}) {
   o.win.webContents.send("morse:open", { target: TARGET, capabilities: CAPS, settings: SETTINGS, sessionId: "shot", ...extra });
   o.win.webContents.send("morse:mods", { mods });
   await sleep(500);
+}
+// A kit Select opens on a pointer press, not a click.
+async function openSelect(win, name) {
+  if (await win.webContents.executeJavaScript(`!!document.querySelector("[data-slot=menu-trigger][aria-label=${JSON.stringify(name).slice(1,-1)}]")`)) return click(win, name, "[data-slot=menu-trigger]");
+  const ok = await win.webContents.executeJavaScript(`(() => {
+    const el = document.querySelector('[aria-label=${JSON.stringify(name)}]');
+    if (!el) return false;
+    const o = { bubbles: true, cancelable: true, pointerType: "mouse", button: 0, isPrimary: true };
+    el.dispatchEvent(new PointerEvent("pointerdown", o)); el.dispatchEvent(new MouseEvent("mousedown", o));
+    el.dispatchEvent(new PointerEvent("pointerup", o)); el.dispatchEvent(new MouseEvent("mouseup", o)); el.click();
+    return true; })()`);
+  if (!ok) throw new Error(`no select named "${name}"`);
+  await sleep(900);
 }
 async function events(o, list) { for (const e of list) { o.win.webContents.send("session.event", ev(e)); await sleep(90); } await sleep(700); }
 async function settingsState(w, s) { settingsNow = { ...s }; w.webContents.send("settings:state", s); await sleep(500); }

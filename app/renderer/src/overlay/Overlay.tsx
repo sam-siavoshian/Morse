@@ -9,19 +9,20 @@ import {
   AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
   Badge, Button, ComposerPrompt, ComposerSurface, Card, Chip, EmptyState, Field, IconButton, Input,
   ListGroup, ListRow, Menu, StatusNote, MenuItem, MenuPopup, MenuTrigger, NoticeBar, ProblemCard, Radar, SectionHeader,
+  MenuGroup, MenuGroupLabel, MenuRadioGroup, MenuRadioItem, MenuRadioItemIndicator,
   Shimmer, Stagger, StatusLabel, StepTrail, Switch, type StepTrailStep,
 } from "@sam/design-system";
 import {
   AppWindowIcon, ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ScanSearchIcon, ServerIcon, SettingsIcon,
-  ShieldCheckIcon, SquareCheckIcon, SquareIcon, Trash2Icon, Undo2Icon, XIcon,
+  ShieldCheckIcon, SquareCheckIcon, SquareIcon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, SparklesIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
-import { initial, reduce, stepStates, type Mod, type ModPart, type Permission, type State, type StepId } from "./model";
+import { builderPatch, builderValue, initial, reduce, stepStates, type Mod, type ModelInfo, type ModPart, type Permission, type State, type StepId } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
 
@@ -189,9 +190,13 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
               </Button>
             </div>
           </ComposerSurface.Main>
-          {s.changing ? (
-            <ComposerSurface.ContextStrip className="pr-3 pb-2.5 pl-3.5">
-              <Chip variant="soft" tone="sky" icon={<PencilIcon className="size-3" />}>{s.changing.title}</Chip>
+          {s.changing || s.settings.catalog ? (
+            <ComposerSurface.ContextStrip className="flex items-center gap-2 pr-3 pb-2 pl-2.5">
+              <ModelMenu s={s} dispatch={dispatch} />
+              {s.changing ? <Chip variant="soft" tone="sky" icon={<PencilIcon className="size-3" />}>{s.changing.title}</Chip> : null}
+              {s.settings.agent === "openai" && s.settings.credits ? (
+                <span className="ml-auto text-xs text-muted-foreground">{credits(s.settings.credits.balance)}</span>
+              ) : null}
             </ComposerSurface.ContextStrip>
           ) : null}
         </ComposerSurface.Host>
@@ -200,6 +205,77 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   );
 }
 
+
+// ---------------------------------------------------------------- the model menu
+
+const credits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 2 : 0 }).format(n)} credits`;
+
+/** The mark of whoever makes a model or an agent. */
+function maker(provider: string) {
+  if (provider === "openai") return <Brand name="openai" />;
+  if (provider === "claude-code") return <Brand name="claude-code" />;
+  if (provider === "codex") return <Brand name="codex" />;
+  if (provider === "auto") return <SparklesIcon />;
+  return <BrainIcon />;
+}
+
+const OWN_AGENTS = [
+  { value: "agent:claude-code", label: "Claude Code", provider: "claude-code" },
+  { value: "agent:codex", label: "Codex", provider: "codex" },
+] as const;
+
+/**
+ * Which model builds the next feature, at the foot of the composer: Morse's
+ * models, top and fast, each with its maker's mark; one not out yet is
+ * crossed out. A choice is saved at once. While the person's own coding agent
+ * builds (Settings, "Built by"), the trigger names it.
+ */
+function ModelMenu({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+  const st = s.settings;
+  const models = st.catalog?.models || [];
+  if (!models.length) return null;
+  const value = builderValue(st);
+  const pick = (next: string) => {
+    const patch = builderPatch(next, st);
+    dispatch({ type: "settings", patch });
+    morse.send("settings:set", patch);
+  };
+  const line = (icon: ReactNode, label: ReactNode) => <span className="inline-flex items-center gap-2 [&_svg]:size-4">{icon}{label}</span>;
+  const chosenModel = models.find((m) => `model:${m.id}` === value);
+  const chosenAgent = OWN_AGENTS.find((a) => a.value === value);
+  // "Automatic" (Settings' default) shows as your own agent until a model is picked here.
+  const shown = chosenModel ? line(maker(chosenModel.provider), chosenModel.label) : line(maker(chosenAgent?.provider || "auto"), chosenAgent?.label || "Your agent");
+  const item = (m: ModelInfo) => (
+    <MenuRadioItem key={m.id} value={`model:${m.id}`} disabled={!m.available}>
+      <span className="flex w-full items-center gap-2 [&_svg]:size-4">
+        {maker(m.provider)}
+        <span className={m.available ? "text-foreground" : "text-muted-foreground line-through"}>{m.label}</span>
+        <span className="ml-auto pl-4 text-xs text-muted-foreground">{m.available ? m.note : "Soon"}</span>
+        <MenuRadioItemIndicator />
+      </span>
+    </MenuRadioItem>
+  );
+  return (
+    <Menu>
+      <MenuTrigger render={<Button variant="ghost" size="xs" aria-label="Model" />}>
+        {shown}
+        <ChevronDownIcon className="size-3.5 opacity-70" />
+      </MenuTrigger>
+      <MenuPopup side="top" align="start" width="content">
+        <MenuRadioGroup value={value} onValueChange={(next: unknown) => { if (typeof next === "string") pick(next); }}>
+          <MenuGroup>
+            <MenuGroupLabel>Top models</MenuGroupLabel>
+            {models.filter((m) => m.tier === "top").map(item)}
+          </MenuGroup>
+          <MenuGroup>
+            <MenuGroupLabel>Fast models</MenuGroupLabel>
+            {models.filter((m) => m.tier === "fast").map(item)}
+          </MenuGroup>
+        </MenuRadioGroup>
+      </MenuPopup>
+    </Menu>
+  );
+}
 
 // ---------------------------------------------------------------- working
 
@@ -501,7 +577,8 @@ function useReportSize(open: boolean) {
     if (!open || !el) return;
     let last = -1;
     const report = () => {
-      const dialog = document.querySelector("[data-slot=alert-dialog-popup],[role=alertdialog]");
+      // A dialog, or a menu or list opened from the card, needs the window's full height to fit.
+      const dialog = document.querySelector("[data-slot=alert-dialog-popup],[role=alertdialog],[data-slot=select-popup],[data-slot=menu-popup]");
       const height = dialog ? 640 : Math.ceil(el.getBoundingClientRect().height);
       if (height !== last) { last = height; morse.send("morse:size", { height }); }
     };

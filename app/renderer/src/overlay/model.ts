@@ -7,7 +7,48 @@ export const STEP_ORDER: readonly StepId[] = ["read", "backend", "storage", "wir
 
 export interface Target { name?: string; kind?: string; icon?: string }
 export interface Capabilities { web?: { ok?: boolean }; native?: { ok?: boolean }; ui?: { ok?: boolean } }
-export interface Settings { effectiveHotkey?: string; hotkey?: string; reduceMotion?: boolean; [k: string]: unknown }
+/** One of Morse's models, as the service lists it (src/agent/models.js modelList). */
+export interface ModelInfo {
+  id: string;
+  provider: string;
+  providerName: string;
+  label: string;
+  tier: "top" | "fast";
+  note?: string;
+  available: boolean;
+  credits: { input: number; output: number } | null;
+}
+export interface Catalog { models: ModelInfo[]; defaultModel: string }
+export interface Credits { balance: number; spent?: number }
+
+export interface Settings {
+  effectiveHotkey?: string;
+  hotkey?: string;
+  reduceMotion?: boolean;
+  agent?: string;
+  model?: string;
+  /** Morse's models and the person's credits, sent with the settings when the overlay opens. */
+  catalog?: Catalog;
+  credits?: Credits;
+  [k: string]: unknown;
+}
+
+/** What the model menu shows as chosen: "model:<id>" for Morse's models, "agent:<name>" for the person's own agent. */
+export function builderValue(settings: Settings): string {
+  if (settings.agent === "openai") {
+    const models = settings.catalog?.models || [];
+    const id = models.some((m) => m.id === settings.model && m.available) ? settings.model : settings.catalog?.defaultModel;
+    return `model:${id}`;
+  }
+  return `agent:${settings.agent || "auto"}`;
+}
+
+/** The settings a menu choice stands for. */
+export function builderPatch(value: string, settings: Settings): { agent: string; model: string } {
+  if (value.startsWith("model:")) return { agent: "openai", model: value.slice(6) };
+  const agent = value.slice(6) || "auto";
+  return { agent, model: settings.agent === "openai" ? "auto" : String(settings.model || "auto") };
+}
 
 export interface ModPart { kind: "web" | "native" | "ui" | "backend"; feature?: string; title?: string; summary?: string; storage?: boolean }
 export interface Mod { id: string; title: string; request?: string; active?: boolean; parts?: ModPart[]; match?: { name?: string } }
@@ -73,6 +114,7 @@ export type Action =
   | { type: "back" }
   | { type: "retry" }
   | { type: "busy"; busy: "keep" | "undo" }
+  | { type: "settings"; patch: Partial<Settings> }
   | { type: "mods"; mods: Mod[] }
   | { type: "show-mods"; mods?: Mod[] }
   | { type: "hide" }
@@ -135,6 +177,8 @@ export function reduce(s: State, a: Action): State {
       return { ...s, screen: "bar", error: null, draft: s.request };
     case "busy":
       return { ...s, busy: a.busy };
+    case "settings":
+      return { ...s, settings: { ...s.settings, ...a.patch } };
     case "mods":
       return { ...s, mods: a.mods };
     case "show-mods":
@@ -161,10 +205,16 @@ export function reduce(s: State, a: Action): State {
           return { ...s, screen: "permission", permission: { ...(e.permission || {}), id: e.id } };
         case "preview":
           return { ...s, screen: "preview", preview: previewFrom(e), changing: null, busy: null };
-        case "done":
+        case "done": {
+          // A run on Morse's models says what it cost; the balance shown follows.
+          const spent = Number(e.usage?.credits);
+          if (Number.isFinite(spent) && spent > 0 && s.settings.credits) {
+            s = { ...s, settings: { ...s.settings, credits: { ...s.settings.credits, balance: Math.round((s.settings.credits.balance - spent) * 100) / 100 } } };
+          }
           return e.mod
             ? { ...s, screen: "preview", preview: previewFrom(e), busy: null, changing: null }
             : { ...s, screen: "bar", changing: null, busy: null, notice: { text: doneWords(e.summary), tone: "done" } };
+        }
         case "error":
           return { ...s, screen: "error", busy: null, error: { message: String(e.message || ""), hint: e.hint, details: e.details } };
         case "cancelled":

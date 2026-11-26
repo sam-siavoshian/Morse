@@ -128,6 +128,9 @@ async function openOverlay() {
   let settings = {};
   try {
     settings = await call("settings.get");
+    // The overlay's model menu: Morse's models and the person's credits.
+    const [catalog, credits] = await Promise.all([quiet("models.list"), quiet("credits.get")]);
+    settings = { ...settings, ...(catalog ? { catalog } : {}), ...(credits ? { credits } : {}) };
     const open = await call("session.open", {});
     open.target = { ...open.target, icon: await appIcon(open.target) };
     current = { sessionId: open.sessionId, target: open.target };
@@ -327,9 +330,7 @@ function openSettings() {
 }
 async function refreshSettings(next) {
   if (!settingsWin || settingsWin.isDestroyed()) return;
-  // Morse's models and the person's credits ride along with the settings.
-  const [settings, models, credits] = await Promise.all([next || quiet("settings.get"), quiet("models.list"), quiet("credits.get")]);
-  settingsWin.webContents.send("settings:state", { ...(settings || {}), ...(models ? { catalog: models } : {}), ...(credits ? { credits } : {}) });
+  settingsWin.webContents.send("settings:state", next || await quiet("settings.get") || {});
 }
 
 // ---- lifecycle -------------------------------------------------------------

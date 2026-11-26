@@ -1,9 +1,11 @@
 # Morse's models and credits
 
-Turn on **Use Morse's models** in Settings and Morse builds features with its own models. You don't need a coding agent of your own. Each request uses credits.
+Pick a model from the menu at the bottom of the overlay, under the box where you type. Morse then builds features with that model. You don't need a coding agent of your own. Each request uses credits, and the overlay shows how many you have left.
 
-![Settings with Morse's models on](screenshots/v2/window-settings-models-dark.png)
-![The model list](screenshots/v2/window-settings-models-list-dark.png)
+![The model menu in the overlay](screenshots/v2/overlay-models-dark.png)
+![The model menu open](screenshots/v2/overlay-models-open-dark.png)
+
+To go back to your own coding agent (Claude Code or Codex), choose it under **Built by** in Settings.
 
 ## The models
 
