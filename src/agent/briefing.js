@@ -9,6 +9,8 @@
 // data block. Fence markers inside such a string are neutralised, so app text
 // cannot close its block early. buildBriefing is pure.
 
+import { skillRef } from "./skills/index.js";
+
 const OPEN = (label) => `<<app-data: ${label}>>`;
 const CLOSE = "<<end app-data>>";
 
@@ -92,7 +94,7 @@ ${modLines}
    - what the client part shows or does inside the app, what it sends to the backend, and what it needs back;
    - the backend feature: an id, each route (method, path, input, output), and any job that must run later or on a schedule;
    - the data: the tables (or keys) it stores, in what shape, and when each is read back.
-3. **Build the backend first.** Read \`.reference/backend-README.md\` in your workspace (the full feature contract) and \`.reference/send-later/\`, a complete feature to model yours on: a client part, routes, a database with migrations, a scheduled job, and pushes back to the client. Then write your folder \`<id>/\`:
+3. **Build the backend first.** When the feature needs a backend, follow the Morse Backend skill at \`${skillRef("morse-backend")}\` in your workspace: the authoritative guide to what the backend is, how it is started (Morse starts it, not you), how you talk to it, how to self-host a feature, how to add an endpoint, and how the client part — web or native — reaches it. Read \`.reference/backend-README.md\` (the full feature contract) and \`.reference/send-later/\`, a complete feature to model yours on: a client part, routes, a database with migrations, a scheduled job, and pushes back to the client. Then write your folder \`<id>/\`:
    - \`feature.json\`: \`id\` (equal to the folder name), \`title\`, \`handler: "handler.js"\`, \`routes: [{ method, path, handler }]\`, and as needed \`jobs: [names]\`, \`schedules: [{ job, every }]\`, \`database: { migrations: "migrations" }\`, \`permissions: { hosts: [], secrets: [], capabilities: [] }\`.
    - \`handler.js\`: route exports \`(req, res, ctx)\` (\`req.params\`, \`req.query\`, \`req.json()\`; answer with \`res.json(value, status?)\` or return a value) and job exports \`(job, ctx)\`.
    - \`migrations/001_init.sql\` and so on: the schema, applied in order, each once; to change it later, add a new file.

@@ -16,6 +16,7 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { TOOL_DEFS, boundText } from "../tools.js";
 import { inWorkspace, ToolError } from "../bridge.js";
+import { skillsText } from "../skills/index.js";
 
 export const name = "api";
 export const DEFAULT_MODEL = "claude-opus-5-5";
@@ -92,13 +93,19 @@ export async function runApi(ctx) {
   const tools = [...TOOL_DEFS, ...FILE_TOOLS].map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }));
   const sdk = ctx.sdk || new (await import("@anthropic-ai/sdk")).default({ apiKey: ctx.apiKey || process.env.ANTHROPIC_API_KEY });
 
+  // This runner has no reliable file workspace to point the model at, so the
+  // skills ride in the system prompt alongside the briefing (the single source
+  // of truth is src/agent/skills). placeReference also drops the files in the
+  // workspace, which this runner's workspace_read can reach as a fallback.
+  const system = `${briefing}\n\n${skillsText()}`;
+
   const messages = [...history];
   const first = images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.base64 } }));
   messages.push({ role: "user", content: first.length ? [...first, { type: "text", text: request }] : request });
 
   for (let step = 0; step < maxSteps; step++) {
     if (signal?.aborted) throw new Error("Cancelled.");
-    const params = { model, max_tokens: 64000, system: briefing, tools, messages };
+    const params = { model, max_tokens: 64000, system, tools, messages };
     const msg = typeof sdk.messages.stream === "function"
       ? await sdk.messages.stream(params, { signal }).finalMessage()
       : await sdk.messages.create(params, { signal });

@@ -32,6 +32,7 @@ import { paths } from "../shared/paths.js";
 import { buildBriefing } from "./briefing.js";
 import { createToolHandlers, startBridgeServer } from "./bridge.js";
 import { TOOL_DEFS } from "./tools.js";
+import { skillFiles } from "./skills/index.js";
 import { createChannel } from "./runners/channel.js";
 import { runCli } from "./runners/cli.js";
 import claudeCode from "./runners/claude-code.js";
@@ -230,13 +231,21 @@ function toolLabel({ name }) {
   return { type: "tool", name: tool, label: "Working" };
 }
 
-// The Morse Backend's feature contract and its full-stack example, copied into
-// the workspace: the agent's file tools reach nothing outside it.
+// The Morse Backend's feature contract, its full-stack example, and the Morse
+// skills, copied into the workspace: the agent's file tools reach nothing
+// outside it. The skills come from src/agent/skills (one source of truth, so
+// every file-workspace runner gets the same set); the API runner also appends
+// their text to its system prompt.
 async function placeReference(workspace) {
   const dir = path.join(workspace, ".reference");
   await fs.mkdir(dir, { recursive: true });
   await fs.cp(path.join(BACKEND_DIR, "README.md"), path.join(dir, "backend-README.md")).catch(() => {});
   await fs.cp(path.join(BACKEND_DIR, "examples", "send-later"), path.join(dir, "send-later"), { recursive: true, force: true }).catch(() => {});
+  for (const { src, dest } of skillFiles()) {
+    const abs = path.join(workspace, dest);
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    await fs.cp(src, abs, { force: true }).catch(() => {});
+  }
 }
 
 async function readJson(file) {
