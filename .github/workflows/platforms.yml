@@ -66,7 +66,7 @@ jobs:
           const srv = http.createServer((q, s) => { console.log("  server got", q.url); s.end("<title>hi</title>hi"); });
           await new Promise((r) => srv.listen(0, "127.0.0.1", r));
           const url = `http://127.0.0.1:${srv.address().port}/`;
-          for (const [label, extra, opts] of [["node-spawn port=9334", ["--remote-debugging-port=9334"], {}], ["node-spawn port=0", ["--remote-debugging-port=0"], {}], ["detached", ["--remote-debugging-port=9335"], { detached: true }]]) {
+          for (const [label, extra, opts] of [["node-spawn port=9334", ["--remote-debugging-port=9334"], {}], ["node-spawn port=0", ["--remote-debugging-port=0"], {}], ["no network sandbox", ["--remote-debugging-port=9335", "--disable-features=NetworkServiceSandbox"], {}]]) {
             const prof = mkdtempSync(path.join(os.tmpdir(), "probe-"));
             const c = spawn(CHROME, ["--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${prof}`, ...extra, url], { stdio: ["ignore", "ignore", "pipe"], ...opts });
             let err = ""; c.stderr.on("data", (d) => (err += d));

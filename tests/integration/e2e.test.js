@@ -67,7 +67,13 @@ async function startChromium(url, { debugPort = true } = {}) {
     // Linux: as root, and on hosts that restrict unprivileged user namespaces
     // (Ubuntu 24.04, GitHub's runners), Chromium's sandbox can't start and the
     // browser exits at once. Playwright passes this flag by default for the same reason.
-    ...(process.platform === "linux" ? ["--no-sandbox"] : []), ...(debugPort ? ["--remote-debugging-port=0"] : []), url];
+    ...(process.platform === "linux" ? ["--no-sandbox"] : []),
+    // Windows runner: Chromium's network service sandbox fails there ("Network
+    // service crashed or was terminated, restarting service", after an access
+    // denied), and the navigation in flight is lost, so the first page stays "".
+    // The test's own Chromium runs the network service unsandboxed there.
+    ...(process.platform === "win32" ? ["--disable-features=NetworkServiceSandbox"] : []),
+    ...(debugPort ? ["--remote-debugging-port=0"] : []), url];
   const child = spawn(CHROME, args, { stdio: "ignore", detached: false });
   child.on("error", () => {});
   if (debugPort) await waitUntil(() => existsSync(path.join(profile, "DevToolsActivePort")), 15000, "Chromium up");

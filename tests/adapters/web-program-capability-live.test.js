@@ -63,6 +63,11 @@ test("web program capability: a saved feature lists, opens, focuses and closes t
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "morse-prog-cap-"));
   const args = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", `${origin}/start`];
   if (process.platform === "linux") args.unshift("--no-sandbox");
+  // Windows runner: Chromium's network service sandbox fails there ("Network
+  // service crashed or was terminated, restarting service", after an access
+  // denied), and the navigation in flight is lost, so the first page stays "".
+  // This test's own Chromium runs the network service unsandboxed there.
+  if (process.platform === "win32") args.unshift("--disable-features=NetworkServiceSandbox");
   const proc = spawn(exe, args, { stdio: "ignore" });
   let exited = false;
   proc.on("exit", () => { exited = true; });
