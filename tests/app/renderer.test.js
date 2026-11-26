@@ -347,6 +347,8 @@ test("parts: draws a mod's overlay parts at their rects, reports clicks and wher
     await o.p.getByRole("switch").click();
     assert.deepEqual(await o.last("parts:click"), { id: "p2", key: "e0.1" });
     await o.emit("morse:parts", { parts: [] });
+    // Parts leave with the kit's exit motion, so wait for them to go.
+    await o.p.getByRole("button").first().waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
     assert.equal(await o.p.getByRole("button").count(), 0, "removed when the shell says so");
   });
 });

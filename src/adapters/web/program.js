@@ -102,9 +102,19 @@ export function createProgram(ctx) {
     return { id: r.targetId, window: w?.windowId ?? null };
   }
 
+  // Closed means gone from the program's targets, not just asked: a busy
+  // program (an internal page mid-load, a slow CI machine) can leave the page
+  // open after the first request. Ask again once, then report the truth.
   async function close(id) {
-    const ok = await root.send("Target.closeTarget", { targetId: id }).then(r => r?.success !== false, () => false);
-    return ok;
+    const gone = async () => !((await root.send("Target.getTargets").catch(() => null))?.targetInfos || []).some(t => t.targetId === id);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await root.send("Target.closeTarget", { targetId: id }).catch(() => {});
+      for (let i = 0; i < 30; i++) {
+        if (await gone()) return true;
+        await new Promise(r => setTimeout(r, 100));
+      }
+    }
+    return gone();
   }
 
   async function bounds(windowId) {

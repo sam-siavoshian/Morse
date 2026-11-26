@@ -229,7 +229,7 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
     session = null;
     const fresh = await web.attach(target);
     try {
-      const left = (await until(async () => { const l = (await fresh.pages()).pages; return l.length === 2 && l; })) || (await fresh.pages()).pages;
+      const left = (await until(async () => { const l = (await fresh.pages()).pages; return l.length === 2 && l; }, 15000)) || (await fresh.pages()).pages;
       assert.deepEqual(left.map(p => p.url).sort(), [`${origin}/second`, `${origin}/start`], `what is left: ${left.map(p => p.url)}`);
       assert.equal(await fresh.inspect({ what: "eval", expression: "typeof window.__morseKit + document.querySelectorAll('[data-morse-css]').length" }).then(r => r.value), "undefined0");
     } finally { await fresh.detach(); }
