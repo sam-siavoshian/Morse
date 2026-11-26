@@ -1,16 +1,16 @@
 {
   "name": "morse-cli",
   "version": "0.3.4",
-  "description": "A universal shortcut for your apps. Press it over any app, say what you want, and Morse reverse engineers and changes it — client-side or with a local supplementary backend. Save, edit and share your mods.",
+  "description": "Add the features your apps are missing. Press a shortcut over any app, describe a feature, and your AI coding tool builds it — on your own computer.",
   "license": "MIT",
   "type": "module",
   "homepage": "https://getmorse.vercel.app/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sam-siavoshian/RRAA.git"
+    "url": "git+https://github.com/sam-siavoshian/Morse.git"
   },
   "bugs": {
-    "url": "https://github.com/sam-siavoshian/RRAA/issues"
+    "url": "https://github.com/sam-siavoshian/Morse/issues"
   },
   "keywords": [
     "morse",
@@ -33,13 +33,13 @@
     "CHANGELOG.md"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "scripts": {
     "morse": "node src/service/cli.js",
     "start": "node src/service/cli.js start",
     "doctor": "node src/service/cli.js doctor",
-    "desktop": "node app/main.js",
+    "desktop": "npm --prefix app start",
     "test": "node tests/helpers/disk.js && node --test --test-timeout=300000 tests/targets/*.test.js tests/rea/*.test.js tests/adapters/*.test.js tests/mods/*.test.js tests/agent/*.test.js tests/backend/*.test.js tests/service/*.test.js tests/app/*.test.js tests/integration/*.test.js"
   },
   "dependencies": {
