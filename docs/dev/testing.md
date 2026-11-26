@@ -24,7 +24,9 @@ that look like real failures. So the run stops if the temp folder has less
 than 2 GB free (change it with `MORSE_TEST_MIN_FREE_GB`). Each test has a
 5-minute limit, so a stuck test fails instead of blocking the run.
 
-CI (`.github/workflows/ci.yml`) runs `npm test`.
+CI runs `npm test` on Linux (`.github/workflows/ci.yml`, with Xvfb and
+Chromium) and on real macOS and Windows runners (`.github/workflows/platforms.yml`,
+one run per commit, never cancelled by the next push). See "macOS and Windows" below.
 
 ## What runs for real, and what skips
 
@@ -41,6 +43,7 @@ with no display and no optional dependencies. Tests that need something real
 | `backend/docker.test.js` | a Docker daemon | "docker daemon not available" |
 | `integration/e2e.test.js` (real agent) | Claude Code signed in | skipped unless `claudeSignedIn()` |
 | `targets/real.test.js` | a platform/`/proc` | skips on the wrong platform, or cleanly when `/proc`/`ps` are absent |
+| `platform/macos.test.js`, `platform/windows.test.js` | that OS | "macOS only" / "Windows only"; on the OS, only what it withholds (see "macOS and Windows") |
 
 On a machine with none of these, `npm test` checks the logic of every area
 and skips the live tests. With Frida, Chromium, REA, Docker or a signed-in
@@ -135,6 +138,43 @@ GTK calculator's buttons and reads its display; and it fills, types into,
 reverts and opens a menu in a GTK text editor. `parts-demo.mjs` is described
 in `app/README.md` ("Parts over an app").
 
-What isn't covered: Wayland-only sessions (other apps' windows are hidden
-there; Morse says so), and the macOS (System Events / AX helper) and Windows
-(UI Automation) paths, which are tested against recorded output only.
+What isn't covered here: Wayland-only sessions (other apps' windows are
+hidden there; Morse says so). The macOS and Windows paths run for real on
+their own CI runners (next section).
+
+## macOS and Windows
+
+`tests/platform/macos.test.js` and `tests/platform/windows.test.js` run only
+on their own OS (they skip elsewhere, so `npm test` stays the same command
+everywhere). The Platforms workflow runs `npm test` on `macos-latest` and
+`windows-latest`. What they drive, with apps that ship with the OS:
+
+| | macOS (GitHub's macOS 26 arm64 runner) | Windows (Windows Server 2025 runner) |
+|---|---|---|
+| targets | classify TextEdit, Calculator, Safari (bundle, codesign facts, SIP status); a running Calculator through fromPid / list / find; a program compiled here, plain and with the hardened runtime | classify Notepad (signed PE), MSBuild (.NET), csc (native); Notepad and a WinForms program compiled with csc through fromPid / list; frontmost |
+| ui | TextEdit through System Events (JXA): tree, setValue, type, key (cmd+a), bounds | Notepad: tree, setValue, type, key (ctrl+a, Escape), a menu opened (checked with FindWindow), bounds, capture; WinForms: fill a box, press a button, read the label |
+| service | the unix socket (0600 in a 0700 folder), one daemon per home; the LaunchAgent plist (plutil) | the named pipe (one per Morse home), one daemon per home |
+| web | Playwright's Chromium (Chrome for Testing.app) from its pid alone | Microsoft Edge from its pid alone |
+| native | Frida attach to a running program compiled here | not run (the test programs are built with cc, as on Unix) |
+
+What the runners don't allow, so those tests skip with the reason:
+
+- macOS: Frida can't instrument any process as the runner user (spawn and
+  attach both time out). Morse doesn't escalate. On a Mac where Frida works,
+  the same test proves attach, replace and revert.
+- GitHub's macOS runners run with SIP off. Morse reads that (`signing.sipEnabled`)
+  and still leaves system apps alone.
+- System Events works on the runners (the image allows Accessibility for the
+  runner's tools). On a person's Mac, Morse needs the Accessibility permission
+  for System Events / osascript; nothing here grants it.
+
+Windows notes that shaped the code:
+
+- On Windows Server 2025 / Windows 11 24H2 the managed UI Automation client
+  can fail to load its Win32 proxies (classic controls read as bare panes).
+  `src/adapters/ui/win-uia.js` falls back to MSAA (IAccessible) for those, and
+  presses a Win32 control through MSAA when its UIA pattern refuses.
+- The runner's Docker daemon runs Windows containers, so the Morse Backend runs
+  as a process there (the backend image is a Linux image).
+- Chromium's network-service sandbox fails on the runner; the tests that start
+  their own Chromium pass `--disable-features=NetworkServiceSandbox` there.
