@@ -65,7 +65,7 @@ jobs:
           whoami /groups | Select-String "Mandatory Level"
           Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
           try { Add-Type -AssemblyName UIAutomationClientsideProviders; "providers assembly: " + ([AppDomain]::CurrentDomain.GetAssemblies() | ? { $_.GetName().Name -eq 'UIAutomationClientsideProviders' }).Location } catch { "providers assembly: " + $_ }
-          try { [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly([UIAutomationClientsideProviders.UIAutomationClientSideProviders].Assembly.GetName()); "registered" } catch { "register: " + $_ }
+          try { $t = [UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable; "table: " + $t.Count + " entries"; [System.Windows.Automation.ClientSettings]::RegisterClientSideProviders($t); "registered the table" } catch { "register table: " + $_ + " | " + $_.Exception.InnerException }
           $h = (Get-Process -Id $n.Id).MainWindowHandle
           $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
           foreach ($w in @([System.Windows.Automation.TreeWalker]::RawViewWalker, [System.Windows.Automation.TreeWalker]::ControlViewWalker)) {
@@ -75,21 +75,6 @@ jobs:
           "-- FindAll descendants"
           $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | Select-Object -First 25 | % { $k = $_.Current; "{0} | class={1} | name={2}" -f $k.ControlType.ProgrammaticName, $k.ClassName, $k.Name }
           Stop-Process -Id $n.Id -Force
-      - name: Headless Chromium probe (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        continue-on-error: true
-        run: |
-          CHROME=$(node -e 'console.log(require("playwright").chromium.executablePath())')
-          python -m http.server 8765 >/dev/null 2>&1 & SRV=$!
-          sleep 2; curl -s -o /dev/null -w "server: %{http_code}\n" http://127.0.0.1:8765/
-          for mode in "--headless=new" ""; do
-            P=$(mktemp -d)
-            "$CHROME" $mode --no-first-run --no-default-browser-check --remote-debugging-port=9333 --user-data-dir="$P" http://127.0.0.1:8765/ >/dev/null 2>&1 & C=$!
-            sleep 8; echo "mode [$mode]:"; curl -s http://127.0.0.1:9333/json/list | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).map(x=>x.type+" "+x.url).join("\n"))}catch(e){console.log("no list",s.slice(0,200))}})'
-            taskkill //PID $C //T //F >/dev/null 2>&1; sleep 2
-          done
-          kill $SRV || true
       - name: npm test
         shell: bash
         run: npm test 2>&1 | tee test.log; exit ${PIPESTATUS[0]}

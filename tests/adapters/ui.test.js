@@ -347,7 +347,7 @@ test("ui adapter: probe and attach are gated on ownership", async () => {
 test("Windows UIA scripts load the client-side providers, so Win32 controls aren't bare panes", async () => {
   const { winUiaTreeScript, winActScript } = await import("../../src/adapters/ui/ax.js");
   for (const s of [winUiaTreeScript(7), winActScript(7, { kind: "press", path: [0] })]) {
-    assert.match(s, /RegisterClientSideProviderAssembly/);
-    assert.ok(s.indexOf("RegisterClientSideProviderAssembly") < s.indexOf("FromHandle"), "registered before the first element is read");
+    assert.match(s, /RegisterClientSideProviders\(/);
+    assert.ok(s.indexOf("RegisterClientSideProviders(") < s.indexOf("FromHandle"), "registered before the first element is read");
   }
 });

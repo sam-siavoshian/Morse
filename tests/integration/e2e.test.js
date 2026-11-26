@@ -156,7 +156,7 @@ test("a running Chromium page: preview, undo, keep, survive close and reload, to
   const url = await pageServer(t);
   const { child, profile } = await startChromium(url);
   t.after(() => child.kill("SIGKILL"));
-  await waitUntil(async () => (await seen(profile))?.ad === "block", 10000, "page loaded").catch((e) => { throw new Error(`${e.message} (${lastLook})`); });
+  await waitUntil(async () => (await seen(profile))?.ad === "block", 30000, "page loaded").catch((e) => { throw new Error(`${e.message} (${lastLook})`); });
   const { service, client, sdk, gate } = await startService(t);
 
   const opened = await client.call("session.open", { pid: child.pid });

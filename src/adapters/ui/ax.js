@@ -458,10 +458,13 @@ function run(argv) {
 
 // The client-side providers are what give classic Win32 controls (buttons,
 // edit boxes, menus) their real control types and patterns in the managed
-// UIA client; without them every Win32 control reads as a bare Pane.
+// UIA client; without them every Win32 control reads as a bare Pane (seen on
+// Windows Server 2025, where they weren't loaded on their own, and where
+// RegisterClientSideProviderAssembly throws, so the table is registered
+// directly).
 const PS_UIA_PRELUDE = pid => `$ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,UIAutomationClientsideProviders
-try { [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly([UIAutomationClientsideProviders.UIAutomationClientSideProviders].Assembly.GetName()) } catch {}
+try { [System.Windows.Automation.ClientSettings]::RegisterClientSideProviders([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable) } catch {}
 $p = Get-Process -Id ${Number(pid)}
 if ($p.MainWindowHandle -eq [IntPtr]::Zero) { exit 2 }
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
