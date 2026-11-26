@@ -29,10 +29,27 @@ export function signingFacts(host, { exe, bundle } = {}) {
 // codesign prints the signature report on stderr and the entitlements plist
 // on stdout, and exits 1 for an unsigned file, so both streams are read
 // whatever the exit code.
+//   sip:        the app is in a SIP-protected location (a system app)
+//   sipEnabled: whether SIP is on on this Mac (csrutil), null when unknown.
+//               Seen for real: GitHub's macOS runners run with SIP off. Morse
+//               leaves system apps alone either way; this keeps what it says
+//               about them true.
 function macSigning(host, { exe, bundle }) {
   const sip = isSipProtected(exe) || isSipProtected(bundle);
   const out = host.run("codesign", ["--display", "--verbose=2", "--entitlements", ":-", bundle || exe], { all: true });
-  return { sip, ...parseCodesign(out) };
+  return { sip, ...(sip && { sipEnabled: sipStatus(host) }), ...parseCodesign(out) };
+}
+
+const sipCache = new WeakMap();
+function sipStatus(host) {
+  if (!sipCache.has(host)) sipCache.set(host, parseCsrutil(host.run("csrutil", ["status"], { all: true })));
+  return sipCache.get(host);
+}
+
+// `csrutil status` → true (enabled, also "enabled (Custom Configuration)"), false, or null.
+export function parseCsrutil(out) {
+  const m = /System Integrity Protection status:\s*(enabled|disabled)/i.exec(String(out ?? ""));
+  return m ? m[1].toLowerCase() === "enabled" : null;
 }
 
 // codesign output → { signed, hardened, getTaskAllow, teamId, authority,

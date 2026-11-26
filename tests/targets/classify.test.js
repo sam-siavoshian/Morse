@@ -6,7 +6,7 @@ import { classify } from "../../src/targets/index.js";
 import { psScript } from "../../src/shared/powershell.js";
 import { computeCapabilities } from "../../src/targets/capabilities.js";
 import {
-  makeHost, plistXml, elf, pe, asar,
+  makeHost, plistXml, elf, pe, asar, macho,
   macElectronBundle, macNotesApp, macNativeApp, winNativeApp, winDotnetApp, winElectronApp, linuxElfApp,
 } from "./helpers.js";
 
@@ -65,6 +65,21 @@ test("a SIP-protected system app is a UI target only", () => {
   const caps = computeCapabilities({ ...c, owner: mine, platform: "darwin" });
   assert.deepEqual([caps.web.ok, caps.native.ok, caps.ui.ok], [false, false, true]);
   assert.match(caps.native.reason, /SIP/);
+});
+
+// Seen on GitHub's macOS runners: SIP is off. A system app stays out of scope,
+// and Morse says what is actually true.
+test("a system app on a Mac with SIP off: still out of scope, and not called SIP-protected", () => {
+  const cs = "CodeDirectory v=20500 size=1 flags=0x0(none) hashes=1\nIdentifier=com.apple.Notes\n";
+  for (const [status, enabled] of [["System Integrity Protection status: disabled.\n", false], ["System Integrity Protection status: enabled.\n", true], [null, null]]) {
+    const run = (f) => (f === "codesign" ? cs : f === "csrutil" ? status : null);
+    const c = classify("/System/Applications/Notes.app", { host: makeHost({ platform: "darwin", files: macNotesApp(), run }) });
+    assert.equal(c.signing.sip, true);
+    assert.equal(c.signing.sipEnabled, enabled);
+    const caps = computeCapabilities({ ...c, owner: mine, platform: "darwin" });
+    assert.equal(caps.native.ok, false);
+    assert.match(caps.native.reason, enabled === false ? /SIP is off on this Mac/ : /protected by SIP/);
+  }
 });
 
 test("Windows: native PE, managed PE (.NET Framework, no runtimeconfig), Electron", () => {
@@ -128,4 +143,20 @@ test("capabilities: web only for Chromium-family kinds; not-running apps are jud
   assert.equal(computeCapabilities({ kind: "webview", format: "pe", owner: null, platform: "win32" }).web.ok, false);
   assert.equal(computeCapabilities({ kind: "native", format: "elf", owner: null, platform: "linux" }).native.ok, true);
   assert.equal(computeCapabilities({ kind: "unknown", format: null, owner: mine, platform: "linux" }).native.ok, false);
+});
+
+// Seen on a real Mac: Playwright's Chromium is "Google Chrome for Testing.app",
+// whose framework is "Google Chrome for Testing Framework.framework".
+test("macOS Chromium builds by bundle id or framework name: Chrome for Testing, a renamed build", () => {
+  const app = (root, name, id) => ({
+    [`${root}/Contents/Info.plist`]: plistXml({ CFBundleName: name, CFBundleIdentifier: id, CFBundleShortVersionString: "153.0", CFBundleExecutable: name }),
+    [`${root}/Contents/MacOS/${name}`]: macho(),
+    [`${root}/Contents/Frameworks/${name} Framework.framework/Resources/Info.plist`]: plistXml({ CFBundleVersion: "153.0" }),
+  });
+  const cft = "/Users/me/Library/Caches/ms-playwright/chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app";
+  let host = makeHost({ platform: "darwin", files: app(cft, "Google Chrome for Testing", "com.google.chrome.for.testing"), run: () => null });
+  assert.equal(classify(cft, { host }).kind, "browser");
+  const renamed = "/Applications/Inhouse.app";
+  host = makeHost({ platform: "darwin", files: app(renamed, "Google Chrome for Testing", "com.example.inhouse"), run: () => null });
+  assert.equal(classify(renamed, { host }).kind, "browser", "the framework alone says Chromium");
 });

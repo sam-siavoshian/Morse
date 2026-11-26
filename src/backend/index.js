@@ -79,10 +79,14 @@ async function ensureToken() {
 
 // ---- docker -----------------------------------------------------------------
 
-export function dockerAvailable() {
+// A daemon that runs Linux containers: the backend image is a Linux image. A
+// Windows engine in Windows-containers mode (GitHub's Windows runners, Docker
+// Desktop switched to it) answers `docker info` but can't build it, so it
+// doesn't count and the backend runs as a process instead.
+export function dockerAvailable({ run = execFile } = {}) {
   return new Promise((resolve) => {
-    const p = execFile("docker", ["info", "--format", "{{json .SecurityOptions}}"], { timeout: 5000 }, (err) => resolve(!err));
-    p.on("error", () => resolve(false));
+    const p = run("docker", ["info", "--format", "{{.OSType}}"], { timeout: 5000 }, (err, out) => resolve(!err && String(out).trim().toLowerCase() === "linux"));
+    p?.on?.("error", () => resolve(false));
   });
 }
 

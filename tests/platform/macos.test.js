@@ -68,13 +68,16 @@ for (const [name, bundle] of Object.entries(APPS)) {
     note(t, name, { kind: c.kind, format: c.format, arch: c.arch, bundleId: c.bundleId, version: c.version, exe: c.exe, signing: { ...c.signing, entitlements: Object.keys(c.signing?.entitlements || {}).length } });
     assert.equal(c.format, "macho");
     assert.equal(c.bundle, bundle);
-    assert.equal(c.bundleId, `com.apple.${name}`);
+    assert.equal(c.bundleId.toLowerCase(), `com.apple.${name}`.toLowerCase(), "CFBundleIdentifier (Calculator's is all lower case)");
     assert.ok(c.exe.startsWith(`${bundle}/Contents/MacOS/`), c.exe);
     assert.ok(c.version, "CFBundleShortVersionString read from Info.plist");
     assert.equal(c.signing.signed, true);
-    assert.equal(c.signing.hardened, true, "Apple's apps use the hardened runtime");
+    // Seen for real: Apple's own apps carry flags=0x0(none), no hardened-runtime
+    // flag (platform binaries are protected by being platform binaries). What
+    // matters is that codesign's flags were read, not guessed.
+    assert.equal(typeof c.signing.hardened, "boolean", "codesign's CodeDirectory flags were read");
     assert.equal(c.signing.getTaskAllow, false);
-    assert.match(c.signing.authority || "", /Apple/);
+    assert.match(c.signing.authority || "", /Software Signing|Apple/);
     assert.equal(c.signing.sip, true, "a system app is SIP-protected");
     assert.equal(isSipProtected(c.exe), true);
     // and what that means: ui yes, native no, whatever the request
@@ -83,15 +86,17 @@ for (const [name, bundle] of Object.entries(APPS)) {
   });
 }
 
-test("macOS: SIP is on, and Morse reports it rather than working around it", { skip }, async (t) => {
+test("macOS: Morse reads whether SIP is on, and leaves system apps alone either way", { skip }, async (t) => {
   const out = await exec("csrutil", ["status"]);
-  note(t, "csrutil", String(out?.stdout ?? out).trim());
-  if (typeof out !== "string") return t.skip("csrutil status didn't answer here");
-  assert.match(out, /enabled/i, "GitHub's macOS runners keep SIP on");
+  const text = String(typeof out === "string" ? out : `${out.stdout}${out.stderr}`).trim();
+  note(t, "csrutil", text);
+  const on = /status:\s*enabled/i.test(text) ? true : /status:\s*disabled/i.test(text) ? false : null;
   const c = classify(APPS.TextEdit);
+  assert.equal(c.signing.sipEnabled, on, "signing.sipEnabled is what csrutil says");
   const target = { pid: 1, exe: c.exe, platform: "darwin", kind: c.kind, format: c.format, signing: c.signing, owner: { isCurrentUser: true } };
   const v = assess(target, NO_LIVE);
-  assert.match(v.text, /System Integrity Protection|SIP/);
+  assert.equal(v.attachable, false, "a system app is out of scope whether or not SIP is on");
+  assert.match(v.text, on === false ? /SIP is off on this Mac, but Morse leaves system apps alone/ : /System Integrity Protection/);
 });
 
 test("macOS: a running app: fromPid, list, find by name", { skip }, async (t) => {
@@ -175,9 +180,11 @@ test("macOS: native adapter attaches to the running program, replaces a function
   note(t, "native", r);
   if (r.skip) return t.skip(r.skip);
   if (r.attachError) {
-    // macOS's own refusal (task_for_pid needs a debugger's rights on this Mac).
-    assert.match(r.attachError, /permission|denied|unable to access|task_for_pid|not permitted|attach/i, r.attachError);
-    return t.skip("macOS refused the attach here (no debugger rights for this user on this runner): " + r.attachError);
+    // macOS didn't let Frida in: a refusal, or (seen on GitHub's runners, for
+    // spawn and attach alike, as the non-root runner user) a timeout. Morse
+    // doesn't escalate (no sudo) to get past it.
+    assert.match(r.attachError, /permission|denied|unable to access|task_for_pid|not permitted|Timeout was reached/i, r.attachError);
+    return t.skip("macOS didn't let Frida instrument the program as this user on this machine: " + r.attachError);
   }
   assert.ok(!r.error, r.error);
   assert.ok(!r.refused, "probe refused: " + r.refused);
@@ -241,7 +248,8 @@ test("macOS: Chromium: classified as a browser bundle, reached by the web adapte
   t.after(() => { try { child.kill("SIGKILL"); } catch {} });
   const pid = await waitFor(() => browserPid(port), 30000, 300);
   assert.ok(pid, "the browser process is in the process table");
-  const target = fromPid(pid);
+  // the renderer and GPU helpers start a moment after the browser process
+  const target = await waitFor(() => { const c = fromPid(pid); return c.error || c.pids.length > 1 ? c : null; }, 15000, 300) || fromPid(pid);
   assert.equal(target.error, undefined, target.error);
   note(t, "chromium", { name: target.name, kind: target.kind, bundle: target.bundle, pids: target.pids.length, signing: target.signing });
   assert.equal(target.kind, "browser");
@@ -262,7 +270,7 @@ test("macOS: Chromium: classified as a browser bundle, reached by the web adapte
 
 // ---- TextEdit through System Events (JXA) ---------------------------------------------------
 
-test("macOS: TextEdit through System Events: tree, setValue, type, key, a menu, bounds", { skip, timeout: 180000 }, async (t) => {
+test("macOS: TextEdit through System Events: tree, setValue, type, key, bounds", { skip, timeout: 180000 }, async (t) => {
   if (!existsSync(APPS.TextEdit)) return t.skip("TextEdit isn't on this Mac");
   const why = await accessibilityReason();
   if (why) return t.skip(why);

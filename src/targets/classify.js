@@ -16,7 +16,8 @@ import { readBundle, siblingRuntime, bundleOf } from "./bundle.js";
 import { signingFacts } from "./signing.js";
 
 const BROWSER_IDS = new Set([
-  "com.google.Chrome", "org.chromium.Chromium", "com.microsoft.edgemac",
+  "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
+  "com.google.chrome.for.testing", "org.chromium.Chromium", "com.microsoft.edgemac",
   "com.brave.Browser", "company.thebrowser.Browser", "com.vivaldi.Vivaldi",
   "com.operasoftware.Opera",
 ]);
@@ -60,7 +61,9 @@ function evidence(host, { binaryPath, meta }) {
     const fw = meta.frameworks;
     ev.electron = meta.electron;
     ev.cef = fw.includes("Chromium Embedded Framework.framework");
-    ev.chromium = fw.some(f => /(Chrome|Chromium|Edge|Brave Browser|Vivaldi|Opera) Framework\.framework$/.test(f));
+    // "Google Chrome Framework", "Google Chrome for Testing Framework",
+    // "Microsoft Edge Framework", "Chromium Framework", …
+    ev.chromium = fw.some(f => /^(Google Chrome|Chromium|Microsoft Edge|Brave Browser|Vivaldi|Opera)\b[\w .-]* Framework\.framework$/.test(f) || /(Chrome|Chromium|Edge|Brave Browser|Vivaldi|Opera) Framework\.framework$/.test(f));
     // Only apps built for macOS < 10.14.4 embed the Swift runtime; newer Swift
     // apps link the OS copy and are indistinguishable here.
     ev.swift = fw.some(f => /^libswift\w+\.dylib$/.test(f));

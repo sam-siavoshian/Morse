@@ -117,6 +117,13 @@ test("containerUser: host uid on rootful Linux, root-in-userns on rootless, the 
   assert.deepEqual(mgr.containerUser({ platform: "win32" }), []);
 });
 
+test("dockerAvailable: only a daemon that runs Linux containers counts", async () => {
+  const fake = (err, out) => (_f, args, _o, cb) => { assert.deepEqual(args, ["info", "--format", "{{.OSType}}"]); setImmediate(() => cb(err, out)); return { on() {} }; };
+  assert.equal(await mgr.dockerAvailable({ run: fake(null, "linux\n") }), true);
+  assert.equal(await mgr.dockerAvailable({ run: fake(null, "windows\r\n") }), false, "Windows containers can't build the Linux image");
+  assert.equal(await mgr.dockerAvailable({ run: fake(new Error("no daemon"), "") }), false);
+});
+
 test("call() refuses paths that would leave /f/<feature>/", async () => {
   for (const p of ["/../features/x", "../x", "/a/%2e%2e/x", "/a%2fb", "/a\\b"]) {
     await assert.rejects(mgr.call("hello", p), /Invalid feature path/, p);

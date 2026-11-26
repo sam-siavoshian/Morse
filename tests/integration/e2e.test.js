@@ -90,6 +90,7 @@ async function pageEval(where, expression) {
   const port = await devtoolsPort(where);
   const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const page = list.find((x) => x.type === "page" && /^http/.test(x.url));
+  if (!page) throw new Error(`no http page among the DevTools targets: ${JSON.stringify(list.map((x) => [x.type, x.url]))}`);
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   const send = (method, params) => new Promise((resolve) => {

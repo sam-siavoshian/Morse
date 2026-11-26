@@ -156,7 +156,9 @@ function probeMac(target, run) {
   const exe = target?.exe || "";
   if (/^\/(System\/|usr\/(?!local\/)|bin\/|sbin\/|Applications\/(Safari|Mail|Messages)\.app\/)/.test(exe)) {
     return [{ id: "sip", blocking: true,
-      detail: `${exe} is a system binary protected by System Integrity Protection.`,
+      detail: target?.signing?.sipEnabled === false
+        ? `${exe} is a macOS system binary. SIP is off on this Mac, but Morse leaves system apps alone.`
+        : `${exe} is a system binary protected by System Integrity Protection.`,
       remedy: "System apps are out of scope. Morse won't disable SIP; point it at an app you installed yourself." }];
   }
   // Prefer the signing info the target producer read; fall back to codesign.

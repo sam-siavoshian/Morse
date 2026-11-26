@@ -38,7 +38,11 @@ function webCap(kind) {
 function nativeCap({ kind, format, signing, platform }) {
   if (!format) return { ok: false, reason: "not a Mach-O, PE or ELF binary" };
   if (platform === "darwin" && signing) {
-    if (signing.sip) return { ok: false, reason: "system app protected by SIP; out of scope" };
+    if (signing.sip) {
+      return { ok: false, reason: signing.sipEnabled === false
+        ? "a macOS system app: out of scope (SIP is off on this Mac, and Morse still leaves system apps alone)"
+        : "system app protected by SIP; out of scope" };
+    }
     if (signing.hardened === true && signing.getTaskAllow !== true) {
       return { ok: false, reason: "hardened runtime without get-task-allow: macOS won't let Frida attach" };
     }
