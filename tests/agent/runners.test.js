@@ -166,7 +166,7 @@ test("runAgent: stops before any tool runs when the CLI offers tools Morse did n
 
 test("runAgent: ask_user waits for the person without tripping the idle timer", async (t) => {
   fakeEnv(t, { FAKE_CLAUDE_MODE: "", FAKE_CLAUDE_SCRIPT: JSON.stringify([{ tool: "ask_user", args: { question: "left or right?", choices: ["left", "right"] } }]) });
-  const { deps: d, log } = deps({ idleMs: 150, ask: async (q) => { log.asked.push(q); await new Promise((r) => setTimeout(r, 700)); return "left"; } });
+  const { deps: d, log } = deps({ idleMs: 1500, ask: async (q) => { log.asked.push(q); await new Promise((r) => setTimeout(r, 4000)); return "left"; } });
   const events = await collect(runAgent({ request: "pick", deps: d }));
   assert.deepEqual(log.asked, [{ question: "left or right?", choices: ["left", "right"] }]);
   assert.match(events.find((e) => e.type === "done").summary, /"answer": "left"/);
