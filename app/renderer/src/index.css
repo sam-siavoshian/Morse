@@ -9,6 +9,8 @@
    This is the one rule Morse adds; the kit lacks a "no page ground" switch
    (app/README.md, "Kit variants Morse would add"). */
 html:has(> body[data-page="overlay"]),
-body[data-page="overlay"] {
+body[data-page="overlay"],
+html:has(> body[data-page="parts"]),
+body[data-page="parts"] {
   background: none;
 }

@@ -1,31 +1,57 @@
-// The web adapter: a write path into a Chromium-family renderer (Electron, CEF,
-// Chromium browsers, WebView2 on Windows) of an ALREADY-RUNNING app.
+// The web adapter: a write path into the renderers of a Chromium-family
+// program that is ALREADY RUNNING — a browser (Chrome, Edge, Brave…), an
+// Electron or CEF app, WebView2 on Windows. It reaches every page the program
+// shows, not only one: tabs, extra windows, <webview>s and the program's own
+// internal pages (settings, new tab, history, downloads…), and it can act on
+// the program as a whole (open, close, focus and move pages, size windows, set
+// where downloads go…).
 //
 //   probe(target, opts)  -> { ok, reason, needsRelaunch?, relaunch? }
 //   attach(target, opts) -> session
-//   session: inspect(query), apply(part) -> { handle }, revert(handle),
-//            detach(), on(event, fn), grantBackend(feature, endpoint) -> release
+//   session:
+//     inspect(query)          read a page (query.page picks which; default the
+//                             page the person looks at). query.what "pages"
+//                             lists every page and window; "program" runs a
+//                             program action (see program.js)
+//     apply(part) -> {handle} install a part; part.where picks the pages
+//                             (pages.js): one page, a URL pattern, a window or
+//                             all of them — including pages opened later
+//     revert(handle)          a part's or a program action's handle
+//     pages()                 { current, pages, windows }
+//     program(action)         a program action -> { ok, handle?, ... }
+//     detach()                reverts every part and action, leaves the
+//                             program as found
+//     on(event, fn)           "detached", "navigated" {url, page}, "page-opened",
+//                             "page-closed", "error"
+//     grantBackend(feature, endpoint) -> release
 //
 // The debugging transport (transport.js, discovery.js) is internal to this
-// directory. A part is installed twice: evaluated in the current document now,
-// and registered for every new document (Page.addScriptToEvaluateOnNewDocument),
-// so it survives reloads and navigations without the adapter racing the page.
-// revert() removes both; detach() reverts everything, removes the kit, the
-// backend binding and every registered script, and closes the connection.
+// directory. The adapter holds one connection to the program and lets the
+// program attach every page to it (pausing a new page until Morse has set it
+// up), so a part scoped beyond one page is installed in a new tab before the
+// tab's first script runs. A part is installed twice on each page: evaluated
+// in the current document now, and registered for every new document, with a
+// guard that checks the document's URL, so it survives reloads and
+// navigations without the adapter racing the page.
 //
 // Tauri on macOS/Linux and other WebKit views have no Chromium debugging
 // protocol; they are left to the native and ui adapters.
 
 import { EventEmitter } from "node:events";
 import { authorizeTarget, screenPart } from "../boundaries.js";
-import { BrowserConnection } from "./transport.js";
+import { BrowserConnection, targetInfo } from "./transport.js";
 import { discoverEndpoint, versionAt } from "./discovery.js";
 import { runNowSource, onNewDocumentSource, offSource, DISPOSE_SOURCE } from "./kit.js";
 import { createBackendBridge } from "./backend-bridge.js";
+import { classify, writableUrl, normalizeWhere, reachesNewPages, matches, urlMatches, globsSource, screenCode, primaryTarget, resolvePageRef, PROTECTED_PAGE, SECURITY_PAGE } from "./pages.js";
+import { createProgram } from "./program.js";
 
+export { primaryTarget };
 export const name = "web";
 
-const INTERNAL = /^(devtools|chrome|chrome-extension|chrome-untrusted|edge|brave|view-source):/i;
+const PAGE_TYPES = new Set(["page", "webview"]);
+// Where no part ever runs (pages.js): the guard every registered part carries.
+const BLOCK = [PROTECTED_PAGE.source, SECURITY_PAGE.source, "^devtools:"].join("|");
 
 // Whether this target has a Chromium renderer we could reach at all.
 export function isChromium(target, platform = target?.platform || process.platform) {
@@ -47,11 +73,14 @@ export async function probe(target, opts = {}) {
   return { ok: false, reason: ep.reason, needsRelaunch: true, relaunch: ep.relaunch };
 }
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const PAUSE_BUDGET_MS = 1500; // how long a new page may be held while Morse sets it up
+
 // opts.endpoint: { port } or { wsUrl } skips discovery (tests).
 // opts.backend:  default { url, token } (or a function returning it) for
 //                morse.backend(); features still need grantBackend().
 // opts.features: features allowed from the start.
-// opts.pickPage: (pages, target) => page, to override which renderer to drive.
+// opts.pickPage: (pages, target) => page, to override which page is current.
 export async function attach(target, opts = {}) {
   const gate = authorizeTarget(target);
   if (!gate.ok) throw new Error(`web adapter refused: ${gate.reason}`);
@@ -64,45 +93,300 @@ export async function attach(target, opts = {}) {
   if (!wsUrl) throw new Error(`no DevTools endpoint answers on 127.0.0.1:${ep.port}`);
 
   const conn = await BrowserConnection.connect(wsUrl, { timeoutMs: 8000 });
-  let session, bridge;
-  const scripts = new Map(); // body id -> new-document script identifier
+  const root = conn.root;
   const emitter = new EventEmitter();
-  let gone = false, seq = 0;
+  const emit = (ev, v) => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, v); };
+  const pages = new Map();   // target id -> { id, info, session, ready, engaged, bridge }
+  const parts = new Map();   // part id -> { id, where, internal, bodies:[{id, body}], on: Map(page id -> [{ bodyId, identifier }]) }
+  const grants = new Map();  // shared by every page's backend bridge
+  for (const f of opts.features || []) grants.set(f, { count: 1, endpoint: null });
+  const limits = [];         // what this program's channel would not do
+  const initial = new Set(); // pages open when Morse connected
+  let current = null, gone = false, seq = 0;
+
   const ended = reason => {
     if (gone) return;
     gone = true;
     emitter.emit("detached", { reason });
     emitter.removeAllListeners();
   };
+  const alive = () => { if (gone) throw new Error("the web adapter is detached"); };
+
+  // ---- the page registry -------------------------------------------------------
+
+  function upsert(raw) {
+    const info = raw.targetId ? targetInfo(raw) : raw;
+    if (!PAGE_TYPES.has(info.type)) return null;
+    let p = pages.get(info.id);
+    if (!p) { pages.set(info.id, p = { id: info.id, info, session: null, ready: null, engaged: null, bridge: null }); emit("page-opened", { page: info.id, url: info.url }); }
+    else p.info = { ...p.info, ...info };
+    return p;
+  }
+  function drop(id) {
+    const p = pages.get(id);
+    if (!p) return;
+    pages.delete(id);
+    for (const rec of parts.values()) rec.on.delete(id);
+    emit("page-closed", { page: id });
+    if (current === id) current = pickCurrent();
+  }
+  const pageList = () => [...pages.values()];
+  const pickCurrent = () => {
+    const infos = pageList().map(p => p.info);
+    return primaryTarget(infos, { windowTitle: target?.window?.title })?.id
+      || infos.find(i => classify(i).access === "write")?.id || null;
+  };
+
+  function setSession(p, s) {
+    p.session = s;
+    s.on("close", () => { if (p.session === s) { p.session = null; p.ready = p.engaged = null; p.bridge = null; } });
+    s.on("Page.frameNavigated", ({ frame }) => {
+      if (!frame || frame.parentId) return;
+      p.info = { ...p.info, url: frame.url };
+      emit("navigated", { url: frame.url, page: p.id });
+      // A document the browser didn't run new-document scripts for (a
+      // window's empty first document replaced by a same-origin page): the
+      // sources run the parts that aren't running there yet.
+      for (const rec of parts.values()) for (const r of rec.on.get(p.id) || []) s.send("Runtime.evaluate", { expression: r.source }).catch(() => {});
+    });
+    s.on("Inspector.targetCrashed", () => emit("error", Object.assign(new Error("a page crashed"), { page: p.id })));
+  }
+
+  async function sessionFor(id) {
+    const p = pages.get(id);
+    if (!p) throw new Error(`no page ${id}`);
+    for (let i = 0; !p.session && i < 30; i++) await sleep(50); // the program attaches it on its own
+    if (!p.session) setSession(p, await conn.attachToTarget(id));
+    return p.session;
+  }
+  // Page and Runtime domains on (enough to read and evaluate).
+  function ready(p) {
+    return p.ready ??= (async () => {
+      const s = await sessionFor(p.id);
+      await s.send("Page.enable");
+      await s.send("Runtime.enable");
+      return s;
+    })().catch(e => { p.ready = null; throw e; });
+  }
+  // Ready, plus the backend bridge (a page a part goes on).
+  function engage(p) {
+    return p.engaged ??= (async () => {
+      const s = await ready(p);
+      const bridge = createBackendBridge(s, { endpoint: opts.backend || null, grants, allow: () => backendRefusal(p) });
+      await bridge.install();
+      p.bridge = bridge;
+      return s;
+    })().catch(e => { p.engaged = null; throw e; });
+  }
+  // The page the person looks at may call granted features; any other page
+  // only while a part of Morse's is installed on it.
+  function backendRefusal(p) {
+    if (p.info.url && !writableUrl(p.info.url)) return classify(p.info).why || "Morse doesn't work on this page.";
+    if (p.id === current) return null;
+    for (const rec of parts.values()) if (rec.on.has(p.id)) return null;
+    return "Morse has no part on this page, so it may not call the Morse Backend.";
+  }
+
+  async function windowOf(id) {
+    try { const r = await root.send("Browser.getWindowForTarget", { targetId: id }, { timeoutMs: 3000 }); return { windowId: r.windowId, bounds: r.bounds }; }
+    catch { return null; }
+  }
+  // Resolves once the adapter has the page and has set it up (parts installed).
+  async function waitForPage(id, ms = 4000) {
+    for (let t = 0; !(pages.get(id)?.setup) && t < ms; t += 50) await sleep(50);
+    if (!pages.has(id)) {
+      const t = (await conn.listTargets().catch(() => [])).find(x => x.id === id);
+      if (t) upsert(t);
+    }
+    await pages.get(id)?.setup;
+    return pages.get(id) || null;
+  }
+  function pageByRef(ref) {
+    if (ref == null || ref === "") {
+      const p = current && pages.get(current);
+      if (!p) throw new Error("this program shows no page right now; open one or name a page from the page list");
+      return p;
+    }
+    const hit = resolvePageRef(ref, pageList().map(p => p.info));
+    if (!hit) throw new Error(`no page "${ref}" in this program; list them with what:"pages"`);
+    return pages.get(hit.id);
+  }
+
+  // A page the program attached on its own. One that is new (opened after
+  // Morse connected) gets every part that reaches it before it runs on:
+  //   - a page the program paused before its first document (a page opened by
+  //     another page: window.open, a link) gets the parts for that document;
+  //   - a page whose document already exists (opened by the program's own UI,
+  //     where the channel attaches it late) gets them for every later document
+  //     and, right away, in the one it has.
+  // Pages Morse opens itself start blank, so they are always the first kind
+  // (program.js navigates them once set up).
+  async function onAttached({ sessionId, targetInfo: raw, waitingForDebugger }) {
+    const s = conn.adopt(sessionId);
+    const resume = () => waitingForDebugger && s.send("Runtime.runIfWaitingForDebugger").catch(() => {});
+    const p = upsert(raw);
+    if (!p || gone) { await resume(); s.detachTarget(); return; }
+    if (p.session && p.session !== s) { await resume(); s.detachTarget(); return; }
+    setSession(p, s);
+    if (!waitingForDebugger && initial.has(p.id)) return;
+    if (p.info.url && classify(p.info).access !== "write") { await resume(); return; }
+    let finish;
+    p.setup = new Promise(r => { finish = r; });
+    const work = (async () => {
+      let win;
+      for (const rec of parts.values()) {
+        if (!reachesNewPages(rec.where)) continue;
+        if (rec.where.window != null) { win ??= (await windowOf(p.id))?.windowId ?? null; if (win !== rec.where.window) continue; }
+        await installOn(rec, p, { runNow: false, inDocument: true }).catch(e => emit("error", Object.assign(e, { page: p.id })));
+      }
+    })();
+    // Some embedders (Electron) don't answer a paused page until it runs: the
+    // page waits at most a moment, and setup then finishes in its document.
+    await Promise.race([work, sleep(PAUSE_BUDGET_MS)]);
+    await resume();
+    await work;
+    finish();
+  }
+
+  // ---- parts ---------------------------------------------------------------------
+
+  const guardFor = rec => ({ url: rec.where?.url ? globsSource(rec.where.url) : null, block: BLOCK });
+  const evaluate = (s, expression, awaitPromise = false) => s.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise });
+
+  // runNow: run in the current document now and report its errors (apply).
+  // inDocument: run the guarded new-document source in the current document
+  // too (a page just opened; errors land in the kit's status).
+  async function installOn(rec, p, { runNow = false, inDocument = false } = {}) {
+    const s = await engage(p);
+    const regs = rec.on.get(p.id) || [];
+    rec.on.set(p.id, regs);
+    for (const { id, body } of rec.bodies) {
+      const source = onNewDocumentSource(id, body, guardFor(rec));
+      const reg = await s.send("Page.addScriptToEvaluateOnNewDocument", { source });
+      regs.push({ bodyId: id, identifier: reg.identifier, source });
+      if (runNow) {
+        const r = await evaluate(s, runNowSource(id, body), true);
+        if (r.exceptionDetails) throw new Error(describeException(r.exceptionDetails));
+        if (r.result?.value?.ok === false) throw new Error(`mod code threw: ${r.result.value.error}`);
+      } else if (inDocument) await evaluate(s, source).catch(() => {});
+    }
+  }
+
+  async function removePart(partId) {
+    const rec = parts.get(partId);
+    if (!rec) return;
+    parts.delete(partId);
+    for (const [pageId, regs] of rec.on) {
+      const s = pages.get(pageId)?.session;
+      if (!s) continue;
+      for (const r of regs) {
+        await s.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: r.identifier }).catch(() => {});
+        await evaluate(s, offSource(r.bodyId)).catch(() => {});
+      }
+    }
+  }
+
+  async function applyPart(part) {
+    alive();
+    const screen = screenPart(part);
+    if (!screen.ok) throw new Error(screen.reason);
+    const bodies = normalize(part);
+    if (!bodies.length) throw new Error("a web part needs css or js");
+    const where = normalizeWhere(part.where);
+    const id = typeof part.id === "string" && part.id ? part.id : `web-${++seq}-${Date.now().toString(36)}`;
+    await removePart(id); // re-applying a part id replaces what it installed before
+
+    // Which pages, now.
+    let targets;
+    if (!where || where.page) {
+      const p = pageByRef(where?.page);
+      const c = classify(p.info);
+      if (c.access !== "write") throw new Error(c.why);
+      if (where?.url && !urlMatches(where, p.info.url)) throw new Error(`that page (${p.info.url}) doesn't match ${where.url.join(", ")}`);
+      targets = [p];
+    } else {
+      const wins = where.window != null ? new Map(await Promise.all(pageList().map(async p => [p.id, (await windowOf(p.id))?.windowId ?? null]))) : new Map();
+      // Pages Morse won't change aren't touched at all (not even set up); the
+      // guard keeps the part off them if another page navigates there.
+      targets = pageList().filter(p => classify(p.info).access === "write" && matches(where, p, { current, windowOf: id => wins.get(id) ?? null }));
+    }
+    const internal = targets.some(p => classify(p.info).internal) || (!!where && !where.page && (where.all || where.window != null || (where.url || []).some(g => /^[a-z-]+:\/\/?/i.test(g) && !/^(https?|file):/i.test(g))));
+    for (const b of bodies) if (b.kind === "js") { const c = screenCode(b.js, { internal }); if (!c.ok) throw new Error(c.reason); }
+
+    const rec = { id, where, bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map() };
+    parts.set(id, rec);
+    try {
+      for (const p of targets) {
+        const runNow = classify(p.info).access === "write" && urlMatches(where, p.info.url);
+        await installOn(rec, p, { runNow });
+      }
+    } catch (e) {
+      await removePart(id);
+      throw e;
+    }
+    return { handle: { adapter: name, id, ids: rec.bodies.map(b => b.id), pages: [...rec.on.keys()], ...(where && { where }) } };
+  }
+
+  // ---- listing -------------------------------------------------------------------
+
+  async function listPages() {
+    alive();
+    const list = pageList();
+    const wins = await Promise.all(list.map(p => windowOf(p.id)));
+    const windows = new Map();
+    const out = list.map((p, i) => {
+      const c = classify(p.info);
+      const w = wins[i];
+      if (w) { const e = windows.get(w.windowId) || { id: w.windowId, bounds: w.bounds, pages: [] }; e.pages.push(p.id); windows.set(w.windowId, e); }
+      const mine = [...parts.values()].filter(r => r.on.has(p.id)).map(r => r.id);
+      return {
+        id: p.id, type: p.info.type, url: p.info.url, title: p.info.title,
+        kind: c.kind, access: c.access, ...(c.why && { why: c.why }),
+        window: w?.windowId ?? null, current: p.id === current,
+        ...(p.info.openerId && { openedFrom: p.info.openerId }),
+        ...(mine.length && { parts: mine }),
+      };
+    });
+    return { current, pages: out, windows: [...windows.values()], ...(limits.length && { limits }) };
+  }
+
+  // ---- connect -------------------------------------------------------------------
 
   try {
-    const pages = (await conn.listTargets()).filter(t => t.type === "page" || t.type === "webview");
-    const pick = opts.pickPage ? opts.pickPage(pages, target) : primaryTarget(pages, { windowTitle: target?.window?.title });
-    if (!pick) throw new Error("no page in this app to attach to");
-    session = await conn.attachToTarget(pick.id);
-    await session.send("Page.enable");
-    await session.send("Runtime.enable");
-    bridge = createBackendBridge(session, { endpoint: opts.backend || null, features: opts.features || [] });
-    await bridge.install();
+    root.on("Target.targetCreated", ({ targetInfo: t }) => { upsert(t); });
+    root.on("Target.targetInfoChanged", ({ targetInfo: t }) => { upsert(t); });
+    root.on("Target.targetDestroyed", ({ targetId }) => drop(targetId));
+    root.on("Target.attachedToTarget", e => { onAttached(e).catch(() => {}); });
+    await root.send("Target.setDiscoverTargets", { discover: true }).catch(() => limits.push("this program doesn't report new pages as they open"));
+    for (const t of await conn.listTargets()) { upsert(t); initial.add(t.id); }
+    // Let the program attach every page, and hold each new one until Morse has
+    // installed the parts that reach it.
+    const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+    const ok = await root.send("Target.setAutoAttach", { ...auto, filter: [{ type: "page" }, { type: "webview" }, { exclude: true }] }).then(() => true, () => false)
+      || await root.send("Target.setAutoAttach", auto).then(() => true, () => false);
+    if (!ok) limits.push("this program won't hand Morse its new pages as they open; parts reach pages that are open now, and later ones after a reload");
+
+    const infos = pageList().map(p => p.info);
+    const pick = opts.pickPage ? opts.pickPage(infos, target) : null;
+    current = pick?.id || pickCurrent();
+    if (!pages.size && !current) {
+      // Some embedders list nothing until asked again.
+      for (const t of await conn.listTargets()) upsert(t);
+      current = pickCurrent();
+    }
+    if (current) await engage(pages.get(current));
   } catch (e) {
     conn.close();
     throw e;
   }
-
   conn.root.on("close", () => ended("the app closed its debugging connection"));
-  session.on("close", () => ended("the page went away"));
-  session.on("Page.frameNavigated", ({ frame }) => { if (frame && !frame.parentId) emitter.emit("navigated", { url: frame.url }); });
-  session.on("Inspector.targetCrashed", () => { if (emitter.listenerCount("error")) emitter.emit("error", new Error("the page crashed")); });
 
-  const evaluate = (expression, awaitPromise = false) =>
-    session.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise });
-
-  async function removePart(id) {
-    const sid = scripts.get(id);
-    scripts.delete(id);
-    if (sid) await session.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: sid }).catch(() => {});
-    await evaluate(offSource(id)).catch(() => {});
-  }
+  const program = createProgram({
+    root,
+    pages: () => pageList().map(p => p.info),
+    page: ref => pageByRef(ref).info,
+    windowOf, sessionFor, waitForPage,
+  });
 
   return {
     name,
@@ -110,56 +394,67 @@ export async function attach(target, opts = {}) {
     port: ep.port,
 
     async inspect(query = {}) {
-      if (gone) throw new Error("the web adapter is detached");
-      return inspect(session, query);
+      alive();
+      const what = query.what;
+      if (what === "pages" || what === "windows") return listPages();
+      if (what === "program") return program.act(query.action || {});
+      const p = pageByRef(query.page);
+      const c = classify(p.info);
+      if (c.access === "none") throw new Error(c.why);
+      if (what === "eval") {
+        if (c.access !== "write") throw new Error(c.why);
+        const sc = screenCode(query.expression, { internal: c.internal });
+        if (!sc.ok) throw new Error(sc.reason);
+      }
+      const s = await ready(p);
+      return inspect(s, query);
     },
 
-    // part: { kind:"web", css?, js? } (both present: CSS first, then JS, as two
-    // tracked bodies under one handle), or { kind:"css", css } / { kind:"js", js }.
-    async apply(part) {
-      if (gone) throw new Error("the web adapter is detached");
-      const screen = screenPart(part);
-      if (!screen.ok) throw new Error(screen.reason);
-      const bodies = normalize(part);
-      if (!bodies.length) throw new Error("a web part needs css or js");
-      const id = typeof part.id === "string" && part.id ? part.id : `web-${++seq}-${Date.now().toString(36)}`;
-      // Re-applying a part id replaces what that id installed before.
-      for (const old of [...scripts.keys()]) if (old === id || old.startsWith(`${id}#`)) await removePart(old);
-      const ids = bodies.map((b, i) => (bodies.length > 1 ? `${id}#${i}` : id));
-      const applied = [];
-      try {
-        for (let i = 0; i < bodies.length; i++) {
-          const r = await evaluate(runNowSource(ids[i], bodies[i]), true);
-          if (r.exceptionDetails) throw new Error(describeException(r.exceptionDetails));
-          if (r.result?.value?.ok === false) throw new Error(`mod code threw: ${r.result.value.error}`);
-          applied.push(ids[i]);
-          const reg = await session.send("Page.addScriptToEvaluateOnNewDocument", { source: onNewDocumentSource(ids[i], bodies[i]) });
-          scripts.set(ids[i], reg.identifier);
-        }
-      } catch (e) {
-        for (const a of applied) await removePart(a);
-        throw e;
-      }
-      return { handle: { adapter: name, id, ids } };
-    },
+    // part: { kind:"web", css?, js?, deep?, where? } (both css and js: CSS
+    // first, then JS, as two tracked bodies under one handle), or
+    // { kind:"css", css } / { kind:"js", js }.
+    apply: applyPart,
 
     async revert(handle) {
-      const ids = handle?.ids || (handle?.id ? [handle.id] : []);
-      if (!ids.length) return false;
-      if (gone) return true; // the page and our connection are gone; nothing is left applied
-      for (const id of ids) await removePart(id);
+      if (handle?.program) return gone ? true : program.undo(handle.id);
+      const id = handle?.id || (handle?.ids?.[0] || "").split("#")[0];
+      if (!id) return false;
+      if (gone) return true; // the program and our connection are gone; nothing is left applied
+      await removePart(id);
       return true;
     },
 
-    // Let the page reach one Morse Backend feature (a mod's backend part).
-    grantBackend(feature, endpoint) { return bridge.grant(feature, endpoint); },
+    pages: listPages,
+    async program(action) { alive(); return program.act(action || {}); },
+
+    // Let pages reach one Morse Backend feature (a mod's backend part).
+    grantBackend(feature, endpoint) {
+      const g = grants.get(feature) || { count: 0, endpoint: null };
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(String(feature))) throw new Error(`not a feature id: ${JSON.stringify(feature)}`);
+      g.count++; if (endpoint) g.endpoint = endpoint;
+      grants.set(feature, g);
+      let released = false;
+      return () => {
+        if (released) return; released = true;
+        const cur = grants.get(feature);
+        if (cur && --cur.count <= 0) grants.delete(feature);
+      };
+    },
 
     async detach() {
       if (gone) return;
-      for (const id of [...scripts.keys()]) await removePart(id);
-      await evaluate(DISPOSE_SOURCE).catch(() => {});
-      await bridge.dispose().catch(() => {});
-      try { session.detachTarget(); } catch {}
+      for (const id of [...parts.keys()].reverse()) await removePart(id);
+      await program.undoAll().catch(() => {});
+      await root.send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false }).catch(() => {});
+      await root.send("Target.setDiscoverTargets", { discover: false }).catch(() => {});
+      for (const p of pageList()) {
+        if (!p.session) continue;
+        if (p.engaged) {
+          await evaluate(p.session, DISPOSE_SOURCE).catch(() => {});
+          await p.bridge?.dispose().catch(() => {});
+        }
+        try { p.session.detachTarget(); } catch {}
+      }
       conn.close();
       ended("requested");
     },
@@ -170,10 +465,11 @@ export async function attach(target, opts = {}) {
 
 function normalize(part) {
   if (!part || typeof part !== "object") return [];
-  if (part.kind === "css") return typeof part.css === "string" ? [{ kind: "css", css: part.css }] : [];
+  const deep = part.deep === true;
+  if (part.kind === "css") return typeof part.css === "string" ? [{ kind: "css", css: part.css, deep }] : [];
   if (part.kind === "js") return typeof part.js === "string" ? [{ kind: "js", js: part.js }] : [];
   const out = [];
-  if (typeof part.css === "string" && part.css) out.push({ kind: "css", css: part.css });
+  if (typeof part.css === "string" && part.css) out.push({ kind: "css", css: part.css, deep });
   if (typeof part.js === "string" && part.js) out.push({ kind: "js", js: part.js });
   return out;
 }
@@ -182,24 +478,14 @@ function describeException(d) {
   return d?.exception?.description || d?.text || "mod code failed to run";
 }
 
-// The renderer the person looks at: a top-level page, not DevTools/extension/
-// blank. With the window title (browsers put the active tab's title in it),
-// the page whose title the window shows wins.
-export function primaryTarget(pages = [], { windowTitle = null } = {}) {
-  const real = pages.filter(t => (t.type === "page" || t.type === "webview") && t.url && t.url !== "about:blank" && !INTERNAL.test(t.url));
-  if (windowTitle) {
-    const titled = real.filter(t => t.title && windowTitle.startsWith(t.title));
-    if (titled.length) return titled.sort((a, b) => b.title.length - a.title.length)[0];
-  }
-  return real.find(t => /^(https?|app|file):/i.test(t.url)) || real[0] || null;
-}
-
 // ---- inspect -----------------------------------------------------------------
 //
 // query.what:
 //   "outline" (default) — a compact DOM outline from query.root, query.depth
 //   "element"           — the elements matching query.selector (or at query.at
-//                          {x,y}), with query.fields of text|html|styles|rect|attributes
+//                          {x,y}), with query.fields of text|html|styles|rect|attributes;
+//                          query.deep also looks inside open shadow roots
+//                          (web components: a program's own pages, many apps)
 //   "computed"          — computed style of query.selector, query.props
 //   "globals"           — non-standard globals the page defines
 //   "listeners"         — event listeners on query.selector
@@ -223,7 +509,7 @@ async function inspect(session, query) {
       return { value: r.result?.value };
     }
     case "element":
-      return { elements: (await ev(`(${pageElements.toString()})(${JSON.stringify({ selector: query.selector || null, at: query.at || null, fields: query.fields || null, limit: query.limit || 10 })})`)).value };
+      return { elements: (await ev(`(${pageElements.toString()})(${JSON.stringify({ selector: query.selector || null, at: query.at || null, fields: query.fields || null, limit: query.limit || 10, deep: query.deep === true })})`)).value };
     case "computed":
       return { selector: query.selector || "body", computed: (await ev(`(${pageComputed.toString()})(${JSON.stringify(query.selector || "body")}, ${JSON.stringify(query.props || null)})`)).value };
     case "globals":
@@ -249,11 +535,20 @@ async function inspect(session, query) {
 }
 
 // These run in the page.
-function pageElements({ selector, at, fields, limit }) {
+function pageElements({ selector, at, fields, limit, deep }) {
   const want = new Set(fields && fields.length ? fields : ["text", "rect", "attributes"]);
   let els = [];
   if (at) { const e = document.elementFromPoint(at.x, at.y); if (e) els = [e]; }
-  else els = Array.from(document.querySelectorAll(selector)).slice(0, limit);
+  else if (!deep) els = Array.from(document.querySelectorAll(selector)).slice(0, limit);
+  else {
+    const roots = [document];
+    for (let i = 0; i < roots.length && els.length < limit; i++) {
+      for (const el of roots[i].querySelectorAll("*")) {
+        if (el.shadowRoot) roots.push(el.shadowRoot);
+        if (els.length < limit && el.matches(selector)) els.push(el);
+      }
+    }
+  }
   return els.map(el => {
     const o = { tag: el.tagName.toLowerCase() };
     if (el.id) o.id = el.id;

@@ -87,8 +87,10 @@ test("the preload bridge exposes three functions and the platform, and blocks ev
 test("main.js only listens on channels the preload lets pages send, and only sends ones pages may receive", async () => {
   const { sets } = await loadPreload();
   const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
+  const parts = await fs.readFile(path.join(APP, "parts.js"), "utf8");
   const listened = [...main.matchAll(/(?:onOverlay|ipcMain\.on|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
-  const sentOut = [...main.matchAll(/(?:webContents|sender)\.send\("([^"]+)"/g)].map((m) => m[1]);
+  const sentOut = [...(main + parts).matchAll(/(?:webContents|sender)\.send\("([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(sentOut.includes("morse:parts") && sentOut.includes("parts:result"), "the parts windows get their parts and click results");
   assert.ok(listened.length >= 10 && sentOut.length >= 5);
   for (const c of listened) assert.ok(sets.TO_MAIN.has(c), `main listens on ${c}, which no page can send`);
   for (const c of sentOut) assert.ok(sets.FROM_MAIN.has(c), `main sends ${c}, which no page can receive`);
@@ -99,7 +101,9 @@ test("main.js only listens on channels the preload lets pages send, and only sen
 test("windows Morse opens keep Node out of its pages", async () => {
   const shell = await fs.readFile(path.join(APP, "shell.js"), "utf8");
   const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
-  for (const src of [shell, main]) {
+  const parts = await fs.readFile(path.join(APP, "parts.js"), "utf8");
+  assert.match(parts, /webPreferences:/);
+  for (const src of [shell, main, parts]) {
     for (const m of src.matchAll(/webPreferences:\s*\{([^}]*)\}/g)) {
       assert.match(m[1], /contextIsolation:\s*true/);
       assert.match(m[1], /sandbox:\s*true/);

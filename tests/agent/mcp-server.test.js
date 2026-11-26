@@ -26,7 +26,7 @@ test("initialize echoes a supported protocol version, else the latest", async ()
 test("tools/list is exactly the tool table, each with an object schema that names real properties", async () => {
   const res = await handleRpc(rpc(1, "tools/list"), { call: async () => null });
   assert.deepEqual(res.result.tools.map((t) => t.name), TOOL_NAMES);
-  assert.equal(TOOL_NAMES.length, 17);
+  assert.equal(TOOL_NAMES.length, 21);
   for (const t of res.result.tools) {
     assert.deepEqual(Object.keys(t).sort(), ["description", "inputSchema", "name"]);
     assert.equal(t.inputSchema.type, "object");
@@ -120,6 +120,36 @@ test("handlers pass the adapters what they actually read", async () => {
   assert.deepEqual(await h.screenshot(), { __image: { data: "QUJD", mimeType: "image/png" } });
   await h.report({ message: "  found it  " });
   assert.deepEqual(calls.at(-1), ["emit", { type: "progress", line: "found it" }]);
+});
+
+test("web program tools: pages, open, close, actions and undo reach the web session", async () => {
+  // As the service passes it today (inspect + eval only): everything goes through inspect.
+  const { deps } = fakeDeps();
+  const h = createToolHandlers(deps);
+  assert.deepEqual(await h.web_pages(), { inspected: { what: "pages" } });
+  assert.deepEqual(await h.web_eval({ expression: "1", page: "chrome://settings*" }), { inspected: { what: "eval", expression: "1", page: "chrome://settings*" } });
+  assert.deepEqual(await h.web_open({ url: "chrome://newtab", window: "new" }), { inspected: { what: "program", action: { kind: "open", url: "chrome://newtab", window: "new" } } });
+  assert.deepEqual(await h.web_close({ page: "T1" }), { inspected: { what: "program", action: { kind: "close", page: "T1" } } });
+
+  // With the adapter session's own methods: handles come back as plain ids, and undo takes them.
+  const acts = [];
+  const web = {
+    inspect: async () => { throw new Error("not this way"); },
+    eval: async () => null,
+    pages: async () => ({ pages: [{ id: "T1" }] }),
+    program: async (a) => { acts.push(a); return { ok: true, ...(a.kind !== "undo" && { handle: { adapter: "web", program: true, id: `program-${acts.length}` } }) }; },
+  };
+  const h2 = createToolHandlers({ ...deps, sessions: { ...deps.sessions, web } });
+  assert.deepEqual(await h2.web_pages(), { pages: [{ id: "T1" }] });
+  assert.deepEqual(await h2.web_open({ url: "https://example.com" }), { ok: true, handle: "program-1" });
+  assert.deepEqual(await h2.web_program({ action: "window", page: "T1", bounds: { width: 800 } }), { ok: true, handle: "program-2" });
+  assert.deepEqual(acts[1], { kind: "window", page: "T1", bounds: { width: 800 } });
+  await h2.web_program({ action: "undo", handle: "program-1" });
+  assert.deepEqual(acts[2], { kind: "undo", handle: { adapter: "web", program: true, id: "program-1" } });
+  await assert.rejects(h2.web_program({ action: "undo" }), /Missing `handle`/);
+  await assert.rejects(h2.web_program({ action: "close-browser" }), /Unknown action/);
+  await assert.rejects(h2.web_open({}), /Missing `url`/);
+  await assert.rejects(createToolHandlers({ ...deps, sessions: {} }).web_pages(), /web adapter is not available/);
 });
 
 test("native_hook only observes; replacing goes through mod_preview", async () => {

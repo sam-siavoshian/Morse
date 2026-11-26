@@ -11,6 +11,7 @@
 
 const str = (description, extra = {}) => ({ type: "string", description, ...extra });
 const int = (description) => ({ type: "integer", description });
+const PAGE = str("Which page: an id from web_pages, or a URL pattern such as 'chrome://settings*' (the first page that matches). Default: the page the person is looking at.");
 const obj = (properties, required = [], description) => ({
   type: "object", ...(description && { description }), properties, ...(required.length && { required }), additionalProperties: false,
 });
@@ -20,13 +21,27 @@ const obj = (properties, required = [], description) => ({
 const PART = {
   type: "object",
   description:
-    "One part of a mod. web: { kind:'web', css?, js? }. native: { kind:'native', target:{kind:'export',symbol,module?} | " +
+    "One part of a mod. web: { kind:'web', css?, js?, deep?, where? }. native: { kind:'native', target:{kind:'export',symbol,module?} | " +
     "{kind:'signature',module,pattern} | {kind:'offset',module,offset}, action:{kind:'observe',onEnter?,onLeave?} | " +
     "{kind:'replace',retType,argTypes,body} }. ui: { kind:'ui', overlay:{ anchor?, elements:[{type:'button'|'panel'|'text'|'label'|'toggle'|'group',…}] } }. " +
     "backend: { kind:'backend', feature:'<id>', dir?:'<folder in your workspace>' }.",
   properties: {
     kind: { type: "string", enum: ["web", "native", "ui", "backend"] },
     css: str("web: CSS added to the page."),
+    deep: { type: "boolean", description: "web: also apply the CSS inside every shadow root (web components, e.g. a browser's own settings and new-tab pages)." },
+    where: {
+      type: "object",
+      description: "web: which pages get the part. Omit for the page the person is looking at. page: one page id from web_pages. " +
+        "url: a URL pattern or list of them, * matching anything (e.g. 'chrome://settings*', 'https://mail.example.com/*'); every matching page gets it, " +
+        "including pages opened or navigated to later. window: every page in that window id, now and later. all: every page of the program.",
+      properties: {
+        page: str("A page id from web_pages."),
+        url: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }], description: "URL pattern(s); * matches anything." },
+        window: int("A window id from web_pages."),
+        all: { type: "boolean", description: "Every page of the program." },
+      },
+      additionalProperties: false,
+    },
     js: str("web: the body of a function that receives the tracked kit as its parameter `morse` (there is no global); everything made through it is undone on revert. Call your backend with morse.backend('<id>').get(path) / .post(path, json) / .call(path, init), each resolving { ok, status, contentType, body } (binary bodies as Uint8Array); receive pushes by long-polling get('/_morse/events?since=<next>&wait=25000')."),
     target: { type: "object", description: "native: the function to hook.", additionalProperties: true },
     action: { type: "object", description: "native: observe or replace.", additionalProperties: true },
@@ -60,11 +75,16 @@ export const TOOL_DEFS = [
     name: "web_inspect",
     label: "Looking at the app's page",
     description:
-      "Read the live page of the app's Chromium renderer. what=outline (default): a DOM outline with a selector per " +
-      "node, from `root`, `depth` levels deep (max 6). what=computed: computed styles of `selector` (`props` to choose). " +
-      "what=listeners: event listeners on `selector`. what=globals: the page's own global names. Read-only.",
+      "Read a live page of the app's Chromium renderer: by default the one the person is looking at, or any page from " +
+      "web_pages with `page` (a browser's own settings or new-tab page, an Electron app's other window). what=outline " +
+      "(default): a DOM outline with a selector per node, from `root`, `depth` levels deep (max 6). what=element: the " +
+      "elements matching `selector` with their text, box, attributes and main styles; `deep` looks inside shadow roots. " +
+      "what=computed: computed styles of `selector` (`props` to choose). what=listeners: event listeners on `selector`. " +
+      "what=globals: the page's own global names. Read-only.",
     inputSchema: obj({
-      what: str("Which view.", { enum: ["outline", "computed", "listeners", "globals"] }),
+      page: PAGE,
+      what: str("Which view.", { enum: ["outline", "element", "computed", "listeners", "globals"] }),
+      deep: { type: "boolean", description: "element: also search inside shadow roots." },
       selector: str("CSS selector (computed, listeners)."),
       root: str("CSS selector to start the outline from (default body)."),
       depth: int("Outline depth, 1-6 (default 3)."),
@@ -78,7 +98,65 @@ export const TOOL_DEFS = [
       "Evaluate a JavaScript expression in the app's renderer and return its JSON value (promises are awaited). " +
       "Use it to read state and try ideas. Nothing done here is tracked or saved: a change you want to keep goes " +
       "in a web part through mod_preview.",
-    inputSchema: obj({ expression: str("The JS expression.") }, ["expression"]),
+    inputSchema: obj({ expression: str("The JS expression."), page: PAGE }, ["expression"]),
+  },
+  {
+    name: "web_pages",
+    label: "Listing the app's pages and windows",
+    description:
+      "Every page the program shows and the windows they are in: tabs, other windows, <webview>s and the program's own " +
+      "pages (for a browser: settings, new tab, history, downloads…). Each page has an id, url, title, window, kind " +
+      "(page, internal, extension, webview, devtools) and access: write (can be read and changed), read (look only: the " +
+      "program's security settings) or none (passwords, payment details, other sites' data: never touched). Read-only.",
+    inputSchema: obj({}),
+  },
+  {
+    name: "web_open",
+    label: "Opening a page in the app",
+    description:
+      "Open a tab or window at `url` (a website or one of the program's own pages, e.g. chrome://settings). Parts whose " +
+      "`where` matches it are already in it when it loads. Returns { page, window, handle }; web_program with " +
+      "action='undo' and the handle closes it, and it is closed when the session ends unless the person keeps it. " +
+      "Some apps (most Electron apps) don't let anyone open windows this way; then it fails with the app's reason.",
+    inputSchema: obj({
+      url: str("The full address, with its scheme."),
+      window: { anyOf: [{ type: "integer" }, { type: "string", enum: ["new"] }], description: "A window id from web_pages to open the tab in, or 'new' for a new window. Default: the program's current window." },
+      background: { type: "boolean", description: "Open without bringing it to the front." },
+    }, ["url"]),
+  },
+  {
+    name: "web_close",
+    label: "Closing a page in the app",
+    description:
+      "Close one page (tab or window). Undo with web_program action='undo' reopens the same address, without its history " +
+      "or anything typed into it, so close the person's own pages only when they asked.",
+    inputSchema: obj({ page: str("The page id from web_pages.") }, ["page"]),
+  },
+  {
+    name: "web_program",
+    label: "Changing the app's windows",
+    description:
+      "One action on the program as a whole. focus: bring `page` to the front. navigate: send `page` to `url`. reload: " +
+      "reload `page`. move: put `page` in `window` (an id or 'new'; the tab reloads there). window: set a window's `bounds` " +
+      "and/or `state` (by `window` id or by `page`). downloads: `behavior` allow (into the absolute folder `path`), deny or " +
+      "default, while Morse is connected. permission: set one site permission (`name`, `setting`) for `origin`, only for " +
+      "a site the person says is theirs, while Morse is connected. badge: the dock badge `text` (macOS). undo: take back an " +
+      "earlier action by its `handle`. Every action but focus and reload returns a handle and is undone when the session ends.",
+    inputSchema: obj({
+      action: str("The action.", { enum: ["focus", "navigate", "reload", "move", "window", "downloads", "permission", "badge", "undo"] }),
+      page: PAGE,
+      url: str("navigate: the full address."),
+      window: { anyOf: [{ type: "integer" }, { type: "string", enum: ["new"] }], description: "move: the destination window id or 'new'. window: which window." },
+      bounds: obj({ left: int("Pixels from the screen's left."), top: int("Pixels from the screen's top."), width: int("Width in pixels."), height: int("Height in pixels.") }, [], "window: the new position and size (any of them)."),
+      state: str("window: the window state.", { enum: ["normal", "minimized", "maximized", "fullscreen"] }),
+      behavior: str("downloads: what the program does with downloads.", { enum: ["allow", "deny", "default"] }),
+      path: str("downloads: the absolute folder downloads go to (with behavior allow)."),
+      origin: str("permission: the site, like https://example.com."),
+      name: str("permission: which permission.", { enum: ["notifications", "geolocation", "clipboard-read", "clipboard-write", "window-management", "local-fonts", "idle-detection", "screen-wake-lock", "background-sync", "persistent-storage", "midi"] }),
+      setting: str("permission: the setting (default granted).", { enum: ["granted", "denied", "prompt"] }),
+      text: str("badge: up to 8 characters; empty clears it."),
+      handle: str("undo: the handle an earlier action returned."),
+    }, ["action"]),
   },
   {
     name: "native_inspect",

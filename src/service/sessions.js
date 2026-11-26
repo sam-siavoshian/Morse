@@ -238,7 +238,7 @@ class Session {
     const offs = [];
     const on = (ev, fn) => { const off = lease.session.on?.(ev, fn); if (typeof off === "function") offs.push(off); };
     on("detached", () => this._adapters.delete(name));
-    if (name === "ui") on("overlay", (payload) => this.notify("ui.overlay", { sessionId: this.id, targetId: this.target.id, ...payload }));
+    // ui overlays reach the shell from the attachment pool (attach.js), whoever applied them.
     return { session: lease.session, release: async () => { offs.forEach((f) => f()); await lease.release(); } };
   }
 

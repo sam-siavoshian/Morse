@@ -17,14 +17,17 @@
 function installKit() {
   const W = globalThis;
   if (W.__morseKit) return;
-  const D = W.document;
-  const parts = new Map(); // id -> { cleanups: [fn], errors: [string] }
+  // The document is looked up per part run, never kept: when a window's first,
+  // empty document is replaced by a same-origin page (a popup, a new window),
+  // the browser keeps the window — and this kit — but swaps the document.
+  const parts = new Map(); // id -> { cleanups: [fn], errors: [string], doc }
 
-  const record = id => { let r = parts.get(id); if (!r) parts.set(id, r = { cleanups: [], errors: [] }); return r; };
+  const record = id => { let r = parts.get(id); if (!r) parts.set(id, r = { cleanups: [], errors: [], doc: W.document }); return r; };
   const track = (id, fn) => { record(id).cleanups.push(fn); };
   const fail = (id, e) => { record(id).errors.push(String((e && e.message) || e)); };
 
   function api(id) {
+    const D = W.document;
     const m = {
       // An element marked data-morse=<id>; removed on revert.
       el(tag, props, ...kids) {
@@ -87,12 +90,77 @@ function installKit() {
       raf(fn) { const h = W.requestAnimationFrame(fn); track(id, () => W.cancelAnimationFrame(h)); return h; },
       $(sel, root) { return (root || D).querySelector(sel); },
       $$(sel, root) { return Array.from((root || D).querySelectorAll(sel)); },
+      // Through open shadow roots too (a program's own pages and many apps
+      // are built from web components, whose insides a plain selector misses).
+      $deep(sel, root) { return deepAll(root || D, sel, 1)[0] || null; },
+      $$deep(sel, root) { return deepAll(root || D, sel, Infinity); },
+      // CSS that applies inside every shadow root as well as the document:
+      // the ones there now and every one created later (each gets its own
+      // tracked <style>); removed on revert.
+      cssDeep(text) {
+        const css = String(text);
+        const added = [];
+        const add = root => {
+          const s = D.createElement("style");
+          s.setAttribute("data-morse-css", id);
+          s.textContent = css;
+          root.append(s);
+          added.push(s);
+        };
+        m.css(css);
+        const stop = onShadowRoot(add);
+        for (const r of shadowRoots(D)) add(r);
+        track(id, () => { stop(); for (const s of added) s.remove(); });
+      },
       cleanup(fn) { if (typeof fn === "function") track(id, fn); },
       // The Morse Backend, through the adapter (the token stays in Node). Only
       // features a mod declared (a backend part) are reachable.
       backend(featureId) { return backendApi(featureId); },
     };
     return m;
+  }
+
+  // Shadow roots as they are created: one patch of attachShadow shared by
+  // every part that asks, taken out when the last one stops listening.
+  const shadowListeners = new Set();
+  let nativeAttach = null, patched = null;
+  function onShadowRoot(fn) {
+    const proto = W.Element.prototype;
+    if (!patched) {
+      nativeAttach = proto.attachShadow;
+      patched = function attachShadow(init) {
+        const root = nativeAttach.call(this, init);
+        for (const f of shadowListeners) { try { f(root); } catch {} }
+        return root;
+      };
+      proto.attachShadow = patched;
+    }
+    shadowListeners.add(fn);
+    return () => {
+      shadowListeners.delete(fn);
+      if (!shadowListeners.size && patched) {
+        if (proto.attachShadow === patched) proto.attachShadow = nativeAttach;
+        patched = nativeAttach = null;
+      }
+    };
+  }
+
+  // Every open shadow root at or below node (an element or a document).
+  function shadowRoots(node) {
+    const out = [];
+    const walk = n => {
+      if (n.shadowRoot) { out.push(n.shadowRoot); walk(n.shadowRoot); }
+      for (const c of n.children || []) walk(c);
+    };
+    if (node) walk(node.nodeType === 9 ? node.documentElement || node : node);
+    return out;
+  }
+  function deepAll(root, sel, max) {
+    const out = [];
+    for (const r of [root, ...shadowRoots(root)]) {
+      for (const el of r.querySelectorAll(sel)) { out.push(el); if (out.length >= max) return out; }
+    }
+    return out;
   }
 
   const call = (featureId, path, init) => {
@@ -135,6 +203,7 @@ function installKit() {
   // Run when the DOM exists: a part re-run on a fresh document is evaluated
   // before the page's own markup is parsed.
   function whenReady(fn) {
+    const D = W.document;
     if (D.readyState === "loading") D.addEventListener("DOMContentLoaded", fn, { once: true });
     else fn();
   }
@@ -150,6 +219,8 @@ function installKit() {
   Object.defineProperty(W, "__morseKit", {
     configurable: true, enumerable: false, writable: false,
     value: Object.freeze({ run, off, whenReady, dispose, ids: () => Array.from(parts.keys()),
+      // whether part id is running in the current document
+      has: id => { const r = parts.get(id); return !!r && r.doc === W.document; },
       status: id => { const r = parts.get(id); return r ? { errors: r.errors.slice(), tracked: r.cleanups.length } : null; } }),
   });
 }
@@ -162,7 +233,7 @@ const q = s => JSON.stringify(String(s));
 // per-part API as `morse`. Kept as a function expression so a syntax error in
 // mod JS is a compile error of this expression (reported, nothing applied).
 function partFunction(part) {
-  if (part.kind === "css") return `function (morse) { morse.css(${q(part.css)}); }`;
+  if (part.kind === "css") return `function (morse) { morse.${part.deep ? "cssDeep" : "css"}(${q(part.css)}); }`;
   return `function (morse) {\n${part.js}\n}`;
 }
 
@@ -174,10 +245,32 @@ export function runNowSource(id, part) {
 
 // Source registered for every NEW document (reloads, navigations): top frame
 // only, after the DOM exists for JS. Errors land in the kit's status.
-export function onNewDocumentSource(id, part) {
+// guard: { url?, block? } RegExp sources the document's URL must match / must
+// not match. A part scoped to some pages is registered on every page it may
+// reach and the document decides, so a tab that navigates into or out of the
+// pattern gets or loses the part with its next document.
+//
+// The same source is safe to evaluate again in the current document (the
+// adapter does after a navigation): it runs the part only where it isn't
+// running yet. A window's first, empty document (about:blank) that a
+// same-origin page then replaces keeps its window, and the browser runs
+// new-document scripts once for both; so on about:blank the source also waits
+// for the next document's DOMContentLoaded (a window listener survives the swap).
+export function onNewDocumentSource(id, part, guard = {}) {
   const body = `globalThis.__morseKit.run(${q(id)}, ${partFunction(part)})`;
   const start = part.kind === "css" ? `${body};` : `globalThis.__morseKit.whenReady(() => ${body});`;
-  return `if (globalThis.top === globalThis) {\n${KIT_SOURCE}\n${start}\n}`;
+  const tests = ["!(globalThis.__morseKit && globalThis.__morseKit.has(" + q(id) + "))"];
+  if (guard.url) tests.push(`new RegExp(${q(guard.url)}, "i").test(location.href)`);
+  if (guard.block) tests.push(`!new RegExp(${q(guard.block)}, "i").test(location.href)`);
+  return `if (globalThis.top === globalThis) {
+  const go = () => {
+    if (!(${tests.join(" && ")})) return;
+    ${KIT_SOURCE}
+    ${start}
+  };
+  if (location.href === "about:blank") addEventListener("DOMContentLoaded", go, { capture: true, once: true });
+  go();
+}`;
 }
 
 // Remove one part's effects in the current document.

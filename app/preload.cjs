@@ -11,7 +11,9 @@
 //   morse:mods      { mods }         this app's saved mods (on open and whenever they change)
 //   morse:show-mods { mods }         show the mods list
 //   morse:hide                       the overlay is going away
-//   morse:parts     { id, visible, overlay?, bounds?, region? }   a ui-adapter overlay part to draw / remove
+//   morse:parts     { parts: [{ id, overlay, rect }] }   the parts window: the overlay parts to draw, at
+//                                    rects in this window (app/parts.js places them over the app)
+//   parts:result    { id, key, ok, error? }   what a click on a part did
 //   morse:render    { state, data }  screenshot harness only
 //   morse:state     { backend: { running, mode }, features }      the Morse Backend (Morse window)
 //   settings:state  settings         the current settings (Morse window)
@@ -23,17 +25,19 @@
 //   morse:size { height }   the card's height in CSS px; the window shrinks to it
 //   tray:action { action: "backend.status"|"backend.start"|"backend.stop"|"feature.remove", id? }
 //   settings:set { key: value } · settings:ready
+//   parts:click { id, key }  the person clicked element `key` of part `id` · parts:ready
+//   parts:shape { rects }    where the parts window has something drawn (CSS px); it takes clicks only there
 // window.morse.invoke("settings:set", patch) resolves with the new settings.
 const { contextBridge, ipcRenderer } = require("electron");
 
 const FROM_MAIN = new Set([
   "morse:open", "session.event", "morse:mods", "morse:show-mods", "morse:hide", "morse:parts",
-  "morse:render", "morse:state", "tray:state", "settings:state",
+  "morse:render", "morse:state", "tray:state", "settings:state", "parts:result",
 ]);
 const TO_MAIN = new Set([
   "morse:submit", "morse:cancel", "morse:answer", "morse:keep", "morse:undo",
   "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size",
-  "tray:action", "settings:set", "settings:ready",
+  "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape",
 ]);
 const INVOKE = new Set(["settings:set"]);
 

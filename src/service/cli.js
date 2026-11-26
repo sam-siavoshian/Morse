@@ -201,7 +201,7 @@ async function cmdDoctor() {
     console.log(logo() + "\n");
     for (const r of rows) {
       const mark = r.ok === true ? P.g("✓") : r.ok === false ? P.y("!") : " ";
-      console.log(`  ${(DOCTOR_NAMES[r.label] || r.label).padEnd(12)} ${mark} ${r.ok === false ? r.text : P.d(r.text)}`);
+      console.log(`  ${(DOCTOR_NAMES[r.label] || r.label).padEnd(13)} ${mark} ${r.ok === false ? r.text : P.d(r.text)}`);
     }
     if (!ok) process.exitCode = 1;
   });

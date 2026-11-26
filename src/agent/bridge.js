@@ -24,10 +24,15 @@ import { boundText, MAX_IMAGE_BASE64_CHARS } from "./tools.js";
 
 export class ToolError extends Error {}
 
+const WEB_ACTIONS = new Set(["focus", "navigate", "reload", "move", "window", "downloads", "permission", "badge"]);
+
 // ---- handler table (service side) -------------------------------------------
 // deps, as runAgent passes them (see index.js for the full shape):
 //   target, dossier, workspace (required), emit(event), ask({question, choices})
-//   sessions: { web:{inspect, eval}, native:{inspect, hook}, ui:{tree, act, screenshot} }
+//   sessions: { web:{inspect, eval, pages?, program?}, native:{inspect, hook}, ui:{tree, act, screenshot} }
+//             web.pages() and web.program(action) are the adapter session's; when the
+//             service passes only inspect, they go through inspect({what:"pages"}) and
+//             inspect({what:"program", action}), which the web adapter answers too.
 //   mods: { preview(parts), revert(handle), save({title}) }
 //   backend: { deployFeature(absDir), call({feature, method, path, body, headers}), logs({feature, limit?}) }
 // A missing capability is a ToolError the model can read, never a crash.
@@ -43,6 +48,13 @@ export function createToolHandlers(deps) {
     for (const k of keys) if (args[k] == null || args[k] === "") throw new ToolError(`Missing \`${k}\`.`);
   };
 
+  // A program action; its handle comes back as the plain id web_program undo takes.
+  const webAction = async (action) => {
+    const web = need(sessions.web, "The web adapter");
+    const res = typeof web.program === "function" ? await web.program(action) : await web.inspect({ what: "program", action });
+    return res && typeof res === "object" && res.handle && typeof res.handle === "object" ? { ...res, handle: res.handle.id } : res;
+  };
+
   return {
     async target_info() { return deps.target ?? null; },
 
@@ -56,7 +68,31 @@ export function createToolHandlers(deps) {
     async web_inspect(args = {}) { return need(sessions.web, "The web adapter").inspect(args); },
     async web_eval(args = {}) {
       required(args, "expression");
-      return need(sessions.web, "The web adapter").eval(String(args.expression));
+      const web = need(sessions.web, "The web adapter");
+      if (args.page) return web.inspect({ what: "eval", expression: String(args.expression), page: String(args.page) });
+      return web.eval(String(args.expression));
+    },
+    async web_pages() {
+      const web = need(sessions.web, "The web adapter");
+      return typeof web.pages === "function" ? web.pages() : web.inspect({ what: "pages" });
+    },
+    async web_open(args = {}) {
+      required(args, "url");
+      return webAction({ kind: "open", url: String(args.url), ...(args.window != null && { window: args.window }), ...(args.background && { background: true }) });
+    },
+    async web_close(args = {}) {
+      required(args, "page");
+      return webAction({ kind: "close", page: String(args.page) });
+    },
+    async web_program(args = {}) {
+      required(args, "action");
+      const { action, ...rest } = args;
+      if (action === "undo") {
+        required(args, "handle");
+        return webAction({ kind: "undo", handle: { adapter: "web", program: true, id: String(args.handle) } });
+      }
+      if (!WEB_ACTIONS.has(action)) throw new ToolError(`Unknown action \`${action}\`.`);
+      return webAction({ kind: action, ...rest });
     },
 
     async native_inspect(args = {}) { return need(sessions.native, "The native adapter").inspect(args); },

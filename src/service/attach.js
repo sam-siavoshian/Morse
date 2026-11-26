@@ -8,8 +8,29 @@
 // changes on detach. With one shared attachment, each user reverts only the
 // handles it applied, and detach happens once, when nothing is left applied.
 
-export function createAttachments({ comp, log = () => {} }) {
+//
+// The ui adapter's overlay parts are tracked here too, whoever applied them (a
+// session's preview or the watcher's saved mod): every overlay event goes to
+// onOverlay (the service broadcasts it as ui.overlay for the shell to draw),
+// the ones on screen are listed by overlays(), and a click the shell reports
+// is routed to the attachment that owns the overlay (click()).
+export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, onClick = () => {} }) {
   const pool = new Map(); // key -> { promise, refs }
+  const shown = new Map(); // overlay id -> { session, targetId, payload }
+
+  function watchUi(session, target) {
+    session.on?.("overlay", (payload) => {
+      if (!payload?.id) return;
+      if (payload.visible === false) shown.delete(payload.id);
+      else shown.set(payload.id, { session, targetId: target.id, payload });
+      onOverlay({ targetId: target.id, pid: target.pid, ...payload });
+    });
+    session.on?.("click", (e) => onClick({ targetId: target.id, ...e }));
+  }
+  // A detached ui session's overlays are gone from the screen with it.
+  function dropOverlays(session, target) {
+    for (const [id, o] of shown) if (o.session === session) { shown.delete(id); onOverlay({ targetId: target.id, pid: target.pid, id, visible: false }); }
+  }
 
   const keyOf = (target, name) => `${target.id}\u0000${target.pid}\u0000${name}`;
 
@@ -24,7 +45,10 @@ export function createAttachments({ comp, log = () => {} }) {
       slot = { refs: 0, promise: adapter.attach(target) };
       pool.set(key, slot);
       slot.promise.then(
-        (s) => s.on?.("detached", () => { if (pool.get(key) === slot) pool.delete(key); }),
+        (s) => {
+          s.on?.("detached", () => { if (pool.get(key) === slot) pool.delete(key); if (name === "ui") dropOverlays(s, target); });
+          if (name === "ui") watchUi(s, target);
+        },
         () => { if (pool.get(key) === slot) pool.delete(key); },
       );
     }
@@ -43,8 +67,17 @@ export function createAttachments({ comp, log = () => {} }) {
     };
   }
 
+  // A click on an element of an overlay on screen: the owning ui session runs it.
+  async function click(overlayId, key) {
+    const o = shown.get(overlayId);
+    if (!o) throw Object.assign(new Error("That overlay isn't shown any more"), { code: "gone" });
+    return o.session.click(overlayId, key);
+  }
+
   return {
     acquire,
+    click,
+    overlays: () => [...shown.values()].map((o) => ({ targetId: o.targetId, ...o.payload })),
     get size() { return pool.size; },
   };
 }

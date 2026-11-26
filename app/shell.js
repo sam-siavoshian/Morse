@@ -13,6 +13,7 @@ const ROOT = path.join(HERE, "..");
 export const SCHEME = "morse-app";
 export const OVERLAY_URL = `${SCHEME}://ui/overlay.html`;
 export const SETTINGS_URL = `${SCHEME}://ui/settings.html`;
+export const PARTS_URL = `${SCHEME}://ui/parts.html`;
 
 // Only these files exist under the scheme. tokens.css comes from design/.
 function fileFor(pathname) {
@@ -21,6 +22,7 @@ function fileFor(pathname) {
   const allow = {
     "overlay.html": "text/html", "overlay.css": "text/css", "overlay.js": "text/javascript",
     "settings.html": "text/html", "settings.css": "text/css", "settings.js": "text/javascript",
+    "parts.html": "text/html", "parts.css": "text/css", "parts.js": "text/javascript",
   };
   if (allow[name]) return [path.join(HERE, "ui", name), allow[name]];
   return null;

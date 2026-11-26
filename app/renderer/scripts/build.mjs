@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds the overlay and the Morse window into app/ui, one page at a time (so
-// each is a single script and stylesheet), then keeps only the six files the
-// shell serves. Run from app/: `npm run build:ui` (fetches the kit first).
+// each is a single script and stylesheet), then keeps only the files the
+// shell serves (three per page). Run from app/: `npm run build:ui` (fetches the kit first).
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
 const OUT = path.join(ROOT, "..", "ui");
-const PAGES = ["overlay", "settings"];
+const PAGES = ["overlay", "settings", "parts"];
 const SERVED = new Set(PAGES.flatMap((p) => [`${p}.html`, `${p}.js`, `${p}.css`]));
 
 rmSync(OUT, { recursive: true, force: true });

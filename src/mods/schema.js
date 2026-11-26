@@ -22,7 +22,7 @@ import { validateOverlayPart } from "../adapters/ui/overlay.js";
 
 // Ids become file names in the store; keep them to a safe alphabet.
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const UI_ACTIONS = ["press", "setValue", "focus"];
+import { ACTION_KINDS as UI_ACTIONS } from "../adapters/ui/ax.js";
 
 export const MOD_VERSION = 2;
 export const PART_KINDS = ["web", "native", "ui", "backend"];

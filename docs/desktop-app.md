@@ -40,6 +40,20 @@ happened and what to try.
 
 The bar follows your computer's light or dark mode.
 
+## Buttons Morse adds to an app
+
+A feature can add its own buttons and panels to an app. Morse draws them over
+the app's window, and they move with it. Clicking one uses the app's own
+controls. Here, a **New tab** button and a small panel added to a browser:
+
+| Over the app | After a click: a new tab |
+|---|---|
+| ![A New tab button and a Tabs panel over a browser window](screenshots/v2/parts-chromium-light.png) | ![The browser with the new tab the button opened](screenshots/v2/parts-chromium-clicked-light.png) |
+
+Everywhere else, your clicks go to the app as usual. On Linux, the buttons
+hide while the app is behind another window. So far this has been tried on
+Linux only, not yet on macOS or Windows.
+
 ## The Morse window
 
 Click the menu bar or tray icon to open it. It has three pages:

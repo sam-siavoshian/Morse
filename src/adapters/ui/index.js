@@ -9,20 +9,26 @@
 //            detach(), on(event, fn)        events: overlay, detached
 //
 // inspect: { what:"tree", role?, query?, depth? } | { what:"find", text, role? }
-//          | { what:"bounds" } | { what:"screenshot" } -> { mime, base64 }
+//          | { what:"bounds" } (also { window, frontmost } on X11)
+//          | { what:"screenshot" } -> { mime, base64 }
 //          (a screenshot that can't be taken rejects with code "unavailable")
 // apply:   { kind:"ui", overlay:{…} }  → an "overlay" event { id, visible:true,
-//          overlay, bounds, region }, re-sent when the window moves; revert sends
-//          { id, visible:false }. The adapter only describes the overlay; the
-//          desktop shell draws it.
-//          { kind:"ui", automation:{ kind|action, path | element | selector, value? } }
+//          overlay, bounds, region, frontmost? }, re-sent when the window moves
+//          or comes to the front or goes behind; revert sends { id, visible:false }.
+//          The adapter only describes the overlay; the desktop shell draws it
+//          (app/parts.js) and reports clicks back through click(id, key).
+//          { kind:"ui", automation:{ kind|action, path | element | selector, role?, value? } }
 //          → one accessibility action. setValue is revertible (the previous
-//          value is restored); press and focus happen once and revert is a no-op.
+//          value is restored); press, focus, type and key happen once and
+//          revert is a no-op.
+// click(overlayId, key) → { ok, ran } runs the element's onClick steps (ui
+//          automation, the same as above) and emits a "click" event
+//          { id, key, ok, error? } so other parts of the mod can act on it too.
 
 import { EventEmitter } from "node:events";
 import { authorizeTarget, screenPart } from "../boundaries.js";
-import { readTree, windowBounds, performAction, captureWindow, findNodes, nodeAt, ACTION_KINDS } from "./ax.js";
-import { validateOverlayPart, overlayPayload } from "./overlay.js";
+import { readTree, windowBounds, performAction, captureWindow, findNodes, nodeAt, focusWindow, ACTION_KINDS } from "./ax.js";
+import { validateOverlayPart, overlayPayload, normaliseOverlay, elementByKey, clickSteps } from "./overlay.js";
 
 export const name = "ui";
 
@@ -39,11 +45,12 @@ export async function attach(target, opts = {}) {
   const gate = authorizeTarget(target);
   if (!gate.ok) throw new Error(`ui adapter refused: ${gate.reason}`);
 
-  const env = { run: opts.run, helper: opts.helper || null, ...(opts.platform ? { platform: opts.platform } : {}) };
+  // cache: the window this session follows (X11), so following it is cheap.
+  const env = { run: opts.run, helper: opts.helper || null, cache: {}, ...(opts.platform ? { platform: opts.platform } : {}) };
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
   const emitter = new EventEmitter();
   const overlays = new Map(); // id -> overlay
-  let lastBounds = null, timer = null, unsubscribe = null, polling = false, gone = false, seq = 0;
+  let lastBounds = null, lastFront = undefined, timer = null, unsubscribe = null, polling = false, gone = false, seq = 0;
 
   const bounds = () => windowBounds(target, env);
 
@@ -53,9 +60,10 @@ export async function attach(target, opts = {}) {
     try {
       const b = await bounds();
       const next = b.ok ? b.bounds : null;
-      if (JSON.stringify(next) !== JSON.stringify(lastBounds)) {
-        lastBounds = next;
-        for (const [id, o] of overlays) emitter.emit("overlay", overlayPayload(id, o, next));
+      const front = b.ok ? b.frontmost : undefined;
+      if (JSON.stringify(next) !== JSON.stringify(lastBounds) || front !== lastFront) {
+        lastBounds = next; lastFront = front;
+        for (const [id, o] of overlays) emitter.emit("overlay", overlayPayload(id, o, next, { frontmost: front }));
       }
     } finally { polling = false; }
   }
@@ -107,10 +115,11 @@ export async function attach(target, opts = {}) {
       const v = validateOverlayPart(part);
       if (!v.ok) throw new Error(`invalid ui overlay part: ${v.errors.join("; ")}`);
       const id = typeof part.id === "string" && part.id ? part.id : `ui-overlay-${++seq}-${Date.now().toString(36)}`;
-      overlays.set(id, part.overlay);
+      const overlay = normaliseOverlay(part.overlay);
+      overlays.set(id, overlay);
       const b = await bounds();
-      lastBounds = b.ok ? b.bounds : null;
-      emitter.emit("overlay", overlayPayload(id, part.overlay, lastBounds));
+      lastBounds = b.ok ? b.bounds : null; lastFront = b.ok ? b.frontmost : undefined;
+      emitter.emit("overlay", overlayPayload(id, overlay, lastBounds, { frontmost: lastFront }));
       startFollowing();
       return { handle: { adapter: name, id } };
     },
@@ -138,28 +147,57 @@ export async function attach(target, opts = {}) {
       emitter.removeAllListeners();
     },
 
+    // The person clicked an element of one of this session's overlays.
+    async click(overlayId, key) {
+      if (gone) throw new Error("the ui adapter is detached");
+      const overlay = overlays.get(overlayId);
+      if (!overlay) throw Object.assign(new Error("that overlay isn't shown any more"), { code: "gone" });
+      const el = elementByKey(overlay, key);
+      if (!el) throw new Error(`the overlay has no element ${JSON.stringify(key)}`);
+      const steps = clickSteps(el);
+      let ran = 0, error = null;
+      try { for (const step of steps) { await act(step); ran++; } }
+      catch (e) { error = e?.message || String(e); }
+      emitter.emit("click", { id: overlayId, key, ok: !error, ran, ...(error && { error }) });
+      return { ok: !error, ran, ...(error && { error }) };
+    },
+
+    // Bring the app's window to the front (X11; elsewhere the OS does this when a control is pressed).
+    async focusWindow() {
+      const r = await focusWindow(target, env);
+      if (!r.ok) throw Object.assign(new Error(r.reason), { code: "unavailable" });
+      return r;
+    },
+
     on(event, fn) { emitter.on(event, fn); return () => emitter.off(event, fn); },
   };
 
   // One accessibility action. The element is given by path, by `element`
   // (a node id from the tree: JSON of its path) or by `selector` (text the
-  // node's name/value contains).
+  // node's name/value contains, narrowed by `role`). type and key may name no
+  // element: they go to whatever has focus in the app. Found in a fresh read
+  // of the tree, the element's role and name go with the action, so a control
+  // that moved since is not mistaken for another.
   async function act(a) {
     const kind = a.kind || a.action;
     if (!ACTION_KINDS.includes(kind)) throw new Error(`ui automation needs kind ${ACTION_KINDS.join(" | ")}`);
     let p = Array.isArray(a.path) ? a.path : null;
     if (!p && typeof a.element === "string") { try { const j = JSON.parse(a.element); if (Array.isArray(j)) p = j; } catch {} }
-    const needTree = !p || kind === "setValue";
+    const text = a.selector ?? (p ? null : a.element);
+    const pathless = (kind === "type" || kind === "key") && !p && text == null;
+    const needTree = !pathless && (!p || kind === "setValue" || kind === "type");
     const t = needTree ? await tree() : null;
-    if (!p) {
-      const text = a.selector ?? a.element;
+    let node = null;
+    if (!p && !pathless) {
       if (text == null) throw new Error("ui automation needs the element (path, element id, or selector text)");
-      const hit = findNodes(t, text, { limit: 1 })[0];
-      if (!hit) throw new Error(`no element matching ${JSON.stringify(text)} in the accessibility tree`);
-      p = hit.path;
-    }
-    const before = kind === "setValue" ? nodeAt(t, p) : null;
-    const r = await performAction(target, { kind, path: p, value: a.value }, env);
+      node = findNodes(t, text, { limit: 1, role: a.role || null })[0];
+      if (!node) throw new Error(`no element matching ${JSON.stringify(text)}${a.role ? ` (${a.role})` : ""} in the accessibility tree`);
+      p = node.path;
+    } else if (p && t) node = nodeAt(t, p);
+    if (node?.secret && kind !== "press" && kind !== "focus") throw new Error("Morse doesn't read or fill password fields");
+    const expect = a.expect || (node ? { role: node.role, name: node.name } : null);
+    const before = kind === "setValue" ? node : null;
+    const r = await performAction(target, { kind, path: p, value: a.value, ...(expect && { expect }) }, env);
     if (!r.ok) throw Object.assign(new Error(r.reason), r.unavailable ? { code: "unavailable" } : {});
     const id = `ui-act-${++seq}-${Date.now().toString(36)}`;
     if (kind === "setValue") return { handle: { adapter: name, id, restore: { path: p, value: before?.value ?? "" } } };

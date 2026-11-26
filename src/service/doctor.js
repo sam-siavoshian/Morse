@@ -9,6 +9,7 @@ import { promises as fs } from "node:fs";
 import { execFile } from "node:child_process";
 import { paths } from "../shared/paths.js";
 import { defaultHotkey } from "./settings.js";
+import { linuxReadiness } from "../adapters/ui/ax.js";
 
 const which = (bin, env = process.env) =>
   new Promise((resolve) => {
@@ -18,7 +19,7 @@ const which = (bin, env = process.env) =>
   });
 
 // rows: [{ label, ok: true|false|null, text }]. ok=null is informational.
-export async function doctor({ comp = null, settings = null, env = process.env, platform = process.platform, home = paths.home } = {}) {
+export async function doctor({ comp = null, settings = null, env = process.env, platform = process.platform, home = paths.home, run } = {}) {
   const rows = [];
   const row = (label, ok, text) => rows.push({ label, ok, text });
 
@@ -73,6 +74,8 @@ export async function doctor({ comp = null, settings = null, env = process.env, 
   } else if (platform === "linux") {
     const display = env.WAYLAND_DISPLAY ? `Wayland (${env.WAYLAND_DISPLAY})` : env.DISPLAY ? `X11 (${env.DISPLAY})` : "";
     row("display", display ? true : false, display || "No screen found (DISPLAY and WAYLAND_DISPLAY aren't set), so Morse can't show its bar. Run Morse from your desktop, not over SSH.");
+    // Using any app's buttons and menus, and drawing over its window.
+    if (display) for (const r of await linuxReadiness({ env, ...(run && { run }) })) rows.push(r);
   } else {
     row("permissions", null, "None needed on Windows.");
   }

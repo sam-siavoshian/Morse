@@ -218,13 +218,17 @@ One daemon per user, JSON-RPC 2.0 over a local socket
 `session.request {sessionId, text, attachments?}` · `session.cancel` ·
 `session.answer` · `mods.list` · `mods.save` · `mods.toggle` · `mods.remove` ·
 `mods.export` · `mods.import` · `backend.status` · `backend.start` ·
-`backend.stop` · `settings.get` · `settings.set` · `doctor`.
+`backend.stop` · `settings.get` · `settings.set` · `doctor` · `ui.overlays` ·
+`ui.click {id, key}` (a click on an overlay part the shell drew).
 
 Notifications to subscribers: `session.event` (the agent events above),
-`target.changed`, `mods.changed`.
+`target.changed`, `mods.changed`, `ui.overlay` (an overlay part to draw, move
+or remove), `ui.click` (what a click on one did).
 
 The CLI (`morse`) and the desktop shell (`app/`) are both thin clients of this
-API. The shell owns only: tray, global hotkey registration, the overlay window.
+API. The shell owns only: tray, global hotkey registration, the overlay window,
+and the parts windows that draw ui overlay parts over other apps (shaped to the
+parts, never taking the keyboard; `app/README.md`).
 
 ## Product flow
 

@@ -81,10 +81,15 @@ export class BrowserConnection {
   dispatch(msg) { if (msg.sessionId) this.sessions.get(msg.sessionId)?.dispatch(msg); else this.root.dispatch(msg); }
   async listTargets() {
     const r = await this.root.send("Target.getTargets", {}, { timeoutMs: 4000 });
-    return (r.targetInfos || []).map(t => ({ id: t.targetId, type: t.type, title: t.title, url: t.url, attached: t.attached }));
+    return (r.targetInfos || []).map(targetInfo);
   }
   async attachToTarget(targetId) {
     const { sessionId } = await this.root.send("Target.attachToTarget", { targetId, flatten: true }, { timeoutMs: 4000 });
+    return this.adopt(sessionId);
+  }
+  // The session object for a sessionId the browser attached on its own
+  // (Target.attachedToTarget under Target.setAutoAttach).
+  adopt(sessionId) {
     let s = this.sessions.get(sessionId);
     if (!s) this.sessions.set(sessionId, s = new TargetSession(this, sessionId));
     return s;
@@ -98,6 +103,11 @@ export class BrowserConnection {
     this.root.ended();
   }
   close() { try { this.ws.close(); } catch {} this.ended(); }
+}
+
+// A Target.TargetInfo as the adapter describes a target.
+export function targetInfo(t) {
+  return { id: t.targetId, type: t.type, title: t.title, url: t.url, attached: t.attached, openerId: t.openerId || null, browserContextId: t.browserContextId || null };
 }
 
 // One target over its flat session.

@@ -88,11 +88,15 @@ export function featureUrl(baseUrl, featureId, path) {
 // Wire the bridge onto one CDP target session.
 //   endpoint: optional default { url, token } (a resolver function is fine too)
 //   features: optional list of features allowed from the start
+//   grants:   a grants Map shared with other pages' bridges (one program, one
+//             set of granted features); a fresh one by default
+//   allow():  null when this page may call the backend now, else the reason
+//             it may not (the adapter: only pages a part is installed on)
 // Returns { install, grant(feature, endpoint?) -> release(), allowed(), dispose }.
-export function createBackendBridge(session, { endpoint = null, features = [], fetchImpl = fetch, timeoutMs = 60000 } = {}) {
+export function createBackendBridge(session, { endpoint = null, features = [], fetchImpl = fetch, timeoutMs = 60000, grants = new Map(), allow = () => null } = {}) {
   let disposed = false, offBinding = null, scriptId = null;
-  const grants = new Map(); // feature -> { count, endpoint }
-  for (const f of features) grants.set(f, { count: 1, endpoint: null });
+  // feature -> { count, endpoint }
+  for (const f of features) if (!grants.has(f)) grants.set(f, { count: 1, endpoint: null });
 
   async function endpointFor(feature) {
     const own = grants.get(feature)?.endpoint;
@@ -102,6 +106,8 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
 
   async function answer(req) {
     const { featureId, path, init = {} } = req;
+    const refused = allow();
+    if (refused) return { ok: false, error: refused };
     if (!grants.has(featureId)) return { ok: false, error: `This page may not use the Morse Backend feature "${featureId}" (no mod declares it).` };
     const ep = await endpointFor(featureId);
     if (!ep) return { ok: false, error: "No Morse Backend is connected to this session." };

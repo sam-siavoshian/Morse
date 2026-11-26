@@ -4,7 +4,8 @@
 // desktop shell are both thin clients of the methods here.
 //
 // Notifications: session.event · mods.changed · settings.changed ·
-// target.changed · ui.overlay (an overlay part for the shell to draw or remove).
+// target.changed · ui.overlay (an overlay part for the shell to draw or remove)
+// · ui.click (the person clicked an element of one, and what it did).
 
 import { paths } from "../shared/paths.js";
 import { listen } from "./transport.js";
@@ -55,7 +56,11 @@ export async function createService({
     for (const peer of subscribers) { try { peer.notify(method, params); } catch {} }
   }
 
-  const attachments = createAttachments({ comp, log });
+  const attachments = createAttachments({
+    comp, log,
+    onOverlay: (payload) => broadcast("ui.overlay", payload),
+    onClick: (event) => broadcast("ui.click", event),
+  });
   const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
   const sessions = createSessionManager({
     comp, settings, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
@@ -116,6 +121,15 @@ export async function createService({
     async "backend.stop"() { await comp.backend.stop(); return { ok: true }; },
     "backend.features": () => comp.backend.features(),
     async "backend.removeFeature"(p) { await comp.backend.removeFeature(str(p, "id")); return { ok: true }; },
+
+    // Overlay parts on screen now (a shell that starts or reconnects draws them),
+    // and a click on one of their elements, reported by the shell.
+    "ui.overlays": () => attachments.overlays(),
+    async "ui.click"(p) {
+      const id = str(p, "id"), key = str(p, "key");
+      try { return await attachments.click(id, key); }
+      catch (e) { throw new RpcError(e?.message || String(e), e?.code === "gone" ? RPC.invalidParams : RPC.app); }
+    },
 
     "settings.get": () => settings.resolved(),
     async "settings.set"(p) { const next = await settings.set(p); broadcast("settings.changed", next); return next; },

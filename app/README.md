@@ -1,17 +1,57 @@
 # Morse desktop app
 
-The Electron shell (`main.js`, `shell.js`, `preload.cjs`) and Morse's two
-pages: the **overlay** that opens at the foot of whatever app is in front, and
-the **Morse window** (the tray's Settings…: your features and the server that
-runs them, Morse's few settings, and the first-run welcome).
+The Electron shell (`main.js`, `shell.js`, `preload.cjs`, `parts.js`) and
+Morse's three pages: the **overlay** that opens at the foot of whatever app is
+in front, the **Morse window** (the tray's Settings…: your features and the
+server that runs them, Morse's few settings, and the first-run welcome), and
+the **parts** a feature adds to an app: buttons and panels drawn over that
+app's window.
 
 ```
 app/
   main.js, shell.js, preload.cjs   the main process: windows, the shortcut, the tray, the IPC bridge
+  parts.js                         the parts windows: a feature's buttons and panels over another app
   renderer/                        the pages' source: React 19 + Tailwind 4 + Vite, built from the kit
   ui/                              the built pages (committed): exactly what shell.js serves
   shots.js                         screenshots of every state into docs/screenshots/v2/
+  parts-demo.mjs                   the parts over Chromium, for real, with screenshots (Linux)
 ```
+
+## Parts over an app
+
+A mod's ui part (`{ kind:"ui", overlay:{ anchor, elements } }`,
+`src/adapters/ui/overlay.js`) is drawn by the shell, not by the app:
+
+1. The ui adapter emits the part with the app window's bounds and the part's
+   rectangle (`region`), and again whenever the window moves, is minimised, or
+   comes to the front or goes behind (X11 tells which window is in front).
+2. The service broadcasts it as `ui.overlay`, whoever applied it (a preview, or
+   a saved mod the watcher applied); `ui.overlays` lists what is on screen for a
+   shell that starts later.
+3. `parts.js` opens one **parts window** per app window: frameless, transparent,
+   always on top, `focusable: false` (the app keeps the keyboard and stays the
+   active window). It covers only the rectangle around that app's parts, and is
+   shaped (`setShape`: X11's shape extension, a window region on Windows) to
+   what the page actually drew (`parts:shape`), so every click anywhere else
+   goes to the app underneath. It hides while the app's window is gone or
+   behind another app.
+4. The page (`renderer/src/parts/`) draws each part from the kit: a
+   `FloatingBar` of buttons, toggles and labels, or a `GlassPanel`.
+5. A click sends `parts:click { id, key }`; the shell calls the service's
+   `ui.click`, which hands it to the ui adapter session that owns the part.
+   That runs the element's `onClick` steps (press, setValue, focus, type, key
+   on the app's own controls) and emits a `click` event (`ui.click` to
+   subscribers), so other parts of the mod can act on it too. The result comes
+   back as `parts:result`, and the button shows it.
+
+`node app/parts-demo.mjs` runs all of it on a Linux desktop with the real
+daemon, shell and Chromium (docs/dev/testing.md), clicks the drawn button with
+a real mouse click, checks a new tab opened, checks a click between the parts
+reached the page, and writes `docs/screenshots/v2/parts-chromium-*.png`.
+
+macOS has no window shape: there the parts window takes the clicks inside the
+rectangle around the parts (with one part, that is just the part). This, and
+the parts windows on macOS and Windows in general, haven't been run yet.
 
 ## The design system
 

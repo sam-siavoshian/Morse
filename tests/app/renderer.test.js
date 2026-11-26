@@ -17,7 +17,8 @@ const require = createRequire(import.meta.url);
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 const UI = path.join(APP, "ui");
 const SRC = path.join(APP, "renderer", "src");
-const SERVED = ["overlay.html", "overlay.js", "overlay.css", "settings.html", "settings.js", "settings.css"];
+const PAGES = ["overlay", "settings", "parts"];
+const SERVED = PAGES.flatMap((p) => [`${p}.html`, `${p}.js`, `${p}.css`]);
 
 function loadChromium() {
   for (const spec of ["playwright", "playwright-core", "/opt/node-tools/node_modules/playwright/index.js"]) {
@@ -28,9 +29,9 @@ function loadChromium() {
 
 // ---------------------------------------------------------------- the build and the source
 
-test("app/ui holds exactly the six files the shell serves, built from app/renderer", async () => {
+test("app/ui holds exactly the files the shell serves, built from app/renderer", async () => {
   assert.deepEqual((await fs.readdir(UI)).sort(), [...SERVED].sort());
-  for (const page of ["overlay", "settings"]) {
+  for (const page of PAGES) {
     const html = readFileSync(path.join(UI, `${page}.html`), "utf8");
     // One script and one stylesheet, from the page's own origin (the CSP allows only 'self').
     assert.match(html, new RegExp(`<script type="module"[^>]*src="/${page}.js"`));
@@ -312,5 +313,40 @@ test("the Morse window says so when the shell doesn't answer about the features"
     await o.p.getByText("Couldn’t load your features").waitFor({ timeout: 8000 });
     await o.p.getByRole("button", { name: "Try again" }).click();
     assert.equal((await o.sent()).filter(([c, p]) => c === "tray:action" && p.action === "backend.status").length, 2);
+  });
+});
+
+test("parts: draws a mod's overlay parts at their rects, reports clicks and where it drew", async (t) => {
+  await withPage(t, "parts", async (o) => {
+    assert.ok((await o.sent()).some(([c]) => c === "parts:ready"));
+    await o.emit("morse:parts", { parts: [
+      { id: "p1", rect: { x: 20, y: 400, width: 240, height: 56 }, overlay: { title: "Morse", elements: [
+        { type: "button", key: "new-tab", label: "New tab", icon: "plus" }] } },
+      { id: "p2", rect: { x: 400, y: 40, width: 260, height: 150 }, overlay: { elements: [
+        { type: "panel", key: "e0", title: "Tabs", elements: [{ type: "text", key: "e0.0", text: "Open a tab from here." },
+          { type: "toggle", key: "e0.1", label: "Keep it open" }] }] } },
+      { id: "broken", rect: null, overlay: { elements: [] } },
+    ] });
+    const button = o.p.getByRole("button", { name: "New tab" });
+    await button.waitFor();
+    await o.p.waitForTimeout(800); // the bar rises in (motion)
+    const box = await button.boundingBox();
+    assert.ok(box.x >= 20 && box.x + box.width <= 260 && box.y >= 400 && box.y + box.height <= 456, JSON.stringify(box));
+    assert.match(await o.text(), /Tabs/);
+    assert.match(await o.text(), /Open a tab from here/);
+    // Where it drew: one rect per part, inside each part's room.
+    const shape = await o.last("parts:shape");
+    assert.equal(shape.rects.length, 2, JSON.stringify(shape));
+    assert.ok(shape.rects.every((r) => r.width > 0 && r.height > 0));
+    await button.click();
+    assert.deepEqual(await o.last("parts:click"), { id: "p1", key: "new-tab" });
+    assert.ok(await button.isDisabled(), "busy while the app does it");
+    await o.emit("parts:result", { id: "p1", key: "new-tab", ok: false, error: "No element matching New Tab" });
+    await o.p.getByText("No element matching New Tab").waitFor();
+    assert.ok(!(await button.isDisabled()), "ready again after the result");
+    await o.p.getByRole("switch").click();
+    assert.deepEqual(await o.last("parts:click"), { id: "p2", key: "e0.1" });
+    await o.emit("morse:parts", { parts: [] });
+    assert.equal(await o.p.getByRole("button").count(), 0, "removed when the shell says so");
   });
 });

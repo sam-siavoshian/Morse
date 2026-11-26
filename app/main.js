@@ -12,7 +12,8 @@ import { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, c
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, spawnDaemon } from "./shell.js";
+import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon } from "./shell.js";
+import { createPartsLayer } from "./parts.js";
 import { createClient, ping } from "../src/service/client.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -25,7 +26,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 app.setName("Morse");
 registerScheme({ protocol });
 
-let overlay = null, tray = null, settingsWin = null, client = null, ownService = null;
+let overlay = null, tray = null, settingsWin = null, client = null, ownService = null, parts = null;
 let current = null;          // { sessionId, target } of the open overlay session
 let hotkey = "", hotkeyOk = true, quitting = false;
 
@@ -56,6 +57,8 @@ async function connectService() {
   await client.call("subscribe");
   client.on(onNotification);
   client.onClose = () => { if (!quitting) reconnect(); };
+  // The overlay parts already on screen (a mod applied before the shell started).
+  parts?.reset(await quiet("ui.overlays") || []);
 }
 
 // The daemon went away (it crashed, or was restarted): start it again and pick
@@ -82,10 +85,9 @@ function onNotification(method, params) {
   } else if (method === "settings.changed") {
     syncHotkey(); applyLoginItem(params); refreshSettings(params);
   } else if (method === "ui.overlay") {
-    // An overlay part the ui adapter wants drawn over an app, or removed. Not
-    // drawn yet: that needs a click-through window of its own over the app,
-    // since the overlay window is only as big as the overlay.
-    ensureOverlay().webContents.send("morse:parts", params);
+    // An overlay part the ui adapter wants drawn over an app, moved, or removed:
+    // the parts layer draws it in a window of its own over that app (parts.js).
+    parts?.update(params);
   }
 }
 
@@ -196,6 +198,11 @@ function wireIpc() {
   onOverlay("morse:settings", () => openSettings());
   onOverlay("morse:interactive", ({ on }) => setClickThrough(overlay, !on));
   onOverlay("morse:ready", () => {});
+  // The parts windows: a click on a part goes to the service, which does what
+  // the part says on the app; what happened goes back to the part.
+  ipcMain.on("parts:click", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.click(e.sender, p || {}); });
+  ipcMain.on("parts:shape", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.shape(e.sender, p || {}); });
+  ipcMain.on("parts:ready", () => {});
   // The renderer reports how tall its card is; the window follows, keeping its
   // bottom edge, so no empty transparent area sits over the app.
   onOverlay("morse:size", ({ height }) => {
@@ -328,6 +335,7 @@ async function quit() {
   quitting = true;
   try { globalShortcut.unregisterAll(); } catch {}
   await closeSession();
+  parts?.destroy();
   try { if (ownService) await ownService.stop(); } catch {}
   client?.close();
   app.quit();
@@ -337,6 +345,8 @@ app.whenReady().then(async () => {
   serveScheme(electronSession.defaultSession);
   electronSession.defaultSession.setPermissionRequestHandler((_wc, _p, done) => done(false));
   wireIpc();
+  parts = createPartsLayer({ BrowserWindow, screen, preload: PRELOAD, url: PARTS_URL, log,
+    onClick: ({ id, key }) => client.call("ui.click", { id, key }) });
   ensureOverlay(); // pre-created hidden, so the overlay paints fast on the shortcut
   tray = new Tray(markImage(MAC ? 16 : 22));
   tray.setToolTip("Morse");

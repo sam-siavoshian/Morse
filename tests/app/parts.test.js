@@ -1,0 +1,113 @@
+// The parts layer (app/parts.js): where a mod's overlay parts go on screen,
+// the window shape that leaves the app its clicks, and the click path back to
+// the service. The Electron window is a stand-in; the drawing itself is the
+// parts page (tests/app/renderer.test.js) and the real thing over Chromium
+// (app/parts-demo.mjs).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { layoutParts, shapeFrom, toDip, createPartsLayer, PARTS_PAD } from "../../app/parts.js";
+
+const overlay = { elements: [{ type: "button", key: "go", label: "Go" }] };
+const part = (id, region, extra = {}) => ({ id, visible: true, targetId: "chromium", pid: 7, overlay, bounds: { x: 0, y: 0, width: 1200, height: 800 }, region, ...extra });
+
+test("layoutParts: one window around the parts (not the whole app), each part placed inside it", () => {
+  const l = layoutParts([part("a", { x: 900, y: 700, width: 200, height: 48 }), part("b", { x: 100, y: 100, width: 300, height: 120 })]);
+  assert.deepEqual(l.bounds, { x: 100 - PARTS_PAD, y: 100 - PARTS_PAD, width: 1000 + PARTS_PAD * 2, height: 648 + PARTS_PAD * 2 });
+  assert.deepEqual(l.parts.map((p) => [p.id, p.rect]), [
+    ["a", { x: 800 + PARTS_PAD, y: 600 + PARTS_PAD, width: 200, height: 48 }],
+    ["b", { x: PARTS_PAD, y: PARTS_PAD, width: 300, height: 120 }],
+  ]);
+  assert.equal(l.shape.length, 2, "shaped to the parts: the gap between them is the app's");
+  assert.deepEqual(l.shape[1], { x: 0, y: 0, width: 300 + PARTS_PAD * 2, height: 120 + PARTS_PAD * 2 });
+});
+
+test("layoutParts: nothing to draw while the app's window is gone, minimised or behind another app", () => {
+  assert.equal(layoutParts([part("a", null, { bounds: null })]), null);
+  assert.equal(layoutParts([part("a", { x: 0, y: 0, width: 10, height: 10 }, { frontmost: false })]), null);
+  assert.ok(layoutParts([part("a", { x: 0, y: 0, width: 10, height: 10 }, { frontmost: true })]));
+  assert.ok(layoutParts([part("a", { x: 0, y: 0, width: 10, height: 10 })]), "no frontmost (macOS, Windows): drawn");
+  assert.equal(layoutParts([part("a", { x: 0, y: 0, width: 10, height: 10 }, { visible: false })]), null);
+});
+
+test("toDip: X11 pixels by the display's scale; macOS as is; Windows through Electron", () => {
+  const screen = { getAllDisplays: () => [{ scaleFactor: 2, bounds: { x: 0, y: 0, width: 1440, height: 900 } }], screenToDipRect: (_w, r) => ({ ...r, x: r.x / 1.5 }) };
+  assert.deepEqual(toDip(screen, { x: 200, y: 100, width: 400, height: 80 }, "linux"), { x: 100, y: 50, width: 200, height: 40 });
+  assert.deepEqual(toDip(screen, { x: 200, y: 100, width: 400, height: 80 }, "darwin"), { x: 200, y: 100, width: 400, height: 80 });
+  assert.equal(toDip(screen, { x: 300, y: 0, width: 1, height: 1 }, "win32").x, 200);
+});
+
+test("shapeFrom: whole pixels with room for the shadow, inside the window, nonsense dropped", () => {
+  const s = shapeFrom([{ x: 20.4, y: 30.6, width: 100.2, height: 40 }, { x: "a" }, { x: 0, y: 0, width: 0, height: 5 }, null], { width: 200, height: 60 }, 8);
+  assert.deepEqual(s, [{ x: 12, y: 22, width: 117, height: 38 }]);
+});
+
+// A stand-in for Electron's BrowserWindow that records what is done to it.
+function fakeElectron() {
+  const made = [];
+  class BrowserWindow {
+    constructor(opts) { this.opts = opts; this.calls = []; this.visible = false; this.destroyed = false; this.sent = []; this.bounds = null;
+      const handlers = {};
+      this.webContents = { once: (ev, fn) => { handlers[ev] = fn; }, send: (c, p) => this.sent.push([c, p]) };
+      this._load = () => handlers["did-finish-load"]?.();
+      made.push(this); }
+    removeMenu() {} setAlwaysOnTop(...a) { this.calls.push(["top", ...a]); } setVisibleOnAllWorkspaces() {}
+    on() {} loadURL(u) { this.url = u; setImmediate(() => this._load()); }
+    setBounds(b) { this.bounds = b; } getBounds() { return this.bounds; } setShape(s) { this.shape = s; }
+    isVisible() { return this.visible; } showInactive() { this.visible = true; } hide() { this.visible = false; }
+    isDestroyed() { return this.destroyed; } destroy() { this.destroyed = true; }
+  }
+  return { BrowserWindow, made, screen: { getAllDisplays: () => [] } };
+}
+
+test("the parts layer: a window per app window that never takes the keyboard, shaped, following, and clicks routed", async () => {
+  const e = fakeElectron();
+  const clicks = [];
+  const layer = createPartsLayer({ ...e, preload: "/p.cjs", url: "morse-app://ui/parts.html", platform: "linux",
+    onClick: async (c) => { clicks.push(c); return c.key === "go" ? { ok: true, ran: 1 } : { ok: false, error: "no element" }; } });
+  layer.update(part("a", { x: 900, y: 700, width: 200, height: 48 }));
+  assert.equal(e.made.length, 1);
+  const w = e.made[0];
+  assert.equal(w.opts.focusable, false, "the app keeps the keyboard");
+  assert.equal(w.opts.transparent, true);
+  assert.equal(w.opts.webPreferences.sandbox, true);
+  assert.equal(w.url, "morse-app://ui/parts.html");
+  assert.ok(w.visible);
+  assert.deepEqual(w.bounds, { x: 900 - PARTS_PAD, y: 700 - PARTS_PAD, width: 200 + PARTS_PAD * 2, height: 48 + PARTS_PAD * 2 });
+  assert.ok(w.shape?.length === 1);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(w.sent.at(-1), ["morse:parts", { parts: [{ id: "a", overlay, rect: { x: PARTS_PAD, y: PARTS_PAD, width: 200, height: 48 } }] }]);
+
+  // The app's window moved: the part follows.
+  layer.update(part("a", { x: 950, y: 650, width: 200, height: 48 }));
+  assert.equal(w.bounds.x, 950 - PARTS_PAD);
+  // Another app came in front: hidden, and its clicks are refused meanwhile.
+  layer.update(part("a", { x: 950, y: 650, width: 200, height: 48 }, { frontmost: false }));
+  assert.equal(w.visible, false);
+  await layer.click(w.webContents, { id: "a", key: "go" });
+  assert.equal(clicks.length, 0);
+  layer.update(part("a", { x: 950, y: 650, width: 200, height: 48 }, { frontmost: true }));
+  assert.equal(w.visible, true);
+
+  // Clicks: only from that window, only for its parts; the result goes back to it.
+  await layer.click(w.webContents, { id: "a", key: "go" });
+  assert.deepEqual(clicks, [{ id: "a", key: "go" }]);
+  assert.deepEqual(w.sent.at(-1), ["parts:result", { id: "a", key: "go", ok: true }]);
+  await layer.click(w.webContents, { id: "a", key: "nope" });
+  assert.deepEqual(w.sent.at(-1), ["parts:result", { id: "a", key: "nope", ok: false, error: "no element" }]);
+  await layer.click({ other: true }, { id: "a", key: "go" });
+  await layer.click(w.webContents, { id: "someone-else", key: "go" });
+  assert.equal(clicks.length, 2, "other senders and other parts are ignored");
+
+  // The page reports what it drew: the shape tightens to it.
+  layer.shape(w.webContents, { rects: [{ x: 40, y: 12, width: 120, height: 40 }] });
+  assert.deepEqual(w.shape, [{ x: 40 - PARTS_PAD, y: 0, width: 120 + PARTS_PAD * 2, height: 40 + PARTS_PAD * 2 }]);
+
+  // A part of another app gets its own window; reverting the last part removes the window.
+  layer.update({ ...part("b", { x: 0, y: 0, width: 100, height: 40 }), targetId: "galculator", pid: 9 });
+  assert.equal(e.made.length, 2);
+  layer.update({ id: "a", visible: false });
+  assert.equal(w.destroyed, true);
+  layer.reset([]);
+  assert.equal(e.made[1].destroyed, true, "reset to nothing on screen clears every window");
+});
