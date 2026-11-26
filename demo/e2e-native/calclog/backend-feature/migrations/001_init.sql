@@ -1,0 +1,7 @@
+CREATE TABLE entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  expression TEXT NOT NULL,
+  result TEXT NOT NULL,
+  value REAL,
+  at INTEGER NOT NULL
+);

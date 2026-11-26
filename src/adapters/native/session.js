@@ -26,6 +26,28 @@ export function fridaMissingMessage() {
   return "Native instrumentation needs Frida, which isn't installed. Add it with `npm install frida` (a native addon, downloaded per platform). It is optional; the other adapters don't use it.";
 }
 
+// Frida's first attach to a running process can time out while it waits for the
+// process to stop for thread injection: on some kernels and container runtimes
+// the first PTRACE_INTERRUPT stalls, yet the attempt leaves frida-agent primed,
+// so the very next attach succeeds in milliseconds. Attaching to a process WE
+// spawned (suspended) does not hit this. So the attach is retried a few times on
+// exactly that transient stop-timeout, with a short pause between tries.
+const ATTACH_RETRIES = 4;
+const ATTACH_RETRY_MS = 200;
+export const transientAttach = (e) => /timed out while waiting for stop|timed out while attaching/i.test(e?.message || "");
+export async function attachWithRetry(device, pid, { retries = ATTACH_RETRIES, delayMs = ATTACH_RETRY_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  let last;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try { return await device.attach(pid); }
+    catch (e) {
+      last = e;
+      if (attempt >= retries || !transientAttach(e)) throw e;
+      await sleep(delayMs);
+    }
+  }
+  throw last;
+}
+
 export class NativeFridaSession extends EventEmitter {
   constructor(target, { fetchImpl = fetch } = {}) {
     super();
@@ -65,9 +87,9 @@ export class NativeFridaSession extends EventEmitter {
         this.device.output.connect(onOutput);
         this.offs.push(() => this.device.output.disconnect(onOutput));
         this.spawnedPid = await this.device.spawn(spawn.program, { argv: spawn.argv || [spawn.program], stdio: spawn.stdio || "pipe", ...(spawn.env && { env: spawn.env }), ...(spawn.cwd && { cwd: spawn.cwd }) });
-        this.session = await this.device.attach(this.spawnedPid);
+        this.session = await attachWithRetry(this.device, this.spawnedPid);
       } else {
-        this.session = await this.device.attach(this.target.pid);
+        this.session = await attachWithRetry(this.device, this.target.pid);
       }
       const onDetached = reason => this.#end(String(reason));
       this.session.detached.connect(onDetached);
