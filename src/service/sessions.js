@@ -7,7 +7,7 @@
 
 import path from "node:path";
 import { promises as fs } from "node:fs";
-import { randomUUID, randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { paths } from "../shared/paths.js";
 import { RpcError, RPC } from "./errors.js";
 
@@ -16,7 +16,7 @@ const ADAPTER_FOR = { web: "web", native: "native", ui: "ui" };
 let counter = 0;
 const newId = () => `s${Date.now().toString(36)}${(counter++).toString(36)}`;
 
-export function createSessionManager({ comp, settings, bridge, emit, log = () => {}, workRoot = paths.work }) {
+export function createSessionManager({ comp, settings, emit, log = () => {}, workRoot = paths.work }) {
   // comp: resolved composition areas { targets, rea, adapters, mods, agent, backend }
   // emit(sessionId, event): push a session.event notification.
   const sessions = new Map();
@@ -26,7 +26,7 @@ export function createSessionManager({ comp, settings, bridge, emit, log = () =>
       ? await comp.targets.fromPid(pid)
       : await comp.targets.frontmost();
     if (!target) throw new RpcError(pid != null ? `No app for pid ${pid}` : "No frontmost app", RPC.app);
-    const session = new Session({ target, comp, settings, bridge, emit, log, workRoot });
+    const session = new Session({ target, comp, settings, emit, log, workRoot });
     sessions.set(session.id, session);
     session.beginDossier(); // background; does not block
     return { sessionId: session.id, target, capabilities: target.capabilities };
@@ -59,12 +59,11 @@ export function createSessionManager({ comp, settings, bridge, emit, log = () =>
 }
 
 class Session {
-  constructor({ target, comp, settings, bridge, emit, log, workRoot = paths.work }) {
+  constructor({ target, comp, settings, emit, log, workRoot = paths.work }) {
     this.id = newId();
     this.target = target;
     this.comp = comp;
     this.settings = settings;
-    this.bridge = bridge;
     this._emit = (event) => emit(this.id, event);
     this.log = log;
     this.state = "idle";
@@ -75,7 +74,6 @@ class Session {
     this._pending = new Map();     // id -> resolve (questions + permissions)
     this._preview = null;          // { mod, handles }
     this._abort = null;            // current run's AbortController
-    this._unregisterBridge = null;
     this._history = [];            // past requests (for follow-ups)
   }
 
@@ -143,40 +141,111 @@ class Session {
     return { ok: true };
   }
 
-  // ---- the capability object handed to the agent / tool handlers ----
-  caps() {
+  // ---- the deps the agent layer (runAgent) needs ----
+  // runAgent owns the bridge and the `morse` tool handlers; it builds them from
+  // this deps object. We map Morse's uniform adapter sessions onto the per-kind
+  // API the agent's tools call, and route mod preview/save/revert through the
+  // session's own live-preview state so Keep / Undo work on it.
+  agentDeps(requestText) {
     const self = this;
     return {
+      sessionId: this.id,
       target: this.target,
-      dossier: () => self.dossier(),
-      adapter: (name) => self.adapter(name),
-      backend: this.comp.backend,
-      mods: {
-        preview: (mod) => self.preview(mod),
-        revert: () => self.undo(),
-        save: (mod) => self.comp.mods.save(mod),
-      },
-      screenshot: async () => {
-        const ui = await self.adapter("ui");
-        return ui.inspect({ screenshot: true });
-      },
-      report: (line) => self.emit({ type: "progress", line }),
+      dossier: this._dossier,                 // resolved object (see request())
+      reaMcpConfig: this.comp.rea.reaMcpConfig,
+      sessions: this.agentSessions(),
+      mods: this.agentMods(requestText),
+      backend: this.agentBackend(),
+      workspace: this.workspace,
+      model: this._model,
       ask: (q) => self.ask(q),
-      get signal() { return self._abort?.signal; },
     };
   }
 
-  // ---- live preview (apply a mod, unsaved) ----
-  async preview(mod) {
-    const sessions = {};
-    for (const part of mod.parts || []) {
+  // Per-kind adapter wrappers. Each attaches its adapter lazily on first use.
+  agentSessions() {
+    const self = this;
+    const web = () => self.adapter("web");
+    const native = () => self.adapter("native");
+    const ui = () => self.adapter("ui");
+    return {
+      web: {
+        inspect: async (q) => (await web()).inspect(q),
+        eval: async (expression, o = {}) => (await web()).inspect({ what: "eval", expression, ...o }),
+      },
+      native: {
+        inspect: async (q) => (await native()).inspect(q),
+        hook: async (spec) => (await native()).apply({ kind: "native", ...spec }),
+      },
+      ui: {
+        tree: async (q = {}) => (await ui()).inspect({ what: "tree", ...q }),
+        act: async (a) => (await ui()).apply({ kind: "ui", automation: a }),
+        screenshot: async () => {
+          const img = await (await ui()).inspect({ what: "screenshot" });
+          if (!img) throw new RpcError("Screenshots aren't wired up for this app yet; read the UI with ui_tree or the page with web_inspect.", RPC.unsupported);
+          return img;
+        },
+      },
+    };
+  }
+
+  // Backend tools pass a single args object; the manager takes positional args.
+  agentBackend() {
+    const b = this.comp.backend;
+    if (!b) return null;
+    return {
+      deployFeature: (dir) => b.deployFeature(dir),
+      call: (args = {}) => b.call(args.feature, args.path, { method: args.method, body: args.body, headers: args.headers }),
+      logs: (args = {}) => b.logs(typeof args === "string" ? args : args.feature),
+    };
+  }
+
+  // mod_preview / mod_revert / mod_save, driving the session's _preview so the
+  // overlay's Keep / Undo act on the same live change.
+  agentMods(requestText) {
+    const self = this;
+    // Until the agent (mod_save) or the person names it, a preview mod is named
+    // after the request it came from.
+    const fromRequest = () => {
+      const t = String(requestText || "").trim().replace(/\s+/g, " ");
+      if (!t) return "Change";
+      const short = t.length > 60 ? t.slice(0, 57).trimEnd() + "…" : t;
+      return short.charAt(0).toUpperCase() + short.slice(1);
+    };
+    const buildMod = (parts, extra = {}) => {
+      const make = self.comp.mods.createMod;
+      const match = self.comp.mods.matchFor ? self.comp.mods.matchFor(self.target) : { id: self.target.id, name: self.target.name, kind: self.target.kind };
+      const base = { title: extra.title || fromRequest(), request: requestText, match, parts };
+      return make ? make({ ...base, ...extra }) : { morse: 2, id: `mod_${Date.now().toString(36)}`, createdAt: Date.now(), active: false, ...base, ...extra };
+    };
+    return {
+      list: async () => { try { return await self.comp.mods.forApp(self.target); } catch { return []; } },
+      preview: async (parts) => {
+        const sessions = await self.sessionsForParts(parts);
+        const mod = buildMod(parts);
+        const res = await self.comp.mods.applyMod(mod, { sessions, backend: self.comp.backend });
+        self._preview = { mod, handles: res.handles, revert: res.revert };
+        return { handle: self.id, mod };
+      },
+      revert: async () => { await self.undo(); return { ok: true }; },
+      save: async ({ title, parts, handle } = {}) => {
+        const mod = self._preview?.mod
+          ? { ...self._preview.mod, ...(title && { title }), active: true }
+          : buildMod(parts || [], { title: title || "Change", active: true });
+        const saved = await self.comp.mods.save(mod);
+        self._preview = null;
+        return saved;
+      },
+    };
+  }
+
+  async sessionsForParts(parts) {
+    const out = {};
+    for (const part of parts || []) {
       const name = ADAPTER_FOR[part.kind];
-      if (name && !sessions[name]) sessions[name] = await this.adapter(name);
+      if (name && !out[name]) out[name] = await this.adapter(name);
     }
-    const { handles } = await this.comp.mods.applyMod(mod, { sessions, backend: this.comp.backend });
-    this._preview = { mod, handles };
-    this.emit({ type: "preview", mod });
-    return { ok: true };
+    return out;
   }
 
   // ---- run a request ----
@@ -186,25 +255,14 @@ class Session {
     this._history.push({ text, at: Date.now() });
     await fs.mkdir(this.workspace, { recursive: true }).catch(() => {});
 
-    const caps = this.caps();
-    const handlers = this.comp.agent.createToolHandlers(caps);
-    const token = randomBytes(16).toString("hex");
-    this._unregisterBridge = this.bridge.register(token, handlers);
-
     const abort = new AbortController();
     this._abort = abort;
     const s = await this.settings.resolved();
-    const deps = {
-      handlers,
-      caps,
-      target: this.target,
-      dossier: () => this.dossier(),
-      reaMcpConfig: this.comp.rea.reaMcpConfig,
-      bridge: { socketPath: this.bridge.socketPath, token },
-      workspace: this.workspace,
-      agent: { name: s.agent, model: s.model },
-      history: this._history.slice(0, -1),
-    };
+    this._model = s.model;
+    // Make sure the dossier is resolved before the agent starts (it was built
+    // in the background from session.open and does not block the overlay).
+    await this.dossier().catch(() => null);
+    const deps = this.agentDeps(text);
 
     this.emit({ type: "progress", line: "Thinking" });
     try {
@@ -220,15 +278,30 @@ class Session {
       if (!abort.signal.aborted) this.emit({ type: "error", message: e?.message || String(e) });
     } finally {
       this._abort = null;
-      this._unregisterBridge?.(); this._unregisterBridge = null;
     }
     return { ok: true };
   }
 
   forward(event) {
     if (!event || !event.type) return;
-    if (event.type === "preview" && event.mod) this._preview = { mod: event.mod, handles: event.handles || this._preview?.handles };
+    // The agent streams some events this layer doesn't surface to the overlay.
+    if (event.type === "ready" || event.type === "exit") return;
+    if (event.type === "preview") {
+      // agentMods.preview already set this._preview; enrich the event with the mod.
+      const mod = event.mod || this._preview?.mod;
+      if (mod) this._preview = { ...(this._preview || {}), mod };
+      this.emit({ type: "preview", mod });
+      return;
+    }
+    if (event.type === "saved") {
+      // The agent saved the change itself (mod_save). Treat it as kept.
+      this._preview = null;
+      this.emit({ type: "kept", mod: event.mod });
+      return;
+    }
     if (event.type === "done" && event.mod) this._preview = this._preview || { mod: event.mod, handles: [] };
+    // The agent emits progress as { line } or { text }; normalise to { line }.
+    if (event.type === "progress" && event.text != null && event.line == null) { this.emit({ type: "progress", line: event.text }); return; }
     this.emit(event);
   }
 
@@ -251,10 +324,11 @@ class Session {
 
   async undo() {
     if (!this._preview) return { ok: true };
-    const { mod, handles } = this._preview;
+    const { mod, handles, revert } = this._preview;
     this._preview = null;
     try {
-      await this.comp.mods.revertMod(mod, { sessions: Object.fromEntries(this._adapters), handles, backend: this.comp.backend });
+      if (typeof revert === "function") await revert();
+      else await this.comp.mods.revertMod(mod, { sessions: Object.fromEntries(this._adapters), handles, backend: this.comp.backend });
     } catch (e) { this.log("undo", e?.message || e); }
     this.emit({ type: "reverted" });
     return { ok: true };
@@ -265,7 +339,6 @@ class Session {
     await this.undo().catch(() => {});
     for (const sess of this._adapters.values()) { try { await sess.detach?.(); } catch {} }
     this._adapters.clear();
-    this._unregisterBridge?.();
   }
 }
 

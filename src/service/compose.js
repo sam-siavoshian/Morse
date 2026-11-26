@@ -98,21 +98,55 @@ export function realComposition() {
   let _targets, _rea, _adapters, _agent;
   return {
     get targets() {
+      // frontmost/fromPid/find return { error, hint } on a miss; the service
+      // wants TargetContext | null.
+      const nz = (fn) => async (...a) => { const r = await fn(...a); return r && r.error ? null : r; };
       return (_targets ??= lazy("../targets/index.js", (m) => ({
-        frontmost: m.frontmost, fromPid: m.fromPid, find: m.find, list: m.list, classify: m.classify,
+        frontmost: nz(m.frontmost), fromPid: nz(m.fromPid), find: nz(m.find), list: m.list, classify: m.classify,
       })));
     },
     get rea() {
+      // ensureRea returns { available, version, diagnostics, … }; map to { ok, version?, reason? }.
       return (_rea ??= lazy("../rea/index.js", (m) => ({
-        ensureRea: m.ensureRea, buildDossier: m.buildDossier, loadDossier: m.loadDossier, reaMcpConfig: m.reaMcpConfig,
+        ensureRea: async (o) => {
+          const r = await m.ensureRea(o);
+          return { ok: !!r.available, version: r.version || undefined, reason: r.available ? undefined : (r.diagnostics?.[0] || "REA is not available") };
+        },
+        buildDossier: m.buildDossier, loadDossier: m.loadDossier, reaMcpConfig: m.reaMcpConfig,
       })));
     },
     get adapters() {
-      return (_adapters ??= lazy("../adapters/index.js", (m) => m.adapters ?? m.default));
+      // The module exports { adapters:{web,native,ui}, ORDER, … }; the service
+      // wants { get(name), names() }.
+      return (_adapters ??= lazy("../adapters/index.js", (m) => ({
+        get: (name) => m.adapters[name],
+        names: () => m.ORDER || Object.keys(m.adapters),
+      })));
     },
     async mods() {
+      // Lift the module-level helpers onto the store and normalise the
+      // transactional apply/revert to the service-facing contract.
       const m = await import("../mods/index.js");
-      return (m.createStore ?? m.default)();
+      const store = m.createStore();
+      const listAll = async () => { const r = await store.list(); return Array.isArray(r) ? r : (r?.mods || []); };
+      return {
+        createMod: m.createMod,
+        matchFor: m.matchFor,
+        list: listAll,
+        get: (id) => store.get(id),
+        forApp: async (target) => m.modsForTarget(await listAll(), target),
+        save: (mod) => store.save(mod),
+        toggle: async (id, active) => { const mod = await store.get(id); if (!mod) throw new Error(`no mod ${id}`); mod.active = active; return store.save(mod); },
+        remove: (id) => store.remove(id),
+        export: async (id) => { const mod = await store.get(id); if (!mod) throw new Error(`no mod ${id}`); return m.exportMod(mod); },
+        import: async (payload) => { const mod = m.importMod(payload); return store.save(mod.mod || mod); },
+        async applyMod(mod, { sessions = {}, backend } = {}) {
+          const tx = await m.applyMod(mod, sessions, { backend });
+          if (tx && tx.ok === false) { const e = new Error(tx.error || "couldn't apply the change"); e.failed = tx; throw e; }
+          return { handles: (tx.parts || []).map((p) => p.handle), revert: tx.revert, tx, parts: tx.parts, backend: tx.backend };
+        },
+        async revertMod(txOrMod, { sessions = {} } = {}) { return m.revertMod(txOrMod?.tx || txOrMod, sessions); },
+      };
     },
     get agent() {
       return (_agent ??= lazy("../agent/index.js", (m) => ({
@@ -121,7 +155,13 @@ export function realComposition() {
     },
     async backend() {
       const m = await import("../backend/index.js");
-      return (m.createManager ?? m.default)();
+      if (m.createManager) return m.createManager();
+      // The backend exports module-level functions; present them as a manager.
+      return {
+        ensureRunning: m.ensureRunning, status: m.status, stop: m.stop,
+        deployFeature: m.deployFeature, removeFeature: m.removeFeature, listFeatures: m.listFeatures,
+        logs: m.logs, call: m.call, url: m.url, token: m.token,
+      };
     },
   };
 }

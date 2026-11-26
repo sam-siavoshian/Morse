@@ -109,7 +109,7 @@ export function makeModStore(opts = {}) {
   return {
     async list() { return [...mods.values()]; },
     async get(id) { return mods.get(id) || null; },
-    async forApp(targetId) { return [...mods.values()].filter((m) => m.match?.id === targetId || m.match?.name === targetId); },
+    async forApp(target) { const id = typeof target === "string" ? target : target?.id; const name = typeof target === "string" ? target : target?.name; return [...mods.values()].filter((m) => (id && m.match?.id === id) || (name && m.match?.name === name)); },
     async save(mod) {
       const m = { morse: 2, id: mod.id || `mod_${randomUUID().slice(0, 8)}`, createdAt: mod.createdAt || Date.now(), active: mod.active !== false, ...mod };
       m.id = m.id; mods.set(m.id, m); return m;
@@ -160,61 +160,62 @@ function makeBackend(opts) {
 }
 
 // ---------------------------------------------------------------- agent
-// createToolHandlers(caps): the `morse` MCP server's handler table. The service
-// serves it on the bridge; the agent calls into it. runAgent drives a scenario
-// by calling those very handlers, exactly as the real subprocess would over the
-// bridge, and yields the stream events the runner emits.
+// The real runAgent is self-contained: it owns the bridge and the `morse` tool
+// handlers, and drives the person's coding agent. The service hands it a `deps`
+// object exposing the target, the dossier, per-kind adapter sessions
+// (deps.sessions.{web,native,ui}), mod preview/save/revert (deps.mods) and the
+// Morse Backend (deps.backend). This fake drives a representative scenario over
+// those very deps — exercising lazy adapter attach, the permission prompt, a
+// question, a backend part and the live preview — and yields the stream events
+// the runner would emit.
 function makeAgent(opts) {
-  function createToolHandlers(caps) {
+  // A minimal handler table, for API parity / direct-call tests. The real one
+  // lives in src/agent/bridge.js and is what runAgent actually uses.
+  function createToolHandlers(deps) {
+    const s = deps.sessions || {};
     return {
-      async target_info() { return caps.target; },
-      async dossier() { return caps.dossier(); },
-      async web_inspect(a) { return (await caps.adapter("web")).inspect(a); },
-      async web_eval(a) { return (await caps.adapter("web")).inspect({ eval: a?.expr }); },
-      async native_inspect(a) { return (await caps.adapter("native")).inspect(a); },
-      async native_hook(a) { return (await caps.adapter("native")).apply({ kind: "native", ...a }); },
-      async ui_tree(a) { return (await caps.adapter("ui")).inspect({ tree: true, ...a }); },
-      async ui_act(a) { return (await caps.adapter("ui")).apply({ kind: "ui", ...a }); },
-      async screenshot() { return caps.screenshot(); },
-      async backend_deploy_feature(a) { return caps.backend.deployFeature(a?.dir || a); },
-      async backend_call(a) { return caps.backend.call(a?.id, a?.req); },
-      async backend_logs(a) { return caps.backend.logs(a?.id); },
-      async mod_preview(a) { return caps.mods.preview(a?.mod || a); },
-      async mod_revert() { return caps.mods.revert(); },
-      async mod_save(a) { return caps.mods.save(a?.mod || a); },
-      async report(a) { caps.report(a?.line ?? a); return { ok: true }; },
-      async ask_user(a) { return { answer: await caps.ask(a?.question ? a : { question: a }) }; },
+      async target_info() { return deps.target; },
+      async dossier() { return deps.dossier; },
+      async web_inspect(a) { return s.web.inspect(a); },
+      async web_eval(a) { return s.web.eval(a?.expression ?? a?.expr, a); },
+      async native_inspect(a) { return s.native.inspect(a); },
+      async native_hook(a) { return s.native.hook(a); },
+      async ui_tree(a) { return s.ui.tree(a); },
+      async ui_act(a) { return s.ui.act(a); },
+      async screenshot() { return s.ui.screenshot(); },
+      async backend_deploy_feature(a) { return deps.backend.deployFeature(a?.dir || a); },
+      async backend_call(a) { return deps.backend.call(a); },
+      async backend_logs(a) { return deps.backend.logs(a); },
+      async mod_preview(a) { return deps.mods.preview(a?.parts || a); },
+      async mod_revert(a) { return deps.mods.revert(a?.handle); },
+      async mod_save(a) { return deps.mods.save(a); },
+      async report(a) { deps.emit?.({ type: "progress", text: a?.message ?? a }); return { ok: true }; },
+      async ask_user(a) { return { answer: await deps.ask(a?.question ? a : { question: a }) }; },
     };
   }
 
   async function* runAgent({ request, attachments, deps, signal }) {
-    const h = deps.handlers;
     const say = String(request || "");
     if (say.includes("fail")) { yield { type: "error", message: "Couldn't find that on the page.", hint: "Point at the exact part and say it another way." }; return; }
 
     yield { type: "tool", name: "dossier", label: "Reading how this app works" };
-    await h.dossier();
-    await h.report({ line: "Writing the change" });
 
     if (say.includes("ask")) {
-      const { answer } = await h.ask_user({ question: "Which sidebar — the left one or the right one?", kind: "choice", choices: ["Left", "Right"] });
-      await h.report({ line: `Using the ${answer} sidebar` });
+      const answer = await deps.ask({ question: "Which sidebar — the left one or the right one?", kind: "choice", choices: ["Left", "Right"] });
+      yield { type: "progress", line: `Using the ${answer} sidebar` };
     }
 
     // Touch an adapter the way the real agent would (exercises lazy attach +
     // any permission prompt), then build and preview a mod.
     yield { type: "tool", name: "web_eval", label: "Looking at the current layout" };
-    await h.web_eval({ expr: "document.querySelector('.sidebar')" });
+    await deps.sessions.web.eval("document.querySelector('.sidebar')");
 
     const parts = [{ kind: "web", css: ".sidebar{display:none}", where: "renderer" }];
     if (say.includes("backend")) parts.push({ kind: "backend", feature: "csv-export" });
-    const mod = {
-      morse: 2, id: `mod_${(request || "x").length}`, title: say.includes("backend") ? "CSV export" : "Hide the sidebar",
-      request, createdAt: Date.now(), match: { id: deps.target.id, name: deps.target.name, kind: deps.target.kind }, parts, active: true,
-    };
-    await h.mod_preview({ mod });
+    const { mod } = await deps.mods.preview(parts);
+    yield { type: "preview", mod };
     // The preview is terminal: the overlay now shows Keep / Change it / Undo.
-    if (opts.autoDone) yield { type: "done", summary: "Hid the sidebar", mod };
+    if (opts.autoDone) yield { type: "done", summary: "Previewed the change", mod };
   }
 
   return { runAgent, createToolHandlers };

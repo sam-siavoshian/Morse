@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestService, collect } from "./helper.js";
-import { connectBridge } from "../../src/service/bridge.js";
 import { fakeComposition, makeModStore } from "./fakes.js";
 
 test("status over the socket", async () => {
@@ -205,38 +204,6 @@ test("doctor over the socket", async () => {
   await stop();
 });
 
-test("the bridge serves the agent's morse tools to a session's capabilities", async () => {
-  // Prove the real round-trip: register a session's handler table under a token
-  // and call a tool over the bridge socket, exactly as the morse MCP server does.
-  const { service, stop } = await startTestService();
-  const captured = {};
-  const caps = {
-    target: { id: "app:x", name: "X" },
-    dossier: async () => ({ summary: "hi" }),
-    adapter: async () => ({ inspect: async () => ({ ok: true }) }),
-    backend: { deployFeature: async () => ({ id: "f" }), call: async () => ({}), logs: async () => [] },
-    mods: { preview: async (m) => { captured.preview = m; return { ok: true }; }, revert: async () => {}, save: async () => ({ id: "m" }) },
-    screenshot: async () => ({ png: Buffer.from("p") }),
-    report: (l) => { captured.report = l; },
-    ask: async () => "ans",
-  };
-  const handlers = service.comp.agent.createToolHandlers(caps);
-  const unregister = service.bridge.register("token123", handlers);
-  const conn = connectBridge({ socketPath: service.bridge.socketPath, token: "token123" });
-  assert.deepEqual(await conn.hello(), { ok: true });
-  const info = await conn.call("target_info", {});
-  assert.equal(info.name, "X");
-  await conn.call("report", { line: "working" });
-  assert.equal(captured.report, "working");
-  await conn.call("mod_preview", { mod: { id: "mm" } });
-  assert.equal(captured.preview.id, "mm");
-  // A wrong token can't reach the handlers.
-  const bad = connectBridge({ socketPath: service.bridge.socketPath, token: "nope" });
-  assert.deepEqual(await bad.hello(), { ok: false });
-  await assert.rejects(() => bad.call("target_info", {}));
-  conn.close(); bad.close(); unregister();
-  await stop();
-});
 
 test("process watcher re-applies saved mods when an app appears, cleans up when it goes", async () => {
   const store = makeModStore({ initial: [{

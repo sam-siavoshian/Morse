@@ -1,4 +1,4 @@
-// Spin up a hermetic service (its own temp home, socket, bridge, settings) wired
+// Spin up a hermetic service (its own temp home, socket, settings) wired
 // to the fakes, plus a connected client. Returns { service, client, dir, stop }.
 
 import { promises as fs } from "node:fs";
@@ -13,11 +13,11 @@ let n = 0;
 export async function startTestService(opts = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-svc-"));
   const sock = path.join(dir, `s${n}.sock`);
-  const bridge = path.join(dir, `b${n++}.sock`);
+  n++;
   const settings = createSettings({ file: path.join(dir, "settings.json") });
   const composition = opts.composition || fakeComposition(opts.fakes || {});
   const service = await createService({
-    composition, socketPath: sock, bridgeSocketPath: bridge,
+    composition, socketPath: sock,
     workRoot: path.join(dir, "work"), settings,
     watchInterval: opts.watchInterval || 50,
   });
@@ -25,7 +25,7 @@ export async function startTestService(opts = {}) {
   const client = createClient({ socketPath: sock });
   await client.open();
   const stop = async () => { try { client.close(); } catch {} try { await service.stop(); } catch {} await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); };
-  return { service, client, dir, sock, bridge, composition, stop };
+  return { service, client, dir, sock, composition, stop };
 }
 
 // Collect session.event notifications for one session.

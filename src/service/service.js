@@ -1,7 +1,7 @@
 // The Morse service: one daemon per user. JSON-RPC 2.0 over the local socket,
 // newline-delimited, with notifications pushed to subscribers. It owns the
-// session manager, the process watcher, settings, the bridge for the agent's
-// `morse` MCP server, and the doctor. The CLI and the desktop shell are both
+// session manager, the process watcher, settings, and the doctor.
+// The agent layer (runAgent) owns its own bridge for the `morse` MCP server. The CLI and the desktop shell are both
 // thin clients of the methods here.
 
 import { paths } from "../shared/paths.js";
@@ -9,7 +9,6 @@ import { listen, removeSocket } from "./transport.js";
 import { createPeer } from "./jsonrpc.js";
 import { resolveComposition } from "./compose.js";
 import { createSettings } from "./settings.js";
-import { createBridge } from "./bridge.js";
 import { createSessionManager } from "./sessions.js";
 import { createWatcher } from "./watcher.js";
 import { doctor as runDoctor } from "./doctor.js";
@@ -20,7 +19,6 @@ export const VERSION = "2.0.0";
 export async function createService({
   composition,
   socketPath = paths.socket,
-  bridgeSocketPath,
   workRoot = paths.work,
   settings = createSettings(),
   log = () => {},
@@ -32,15 +30,13 @@ export async function createService({
   const connections = new Set();
   let server = null;
 
-  const bridge = createBridge({ log, ...(bridgeSocketPath && { socketPath: bridgeSocketPath }) });
-
   // Broadcast a notification to every subscriber.
   function broadcast(method, params) {
     for (const peer of subscribers) { try { peer.notify(method, params); } catch {} }
   }
 
   const sessions = createSessionManager({
-    comp, settings, bridge, log, workRoot,
+    comp, settings, log, workRoot,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
   });
 
@@ -116,11 +112,10 @@ export async function createService({
   }
 
   async function start() {
-    await bridge.start();
     server = await listen(socketPath, onConnection, { log });
     watcher.start();
     log("service up", socketPath);
-    return { socketPath, bridgeSocket: bridge.socketPath };
+    return { socketPath };
   }
 
   // Clean shutdown: detach every adapter session and revert unsaved previews,
@@ -131,7 +126,6 @@ export async function createService({
     for (const s of connections) { try { s.destroy(); } catch {} }
     connections.clear(); subscribers.clear();
     if (server) { await new Promise((r) => server.close(r)); server = null; }
-    await bridge.stop().catch(() => {});
     await removeSocket(socketPath).catch(() => {});
     log("service down");
   }
@@ -141,7 +135,6 @@ export async function createService({
     methods,               // exposed for in-process tests
     get sessions() { return sessions; },
     get watcher() { return watcher; },
-    get bridge() { return bridge; },
     settings, comp,
     broadcast,
     socketPath,
