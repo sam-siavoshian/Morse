@@ -58,7 +58,7 @@ test("the ledger: starter credits, a charge, a grant, kept across restarts", asy
   assert.equal(s.balance, 525);
   assert.equal(s.spent, 75);
   assert.equal(s.history.at(-1).note, "Bought 500 credits");
-  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal((await fs.stat(file)).mode & 0o777, 0o600);   // Windows has no POSIX modes
   await assert.rejects(c.charge({ model: "nope", usage: {} }), /Unknown model/);
 });
 
