@@ -110,13 +110,14 @@ test("macOS: a running app: fromPid, list, find by name", { skip }, async (t) =>
   assert.equal(target.error, undefined, target.error);
   note(t, "Calculator", { pid: target.pid, owner: target.owner, capabilities: target.capabilities });
   assert.equal(target.bundle, APPS.Calculator);
-  assert.equal(target.id, "com.apple.Calculator");
+  const id = classify(APPS.Calculator).bundleId; // com.apple.calculator on macOS 26
+  assert.equal(target.id, id);
   assert.equal(target.owner.uid, process.getuid());
   assert.equal(target.owner.isCurrentUser, true);
   assert.equal(target.capabilities.native.ok, false, "SIP: no native hooks");
   assert.equal(target.capabilities.ui.ok, true);
-  assert.ok(list().some((a) => a.id === "com.apple.Calculator"), "list() shows it once, by bundle");
-  assert.equal(find("Calculator").id, "com.apple.Calculator");
+  assert.equal(list().filter((a) => a.id === id).length, 1, "list() shows it once, by bundle");
+  assert.equal(find("Calculator").id, id);
 });
 
 // ---- a program compiled here ---------------------------------------------------

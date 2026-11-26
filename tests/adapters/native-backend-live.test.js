@@ -41,10 +41,16 @@ test("native adapter: injected code reaches the Morse Backend, and revert takes 
     await fs.writeFile(src, C_SRC);
     execFileSync("cc", ["-O1", "-o", exe, src]);
 
-    const { stdout } = await new Promise((resolve, reject) => {
-      execFile("node", [CHILD, exe], { timeout: 90000, env: { ...process.env, MORSE_HOME: home } },
-        (err, stdout, stderr) => (err && !stdout ? reject(Object.assign(err, { stderr })) : resolve({ stdout })));
+    // SIGKILL on timeout: a node process hosting Frida can outlive SIGTERM, and
+    // then this test would hang until the file's own limit.
+    const { stdout, killed } = await new Promise((resolve, reject) => {
+      execFile("node", [CHILD, exe], { timeout: 90000, killSignal: "SIGKILL", env: { ...process.env, MORSE_HOME: home } },
+        (err, stdout, stderr) => (err?.killed && !stdout ? resolve({ stdout: "", killed: true }) : err && !stdout ? reject(Object.assign(err, { stderr })) : resolve({ stdout })));
     });
+    // Seen on GitHub's macOS runners: Frida can't instrument any process as the
+    // runner user there, and an attempt can hang instead of failing.
+    if (killed && process.platform === "darwin") return t.skip("Frida didn't finish instrumenting the program within 90s on this Mac");
+    assert.ok(!killed, "the child finished within 90s");
     const line = stdout.split("\n").find((l) => l.startsWith("RESULT "));
     assert.ok(line, "child reported a result\n" + stdout);
     const r = JSON.parse(line.slice("RESULT ".length));

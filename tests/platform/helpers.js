@@ -20,7 +20,7 @@ export async function waitFor(fn, ms = 15000, every = 200) {
 // stdout, or { error, stdout, stderr } when the program failed.
 export function exec(file, args, { timeout = 60000, ...opts } = {}) {
   return new Promise((resolve) => {
-    execFile(file, args, { encoding: "utf8", timeout, windowsHide: true, maxBuffer: 32 << 20, ...opts }, (err, stdout, stderr) =>
+    execFile(file, args, { encoding: "utf8", timeout, killSignal: "SIGKILL", windowsHide: true, maxBuffer: 32 << 20, ...opts }, (err, stdout, stderr) =>
       resolve(err ? { error: err.message, code: err.code, stdout, stderr } : stdout));
   });
 }
