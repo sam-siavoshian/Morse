@@ -99,3 +99,9 @@ test("containerUser: host uid on rootful Linux, root-in-userns on rootless, the 
   assert.deepEqual(mgr.containerUser({ platform: "darwin", uid: 501, gid: 20 }), []);
   assert.deepEqual(mgr.containerUser({ platform: "win32" }), []);
 });
+
+test("call() refuses paths that would leave /f/<feature>/", async () => {
+  for (const p of ["/../features/x", "../x", "/a/%2e%2e/x", "/a%2fb", "/a\\b"]) {
+    await assert.rejects(mgr.call("hello", p), /Invalid feature path/, p);
+  }
+});

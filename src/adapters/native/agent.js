@@ -9,15 +9,17 @@
 //   2. apply/revert — install native parts one at a time, each hook wrapped so a
 //      failure is isolated: a part that throws is reverted and reported and the
 //      host process keeps running. Nothing is persisted; detach() reverts
-//      everything and leaves the process as it was found.
+//      everything (and Frida itself reverts any Interceptor hook when the
+//      script unloads, so a dropped connection doesn't leave hooks behind).
 //
-// Kept as an exported template literal so the Node side stays pure and this
-// stays readable. It takes no inlined data — the session drives it over rpc.
+// Written against the Frida 17 API (instance Module#findExportByName,
+// Module.findGlobalExportByName, NativePointer#readByteArray). It takes no
+// inlined data — the session drives it over rpc.
 
 export const AGENT_SOURCE = String.raw`
 "use strict";
 
-// id -> { listener?, replaced?, target, orig?, keepAlive?, reverted }
+// id -> { listener? | replaced+target+keepAlive | advanced+cleanup }
 const installed = new Map();
 
 function report(level, modId, message, extra) {
@@ -40,8 +42,15 @@ function findModule(name) {
 function resolveTarget(t) {
   // export/null module: resolve against the whole address space.
   if (t.kind === "export") {
-    var p = t.module ? Module.findExportByName((findModule(t.module) || {}).name || t.module, t.symbol) : null;
-    if (!p) p = Module.findExportByName(null, t.symbol);
+    var p = null;
+    if (t.module) {
+      var m = findModule(t.module);
+      if (!m) throw new Error("module not loaded: " + t.module);
+      p = m.findExportByName(t.symbol);
+      if (!p) throw new Error("export not found: " + t.symbol + " in " + m.name);
+      return p;
+    }
+    p = Module.findGlobalExportByName(t.symbol);
     if (!p) throw new Error("export not found: " + t.symbol);
     return p;
   }
@@ -98,7 +107,7 @@ function inspect(query) {
   if (what === "read") {
     var addr = ptr(query.address);
     var n = Math.max(0, Math.min(query.length || 64, 4096));
-    var bytes = Memory.readByteArray(addr, n);
+    var bytes = addr.readByteArray(n);
     return { address: addr.toString(), length: n, hex: hexOf(bytes) };
   }
   if (what === "scan") {
@@ -116,19 +125,23 @@ function inspect(query) {
     return { module: mod3.name, pattern: query.pattern, hits: out };
   }
   if (what === "objc-classes") {
-    if (typeof ObjC === "undefined" || !ObjC.available) return { available: false, classes: [] };
+    if (typeof ObjC === "undefined" || !ObjC.available) return { available: false, reason: OBJC_MISSING, classes: [] };
     var names = Object.keys(ObjC.classes);
     if (query.filter) { var rx2 = new RegExp(query.filter, "i"); names = names.filter(function (c) { return rx2.test(c); }); }
     return { available: true, classes: names.slice(0, query.limit || 500) };
   }
   if (what === "objc-methods") {
-    if (typeof ObjC === "undefined" || !ObjC.available) return { available: false, methods: [] };
+    if (typeof ObjC === "undefined" || !ObjC.available) return { available: false, reason: OBJC_MISSING, methods: [] };
     var cls = ObjC.classes[query.class];
     if (!cls) throw new Error("no such ObjC class: " + query.class);
     return { available: true, methods: cls.$ownMethods.slice(0, query.limit || 1000) };
   }
   throw new Error("unknown inspect query: " + what);
 }
+
+// Frida 17 no longer bundles the ObjC bridge into scripts; without it there is
+// no ObjC runtime view here (exports/imports/scan still work).
+var OBJC_MISSING = "the Objective-C bridge isn't available in this Frida script (Frida 17 doesn't bundle it)";
 
 function hexOf(buf) {
   if (!buf) return "";
@@ -153,7 +166,7 @@ function installOne(spec) {
       onEnter: function (args) { if (onEnter) { try { onEnter(args, log, emit); } catch (e) { report("error", spec.id, "onEnter: " + e.message); } } },
       onLeave: function (retval) { if (onLeave) { try { onLeave(retval, log, emit); } catch (e) { report("error", spec.id, "onLeave: " + e.message); } } },
     });
-    installed.set(spec.id, { listener: listener, target: addr, reverted: false });
+    installed.set(spec.id, { listener: listener });
     return;
   }
 
@@ -169,7 +182,7 @@ function installOne(spec) {
       catch (e) { report("error", spec.id, "replacement threw: " + e.message); return orig.apply(null, args); }
     }, a.retType, argTypes);
     Interceptor.replace(addr2, cb);
-    installed.set(spec.id, { target: addr2, replaced: true, keepAlive: cb, orig: orig, reverted: false });
+    installed.set(spec.id, { target: addr2, replaced: true, keepAlive: cb });
     return;
   }
 
@@ -179,15 +192,17 @@ function installOne(spec) {
     // Stalker follow, a Memory patch via a tracked writer) is undone by calling
     // that function on revert. Anything it does outside what it returns to clean
     // up is not tracked — the contract is "return your teardown".
+    // spec.target is optional here; when given it is resolved and handed over.
     var log3 = function (m) { report("info", spec.id, String(m)); };
     var emit2 = function (obj) { try { send({ type: "tap", id: spec.id, data: obj }); } catch (e) {} };
-    var body = new Function("log", "emit", "spec", a.script);
-    var cleanup = body(log3, emit2, spec);
+    var address = spec.target ? resolveTarget(spec.target) : null;
+    var body = new Function("log", "emit", "spec", "address", a.script);
+    var cleanup = body(log3, emit2, spec, address);
     if (typeof cleanup !== "function") {
       if (cleanup && typeof cleanup.detach === "function") { var l = cleanup; cleanup = function () { l.detach(); }; }
       else throw new Error("advanced script must return a cleanup function");
     }
-    installed.set(spec.id, { advanced: true, cleanup: cleanup, reverted: false });
+    installed.set(spec.id, { advanced: true, cleanup: cleanup });
     return;
   }
 
@@ -196,13 +211,12 @@ function installOne(spec) {
 
 function revertOne(id) {
   var rec = installed.get(id);
-  if (!rec || rec.reverted) return true;
+  if (!rec) return true;
   try {
     if (rec.listener) rec.listener.detach();
     if (rec.replaced) Interceptor.revert(rec.target);
-    if (rec.advanced && rec.cleanup) rec.cleanup();
+    if (rec.advanced) rec.cleanup();
   } catch (e) { report("error", id, "revert: " + e.message); return false; }
-  rec.reverted = true;
   installed.delete(id);
   return true;
 }
@@ -227,10 +241,10 @@ function applyAll(specs) {
 }
 
 function detachAll() {
-  var ids = Array.from(installed.keys());
-  for (var i = 0; i < ids.length; i++) revertOne(ids[i]);
+  var ids = Array.from(installed.keys()), failed = [];
+  for (var i = ids.length - 1; i >= 0; i--) if (!revertOne(ids[i])) failed.push(ids[i]);
   Interceptor.flush();
-  return { reverted: ids.length };
+  return { reverted: ids.length - failed.length, failed: failed };
 }
 
 rpc.exports = {
@@ -238,12 +252,6 @@ rpc.exports = {
   apply: function (specs) { return applyAll(specs || []); },
   revert: function (id) { return { id: id, ok: revertOne(id) }; },
   detach: function () { return detachAll(); },
-  status: function () {
-    return Array.from(installed.entries()).map(function (e) { return { id: e[0], reverted: e[1].reverted }; });
-  },
+  installed: function () { return Array.from(installed.keys()); },
 };
-
-Script.bindWeak(installed, function () { try { detachAll(); } catch (e) {} });
 `;
-
-export function buildAgentSource() { return AGENT_SOURCE; }

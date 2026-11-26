@@ -1,212 +1,383 @@
-// Reading the OS accessibility tree and the target window's bounds, per
-// platform, and performing accessibility actions.
+// The OS accessibility layer, per platform: read the target window's tree and
+// bounds, perform an accessibility action, capture the window.
 //
-// Each platform has a genuinely different API and no portable binding, so each
-// shells out to what ships with it and a pure parser normalises the result:
+// Each platform has its own API and no portable binding, so each shells out to
+// what ships with the OS, and a pure parser normalises the result:
 //
-//   macOS    an AX helper (the Swift morse-picker already reads AX geometry);
-//            output is normalised by parseMacAx().
-//   Windows  UI Automation driven from PowerShell; parseWinUia().
-//   Linux    AT-SPI2, where a desktop provides it (busctl / an at-spi client);
-//            parseAtspi().
+//   macOS    System Events via JXA (osascript -l JavaScript), or a native
+//            helper when one is configured (opts.helper: `<helper> tree|bounds|act <pid> [json]`).
+//            Needs the Accessibility permission (and Screen Recording for a
+//            capture); without it the call fails and says so.
+//   Windows  UI Automation from PowerShell.
+//   Linux    AT-SPI2 through pyatspi, where a desktop session provides it;
+//            window bounds and capture through X11 (xdotool, ImageMagick).
 //
-// Everything takes its `run`/`read` as arguments so the parsers and the
-// normalisation are unit-testable against recorded fixtures on any machine —
-// which is how the macOS and Windows paths are covered on this Linux box. A
-// platform whose helper can't run here reports { available:false, unverified }.
+// Everything is async and takes an injectable `run(file, args)` -> stdout|null,
+// so the parsers and the flow are tested against recorded output on any
+// machine. Only the Linux tools can be exercised on Linux CI; the macOS and
+// Windows scripts are not run in this repository's tests.
 //
-// The normalised node shape:
-//   { role, name, value?, bounds?:{x,y,width,height}, actions?:[string],
-//     path:[int], children:[node] }
+// Normalised node: { id, role, name, value?, bounds?, actions, path:[int], children }
+// where id is JSON.stringify(path) — what ui_act takes back as `element`.
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-const defaultRun = (file, args, timeout = 4000) => {
-  try { return execFileSync(file, args, { encoding: "utf8", timeout, windowsHide: true }); }
-  catch (e) { return null; }
-};
+const MAX_DEPTH = 6, MAX_KIDS = 40;
+
+export const defaultRun = (file, args, { timeout = 15000 } = {}) => new Promise(resolve => {
+  execFile(file, args, { encoding: "utf8", timeout, windowsHide: true, maxBuffer: 32 << 20 }, (err, out) => resolve(err ? null : out));
+});
+
+const unavailable = reason => ({ ok: false, unavailable: true, reason });
 
 // ---- normalisers (pure) ----------------------------------------------------
 
-// macOS AX helper JSON (the morse-picker emits a tree of AX elements).
-// { role:"AXButton", title|AXTitle, AXValue?, frame:{x,y,w,h}, actions:[],
-//   children:[...] } -> normalised.
-export function parseMacAx(json) {
-  const v = typeof json === "string" ? safeJson(json) : json;
-  if (!v) return null;
-  const walk = (n, path) => ({
-    role: stripAx(n.role || n.AXRole || "unknown"),
-    name: n.title ?? n.AXTitle ?? n.name ?? n.AXDescription ?? "",
-    value: n.AXValue ?? n.value,
-    bounds: frameOf(n.frame || n.AXFrame),
-    actions: (n.actions || n.AXActions || []).map(stripAx),
-    path,
-    children: (n.children || n.AXChildren || []).map((c, i) => walk(c, [...path, i])),
-  });
+function normalise(v, pick) {
+  if (!v || typeof v !== "object") return null;
+  const walk = (n, p) => {
+    const kids = (pick.children(n) || []).slice(0, MAX_KIDS);
+    return {
+      id: JSON.stringify(p),
+      role: pick.role(n),
+      name: String(pick.name(n) ?? ""),
+      ...(pick.value(n) != null ? { value: String(pick.value(n)) } : {}),
+      bounds: pick.bounds(n),
+      actions: (pick.actions(n) || []).map(String),
+      path: p,
+      children: kids.map((c, i) => walk(c, [...p, i])),
+    };
+  };
   return walk(v, []);
 }
+const json = s => { if (typeof s !== "string") return s; try { return JSON.parse(s); } catch { return null; } };
+const stripAx = s => String(s || "").replace(/^AX/, "").toLowerCase();
+const rect4 = a => (Array.isArray(a) && a.length === 4 && a.every(Number.isFinite) ? { x: a[0], y: a[1], width: a[2], height: a[3] } : null);
+export function frameOf(f) {
+  if (!f) return null;
+  if (Array.isArray(f)) return rect4(f);
+  const r = { x: f.x, y: f.y, width: f.w ?? f.width, height: f.h ?? f.height };
+  return Object.values(r).every(Number.isFinite) ? r : null;
+}
 
-// Windows UIA from PowerShell (we emit JSON from the automation script). Shape:
-// { ControlType:"Button", Name, Value?, BoundingRectangle:[x,y,w,h],
-//   Patterns:["Invoke"], Children:[...] }.
-export function parseWinUia(json) {
-  const v = typeof json === "string" ? safeJson(json) : json;
-  if (!v) return null;
-  const walk = (n, path) => ({
-    role: String(n.ControlType || "unknown").replace(/ControlType$/, ""),
-    name: n.Name ?? "",
-    value: n.Value,
-    bounds: Array.isArray(n.BoundingRectangle) ? { x: n.BoundingRectangle[0], y: n.BoundingRectangle[1], width: n.BoundingRectangle[2], height: n.BoundingRectangle[3] } : null,
-    actions: n.Patterns || [],
-    path,
-    children: (n.Children || []).map((c, i) => walk(c, [...path, i])),
+// macOS: { role:"AXButton", title|AXTitle|name|AXDescription, value|AXValue, frame|AXFrame, actions|AXActions, children|AXChildren }
+export function parseMacAx(input) {
+  return normalise(json(input), {
+    role: n => stripAx(n.role || n.AXRole || "unknown"),
+    name: n => n.title ?? n.AXTitle ?? n.name ?? n.AXDescription ?? "",
+    value: n => n.value ?? n.AXValue,
+    bounds: n => frameOf(n.frame || n.AXFrame),
+    actions: n => (n.actions || n.AXActions || []).map(stripAx),
+    children: n => n.children || n.AXChildren,
   });
-  return walk(v, []);
 }
 
-// AT-SPI2. We ask an at-spi client for a JSON tree (role, name, states,
-// extents, actions, children). Shape mirrors the above.
-export function parseAtspi(json) {
-  const v = typeof json === "string" ? safeJson(json) : json;
-  if (!v) return null;
-  const walk = (n, path) => ({
-    role: n.role || "unknown",
-    name: n.name ?? "",
-    value: n.value,
-    bounds: n.extents ? { x: n.extents[0], y: n.extents[1], width: n.extents[2], height: n.extents[3] } : null,
-    actions: n.actions || [],
-    path,
-    children: (n.children || []).map((c, i) => walk(c, [...path, i])),
+// Windows UIA: { ControlType:"ControlType.Button", Name, Value, BoundingRectangle:[x,y,w,h], Patterns, Children }
+export function parseWinUia(input) {
+  return normalise(json(input), {
+    role: n => String(n.ControlType || "unknown").replace(/^ControlType\./, "").replace(/ControlType$/, ""),
+    name: n => n.Name ?? "",
+    value: n => n.Value,
+    bounds: n => rect4(n.BoundingRectangle),
+    actions: n => n.Patterns,
+    children: n => n.Children,
   });
-  return walk(v, []);
 }
 
-function stripAx(s) { return String(s || "").replace(/^AX/, "").toLowerCase(); }
-function frameOf(f) { if (!f) return null; if (Array.isArray(f)) return { x: f[0], y: f[1], width: f[2], height: f[3] }; return { x: f.x, y: f.y, width: f.w ?? f.width, height: f.h ?? f.height }; }
-function safeJson(s) { try { return JSON.parse(s); } catch { return null; } }
-
-// ---- live reads (best-effort; unverified where the helper can't run) -------
-
-// { ok, tree } | { ok:false, available:false, unverified, reason }
-export function readTree(target, { platform = target?.platform || process.platform, run = defaultRun, helper = null } = {}) {
-  if (platform === "darwin") {
-    const out = helper ? run(helper, ["tree", String(target.pid)]) : null;
-    if (out) { const tree = parseMacAx(out); if (tree) return { ok: true, tree, source: "mac-ax-helper" }; }
-    return unverified("macOS AX needs the morse-picker helper, which doesn't run on this machine");
-  }
-  if (platform === "win32") {
-    const out = run("powershell", ["-NoProfile", "-Command", winUiaScript(target.pid)]);
-    if (out) { const tree = parseWinUia(out); if (tree) return { ok: true, tree, source: "win-uia" }; }
-    return unverified("Windows UI Automation (PowerShell) can't run on this machine");
-  }
-  // Linux AT-SPI, only where a desktop bus provides it.
-  const out = run("busctl", ["--user", "list"]);
-  if (out && /a11y|at-spi|AT-SPI/i.test(out)) {
-    const tree = readAtspiTree(target.pid, run);
-    if (tree) return { ok: true, tree, source: "at-spi2" };
-  }
-  return unverified("no AT-SPI2 accessibility bus on this machine (common on a headless/CI Linux)");
+// AT-SPI2 (our pyatspi dump): { role, name, value, extents:[x,y,w,h], actions, children }
+export function parseAtspi(input) {
+  return normalise(json(input), {
+    role: n => n.role || "unknown",
+    name: n => n.name ?? "",
+    value: n => n.value,
+    bounds: n => rect4(n.extents),
+    actions: n => n.actions,
+    children: n => n.children,
+  });
 }
 
-function unverified(reason) { return { ok: false, available: false, unverified: true, reason }; }
-
-// ---- window bounds (for anchoring the overlay) -----------------------------
-
-// { ok, bounds:{x,y,width,height} } | { ok:false, reason, unverified? }
-export function windowBounds(target, { platform = target?.platform || process.platform, run = defaultRun, helper = null } = {}) {
-  if (platform === "darwin") {
-    const out = helper ? run(helper, ["bounds", String(target.pid)]) : null;
-    const b = out && frameOf(safeJson(out));
-    return b ? { ok: true, bounds: b } : unverified("macOS window bounds need the morse-picker helper");
-  }
-  if (platform === "win32") {
-    const out = run("powershell", ["-NoProfile", "-Command", winBoundsScript(target.pid)]);
-    const b = out && parseWinRect(out);
-    return b ? { ok: true, bounds: b } : unverified("Windows GetWindowRect can't run on this machine");
-  }
-  // Linux X11 via xdotool (Wayland can't give another window's geometry).
-  const wid = run("xdotool", ["search", "--pid", String(target.pid)]);
-  const first = wid && wid.trim().split(/\s+/)[0];
-  if (first) {
-    const geo = run("xdotool", ["getwindowgeometry", "--shell", first]);
-    const b = geo && parseXdotoolShell(geo);
-    if (b) return { ok: true, bounds: b };
-  }
-  return { ok: false, reason: "no X11 window for this pid (no display, or Wayland)", unverified: true };
-}
-
-// Parsers for the window-bounds outputs (pure, unit-tested).
 export function parseWinRect(out) {
-  const m = /Left=(-?\d+).*Top=(-?\d+).*Right=(-?\d+).*Bottom=(-?\d+)/s.exec(out);
+  const m = /Left=(-?\d+).*Top=(-?\d+).*Right=(-?\d+).*Bottom=(-?\d+)/s.exec(out || "");
   if (!m) return null;
   const [l, t, r, b] = m.slice(1).map(Number);
-  return { x: l, y: t, width: r - l, height: b - t };
+  return r > l && b > t ? { x: l, y: t, width: r - l, height: b - t } : null;
 }
 export function parseXdotoolShell(out) {
-  const g = {}; for (const line of out.split("\n")) { const m = /^(\w+)=(-?\d+)$/.exec(line.trim()); if (m) g[m[1]] = Number(m[2]); }
-  if (g.X == null || g.WIDTH == null) return null;
-  return { x: g.X, y: g.Y, width: g.WIDTH, height: g.HEIGHT };
+  const g = {};
+  for (const line of String(out || "").split("\n")) { const m = /^(\w+)=(-?\d+)$/.exec(line.trim()); if (m) g[m[1]] = Number(m[2]); }
+  return g.X == null || g.WIDTH == null ? null : { x: g.X, y: g.Y, width: g.WIDTH, height: g.HEIGHT };
 }
 
-// ---- actions ---------------------------------------------------------------
+// ---- tree ------------------------------------------------------------------
 
-// Perform one accessibility action. { ok } | { ok:false, reason, unverified? }.
-export function performAction(target, action, { platform = target?.platform || process.platform, run = defaultRun, helper = null } = {}) {
-  // action: { kind:"press"|"setValue"|"focus", path:[int]|selector, value? }
+// { ok, tree, source } | { ok:false, unavailable, reason }
+export async function readTree(target, { platform = target?.platform || process.platform, run = defaultRun, helper = null } = {}) {
+  const pid = String(target.pid);
   if (platform === "darwin") {
-    if (!helper) return unverified("macOS AX actions need the morse-picker helper");
-    const out = run(helper, ["act", String(target.pid), JSON.stringify(action)]);
-    return out != null ? { ok: true } : { ok: false, reason: "AX action failed" };
+    const out = helper ? await run(helper, ["tree", pid]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_TREE, pid]);
+    const tree = out ? parseMacAx(out) : null;
+    return tree ? { ok: true, tree, source: helper ? "mac-ax-helper" : "mac-system-events" }
+      : unavailable("couldn't read this app's accessibility tree; Morse needs the Accessibility permission (System Settings > Privacy & Security > Accessibility), and the app needs a window");
   }
   if (platform === "win32") {
-    const out = run("powershell", ["-NoProfile", "-Command", winActScript(target.pid, action)]);
-    return out != null ? { ok: true } : { ok: false, reason: "UIA action failed" };
+    const out = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", winUiaTreeScript(target.pid)]);
+    const tree = out ? parseWinUia(out.replace(/^﻿/, "")) : null;
+    return tree ? { ok: true, tree, source: "win-uia" } : unavailable("UI Automation couldn't read this app's main window");
   }
-  // Linux AT-SPI action, where present.
-  const out = run("busctl", ["--user", "list"]);
-  if (!out || !/a11y|at-spi/i.test(out)) return unverified("no AT-SPI bus to perform the action");
-  return { ok: true };
+  const out = await run("python3", ["-I", "-c", ATSPI_TREE_PY, pid]);
+  const tree = out && out.trim() ? parseAtspi(out) : null;
+  return tree ? { ok: true, tree, source: "at-spi2" }
+    : unavailable("no AT-SPI2 accessibility tree for this app (needs a desktop session with accessibility on, and python3 with pyatspi)");
 }
 
-// ---- helper script bodies (strings; run on their platform) -----------------
+// A node by path, or null.
+export function nodeAt(tree, p) {
+  let n = tree;
+  for (const i of p || []) { n = n?.children?.[i]; if (!n) return null; }
+  return n;
+}
 
-export function winUiaScript(pid) {
-  return `Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;
-$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if(-not $p){exit 1};
-function N($e){ $r=$e.Current.BoundingRectangle; [PSCustomObject]@{ControlType=$e.Current.ControlType.ProgrammaticName;Name=$e.Current.Name;BoundingRectangle=@($r.X,$r.Y,$r.Width,$r.Height);Children=@()} }
-# (abbreviated) walk the element tree from the app's main window
+// Nodes whose name/value/role contains `text` (case-insensitive substring).
+export function findNodes(tree, text, { role = null, limit = 50 } = {}) {
+  const needle = String(text ?? "").toLowerCase();
+  const out = [];
+  const walk = n => {
+    if (out.length >= limit) return;
+    const hay = `${n.name}\n${n.value ?? ""}\n${n.role}`.toLowerCase();
+    if ((!needle || hay.includes(needle)) && (!role || n.role.toLowerCase() === String(role).toLowerCase())) {
+      out.push({ id: n.id, role: n.role, name: n.name, value: n.value, path: n.path, bounds: n.bounds, actions: n.actions });
+    }
+    n.children.forEach(walk);
+  };
+  if (tree) walk(tree);
+  return out;
+}
+
+// ---- window bounds -----------------------------------------------------------
+
+// { ok, bounds } | { ok:false, unavailable, reason }
+export async function windowBounds(target, { platform = target?.platform || process.platform, run = defaultRun, helper = null } = {}) {
+  const pid = String(target.pid);
+  if (platform === "darwin") {
+    const out = helper ? await run(helper, ["bounds", pid]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_BOUNDS, pid]);
+    const b = out ? frameOf(json(out)) : null;
+    return b ? { ok: true, bounds: b } : unavailable("couldn't read the window's position (Accessibility permission, or no window)");
+  }
+  if (platform === "win32") {
+    const b = parseWinRect(await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", winBoundsScript(target.pid)]));
+    return b ? { ok: true, bounds: b } : unavailable("couldn't read the window's rectangle (no main window?)");
+  }
+  const wid = await x11Window(target.pid, run);
+  const b = wid ? parseXdotoolShell(await run("xdotool", ["getwindowgeometry", "--shell", wid])) : null;
+  return b ? { ok: true, bounds: b } : unavailable("no X11 window for this process (no display, Wayland, or xdotool missing)");
+}
+
+async function x11Window(pid, run) {
+  const out = await run("xdotool", ["search", "--onlyvisible", "--pid", String(pid)]);
+  return (out || "").trim().split(/\s+/).filter(Boolean)[0] || null;
+}
+
+// ---- actions -----------------------------------------------------------------
+
+export const ACTION_KINDS = ["press", "setValue", "focus"];
+
+// action: { kind: press|setValue|focus, path:[int], value? }. Succeeds only when
+// the platform script reports it did it.  { ok } | { ok:false, reason, unavailable? }
+export async function performAction(target, action, { platform = target?.platform || process.platform, run = defaultRun, helper = null } = {}) {
+  if (!ACTION_KINDS.includes(action?.kind)) return { ok: false, reason: `ui action must be one of ${ACTION_KINDS.join(", ")}` };
+  if (!Array.isArray(action.path) || !action.path.every(i => Number.isInteger(i) && i >= 0)) return { ok: false, reason: "ui action needs the element's path" };
+  const a = JSON.stringify({ kind: action.kind, path: action.path, value: action.value == null ? null : String(action.value) });
+  const pid = String(target.pid);
+  let out;
+  if (platform === "darwin") out = helper ? await run(helper, ["act", pid, a]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_ACT, pid, a]);
+  else if (platform === "win32") out = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", winActScript(target.pid, JSON.parse(a))]);
+  else out = await run("python3", ["-I", "-c", ATSPI_ACT_PY, pid, a]);
+  if (out == null) return unavailable(`the ${action.kind} action couldn't be performed through the accessibility layer here`);
+  return String(out).trim().split(/\r?\n/).pop() === "ok" ? { ok: true } : { ok: false, reason: `the ${action.kind} action didn't happen: ${String(out).trim().slice(0, 200)}` };
+}
+
+// ---- capture -----------------------------------------------------------------
+
+// { mime, base64 } of the target window, or { ok:false, unavailable, reason }.
+export async function captureWindow(target, { platform = target?.platform || process.platform, run = defaultRun, helper = null, readFile = fs.readFile, tmpdir = os.tmpdir() } = {}) {
+  const file = path.join(tmpdir, `morse-shot-${process.pid}-${Date.now().toString(36)}.png`);
+  try {
+    let out = null;
+    if (platform === "linux") {
+      const wid = await x11Window(target.pid, run);
+      if (!wid) return unavailable("no X11 window to capture (no display, Wayland, or xdotool missing)");
+      out = await run("import", ["-window", wid, file]);
+    } else {
+      const b = await windowBounds(target, { platform, run, helper });
+      if (!b.ok) return unavailable(`can't capture: ${b.reason}`);
+      const { x, y, width, height } = b.bounds;
+      if (platform === "darwin") out = await run("screencapture", ["-x", "-t", "png", `-R${x},${y},${width},${height}`, file]);
+      else if (platform === "win32") out = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", winCaptureScript(b.bounds, file)]);
+    }
+    if (out == null) return unavailable(platform === "darwin" ? "screencapture failed (Morse needs the Screen Recording permission)" : "the capture tool failed or isn't installed");
+    const buf = await readFile(file).catch(() => null);
+    if (!buf || buf.length < 8) return unavailable("the capture produced no image");
+    return { mime: "image/png", base64: Buffer.from(buf).toString("base64") };
+  } finally {
+    await fs.rm(file, { force: true }).catch(() => {});
+  }
+}
+
+// ---- platform scripts --------------------------------------------------------
+
+const JXA_PRELUDE = `
+function safe(f) { try { return f(); } catch (e) { return null; } }
+function win(pid) {
+  var ps = Application("System Events").applicationProcesses.whose({ unixId: pid });
+  if (!ps.length) return null;
+  var ws = ps[0].windows();
+  return ws.length ? ws[0] : null;
+}`;
+
+const JXA_TREE = `${JXA_PRELUDE}
+function node(el, d) {
+  var pos = safe(function () { return el.position(); }), size = safe(function () { return el.size(); });
+  var kids = d < ${MAX_DEPTH} ? (safe(function () { return el.uiElements(); }) || []).slice(0, ${MAX_KIDS}).map(function (k) { return node(k, d + 1); }) : [];
+  var v = safe(function () { return el.value(); });
+  return { role: safe(function () { return el.role(); }) || "unknown",
+    title: safe(function () { return el.name(); }) || safe(function () { return el.description(); }) || "",
+    value: v == null ? null : String(v),
+    frame: pos && size ? { x: pos[0], y: pos[1], w: size[0], h: size[1] } : null,
+    actions: safe(function () { return el.actions.name(); }) || [], children: kids };
+}
+function run(argv) { var w = win(Number(argv[0])); return w ? JSON.stringify(node(w, 0)) : ""; }`;
+
+const JXA_BOUNDS = `${JXA_PRELUDE}
+function run(argv) { var w = win(Number(argv[0])); if (!w) return ""; var p = w.position(), s = w.size(); return JSON.stringify({ x: p[0], y: p[1], w: s[0], h: s[1] }); }`;
+
+const JXA_ACT = `${JXA_PRELUDE}
+function run(argv) {
+  var a = JSON.parse(argv[1]), el = win(Number(argv[0]));
+  if (!el) return "no window";
+  for (var i = 0; i < a.path.length; i++) { var k = el.uiElements(); if (a.path[i] >= Math.min(k.length, ${MAX_KIDS})) return "no such element"; el = k[a.path[i]]; }
+  if (a.kind === "press") el.actions.byName("AXPress").perform();
+  else if (a.kind === "setValue") el.value = a.value;
+  else if (a.kind === "focus") el.focused = true;
+  return "ok";
+}`;
+
+const PS_UIA_PRELUDE = pid => `$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$p = Get-Process -Id ${Number(pid)}
+if ($p.MainWindowHandle -eq [IntPtr]::Zero) { exit 2 }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+function Kids($e) { $out = @(); $c = $walker.GetFirstChild($e); while ($c -ne $null -and $out.Count -lt ${MAX_KIDS}) { $out += $c; $c = $walker.GetNextSibling($c) }; return ,$out }
 `;
+
+export function winUiaTreeScript(pid) {
+  return `${PS_UIA_PRELUDE(pid)}
+function N($e, $d) {
+  $c = $e.Current; $r = $c.BoundingRectangle
+  $v = $null; try { $v = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch {}
+  $b = $null; if (-not $r.IsEmpty) { $b = @($r.X, $r.Y, $r.Width, $r.Height) }
+  $kids = @(); if ($d -lt ${MAX_DEPTH}) { foreach ($k in (Kids $e)) { $kids += ,(N $k ($d + 1)) } }
+  $pats = @($e.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName -replace 'PatternIdentifiers\\.Pattern$','' })
+  [ordered]@{ ControlType = $c.ControlType.ProgrammaticName; Name = $c.Name; Value = $v; BoundingRectangle = $b; Patterns = $pats; Children = $kids }
 }
+N $root 0 | ConvertTo-Json -Depth 40 -Compress`;
+}
+
+export function winActScript(pid, action) {
+  const steps = (action.path || []).map(Number).filter(Number.isInteger).join(",");
+  const value = String(action.value ?? "").replace(/'/g, "''");
+  const kind = ACTION_KINDS.includes(action.kind) ? action.kind : "none";
+  return `${PS_UIA_PRELUDE(pid)}
+$e = $root
+foreach ($i in @(${steps})) { $k = Kids $e; if ($i -ge $k.Count) { 'no such element'; exit 0 }; $e = $k[$i] }
+switch ('${kind}') {
+  'press'    { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+  'setValue' { $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('${value}') }
+  'focus'    { $e.SetFocus() }
+  default    { 'unknown action'; exit 0 }
+}
+'ok'`;
+}
+
 export function winBoundsScript(pid) {
   return `Add-Type @"
 using System;using System.Runtime.InteropServices;public class R{[DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out RECT r);public struct RECT{public int Left,Top,Right,Bottom;}}
-"@;$p=Get-Process -Id ${pid};$r=New-Object R+RECT;[void][R]::GetWindowRect($p.MainWindowHandle,[ref]$r);"Left=$($r.Left) Top=$($r.Top) Right=$($r.Right) Bottom=$($r.Bottom)"`;
-}
-export function winActScript(pid, action) {
-  return `# UIA action ${JSON.stringify(action)} against pid ${pid} (Invoke/Value/SetFocus patterns)`;
+"@;$p=Get-Process -Id ${Number(pid)};$r=New-Object R+RECT;[void][R]::GetWindowRect($p.MainWindowHandle,[ref]$r);"Left=$($r.Left) Top=$($r.Top) Right=$($r.Right) Bottom=$($r.Bottom)"`;
 }
 
-function readAtspiTree(pid, run) {
-  // Where a Python at-spi client exists, ask it for a JSON tree. Best-effort;
-  // returns null if unavailable (the caller then reports unverified).
-  const py = run("python3", ["-I", "-c", ATSPI_PY, String(pid)]);
-  return py ? parseAtspi(py) : null;
+function winCaptureScript({ x, y, width, height }, file) {
+  const f = String(file).replace(/'/g, "''");
+  return `Add-Type -AssemblyName System.Drawing
+$b = New-Object System.Drawing.Bitmap ${Number(width)}, ${Number(height)}
+$g = [System.Drawing.Graphics]::FromImage($b)
+$g.CopyFromScreen(${Number(x)}, ${Number(y)}, 0, 0, $b.Size)
+$b.Save('${f}', [System.Drawing.Imaging.ImageFormat]::Png)
+'ok'`;
 }
 
-// A tiny pyatspi tree dumper (only runs where AT-SPI + pyatspi are installed).
-const ATSPI_PY = `import sys,json
+const ATSPI_PRELUDE = `import sys, json
 try:
- import pyatspi
-except Exception: sys.exit(1)
-pid=int(sys.argv[1])
-def node(a,depth=0):
- try: comp=a.queryComponent(); ex=comp.getExtents(0); extents=[ex.x,ex.y,ex.width,ex.height]
- except Exception: extents=None
- kids=[node(a.getChildAtIndex(i),depth+1) for i in range(min(a.childCount,40))] if depth<6 else []
- return {"role":a.getRoleName(),"name":a.name,"extents":extents,"children":kids}
-out=None
-for app in pyatspi.Registry.getDesktop(0):
- try:
-  if app and getattr(app,'get_process_id',None) and app.get_process_id()==pid: out=node(app); break
- except Exception: pass
-print(json.dumps(out) if out else "")`;
+    import pyatspi
+except Exception:
+    sys.exit(1)
+pid = int(sys.argv[1])
+app = None
+for a in pyatspi.Registry.getDesktop(0):
+    try:
+        if a is not None and a.get_process_id() == pid:
+            app = a
+            break
+    except Exception:
+        pass
+`;
+
+const ATSPI_TREE_PY = `${ATSPI_PRELUDE}
+def node(a, d):
+    try:
+        ex = a.queryComponent().getExtents(0)
+        extents = [ex.x, ex.y, ex.width, ex.height]
+    except Exception:
+        extents = None
+    try:
+        act = a.queryAction()
+        actions = [act.getName(i) for i in range(act.nActions)]
+    except Exception:
+        actions = []
+    value = None
+    try:
+        value = a.queryValue().currentValue
+    except Exception:
+        try:
+            t = a.queryText()
+            value = t.getText(0, min(t.characterCount, 200))
+        except Exception:
+            pass
+    kids = [node(a.getChildAtIndex(i), d + 1) for i in range(min(a.childCount, ${MAX_KIDS}))] if d < ${MAX_DEPTH} else []
+    return {"role": a.getRoleName(), "name": a.name, "value": value, "extents": extents, "actions": actions, "children": kids}
+print(json.dumps(node(app, 0)) if app is not None else "")`;
+
+const ATSPI_ACT_PY = `${ATSPI_PRELUDE}
+if app is None:
+    print("no such app"); sys.exit(0)
+a = json.loads(sys.argv[2])
+e = app
+for i in a["path"]:
+    if i >= min(e.childCount, ${MAX_KIDS}):
+        print("no such element"); sys.exit(0)
+    e = e.getChildAtIndex(i)
+k = a["kind"]
+if k == "press":
+    act = e.queryAction()
+    if act.nActions < 1:
+        print("not pressable"); sys.exit(0)
+    act.doAction(0)
+elif k == "setValue":
+    try:
+        e.queryEditableText().setTextContents(a["value"] or "")
+    except Exception:
+        e.queryValue().currentValue = float(a["value"])
+elif k == "focus":
+    e.queryComponent().grabFocus()
+print("ok")`;

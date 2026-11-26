@@ -1,132 +1,189 @@
-// The page-side tracked kit for the web adapter's `js` parts.
+// The page-side kit for the web adapter's parts.
 //
-// Mod JS runs against this small kit so that EVERYTHING it creates — elements,
-// event listeners, timers, intervals, animation frames, MutationObservers and
-// stylesheets — is tracked per mod id and fully undone when the mod is reverted.
-// "Close the app and it's gone" holds within a session too: revert() leaves the
-// page as if the mod never ran.
+// Mod code runs against this small kit so that what it creates through it —
+// elements, stylesheets, event listeners, timers, intervals, animation frames,
+// MutationObservers, plus any teardown it registers with cleanup() — is
+// tracked per part id and undone when the part is reverted. What mod code does
+// to the page directly, outside the kit (say, `el.remove()` on an app element),
+// is not tracked; the kit cannot know how to undo it. Mods are written against
+// the kit for that reason.
 //
-// This is the salvaged core of v1's core/kit.js, rewritten compact and WITHOUT
-// any injected Morse UI (the overlay is a separate window another engineer
-// owns). It is a stringified IIFE evaluated in the page's main world. Idempotent.
-//
-// `morse.backend(featureId)` routes to the Morse Backend THROUGH the adapter
-// (see backend-bridge.js): the page never sees the bearer token, and the fetch
-// happens in Node, so the page's CSP never applies to it.
+// The kit lives in the page's main world under one non-enumerable global,
+// `__morseKit`, so it never collides with an app's own `morse` (or anything
+// else). Mod code receives its per-part API as the parameter `morse`.
+// dispose() reverts every part and deletes the global, which is what detach()
+// uses to leave the page as it was found.
 
 function installKit() {
-  if (globalThis.morse && globalThis.morse.__kit) return;
-  const W = globalThis, D = W.document;
-  // Per-mod bucket of things to undo.
-  const mods = new Map(); // id -> { cleanups:[], errors:[] }
-  const bucket = id => { let c = mods.get(id); if (!c) mods.set(id, c = { cleanups: [], errors: [] }); return c; };
-  const add = (id, fn) => { bucket(id).cleanups.push(fn); };
+  const W = globalThis;
+  if (W.__morseKit) return;
+  const D = W.document;
+  const parts = new Map(); // id -> { cleanups: [fn], errors: [string] }
+
+  const record = id => { let r = parts.get(id); if (!r) parts.set(id, r = { cleanups: [], errors: [] }); return r; };
+  const track = (id, fn) => { record(id).cleanups.push(fn); };
+  const fail = (id, e) => { record(id).errors.push(String((e && e.message) || e)); };
 
   function api(id) {
-    const self = {
-      // Create an element; it is removed on revert. Marked data-morse so the
-      // observer and cleanup can find it.
+    const m = {
+      // An element marked data-morse=<id>; removed on revert.
       el(tag, props, ...kids) {
         const e = D.createElement(tag);
         e.setAttribute("data-morse", id);
-        if (props) for (const k in props) {
-          if (k === "style" && props[k] && typeof props[k] === "object") Object.assign(e.style, props[k]);
-          else if (k.startsWith("on") && typeof props[k] === "function") self.on(e, k.slice(2).toLowerCase(), props[k]);
-          else if (k in e) { try { e[k] = props[k]; } catch { e.setAttribute(k, props[k]); } }
-          else e.setAttribute(k, props[k]);
+        for (const k in props || {}) {
+          const v = props[k];
+          if (k === "style" && v && typeof v === "object") Object.assign(e.style, v);
+          else if (k.startsWith("on") && typeof v === "function") m.on(e, k.slice(2).toLowerCase(), v);
+          else if (k in e) { try { e[k] = v; } catch { e.setAttribute(k, v); } }
+          else e.setAttribute(k, v);
         }
         for (const kid of kids.flat()) if (kid != null) e.append(kid.nodeType ? kid : D.createTextNode(String(kid)));
-        add(id, () => e.remove());
+        track(id, () => e.remove());
         return e;
       },
-      // Add a stylesheet; removed on revert.
+      // A <style>; removed on revert. Inserted as soon as the document has a
+      // root element (a part re-run on a new document starts before it does).
       css(text) {
         const s = D.createElement("style");
         s.setAttribute("data-morse-css", id);
-        s.textContent = text;
-        (D.head || D.documentElement).append(s);
-        add(id, () => s.remove());
+        s.textContent = String(text);
+        const mount = () => (D.head || D.documentElement).append(s);
+        if (D.documentElement) mount();
+        else {
+          const obs = new W.MutationObserver(() => { if (D.documentElement) { obs.disconnect(); mount(); } });
+          obs.observe(D, { childList: true });
+          track(id, () => obs.disconnect());
+        }
+        track(id, () => s.remove());
         return s;
       },
       on(target, type, fn, opts) {
         target.addEventListener(type, fn, opts);
-        add(id, () => { try { target.removeEventListener(type, fn, opts); } catch {} });
+        track(id, () => target.removeEventListener(type, fn, opts));
         return fn;
       },
-      // Run fn on every current and future element matching selector; the
-      // observer is disconnected on revert.
+      // fn on every current and future element matching selector.
       watch(selector, fn) {
         const seen = new WeakSet();
-        const scan = root => { for (const el of (root.querySelectorAll ? root.querySelectorAll(selector) : [])) if (!seen.has(el)) { seen.add(el); try { fn(el); } catch (e) { bucket(id).errors.push(e); } } };
+        const visit = el => { if (seen.has(el)) return; seen.add(el); try { fn(el); } catch (e) { fail(id, e); } };
+        const scan = root => {
+          if (root.matches && root.matches(selector)) visit(root);
+          if (root.querySelectorAll) for (const el of root.querySelectorAll(selector)) visit(el);
+        };
         scan(D);
-        const obs = new W.MutationObserver(muts => { for (const m of muts) { for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches && n.matches(selector) && !seen.has(n)) { seen.add(n); try { fn(n); } catch (e) { bucket(id).errors.push(e); } } scan(n); } } });
-        obs.observe(D.documentElement, { childList: true, subtree: true });
-        add(id, () => obs.disconnect());
+        const obs = new W.MutationObserver(muts => { for (const mu of muts) for (const n of mu.addedNodes) if (n.nodeType === 1) scan(n); });
+        obs.observe(D.documentElement || D, { childList: true, subtree: true });
+        track(id, () => obs.disconnect());
         return obs;
       },
       observe(target, fn, init) {
         const obs = new W.MutationObserver(fn);
         obs.observe(target, init || { childList: true, subtree: true });
-        add(id, () => obs.disconnect());
+        track(id, () => obs.disconnect());
         return obs;
       },
-      setTimeout(fn, ms, ...a) { const h = W.setTimeout(fn, ms, ...a); add(id, () => W.clearTimeout(h)); return h; },
-      setInterval(fn, ms, ...a) { const h = W.setInterval(fn, ms, ...a); add(id, () => W.clearInterval(h)); return h; },
-      raf(fn) { const h = W.requestAnimationFrame(fn); add(id, () => W.cancelAnimationFrame(h)); return h; },
+      setTimeout(fn, ms, ...a) { const h = W.setTimeout(fn, ms, ...a); track(id, () => W.clearTimeout(h)); return h; },
+      setInterval(fn, ms, ...a) { const h = W.setInterval(fn, ms, ...a); track(id, () => W.clearInterval(h)); return h; },
+      raf(fn) { const h = W.requestAnimationFrame(fn); track(id, () => W.cancelAnimationFrame(h)); return h; },
       $(sel, root) { return (root || D).querySelector(sel); },
       $$(sel, root) { return Array.from((root || D).querySelectorAll(sel)); },
-      // Register an arbitrary teardown for anything the above doesn't cover.
-      cleanup(fn) { if (typeof fn === "function") add(id, fn); },
-      // Route to the Morse Backend THROUGH the adapter (token stays in Node).
-      backend(featureId) { return backend(featureId); },
+      cleanup(fn) { if (typeof fn === "function") track(id, fn); },
+      // The Morse Backend, through the adapter (the token stays in Node). Only
+      // features a mod declared (a backend part) are reachable.
+      backend(featureId) { return backendApi(featureId); },
     };
-    return self;
+    return m;
   }
 
-  // Backend access, id-independent (same channel the per-mod api uses).
-  const backend = featureId => ({
-    call(path, init) { return W.__morseBackendCall(featureId, path || "", init || {}); },
-    get(path) { return W.__morseBackendCall(featureId, path || "", { method: "GET" }); },
-    post(path, body) { return W.__morseBackendCall(featureId, path || "", { method: "POST", body: body != null ? JSON.stringify(body) : undefined, headers: { "content-type": "application/json" } }); },
+  const call = (featureId, path, init) => {
+    if (typeof W.__morseBackendCall !== "function") return Promise.reject(new Error("The Morse Backend isn't connected to this page."));
+    return W.__morseBackendCall(featureId, path || "", init || {});
+  };
+  const backendApi = featureId => ({
+    call: (path, init) => call(featureId, path, init),
+    get: path => call(featureId, path, { method: "GET" }),
+    // post(path, value): a JSON value is sent as JSON; a string or bytes
+    // (ArrayBuffer, typed array, Blob) as they are.
+    post: (path, body) => {
+      const raw = typeof body === "string" || body instanceof W.ArrayBuffer || W.ArrayBuffer.isView(body) || (W.Blob && body instanceof W.Blob);
+      return call(featureId, path, raw ? { method: "POST", body } : { method: "POST", body: body != null ? JSON.stringify(body) : undefined, headers: { "content-type": "application/json" } });
+    },
   });
 
-  globalThis.morse = {
-    __kit: true,
-    backend,
-    // Run a mod's JS. Reverts any previous run of the same id first.
-    __run(id, fn) {
-      this.__off(id);
-      bucket(id);
-      try { const m = api(id); fn(m); return { ok: true }; }
-      catch (e) { bucket(id).errors.push(e); this.__off(id); return { ok: false, error: String(e && e.message || e) }; }
-    },
-    // Undo everything a mod created, in reverse order.
-    __off(id) {
-      const c = mods.get(id);
-      if (!c) return;
-      c.cleanups.reverse().forEach(fn => { try { fn(); } catch {} });
-      mods.delete(id);
-    },
-    __ids() { return Array.from(mods.keys()); },
-    __status(id) { const c = mods.get(id); return c ? { ok: c.errors.length === 0, errors: c.errors.map(String), n: c.cleanups.length } : null; },
-  };
+  function off(id) {
+    const r = parts.get(id);
+    if (!r) return false;
+    parts.delete(id);
+    for (const fn of r.cleanups.reverse()) { try { fn(); } catch {} }
+    return true;
+  }
+
+  // Run one part's body. Returns {ok} or {ok:false, error}; a body that throws
+  // (now, or by rejecting its promise) is fully undone.
+  function run(id, fn) {
+    off(id);
+    record(id);
+    let out;
+    try { out = fn(api(id)); }
+    catch (e) { off(id); return { ok: false, error: String((e && e.message) || e) }; }
+    if (out && typeof out.then === "function") {
+      return Promise.resolve(out).then(() => ({ ok: true }), e => { off(id); return { ok: false, error: String((e && e.message) || e) }; });
+    }
+    return { ok: true };
+  }
+
+  // Run when the DOM exists: a part re-run on a fresh document is evaluated
+  // before the page's own markup is parsed.
+  function whenReady(fn) {
+    if (D.readyState === "loading") D.addEventListener("DOMContentLoaded", fn, { once: true });
+    else fn();
+  }
+
+  function dispose() {
+    for (const id of Array.from(parts.keys())) off(id);
+    delete W.__morseKit;
+    delete W.__morseBackendCall;
+    delete W.__morseBackendResolve;
+    try { delete W.__morseBackendBinding; } catch {}
+  }
+
+  Object.defineProperty(W, "__morseKit", {
+    configurable: true, enumerable: false, writable: false,
+    value: Object.freeze({ run, off, whenReady, dispose, ids: () => Array.from(parts.keys()),
+      status: id => { const r = parts.get(id); return r ? { errors: r.errors.slice(), tracked: r.cleanups.length } : null; } }),
+  });
 }
 
 export const KIT_SOURCE = `(${installKit.toString()})();`;
 
-// Wrap a mod's JS body so it runs inside the kit under an id.
-export function wrapJs(id, js) {
-  const sid = JSON.stringify(String(id));
-  return `${KIT_SOURCE}\nglobalThis.morse.__run(${sid}, function (morse) {\n${js}\n});`;
+const q = s => JSON.stringify(String(s));
+
+// The body a part runs: CSS becomes one tracked <style>; JS runs with the
+// per-part API as `morse`. Kept as a function expression so a syntax error in
+// mod JS is a compile error of this expression (reported, nothing applied).
+function partFunction(part) {
+  if (part.kind === "css") return `function (morse) { morse.css(${q(part.css)}); }`;
+  return `function (morse) {\n${part.js}\n}`;
 }
 
-// Install one CSS part: a tracked <style> the adapter can remove by id.
-export function cssSource(id, css) {
-  const sid = JSON.stringify(String(id));
-  return `${KIT_SOURCE}\nglobalThis.morse.__run(${sid}, function (morse) { morse.css(${JSON.stringify(String(css))}); });`;
+// Source to run a part in the CURRENT document now. Evaluates to {ok,error?}
+// (or a promise of it for an async body).
+export function runNowSource(id, part) {
+  return `${KIT_SOURCE}\nglobalThis.__morseKit.run(${q(id)}, ${partFunction(part)});`;
 }
 
-// Remove one mod's effects by id (CSS or JS).
+// Source registered for every NEW document (reloads, navigations): top frame
+// only, after the DOM exists for JS. Errors land in the kit's status.
+export function onNewDocumentSource(id, part) {
+  const body = `globalThis.__morseKit.run(${q(id)}, ${partFunction(part)})`;
+  const start = part.kind === "css" ? `${body};` : `globalThis.__morseKit.whenReady(() => ${body});`;
+  return `if (globalThis.top === globalThis) {\n${KIT_SOURCE}\n${start}\n}`;
+}
+
+// Remove one part's effects in the current document.
 export function offSource(id) {
-  return `globalThis.morse && globalThis.morse.__off(${JSON.stringify(String(id))});`;
+  return `!!(globalThis.__morseKit && globalThis.__morseKit.off(${q(id)}))`;
 }
+
+// Revert everything and remove the kit's globals from the current document.
+export const DISPOSE_SOURCE = `globalThis.__morseKit && globalThis.__morseKit.dispose(); true`;

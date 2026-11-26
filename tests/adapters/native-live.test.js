@@ -4,10 +4,10 @@
 // changed and returned to normal.
 //
 // Skips cleanly when a capability is missing: no Frida, no C compiler, or no
-// usable Frida session here. Uses Frida spawn (identical Interceptor hooking to
-// attach) because attach-to-already-running stalls on some container ptrace
-// configs — the caveat native-dbi/example/README.md documents; see also
-// /proc/sys/kernel/yama/ptrace_scope.
+// usable Frida session here. Uses the adapter's spawn path (the same
+// Interceptor hooking as attach) because attaching to an already-running
+// process times out in some containers' ptrace setups. The attach-to-running
+// path itself is therefore not exercised here.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -46,13 +46,18 @@ test("native adapter: observe → replace → revert on a stripped process", asy
     const r = JSON.parse(line.slice("RESULT ".length));
     if (r.skip) return t.skip(r.skip);
     assert.ok(!r.error, "child error: " + r.error);
-    assert.equal(r.probeOk, true, "probe ok");
     assert.ok(r.modules > 0, "inspect listed modules");
-    assert.ok(r.observed > 0, "observe hook fired");
+    assert.equal(r.magic, "7f454c46", "inspect read returned the module's ELF header");
+    assert.ok(r.observed > 0, "observe hook on a signature (IDA-style wildcard) fired");
+    assert.equal(r.observeStopped, true, "revert stopped the observe hook");
+    assert.equal(r.exportFired, true, "export targets resolve, globally and by module");
+    assert.match(r.missingExport || "", /export not found/, "a missing export is a clear error");
     assert.equal(r.advFired, true, "advanced instrumentation script ran (emitted taps)");
     assert.equal(r.advStopped, true, "advanced cleanup stopped it on revert");
     assert.equal(r.discounted, true, "replace changed behaviour (qty=3 → $45)");
     assert.equal(r.restored, true, "revert restored $57");
+    assert.equal(r.detachedEvents, 1, "detached fires exactly once, even on a second detach()");
+    assert.equal(r.spawnedEnded, true, "a process the adapter spawned is ended on detach");
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

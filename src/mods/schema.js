@@ -3,7 +3,7 @@
 //   { morse: 2, id, title, request, createdAt,
 //     match: { id, name, kind, versions? },
 //     parts: [
-//       { kind:"web",     css?, js?, where? },
+//       { kind:"web",     css?, js?, where? },        // where: informational only (which page/view), not enforced
 //       { kind:"native",  target:{ kind:"export"|"signature"|"offset", … },
 //                         action:{ kind:"observe"|"replace"|"advanced", … } },
 //       { kind:"ui",      overlay?, automation? },
@@ -16,14 +16,19 @@
 // shapes an adapter can't act on and leaves the rest to the adapter's own
 // part validators (native/schema.js, ui/overlay.js).
 
+import { randomBytes } from "node:crypto";
 import { validateNativePart } from "../adapters/native/schema.js";
 import { validateOverlayPart } from "../adapters/ui/overlay.js";
+
+// Ids become file names in the store; keep them to a safe alphabet.
+export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const UI_ACTIONS = ["press", "setValue", "focus"];
 
 export const MOD_VERSION = 2;
 export const PART_KINDS = ["web", "native", "ui", "backend"];
 
 export function newId() {
-  return Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+  return "mod_" + randomBytes(6).toString("hex");
 }
 
 export function createMod({ id, title, request, match, parts, active, createdAt } = {}) {
@@ -57,7 +62,7 @@ export function validateMod(mod) {
 
   if (!mod || typeof mod !== "object") return { ok: false, errors: ["mod is not an object"], partErrors };
   if (mod.morse !== MOD_VERSION) bad(`unknown mod version ${mod.morse} (expected ${MOD_VERSION})`);
-  if (!mod.id || typeof mod.id !== "string") bad("mod needs an id");
+  if (typeof mod.id !== "string" || !ID_PATTERN.test(mod.id)) bad("mod needs an id of letters, digits, '.', '_' or '-' (at most 64)");
   if (mod.match != null && typeof mod.match !== "object") bad("mod.match must be an object");
   if (!Array.isArray(mod.parts)) bad("mod.parts must be an array");
   else if (mod.parts.length === 0) bad("mod has no parts");
@@ -85,15 +90,20 @@ export function validatePart(part) {
   if (part.kind === "native") return { ...validateNativePart(part), adapter: "native" };
   if (part.kind === "ui") {
     if (part.automation) {
-      const a = part.automation;
-      const ok = a && typeof a === "object" && typeof a.kind === "string";
-      return { ok, errors: ok ? [] : ["ui automation part needs automation.kind"], adapter: "ui" };
+      const a = part.automation, errors = [];
+      if (typeof a !== "object") errors.push("ui automation must be an object");
+      else {
+        if (!UI_ACTIONS.includes(a.kind || a.action)) errors.push(`ui automation kind must be one of ${UI_ACTIONS.join(", ")}`);
+        const where = Array.isArray(a.path) || typeof a.element === "string" || typeof a.selector === "string";
+        if (!where) errors.push("ui automation needs the element: path, element or selector");
+      }
+      return { ok: errors.length === 0, errors, adapter: "ui" };
     }
     return { ...validateOverlayPart(part), adapter: "ui" };
   }
   if (part.kind === "backend") {
-    const ok = typeof part.feature === "string" && part.feature.length > 0;
-    return { ok, errors: ok ? [] : ["backend part needs a feature id (string)"], adapter: "backend" };
+    const ok = typeof part.feature === "string" && ID_PATTERN.test(part.feature);
+    return { ok, errors: ok ? [] : ["backend part needs a feature id (letters, digits, '.', '_' or '-')"], adapter: "backend" };
   }
   return { ok: false, errors: [`unhandled part kind ${part.kind}`] };
 }

@@ -1,53 +1,90 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { authorizeTarget, screenPart, probeRestrictions, assess, OUT_OF_SCOPE } from "../../src/adapters/boundaries.js";
+import { spawn } from "node:child_process";
+import { authorizeTarget, liveOwnerUid, screenPart, probeRestrictions, assess, OUT_OF_SCOPE } from "../../src/adapters/boundaries.js";
 
-test("authorizeTarget: current-user processes only", () => {
-  assert.equal(authorizeTarget({ pid: 100, owner: { isCurrentUser: true } }).ok, true);
-  assert.equal(authorizeTarget({ pid: 100, owner: { isCurrentUser: false, uid: 501 } }).ok, false);
-  assert.equal(authorizeTarget({ pid: 0 }).ok, false, "invalid pid");
-  assert.equal(authorizeTarget({ pid: process.pid, owner: { isCurrentUser: true } }).ok, false, "never Morse itself");
-  assert.equal(authorizeTarget({ pid: 100 }).ok, false, "unknown owner isn't guessed permissive");
+const noLive = { liveOwner: () => null };
+
+test("authorizeTarget: the TargetContext's owner when the OS can't say", () => {
+  assert.equal(authorizeTarget({ pid: 100, owner: { isCurrentUser: true } }, noLive).ok, true);
+  assert.equal(authorizeTarget({ pid: 100, owner: { isCurrentUser: false, uid: 501 } }, noLive).ok, false);
+  assert.equal(authorizeTarget({ pid: 100 }, noLive).ok, false, "unknown owner isn't guessed permissive");
+  assert.equal(authorizeTarget({ pid: 100, owner: { uid: 1000 } }, { ...noLive, platform: "linux", uid: 1000 }).ok, true);
+  assert.equal(authorizeTarget({ pid: 100, owner: { uid: 1000 } }, { ...noLive, platform: "linux", uid: 1001 }).ok, false);
+  assert.equal(authorizeTarget({ pid: 0 }, noLive).ok, false, "invalid pid");
+  assert.equal(authorizeTarget({ pid: process.pid, owner: { isCurrentUser: true } }, noLive).ok, false, "never Morse itself");
 });
 
-test("authorizeTarget: uid fallback when isCurrentUser unset", () => {
-  assert.equal(authorizeTarget({ pid: 100, owner: { uid: 1000 } }, { platform: "linux", uid: 1000 }).ok, true);
-  assert.equal(authorizeTarget({ pid: 100, owner: { uid: 1000 } }, { platform: "linux", uid: 1001 }).ok, false);
-  assert.equal(authorizeTarget({ pid: 100, owner: { uid: 1000 } }, { platform: "linux", uid: 0 }).ok, false, "root into another user's process is refused");
+test("authorizeTarget: the live owner wins over what the target claims", () => {
+  const claimsMine = { pid: 100, owner: { isCurrentUser: true } };
+  assert.equal(authorizeTarget(claimsMine, { uid: 1000, liveOwner: () => 0 }).ok, false, "a root process claimed as mine is refused");
+  assert.match(authorizeTarget(claimsMine, { uid: 1000, liveOwner: () => "gone" }).reason, /not running/);
+  assert.equal(authorizeTarget({ pid: 100 }, { uid: 1000, liveOwner: () => 1000 }).ok, true, "the OS confirming ownership is enough");
+  assert.match(authorizeTarget(claimsMine, { uid: 0, liveOwner: () => 1000 }).reason, /running as root/, "root into another user's process is refused");
 });
 
-test("screenPart: refuses out-of-scope intents", () => {
+test("liveOwnerUid: reads /proc on Linux, ps on macOS", () => {
+  assert.equal(liveOwnerUid(5, { platform: "linux", read: () => "Name:\tx\nUid:\t1000\t1000\t1000\t1000\n" }), 1000);
+  assert.equal(liveOwnerUid(5, { platform: "linux", read: () => null }), "gone");
+  assert.equal(liveOwnerUid(5, { platform: "darwin", run: () => "  501\n" }), 501);
+  assert.equal(liveOwnerUid(5, { platform: "darwin", run: () => null }), "gone");
+  assert.equal(liveOwnerUid(5, { platform: "win32" }), null);
+});
+
+test("authorizeTarget: a real child process of ours passes; after it exits it doesn't", { skip: process.platform === "win32" }, async () => {
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},5000)"], { stdio: "ignore" });
+  try {
+    assert.equal(authorizeTarget({ pid: child.pid }).ok, true);
+    assert.equal(authorizeTarget({ pid: child.pid, owner: { isCurrentUser: false } }).ok, true, "the OS's answer beats a wrong claim");
+  } finally { child.kill(); }
+  await new Promise(r => child.once("exit", r));
+  assert.equal(authorizeTarget({ pid: child.pid, owner: { isCurrentUser: true } }).ok, false);
+});
+
+test("screenPart: refuses out-of-scope purposes; leaves code bodies and ordinary words alone", () => {
   for (const c of OUT_OF_SCOPE) assert.equal(screenPart({ intent: c.id }).ok, false, `${c.id} refused`);
-  assert.equal(screenPart({ title: "bypass the license check" }).ok, false);
-  assert.equal(screenPart({ request: "defeat the anti-cheat" }).ok, false);
-  assert.equal(screenPart({ request: "csrutil disable then strip signature" }).ok, false);
-  assert.equal(screenPart({ title: "hide the sidebar", js: "document.querySelector('.ad').remove()" }).ok, true, "normal customization passes");
-  // code bodies aren't scanned for stray words — only declared intent fields
-  assert.equal(screenPart({ title: "add dark mode", js: "// licensecheck variable name" }).ok, true);
+  for (const text of ["bypass the license check", "defeat the anti-cheat", "csrutil disable then strip the signature", "unlock premium features", "remove the DRM", "re-sign the app"]) {
+    assert.equal(screenPart({ request: text }).ok, false, text);
+  }
+  for (const text of ["hide the sidebar", "show my license plate numbers", "a resign button for the chess app", "redesign the toolbar", "add dark mode"]) {
+    assert.equal(screenPart({ title: text }).ok, true, text);
+  }
+  assert.equal(screenPart({ title: "add dark mode", js: "// licensecheck bypass variable name" }).ok, true, "code bodies aren't scanned");
 });
 
-test("probeRestrictions: linux ptrace scope", () => {
-  const reads = { "/proc/sys/kernel/yama/ptrace_scope": "2\n" };
-  const r = probeRestrictions({ pid: 5, platform: "linux" }, { platform: "linux", read: p => reads[p] ?? null });
-  const ptrace = r.find(x => x.id === "ptrace_scope");
-  assert.ok(ptrace && ptrace.blocking, "scope 2 blocks");
+test("probeRestrictions: linux ptrace scope against Morse's own capabilities", () => {
+  const read = files => p => files[p] ?? null;
+  const noCap = "CapEff:\t0000000000000000\n", cap = "CapEff:\t00000000a80c25fb\n"; // bit 19 set in the second
+  const s2 = probeRestrictions({ pid: 5 }, { platform: "linux", read: read({ "/proc/sys/kernel/yama/ptrace_scope": "2\n", "/proc/self/status": noCap }) });
+  assert.ok(s2.find(x => x.id === "ptrace_scope").blocking, "scope 2 without CAP_SYS_PTRACE blocks");
+  const s2cap = probeRestrictions({ pid: 5 }, { platform: "linux", read: read({ "/proc/sys/kernel/yama/ptrace_scope": "2\n", "/proc/self/status": cap }) });
+  assert.equal(s2cap.find(x => x.id === "ptrace_scope").blocking, false, "scope 2 with CAP_SYS_PTRACE does not");
+  const s1 = probeRestrictions({ pid: 5 }, { platform: "linux", read: read({ "/proc/sys/kernel/yama/ptrace_scope": "1\n", "/proc/self/status": noCap }) });
+  assert.equal(s1.find(x => x.id === "ptrace_scope").blocking, false);
+  const s0 = probeRestrictions({ pid: 5 }, { platform: "linux", read: read({ "/proc/sys/kernel/yama/ptrace_scope": "0\n", "/proc/self/status": noCap }) });
+  assert.deepEqual(s0, []);
+  // The target's own capabilities are irrelevant: only /proc/self is read.
+  const seen = [];
+  probeRestrictions({ pid: 5 }, { platform: "linux", read: p => { seen.push(p); return null; } });
+  assert.ok(!seen.includes("/proc/5/status"));
 });
 
-test("probeRestrictions: macOS hardened runtime from signing info", () => {
-  const r = probeRestrictions(
-    { platform: "darwin", exe: "/Applications/Foo.app/Contents/MacOS/Foo", signing: { hardened: true, entitlements: {} } },
-    { platform: "darwin", run: () => null });
-  assert.ok(r.find(x => x.id === "hardened-runtime" && x.blocking));
-});
-
-test("probeRestrictions: macOS SIP system path is out of scope", () => {
-  const r = probeRestrictions({ platform: "darwin", exe: "/System/Applications/Safari.app/Contents/MacOS/Safari" }, { platform: "darwin" });
-  assert.ok(r.find(x => x.id === "sip" && x.blocking));
+test("probeRestrictions: macOS hardened runtime, from signing info or codesign", () => {
+  const exe = "/Applications/Foo.app/Contents/MacOS/Foo";
+  assert.ok(probeRestrictions({ platform: "darwin", exe, signing: { hardened: true, entitlements: {} } }, { platform: "darwin", run: () => null }).find(x => x.id === "hardened-runtime" && x.blocking));
+  assert.deepEqual(probeRestrictions({ platform: "darwin", exe, signing: { hardened: true, entitlements: { "com.apple.security.get-task-allow": true } } }, { platform: "darwin" }), []);
+  const cs = "Executable=/x\nCodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1\n";
+  assert.ok(probeRestrictions({ platform: "darwin", exe }, { platform: "darwin", run: () => cs }).find(x => x.id === "hardened-runtime"));
+  const csDebug = cs + "<key>com.apple.security.get-task-allow</key>\n\t<true/>\n";
+  assert.deepEqual(probeRestrictions({ platform: "darwin", exe }, { platform: "darwin", run: () => csDebug }), []);
+  assert.ok(probeRestrictions({ platform: "darwin", exe: "/System/Applications/Notes.app/Contents/MacOS/Notes" }, { platform: "darwin" }).find(x => x.id === "sip" && x.blocking));
+  assert.deepEqual(probeRestrictions({ platform: "darwin", exe: "/usr/local/bin/tool", signing: { hardened: false } }, { platform: "darwin" }), [], "/usr/local is not SIP-protected");
 });
 
 test("assess: combines gate + screen + restrictions", () => {
-  const ok = assess({ pid: 10, owner: { isCurrentUser: true }, platform: "linux" }, { platform: "linux", read: () => "0\n" });
-  assert.equal(ok.attachable, true);
-  const refused = assess({ pid: 10, owner: { isCurrentUser: true } }, { part: { intent: "drm" } });
-  assert.equal(refused.attachable, false);
+  const t = { pid: 10, owner: { isCurrentUser: true }, platform: "linux" };
+  const ok = assess(t, { ...noLive, platform: "linux", read: () => "0\n" });
+  assert.equal(ok.attachable, true, ok.text);
+  assert.equal(assess(t, { ...noLive, platform: "linux", read: () => "0\n", part: { intent: "drm" } }).attachable, false);
+  assert.equal(assess({ pid: 10, owner: { isCurrentUser: false } }, noLive).attachable, false);
 });

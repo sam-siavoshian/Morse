@@ -10,12 +10,14 @@
 // v2 collapses both into one mod with a `parts` array. This maps each v1 shape
 // onto v2, preserving id, title and the user's request where it exists, and
 // turning the old css/js (or target/action) into a part. Matching moves from
-// hosts/exe to the TargetContext-based { id, name, kind } — since v1 mods have
-// no TargetContext id, we keep the old locators under match._legacy so the
-// service can still route them (by host for web, by exe for native) until the
-// mod is re-matched against a real target.
+// hosts/exe to the TargetContext-based { name, kind } (v1 mods have no
+// TargetContext id, so they match by app name). The old locators are kept under
+// match._legacy for reference only; nothing matches on them.
 
-import { createMod, MOD_VERSION } from "./schema.js";
+import { createMod, MOD_VERSION, ID_PATTERN, newId } from "./schema.js";
+
+// v1 ids were free-form; v2 ids are file names. Keep a v1 id when it is safe.
+const keepId = id => (typeof id === "string" && ID_PATTERN.test(id) ? id : newId());
 
 // Is this a v1 mod (either flavour)?
 export function isV1(mod) {
@@ -34,7 +36,6 @@ function migrateWeb(v1) {
   const part = { kind: "web" };
   if (typeof v1.css === "string" && v1.css) part.css = v1.css;
   if (typeof v1.js === "string" && v1.js) part.js = v1.js;
-  if (v1.target && (v1.target.selector || v1.target.label)) part.where = v1.target.selector || null;
   if (part.css || part.js) parts.push(part);
 
   const match = {};
@@ -44,7 +45,7 @@ function migrateWeb(v1) {
   if (v1.match?.app) legacy.app = v1.match.app;
 
   const mod = createMod({
-    id: v1.id, title: v1.title, request: v1.prompt || v1.title || "",
+    id: keepId(v1.id), title: v1.title, request: v1.prompt || v1.title || "",
     match, parts, active: v1.enabled !== false, createdAt: v1.created,
   });
   if (Object.keys(legacy).length) mod.match._legacy = legacy;
@@ -61,7 +62,7 @@ function migrateNative(v1) {
   if (v1.match?.arch) legacy.arch = v1.match.arch;
 
   const mod = createMod({
-    id: v1.id, title: v1.title, request: v1.title || "",
+    id: keepId(v1.id), title: v1.title, request: v1.title || "",
     match, parts, active: v1.active === true,
   });
   if (Object.keys(legacy).length) mod.match._legacy = legacy;

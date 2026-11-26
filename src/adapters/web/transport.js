@@ -4,8 +4,7 @@
 // adapter: nothing outside src/adapters/web/ knows the mechanism. This module
 // speaks CDP over a WebSocket to a debugging endpoint (the flat-session model:
 // one connection, Target.attachToTarget with flatten:true, a sessionId per
-// target). It is a compact reimplementation (v1's daemon/cdp.js can't be
-// imported into v2).
+// target).
 
 // What a session shares: numbered requests/answers, events by name, a "close".
 class Session {
@@ -113,12 +112,8 @@ class TargetSession extends Session {
   }
 }
 
-// GET the DevTools HTTP endpoints. Loopback only.
+// GET /json/version on a loopback DevTools port.
 export async function httpVersion(port, ms = 1500) {
   const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(ms) });
-  return res.json();
-}
-export async function httpList(port, ms = 1500) {
-  const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(ms) });
   return res.json();
 }

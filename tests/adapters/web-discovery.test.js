@@ -1,107 +1,200 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { portFromArgs, userDataDirFromArgs, readDevToolsActivePort, discoverEndpoint, buildRelaunch, defaultUserDataDirs } from "../../src/adapters/web/discovery.js";
-import { primaryTarget } from "../../src/adapters/web/index.js";
-import { KIT_SOURCE, wrapJs, cssSource, offSource } from "../../src/adapters/web/kit.js";
-import { PAGE_SHIM, createBackendBridge } from "../../src/adapters/web/backend-bridge.js";
+import {
+  portFromCommandLine, userDataDirFromCommandLine, readDevToolsActivePort, discoverEndpoint,
+  buildRelaunch, defaultUserDataDirs, pickFreePort,
+} from "../../src/adapters/web/discovery.js";
+import { primaryTarget, isChromium } from "../../src/adapters/web/index.js";
+import { runNowSource, onNewDocumentSource, offSource } from "../../src/adapters/web/kit.js";
+import { createBackendBridge, featureUrl, BACKEND_BINDING } from "../../src/adapters/web/backend-bridge.js";
 
-test("portFromArgs: both joined and split forms", () => {
-  assert.equal(portFromArgs(["--remote-debugging-port=9222"]), 9222);
-  assert.equal(portFromArgs(["--remote-debugging-port", "9333"]), 9333);
-  assert.equal(portFromArgs(["--other"]), null);
+test("portFromCommandLine: joined and split forms; 0 is not a usable port", () => {
+  assert.equal(portFromCommandLine("/opt/App/app --remote-debugging-port=9222 --x"), 9222);
+  assert.equal(portFromCommandLine("app --remote-debugging-port 9333"), 9333);
+  assert.equal(portFromCommandLine("app --remote-debugging-port=0"), null);
+  assert.equal(portFromCommandLine("app --remote-debugging-portx=1"), null);
+  assert.equal(portFromCommandLine("app --other"), null);
 });
 
-test("userDataDirFromArgs + DevToolsActivePort read", () => {
-  assert.equal(userDataDirFromArgs(["--user-data-dir=/tmp/x"]), "/tmp/x");
-  const read = () => "9411\nbrowser/abc\n";
-  assert.deepEqual(readDevToolsActivePort("/tmp/x", { read }), { port: 9411, wsPath: "browser/abc" });
+test("userDataDirFromCommandLine: unquoted paths with spaces run to the next switch", () => {
+  assert.equal(userDataDirFromCommandLine("app --user-data-dir=/tmp/x --foo"), "/tmp/x");
+  assert.equal(userDataDirFromCommandLine("/Applications/Foo.app/Contents/MacOS/Foo --user-data-dir=/Users/me/Library/Application Support/Foo --flag"), "/Users/me/Library/Application Support/Foo");
+  assert.equal(userDataDirFromCommandLine('app --user-data-dir="C:\\Users\\me\\App Data" --x'), "C:\\Users\\me\\App Data");
+  assert.equal(userDataDirFromCommandLine("app"), null);
+});
+
+test("readDevToolsActivePort", () => {
+  assert.deepEqual(readDevToolsActivePort("/tmp/x", { read: () => "9411\n/devtools/browser/abc\n" }), { port: 9411, wsPath: "/devtools/browser/abc" });
   assert.equal(readDevToolsActivePort("/tmp/x", { read: () => { throw new Error("no file"); } }), null);
 });
 
-test("discoverEndpoint: finds port on the running command line", async () => {
-  const ep = await discoverEndpoint({ pid: 1, name: "App", platform: "linux" }, {
-    platform: "linux",
-    args: ["App", "--remote-debugging-port=9500"],
-    answers: async p => p === 9500,
+const target = { pid: 4242, name: "App", exe: "/opt/App/app", platform: "linux" };
+
+test("discoverEndpoint: a port on the command line counts only when it answers", async () => {
+  const ok = await discoverEndpoint(target, {
+    argv: ["/opt/App/app", "--remote-debugging-port=9500"], dirs: [],
+    version: async p => (p === 9500 ? { wsUrl: "ws://127.0.0.1:9500/devtools/browser/u" } : null),
   });
-  assert.equal(ep.ok, true);
-  assert.equal(ep.port, 9500);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.port, 9500);
+  assert.equal(ok.wsUrl, "ws://127.0.0.1:9500/devtools/browser/u");
+
+  const dead = await discoverEndpoint(target, { argv: ["/opt/App/app", "--remote-debugging-port=9500"], dirs: [], version: async () => null, relaunchPort: 9555 });
+  assert.equal(dead.ok, false);
+  assert.equal(dead.needsRelaunch, true);
 });
 
-test("discoverEndpoint: offers a relaunch when nothing is exposed", async () => {
-  const ep = await discoverEndpoint({ pid: 1, name: "App", exe: "/opt/App/app", platform: "linux" }, {
-    platform: "linux", args: ["/opt/App/app"], answers: async () => false,
+test("discoverEndpoint: a stale DevToolsActivePort (another browser now on that port) is not used", async () => {
+  const read = () => "9600\n/devtools/browser/OLD\n";
+  const opts = { argv: ["/opt/App/app"], dirs: ["/home/me/.config/App"], read, relaunchPort: 9555 };
+  const stale = await discoverEndpoint(target, { ...opts, version: async () => ({ wsUrl: "ws://127.0.0.1:9600/devtools/browser/NEW" }) });
+  assert.equal(stale.ok, false, "wsPath mismatch means it isn't this app's endpoint");
+  const live = await discoverEndpoint(target, { ...opts, version: async () => ({ wsUrl: "ws://127.0.0.1:9600/devtools/browser/OLD" }) });
+  assert.equal(live.ok, true);
+  assert.equal(live.port, 9600);
+});
+
+test("relaunch plan: exact argv on Linux, our port added, debugging/origin switches dropped", async () => {
+  const ep = await discoverEndpoint(target, {
+    argv: ["/opt/App/app", "/opt/App/resources/app.asar", "--foo", "--remote-allow-origins=*", "--remote-debugging-port=1"],
+    dirs: [], version: async () => null, relaunchPort: 9555,
   });
-  assert.equal(ep.ok, false);
-  assert.equal(ep.needsRelaunch, true);
-  assert.ok(ep.relaunch.args.some(a => /remote-debugging-port/.test(a)));
   assert.equal(ep.relaunch.exe, "/opt/App/app");
+  assert.deepEqual(ep.relaunch.args, ["/opt/App/resources/app.asar", "--foo", "--remote-debugging-port=9555"]);
+
+  // Without an exact argv (macOS/Windows), only switches are carried over.
+  const mac = buildRelaunch({ exe: "/Applications/Foo.app/Contents/MacOS/Foo" }, { cmd: "/Applications/Foo.app/Contents/MacOS/Foo --lang=en --remote-debugging-pipe", port: 9001 });
+  assert.deepEqual(mac.args, ["--lang=en", "--remote-debugging-port=9001"]);
 });
 
-test("buildRelaunch: strips origin-widening switches, keeps the rest", () => {
-  const r = buildRelaunch({ exe: "/a/b" }, ["/a/b", "--foo", "--remote-allow-origins=*", "--remote-debugging-port=1"], "linux");
-  assert.ok(r.args.includes("--foo"));
-  assert.ok(!r.args.some(a => /remote-allow-origins/.test(a)));
-  assert.ok(r.args.filter(a => /remote-debugging-port/.test(a)).length === 1);
+test("pickFreePort gives a bindable loopback port", async () => {
+  const p = await pickFreePort();
+  assert.ok(Number.isInteger(p) && p > 0);
 });
 
 test("defaultUserDataDirs: per platform", () => {
-  assert.ok(defaultUserDataDirs("Slack", "darwin").some(d => d.includes("Application Support")));
-  assert.ok(defaultUserDataDirs("Slack", "linux").some(d => d.includes(".config") || d.includes(".slack")));
+  assert.ok(defaultUserDataDirs("Slack", "darwin", { home: "/Users/me" }).includes("/Users/me/Library/Application Support/Slack"));
+  assert.ok(defaultUserDataDirs("Slack", "linux", { home: "/home/me", env: {} }).includes("/home/me/.config/Slack"));
+  assert.deepEqual(defaultUserDataDirs(null, "linux"), []);
 });
 
-test("primaryTarget: picks a visible app page, skips internal/blank", () => {
+test("isChromium: WebKit-based Tauri off Windows has no CDP; WebView2 on Windows does", () => {
+  assert.equal(isChromium({ kind: "electron" }), true);
+  assert.equal(isChromium({ kind: "browser", runtimes: [{ type: "chromium" }] }), true);
+  assert.equal(isChromium({ kind: "tauri", platform: "darwin" }), false);
+  assert.equal(isChromium({ kind: "tauri", platform: "linux" }), false);
+  assert.equal(isChromium({ kind: "webview", runtimes: [{ type: "webview2" }], platform: "win32" }), true);
+  assert.equal(isChromium({ kind: "native" }), false);
+});
+
+test("primaryTarget: the page the window shows; skips internal/blank", () => {
   const targets = [
-    { id: "a", type: "page", url: "devtools://x" },
+    { id: "a", type: "page", url: "devtools://x", title: "DevTools" },
     { id: "b", type: "background_page", url: "chrome-extension://y" },
     { id: "c", type: "page", url: "about:blank" },
-    { id: "d", type: "page", url: "https://app.example.com/" },
+    { id: "d", type: "page", url: "https://one.example/", title: "One" },
+    { id: "e", type: "page", url: "https://two.example/", title: "Two" },
   ];
   assert.equal(primaryTarget(targets).id, "d");
+  assert.equal(primaryTarget(targets, { windowTitle: "Two - Google Chrome" }).id, "e", "the active tab's title is in the window title");
   assert.equal(primaryTarget([{ id: "x", type: "page", url: "app://tunes/" }]).id, "x");
   assert.equal(primaryTarget([]), null);
 });
 
-test("kit sources: shape and idempotent wrapping", () => {
-  assert.match(KIT_SOURCE, /globalThis\.morse/);
-  assert.match(wrapJs("m1", "morse.css('x')"), /__run\("m1"/);
-  assert.match(cssSource("c1", "body{color:red}"), /morse\.css/);
-  assert.match(offSource("m1"), /__off\("m1"\)/);
+test("kit sources: new-document runs are top-frame only; ids are quoted safely", () => {
+  assert.match(onNewDocumentSource("p1", { kind: "css", css: "x" }), /^if \(globalThis\.top === globalThis\)/);
+  assert.match(onNewDocumentSource("p1", { kind: "js", js: "1" }), /whenReady/);
+  const tricky = 'a"); alert(1); ("';
+  assert.ok(runNowSource(tricky, { kind: "css", css: "</style>" }).includes(JSON.stringify(tricky)));
+  assert.match(offSource("m1"), /off\("m1"\)/);
 });
 
-test("backend bridge: no backend ⇒ clear rejection, and the token never enters the shim", async () => {
-  // The shim defines the page-side plumbing but holds no token.
-  assert.ok(!/token/i.test(PAGE_SHIM) || !/Bearer/.test(PAGE_SHIM));
-  // A fake CDP session records what the bridge evaluates back into the page.
-  const sent = [];
-  const fakeSession = {
-    handlers: {},
-    on(ev, fn) { this.handlers[ev] = fn; return () => {}; },
-    async send(method, params) { if (method === "Runtime.evaluate") sent.push(params.expression); return {}; },
-  };
-  const bridge = createBackendBridge(fakeSession, null);
-  await bridge.install();
-  // simulate the page calling the binding
-  await fakeSession.handlers["Runtime.bindingCalled"]({ name: "__morseBackendBinding", payload: JSON.stringify({ rid: 1, featureId: "f", path: "p", init: {} }) });
-  await new Promise(r => setTimeout(r, 10));
-  assert.ok(sent.some(e => /__morseBackendResolve/.test(e) && /No Morse Backend/.test(e)), "rejects when no backend configured");
+test("featureUrl: only paths under /f/<feature>/ on the backend's origin", () => {
+  const base = "http://127.0.0.1:7777";
+  assert.equal(featureUrl(base, "export", "rows?x=1"), "http://127.0.0.1:7777/f/export/rows?x=1");
+  assert.equal(featureUrl(base, "export", "/a/b"), "http://127.0.0.1:7777/f/export/a/b");
+  assert.equal(featureUrl(base, "export", "//evil/x"), "http://127.0.0.1:7777/f/export/evil/x", "leading slashes are feature-relative, not protocol-relative");
+  for (const bad of ["../../features/x", "a/../../../features", "%2e%2e/features", "..%2Ffeatures", "http://evil/x", "..\\..\\features"]) {
+    assert.throws(() => featureUrl(base, "export", bad), /isn't allowed/, bad);
+  }
+  assert.throws(() => featureUrl(base, "../x", "y"), /not a feature id/);
 });
 
-test("backend bridge: routes with the bearer token, kept in Node", async () => {
-  let fetched = null;
-  const backend = { url: "http://127.0.0.1:7777", token: "T0K" };
-  const sent = [];
-  const fakeSession = {
-    handlers: {},
-    on(ev, fn) { this.handlers[ev] = fn; return () => {}; },
-    async send(method, params) { if (method === "Runtime.evaluate") sent.push(params.expression); return {}; },
+// A fetch Response stand-in.
+function reply(body, type = "application/json", status = 200) {
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  return { ok: status < 400, status, headers: new Headers({ "content-type": type }), arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length) };
+}
+
+function fakeSession() {
+  return {
+    handlers: {}, sent: [],
+    on(ev, fn) { this.handlers[ev] = fn; return () => { delete this.handlers[ev]; }; },
+    async send(method, params) { this.sent.push({ method, params }); return method === "Page.addScriptToEvaluateOnNewDocument" ? { identifier: "7" } : {}; },
+    async call(payload, executionContextId = 3) {
+      const answers = () => this.sent.filter(s => s.method === "Runtime.evaluate" && /__morseBackendResolve\(/.test(s.params.expression));
+      const before = answers().length;
+      this.handlers["Runtime.bindingCalled"]({ name: BACKEND_BINDING, payload: JSON.stringify(payload), executionContextId });
+      for (let i = 0; i < 200 && answers().length === before; i++) await new Promise(r => setTimeout(r, 5));
+      const e = answers().pop();
+      return { result: JSON.parse(/__morseBackendResolve\(\d+, (.*)\)$/s.exec(e.params.expression)[1]), contextId: e.params.contextId };
+    },
   };
-  const fetchImpl = async (url, init) => { fetched = { url, auth: init.headers.authorization }; return { ok: true, status: 200, async text() { return JSON.stringify({ ok: 1 }); } }; };
-  const bridge = createBackendBridge(fakeSession, backend, { fetchImpl });
+}
+
+test("backend bridge: refuses features no mod declared; grant/release; no endpoint ⇒ clear error", async () => {
+  const s = fakeSession();
+  let fetched = 0;
+  const bridge = createBackendBridge(s, { fetchImpl: async () => { fetched++; return reply("{}"); } });
   await bridge.install();
-  await fakeSession.handlers["Runtime.bindingCalled"]({ name: "__morseBackendBinding", payload: JSON.stringify({ rid: 2, featureId: "export", path: "rows", init: { method: "GET", headers: {} } }) });
-  await new Promise(r => setTimeout(r, 10));
-  assert.equal(fetched.url, "http://127.0.0.1:7777/f/export/rows");
-  assert.equal(fetched.auth, "Bearer T0K");
-  assert.ok(sent.some(e => /__morseBackendResolve/.test(e)));
+  assert.match((await s.call({ rid: 1, featureId: "f", path: "x" })).result.error, /may not use/);
+  const release = bridge.grant("f");
+  assert.match((await s.call({ rid: 2, featureId: "f", path: "x" })).result.error, /No Morse Backend/);
+  release();
+  assert.deepEqual(bridge.allowed(), []);
+  assert.equal(fetched, 0);
 });
+
+test("backend bridge: token added in Node, page's auth headers dropped, answer goes to the calling context", async () => {
+  const s = fakeSession();
+  let got = null;
+  const fetchImpl = async (url, init) => { got = { url, init }; return reply(JSON.stringify({ ok: 1 })); };
+  const bridge = createBackendBridge(s, { endpoint: { url: "http://127.0.0.1:7777", token: "T0K" }, fetchImpl });
+  await bridge.install();
+  const r1 = bridge.grant("export"), r2 = bridge.grant("export");
+  const { result, contextId } = await s.call({ rid: 5, featureId: "export", path: "rows", init: { method: "post", headers: { Authorization: "Bearer page", Cookie: "c", "x-a": "1" }, body: "{}" } }, 9);
+  assert.equal(got.url, "http://127.0.0.1:7777/f/export/rows");
+  assert.equal(got.init.method, "POST");
+  assert.deepEqual(got.init.headers, { "x-a": "1", authorization: "Bearer T0K" });
+  assert.deepEqual(result, { ok: true, status: 200, contentType: "application/json", body: { ok: 1 } });
+  assert.equal(contextId, 9);
+  r1();
+  assert.deepEqual(bridge.allowed(), ["export"], "still granted by the second holder");
+  r2();
+  assert.deepEqual(bridge.allowed(), []);
+  await bridge.dispose();
+  assert.ok(s.sent.some(x => x.method === "Page.removeScriptToEvaluateOnNewDocument" && x.params.identifier === "7"));
+  assert.ok(s.sent.some(x => x.method === "Runtime.removeBinding"));
+});
+
+test("backend bridge: query strings reach the feature (long-poll feed); bytes cross both ways", async () => {
+  const s = fakeSession();
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (url.includes("/_morse/events")) return reply(JSON.stringify({ events: [], next: 3 }));
+    return reply(Buffer.from([0, 1, 2, 255]), "audio/mpeg");
+  };
+  const bridge = createBackendBridge(s, { endpoint: { url: "http://127.0.0.1:7777", token: "T" }, fetchImpl });
+  await bridge.install();
+  bridge.grant("lyrics");
+  const feed = await s.call({ rid: 1, featureId: "lyrics", path: "/_morse/events?since=2&wait=25000&channel=a%2Fb" });
+  assert.equal(calls[0].url, "http://127.0.0.1:7777/f/lyrics/_morse/events?since=2&wait=25000&channel=a%2Fb");
+  assert.deepEqual(feed.result.body, { events: [], next: 3 });
+  const up = await s.call({ rid: 2, featureId: "lyrics", path: "upload", init: { method: "POST", body: Buffer.from([9, 8, 7]).toString("base64"), bodyEncoding: "base64" } });
+  assert.deepEqual([...calls[1].init.body], [9, 8, 7], "base64 from the page reaches the backend as raw bytes");
+  assert.equal(calls[1].init.headers["content-type"], "application/octet-stream");
+  assert.equal(up.result.bodyEncoding, "base64");
+  assert.deepEqual([...Buffer.from(up.result.body, "base64")], [0, 1, 2, 255], "a binary reply is returned intact");
+});
+

@@ -294,6 +294,9 @@ export async function call(feature, path_ = "/", init = {}) {
     if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) headers["content-type"] = "application/json";
   }
   const p = String(path_ || "/");
+  // The path stays under /f/<feature>/: a "..", or an encoded dot or slash in
+  // the path, would let the URL resolve onto the management API.
+  if (/(^|\/)\.\.?(\/|$)|%2e|%2f|%5c|\\/i.test(p.split("?")[0])) throw new Error(`Invalid feature path: ${p}`);
   const res = await api(`/f/${encodeURIComponent(feature)}${p.startsWith("/") ? p : "/" + p}`, { method: init.method || (body != null ? "POST" : "GET"), headers, body });
   const buf = Buffer.from(await res.arrayBuffer());
   const type = res.headers.get("content-type") || "";

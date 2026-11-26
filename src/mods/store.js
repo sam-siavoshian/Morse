@@ -1,8 +1,8 @@
 // The mod store: one JSON file per mod under paths.mods (~/.morse/mods).
 //
-// Atomic writes (temp file + rename), corrupt-file tolerant (a single bad file
-// never breaks the list, and a write never silently clobbers data derived from
-// an unreadable file). Salvaged from daemon/store.js + native-dbi/store.js.
+// Atomic writes (temp file + rename) and corrupt-file tolerant: a single bad
+// file never breaks list(), and is reported in `skipped`. It stores what it is
+// given; validation is the caller's (validateMod).
 //
 // Alongside each mod's data this tracks a little run state for safe start
 // (crashes), kept in the same file under `_state` so it travels with the mod but
@@ -43,7 +43,7 @@ export function createStore({ dir = paths.mods } = {}) {
       try { names = await fs.readdir(dir); } catch (e) { if (e.code === "ENOENT") return { mods: [], skipped: [] }; throw e; }
       const mods = [], skipped = [];
       for (const n of names) {
-        if (!n.endsWith(".json") || n.includes(".tmp")) continue;
+        if (!n.endsWith(".json")) continue; // temp files end in .tmp
         try { mods.push(parseJson(await fs.readFile(path.join(dir, n), "utf8"))); }
         catch (e) { skipped.push({ file: n, error: e.message }); }
       }
@@ -57,7 +57,7 @@ export function createStore({ dir = paths.mods } = {}) {
     },
 
     async save(mod) {
-      if (!mod || !mod.id) throw new Error("mod needs an id to save");
+      if (!mod || typeof mod.id !== "string" || !mod.id) throw new Error("mod needs an id to save");
       await writeAtomic(fileFor(mod.id), JSON.stringify(mod, null, 2));
       return mod;
     },
@@ -73,5 +73,3 @@ export function createStore({ dir = paths.mods } = {}) {
     },
   };
 }
-
-export const store = createStore();

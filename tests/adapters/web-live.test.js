@@ -1,16 +1,14 @@
-// Live web-adapter test against a real Chromium renderer (Electron isn't
-// installed here, so we exercise the web adapter against Chromium — the same CDP
-// renderer surface Electron exposes). Skips cleanly if playwright/Chromium
-// aren't available.
+// Live web-adapter test against a real Chromium (the same renderer protocol
+// Electron exposes). Skips cleanly when playwright/Chromium aren't available.
 //
-// Proves: discover endpoint, attach to an already-running renderer, inspect,
-// apply a CSS and a JS part through the tracked kit, revert them, re-apply
-// across a reload, and morse.backend() routing with the token kept out of the
-// page.
+// The browser is started on its own with --remote-debugging-port; the adapter
+// is given only the browser's pid, and has to find the endpoint itself from the
+// running process's command line, as it would for an app the person opened.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -26,21 +24,55 @@ function loadChromium() {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-test("web adapter: attach a running Chromium renderer, apply/revert css+js, backend, reload", async t => {
+// The browser process: the one whose command line has our port and no --type.
+function browserPid(port) {
+  const out = execFileSync("ps", ["-A", "-ww", "-o", "pid=,command="], { encoding: "utf8" });
+  for (const line of out.split("\n")) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (m && m[2].includes(`--remote-debugging-port=${port}`) && !/\s--type=/.test(m[2])) return Number(m[1]);
+  }
+  return null;
+}
+
+async function waitFor(fn, ms = 3000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(50); }
+  return fn();
+}
+
+test("web adapter: live attach, parts, revert, reload, backend, screenshot, detach", async t => {
   const chromium = loadChromium();
   if (!chromium) return t.skip("playwright/Chromium not available");
 
   const token = "tok-" + Math.random().toString(36).slice(2);
+  const seen = [];
   const be = http.createServer((req, res) => {
+    seen.push(req.url);
     if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401); return res.end("no"); }
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, path: req.url }));
+    const chunks = [];
+    req.on("data", c => chunks.push(c));
+    req.on("end", () => {
+      const u = new URL(req.url, "http://x");
+      if (u.pathname === "/f/f/_morse/events") {
+        // a long-poll: hold the request, then answer with what was asked
+        return setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ since: u.searchParams.get("since"), wait: u.searchParams.get("wait"), events: [{ n: 1 }] })); }, 1200);
+      }
+      if (u.pathname === "/f/f/bytes") {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        return res.end(Buffer.from([...Buffer.concat(chunks)].reverse()));
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, path: req.url }));
+    });
   });
   await new Promise(r => be.listen(0, "127.0.0.1", r));
-  const beUrl = `http://127.0.0.1:${be.address().port}`;
+  const backend = { url: `http://127.0.0.1:${be.address().port}`, token };
 
-  const html = "<!doctype html><title>App</title><body><div id=app><h1 id=title>Hi</h1><div id=ad>AD</div></div></body>";
-  const app = http.createServer((q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end(html); });
+  const pages = {
+    "/": "<!doctype html><title>App</title><script>window.morse={mine:true}</script><body><div id=app><h1 id=title>Hi</h1><div id=ad>AD</div><iframe id=fr src=/frame></iframe></div></body>",
+    "/frame": "<!doctype html><body><div id=ad>FRAME</div></body>",
+  };
+  const app = http.createServer((q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end(pages[q.url] || ""); });
   await new Promise(r => app.listen(0, "127.0.0.1", r));
   const appUrl = `http://127.0.0.1:${app.address().port}/`;
 
@@ -52,40 +84,102 @@ test("web adapter: attach a running Chromium renderer, apply/revert css+js, back
 
   const page = ctx.pages()[0] || await ctx.newPage();
   await page.goto(appUrl);
-  await sleep(300);
+  const pid = await waitFor(() => browserPid(PORT));
+  const target = { id: "app", name: "App", pid, platform: process.platform, kind: "browser", owner: { isCurrentUser: true }, window: { title: "App - Chromium" } };
+  const ev = async (s, expression) => (await s.inspect({ what: "eval", expression })).value;
+  const display = async (s, sel = "#ad") => (await s.inspect({ what: "computed", selector: sel, props: ["display"] })).computed?.display;
 
-  const target = { id: "app", name: "App", pid: 1, platform: "linux", kind: "browser", owner: { uid: process.getuid?.(), isCurrentUser: true } };
-  const session = await web.attach(target, { endpoint: { port: PORT }, backend: { url: beUrl, token } });
-
+  let session;
   try {
+    assert.ok(pid, "found the browser process");
+    const pr = await web.probe(target);
+    assert.equal(pr.ok, true, `probe: ${pr.reason}`);
+    assert.match(pr.reason, /remote-debugging-port/, "found the endpoint on the running command line");
+
+    session = await web.attach(target);
+
+    // inspect
     const outline = await session.inspect({ what: "outline", root: "#app", depth: 1 });
-    assert.ok(outline.outline, "DOM outline");
+    assert.equal(outline.outline.id, "app");
+    const els = await session.inspect({ selector: "#title", fields: ["text"] });
+    assert.equal(els.elements[0].text, "Hi");
+    const shot = await session.inspect({ what: "screenshot" });
+    assert.equal(shot.mime, "image/png");
+    assert.equal(Buffer.from(shot.base64, "base64").subarray(1, 4).toString(), "PNG");
 
-    const css = await session.apply({ kind: "css", css: "#ad{display:none!important}" });
-    assert.equal((await session.inspect({ what: "computed", selector: "#ad", props: ["display"] })).computed.display, "none");
+    // the kit doesn't take the page's own `morse`
+    assert.equal(await ev(session, "window.morse && window.morse.mine"), true);
 
-    const js = await session.apply({ kind: "js", js: "document.body.appendChild(morse.el('div',{id:'m-banner',textContent:'x'}))" });
-    assert.equal((await session.inspect({ what: "eval", expression: "!!document.getElementById('m-banner')" })).value, true);
-
-    // backend routing; token stays in Node
-    const r = await session.inspect({ what: "eval", expression: "morse.backend('f').get('rows').then(x=>x.ok)" });
-    assert.equal(r.value, true, "backend routed through adapter");
-    const leak = await session.inspect({ what: "eval", expression: `document.documentElement.outerHTML.includes(${JSON.stringify(token)})` });
-    assert.equal(leak.value, false, "token never in the page");
+    // css + js parts, then revert
+    const css = await session.apply({ kind: "web", css: "#ad{display:none!important}" });
+    assert.equal(await display(session), "none");
+    const js = await session.apply({ kind: "web", js: "document.body.appendChild(morse.el('div',{id:'m-banner',textContent:'x'}))" });
+    assert.equal(await ev(session, "!!document.getElementById('m-banner')"), true);
+    assert.equal(await ev(session, "window.morse.mine"), true, "page's morse still intact");
 
     await session.revert(css.handle);
-    assert.notEqual((await session.inspect({ what: "computed", selector: "#ad", props: ["display"] })).computed.display, "none");
+    assert.notEqual(await display(session), "none");
     await session.revert(js.handle);
-    assert.equal((await session.inspect({ what: "eval", expression: "!!document.getElementById('m-banner')" })).value, false);
+    assert.equal(await ev(session, "!!document.getElementById('m-banner')"), false);
 
-    // survive a reload
-    await session.apply({ kind: "css", id: "keep", css: "#title{visibility:hidden}" });
+    // mod code that throws: rejected, and what it created before throwing is gone
+    await assert.rejects(session.apply({ kind: "web", js: "document.body.appendChild(morse.el('i',{id:'half'})); throw new Error('boom')" }), /boom/);
+    assert.equal(await ev(session, "!!document.getElementById('half')"), false, "a failed part leaves nothing behind");
+    await assert.rejects(session.apply({ kind: "web", js: "this is not js(" }), /SyntaxError|Unexpected/);
+    await assert.rejects(session.apply({ kind: "web", js: "return Promise.reject(new Error('later'))" }), /later/);
+
+    // reload: a live part comes back; a reverted one does not; iframes untouched
+    const kept = await session.apply({ kind: "web", css: "#title{visibility:hidden}" });
+    const gone = await session.apply({ kind: "web", css: "#ad{color:rgb(1, 2, 3)}" });
+    await session.revert(gone.handle);
     await page.reload();
-    await sleep(500);
+    await page.waitForLoadState("load");
     assert.equal((await session.inspect({ what: "computed", selector: "#title", props: ["visibility"] })).computed.visibility, "hidden", "re-applied after reload");
-  } finally {
+    assert.notEqual((await session.inspect({ what: "computed", selector: "#ad", props: ["color"] })).computed.color, "rgb(1, 2, 3)", "reverted part stays reverted across reload");
+    assert.equal(await ev(session, "document.getElementById('fr').contentDocument.querySelectorAll('[data-morse-css]').length"), 0, "parts run in the top frame only");
+
+    // backend: only granted features, only under /f/<feature>/, token kept out
+    const call = p => ev(session, `new Promise(r => { window.__morseBackendCall('f', ${JSON.stringify(p)}, {}).then(x => r({ ok: x.ok, body: x.body }), e => r({ error: e.message })); })`);
+    assert.match((await call("rows")).error, /may not use/, "ungranted feature refused");
+    const release = session.grantBackend("f", backend);
+    const ok = await call("rows");
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    assert.equal(ok.body.path, "/f/f/rows");
+    // the push feed: a long-poll with a query string, through the kit's API
+    await session.apply({ kind: "web", id: "feed", js: "window.__feed = morse.backend('f').get('/_morse/events?since=4&wait=1000').then(r => r.body, e => ({ error: e.message }))" });
+    const feed = (await session.inspect({ what: "eval", expression: "window.__feed" })).value;
+    assert.deepEqual(feed, { since: "4", wait: "1000", events: [{ n: 1 }] });
+    // bytes up and down: a Uint8Array body in, a Uint8Array answer out
+    const bytes = (await session.inspect({ what: "eval", expression: "window.__morseBackendCall('f', 'bytes', { method: 'POST', body: new Uint8Array([1, 2, 3, 250]) }).then(r => ({ isBytes: r.body instanceof Uint8Array, data: Array.from(r.body), type: r.contentType }))" })).value;
+    assert.deepEqual(bytes, { isBytes: true, data: [250, 3, 2, 1], type: "application/octet-stream" });
+    assert.match((await call("../../features/evil")).error, /isn't allowed/);
+    assert.match((await call("%2e%2e/%2e%2e/features")).error, /isn't allowed/);
+    assert.match((await call("http://127.0.0.1:1/x")).error, /isn't allowed/);
+    assert.ok(seen.every(u => u.startsWith("/f/f/")), `backend only ever saw feature paths: ${seen}`);
+    assert.equal(await ev(session, `document.documentElement.outerHTML.includes(${JSON.stringify(token)})`), false);
+    release();
+    assert.match((await call("rows")).error, /may not use/, "release revokes");
+
+    // detach leaves the page as found, now and after a reload (checked from
+    // the test's own browser handle, not through Morse)
     await session.detach();
-    await ctx.close();
+    session = null;
+    assert.equal(await page.evaluate("typeof window.__morseKit + typeof window.__morseBackendCall + typeof window.__morseBackendBinding + document.querySelectorAll('[data-morse-css],[data-morse]').length"), "undefinedundefinedundefined0");
+    await page.reload();
+    await page.waitForLoadState("load");
+    assert.equal(await page.evaluate("getComputedStyle(document.getElementById('title')).visibility + typeof window.__morseBackendCall"), "visibleundefined", "nothing survives detach + reload");
+    const fresh = await web.attach(target);
+    try {
+      // closing the app ends the session with a "detached" event
+      const detached = new Promise(r => fresh.on("detached", r));
+      await ctx.close();
+      ctx = null;
+      const e = await Promise.race([detached, sleep(5000).then(() => null)]);
+      assert.ok(e, "detached fired when the app went away");
+    } finally { await fresh.detach().catch(() => {}); }
+  } finally {
+    if (session) await session.detach().catch(() => {});
+    if (ctx) await ctx.close().catch(() => {});
     be.close(); app.close();
     await fs.rm(profile, { recursive: true, force: true });
   }

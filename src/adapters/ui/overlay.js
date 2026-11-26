@@ -1,7 +1,7 @@
 // Overlay parts: declarative UI (buttons, panels, text) Morse draws OVER the
-// target window. The drawing itself belongs to the overlay engineer's window;
-// this adapter only emits the overlay part plus the target-window bounds through
-// on("overlay", …) and tracks handles so revert removes it.
+// target window. The desktop shell draws it; the ui adapter only emits the part
+// plus the target-window bounds through on("overlay", …) and tracks handles so
+// revert removes it.
 //
 // This module is the pure part: validate/normalise an overlay part, and the
 // region math that places it relative to the window bounds. No drawing, no
@@ -19,6 +19,7 @@ export function validateOverlayPart(part) {
   if (!o || typeof o !== "object") bad("ui overlay part needs an `overlay` object");
   else {
     if (o.anchor && !ANCHORS.includes(o.anchor)) bad(`overlay.anchor must be one of ${ANCHORS.join(", ")}`);
+    for (const k of ["width", "height"]) if (o[k] != null && !(Number.isFinite(o[k]) && o[k] > 0)) bad(`overlay.${k} must be a positive number`);
     if (!Array.isArray(o.elements) || o.elements.length === 0) bad("overlay.elements must be a non-empty array");
     else for (const [i, el] of o.elements.entries()) {
       if (!el || typeof el !== "object") { bad(`element ${i} is not an object`); continue; }
@@ -34,8 +35,9 @@ export function computeRegion(bounds, overlay = {}, { margin = 12, bar = 48 } = 
   if (!bounds) return null;
   const { x, y, width: w, height: h } = bounds;
   const anchor = overlay.anchor || "bottom";
-  const pw = overlay.width || Math.min(overlay.wide ? w - margin * 2 : 360, w - margin * 2);
-  const ph = overlay.height || bar;
+  const room = Math.max(0, w - margin * 2);
+  const pw = Math.min(overlay.width || (overlay.wide ? room : 360), room);
+  const ph = Math.min(overlay.height || bar, Math.max(0, h - margin * 2));
   switch (anchor) {
     case "fill": return { x, y, width: w, height: h };
     case "top": return { x: x + (w - pw) / 2, y: y + margin, width: pw, height: ph };

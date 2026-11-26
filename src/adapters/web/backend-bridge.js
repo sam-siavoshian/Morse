@@ -1,89 +1,180 @@
 // morse.backend(featureId) routing, Node side.
 //
-// A web part can call the Morse Backend. The page must NOT see the bearer token
-// and must not be stopped by its own CSP. So the page never fetches the backend
-// itself: it calls a CDP binding, the request crosses to Node, Node does the
-// fetch with the token (CSP doesn't apply in Node), and the answer is handed
-// back into the page by resolving a pending promise.
+// A web part can call the Morse Backend. The page must not see the bearer
+// token and must not be stopped by its own CSP, so the page never fetches the
+// backend itself:
 //
-//   page:  morse.backend(id).get("/x")  ->  __morseBackendCall(id,"/x",{...})
-//          -> new Promise; __morseBackendBinding(JSON.stringify({rid,...}))
-//   node:  Runtime.bindingCalled -> fetch http://127.0.0.1:<port>/f/<id>/<path>
-//          with Authorization: Bearer <token> -> Runtime.evaluate
-//          __morseBackendResolve(rid, result) in the page
+//   page:  morse.backend(id).get("/x") -> __morseBackendCall(id, "/x", init)
+//          -> __morseBackendBinding(JSON.stringify({ rid, featureId, path, init }))
+//   node:  Runtime.bindingCalled -> fetch <backend>/f/<id>/<path> with the token
+//          -> Runtime.evaluate __morseBackendResolve(rid, result) in the SAME
+//             execution context the call came from
 //
-// `backend` is { url, token } supplied at attach time. Omit it and the page's
-// backend calls reject with a clear message.
+// The page is untrusted (any script on it — the app's, a third party's — can
+// call the binding), so the bridge only lets it reach:
+//   - features a mod declared: grant(feature, endpoint) adds one, its release
+//     function removes it (counted, so two mods can share a feature);
+//   - paths under /f/<feature>/ on the backend's own origin: "..", encoded
+//     dots, absolute and protocol-relative URLs are refused, so a page can never
+//     reach the backend's management API (deploy/remove features) with the token;
+//   - without the page's Authorization / Cookie / Host headers.
+//
+// What mod code gets (morse.backend(id).call(path, init) / .get / .post):
+//   - path may carry a query string: get("/_morse/events?since=3&wait=25000")
+//     long-polls the feature's push feed, which is the supported push path
+//     (an SSE stream can't cross the bridge: the answer is delivered whole).
+//   - init.body: a string, a JSON value, or bytes (ArrayBuffer, a typed array,
+//     a Blob) — bytes cross as base64 and reach the backend as raw bytes.
+//   - the answer: { ok, status, contentType, body }. A JSON reply is parsed, a
+//     text reply is a string, anything else is a Uint8Array.
+//   - a call is given up after 60s (the event feed holds a request for ≤30s).
 
 const BINDING = "__morseBackendBinding";
+const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+const DROP_HEADERS = new Set(["authorization", "cookie", "host", "proxy-authorization"]);
 
-// The page shim that turns morse.backend(...).call(...) into a binding call and
-// awaits a resolution. Installed on every document (new + current).
+// The page side: turns a call into a binding call and awaits the answer.
+// Installed (top frame) on the current document and every new one. Holds no
+// secret.
 export const PAGE_SHIM = `(() => {
-  if (globalThis.__morseBackendCall) return;
+  if (globalThis.top !== globalThis || typeof globalThis.__morseBackendCall === "function") return;
   const pending = new Map(); let seq = 0;
-  globalThis.__morseBackendCall = (featureId, path, init) => new Promise((resolve, reject) => {
-    const rid = ++seq;
-    pending.set(rid, { resolve, reject });
-    try { globalThis.${BINDING}(JSON.stringify({ rid, featureId, path, init: serializeInit(init) })); }
-    catch (e) { pending.delete(rid); reject(e); }
-  });
-  globalThis.__morseBackendResolve = (rid, result) => {
-    const p = pending.get(rid); if (!p) return; pending.delete(rid);
-    if (result && result.ok === false && result.error) p.reject(new Error(result.error));
-    else p.resolve(result);
-  };
-  function serializeInit(init) {
+  const bind = globalThis.${BINDING};
+  const toB64 = u8 => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+  const fromB64 = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+  const serialize = async init => {
     init = init || {};
-    return { method: init.method || "GET", headers: init.headers || {}, body: typeof init.body === "string" ? init.body : (init.body != null ? JSON.stringify(init.body) : undefined) };
-  }
+    const out = { method: init.method || "GET", headers: init.headers || {} };
+    const b = init.body;
+    if (b == null) return out;
+    if (typeof b === "string") out.body = b;
+    else if (b instanceof ArrayBuffer) { out.body = toB64(new Uint8Array(b)); out.bodyEncoding = "base64"; }
+    else if (ArrayBuffer.isView(b)) { out.body = toB64(new Uint8Array(b.buffer, b.byteOffset, b.byteLength)); out.bodyEncoding = "base64"; }
+    else if (typeof Blob !== "undefined" && b instanceof Blob) { out.body = toB64(new Uint8Array(await b.arrayBuffer())); out.bodyEncoding = "base64"; }
+    else out.body = JSON.stringify(b);
+    return out;
+  };
+  Object.defineProperty(globalThis, "__morseBackendCall", { configurable: true, enumerable: false, value: async (featureId, path, init) => {
+    const req = await serialize(init);
+    return new Promise((resolve, reject) => {
+      const rid = ++seq;
+      pending.set(rid, { resolve, reject });
+      try { bind(JSON.stringify({ rid, featureId: String(featureId), path: String(path || ""), init: req })); }
+      catch (e) { pending.delete(rid); reject(e); }
+    });
+  } });
+  Object.defineProperty(globalThis, "__morseBackendResolve", { configurable: true, enumerable: false, value: (rid, result) => {
+    const p = pending.get(rid); if (!p) return; pending.delete(rid);
+    if (result && result.error) return p.reject(new Error(result.error));
+    if (result && result.bodyEncoding === "base64") { result.body = fromB64(result.body); delete result.bodyEncoding; }
+    p.resolve(result);
+  } });
 })();`;
 
-// Wire a backend bridge onto one CDP target session. Returns { install, dispose }.
-export function createBackendBridge(session, backend, { fetchImpl = fetch } = {}) {
-  let disposed = false, offBinding = null;
+// Build the backend URL for a feature-relative path, or throw. Exported for tests.
+export function featureUrl(baseUrl, featureId, path) {
+  if (!FEATURE_ID.test(String(featureId))) throw new Error(`not a feature id: ${JSON.stringify(featureId)}`);
+  const base = new URL(String(baseUrl).replace(/\/+$/, "") + "/");
+  const prefix = new URL(`f/${featureId}/`, base);
+  const rel = String(path || "").replace(/^\/+/, "");
+  const pathPart = rel.split(/[?#]/)[0]; // the query string is the feature's business
+  if (/^[a-z][a-z0-9+.-]*:/i.test(rel) || /%2e|%2f|%5c|\\/i.test(pathPart)) throw new Error("that path isn't allowed");
+  const url = new URL(rel, prefix);
+  if (url.origin !== base.origin || !url.pathname.startsWith(prefix.pathname)) throw new Error("that path isn't allowed");
+  return url.href;
+}
 
-  async function handleCall(payload) {
+// Wire the bridge onto one CDP target session.
+//   endpoint: optional default { url, token } (a resolver function is fine too)
+//   features: optional list of features allowed from the start
+// Returns { install, grant(feature, endpoint?) -> release(), allowed(), dispose }.
+export function createBackendBridge(session, { endpoint = null, features = [], fetchImpl = fetch, timeoutMs = 60000 } = {}) {
+  let disposed = false, offBinding = null, scriptId = null;
+  const grants = new Map(); // feature -> { count, endpoint }
+  for (const f of features) grants.set(f, { count: 1, endpoint: null });
+
+  async function endpointFor(feature) {
+    const own = grants.get(feature)?.endpoint;
+    const ep = own || (typeof endpoint === "function" ? await endpoint() : endpoint);
+    return ep && ep.url && ep.token ? ep : null;
+  }
+
+  async function answer(req) {
+    const { featureId, path, init = {} } = req;
+    if (!grants.has(featureId)) return { ok: false, error: `This page may not use the Morse Backend feature "${featureId}" (no mod declares it).` };
+    const ep = await endpointFor(featureId);
+    if (!ep) return { ok: false, error: "No Morse Backend is connected to this session." };
+    let url;
+    try { url = featureUrl(ep.url, featureId, path); } catch (e) { return { ok: false, error: e.message }; }
+    const method = String(init.method || "GET").toUpperCase();
+    if (!METHODS.has(method)) return { ok: false, error: `method ${method} isn't allowed` };
+    const headers = {};
+    for (const [k, v] of Object.entries(init.headers || {})) if (!DROP_HEADERS.has(k.toLowerCase())) headers[k] = String(v);
+    headers.authorization = `Bearer ${ep.token}`;
+    let body;
+    if (method !== "GET" && method !== "HEAD" && init.body != null) {
+      body = init.bodyEncoding === "base64" ? Buffer.from(String(init.body), "base64") : String(init.body);
+      if (init.bodyEncoding === "base64" && !Object.keys(headers).some(k => k.toLowerCase() === "content-type")) headers["content-type"] = "application/octet-stream";
+    }
+    try {
+      const res = await fetchImpl(url, { method, headers, body, signal: AbortSignal.timeout(timeoutMs) });
+      const contentType = res.headers?.get?.("content-type") || "";
+      const buf = Buffer.from(await res.arrayBuffer());
+      const out = { ok: res.ok, status: res.status, contentType };
+      if (/\bjson\b/i.test(contentType)) { try { out.body = JSON.parse(buf.toString("utf8")); } catch { out.body = buf.toString("utf8"); } }
+      else if (!contentType || /^text\/|xml|javascript|x-www-form-urlencoded/i.test(contentType)) out.body = buf.toString("utf8");
+      else { out.body = buf.toString("base64"); out.bodyEncoding = "base64"; }
+      return out;
+    } catch (e) {
+      return { ok: false, error: `backend call failed: ${e.message}` };
+    }
+  }
+
+  async function onCall({ name, payload, executionContextId }) {
+    if (name !== BINDING || disposed) return;
     let req;
     try { req = JSON.parse(payload); } catch { return; }
-    const { rid, featureId, path, init } = req;
-    let result;
-    if (!backend || !backend.url || !backend.token) {
-      result = { ok: false, error: "No Morse Backend is connected to this session." };
-    } else {
-      try {
-        const base = backend.url.replace(/\/+$/, "");
-        const clean = String(path || "").replace(/^\/+/, "");
-        const res = await fetchImpl(`${base}/f/${encodeURIComponent(featureId)}/${clean}`, {
-          method: init?.method || "GET",
-          headers: { ...(init?.headers || {}), authorization: `Bearer ${backend.token}` },
-          body: init?.body,
-        });
-        const text = await res.text();
-        let body; try { body = JSON.parse(text); } catch { body = text; }
-        result = { ok: res.ok, status: res.status, body };
-      } catch (e) {
-        result = { ok: false, error: `backend call failed: ${e.message}` };
-      }
-    }
+    if (!req || !Number.isInteger(req.rid)) return;
+    const result = await answer(req);
     if (disposed) return;
-    try {
-      await session.send("Runtime.evaluate", {
-        expression: `globalThis.__morseBackendResolve && globalThis.__morseBackendResolve(${JSON.stringify(rid)}, ${JSON.stringify(result)})`,
-        awaitPromise: false, returnByValue: true,
-      });
-    } catch {}
+    await session.send("Runtime.evaluate", {
+      expression: `globalThis.__morseBackendResolve && globalThis.__morseBackendResolve(${JSON.stringify(req.rid)}, ${JSON.stringify(result)})`,
+      ...(executionContextId != null ? { contextId: executionContextId } : {}),
+      returnByValue: true,
+    }).catch(() => {}); // that document is gone; nothing to answer
   }
 
   return {
     async install() {
       await session.send("Runtime.addBinding", { name: BINDING });
-      offBinding = session.on("Runtime.bindingCalled", ({ name, payload }) => { if (name === BINDING) handleCall(payload); });
-      // install the shim now and on every future document
-      await session.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_SHIM });
+      offBinding = session.on("Runtime.bindingCalled", p => { onCall(p).catch(() => {}); });
+      const r = await session.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_SHIM }).catch(() => null);
+      scriptId = r?.identifier || null;
       await session.send("Runtime.evaluate", { expression: PAGE_SHIM, returnByValue: true }).catch(() => {});
     },
-    dispose() { disposed = true; if (offBinding) offBinding(); },
+    // Allow the page to reach `feature`; returns the release function.
+    grant(feature, ep = null) {
+      if (!FEATURE_ID.test(String(feature))) throw new Error(`not a feature id: ${JSON.stringify(feature)}`);
+      const g = grants.get(feature) || { count: 0, endpoint: null };
+      g.count++; if (ep) g.endpoint = ep;
+      grants.set(feature, g);
+      let released = false;
+      return () => {
+        if (released) return; released = true;
+        const cur = grants.get(feature);
+        if (cur && --cur.count <= 0) grants.delete(feature);
+      };
+    },
+    allowed() { return [...grants.keys()]; },
+    // Remove the binding and the new-document shim. The page globals go with
+    // the kit's dispose().
+    async dispose() {
+      disposed = true;
+      offBinding?.();
+      if (scriptId) await session.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId }).catch(() => {});
+      await session.send("Runtime.removeBinding", { name: BINDING }).catch(() => {});
+    },
   };
 }
 

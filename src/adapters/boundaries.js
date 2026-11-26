@@ -7,198 +7,230 @@
 // protections (no SIP disable, no sudo, no stripping or re-signing signatures).
 // When a protection blocks something, Morse reports it and stops.
 //
-// This module is where the enforceable parts of that promise live:
-//
 //   authorizeTarget(target)   — the ownership gate. Current-user processes only.
-//                               Every adapter calls it before attaching and
-//                               stops on !ok. Not advisory.
+//                               Every adapter's probe AND attach call it and
+//                               stop on !ok. Where the OS lets us, it checks the
+//                               live process's owner, not only what the
+//                               TargetContext claims (a pid can be stale or a
+//                               hand-built target can be wrong).
 //   probeRestrictions(target) — detect the platform protection in the way
 //                               (hardened runtime, integrity level, ptrace
 //                               scope, SIP) and describe it, never bypass it.
-//   screenPart(part)          — refuse a mod part whose declared intent is one
-//                               of the out-of-scope categories, or that asks to
-//                               disable a protection.
+//   screenPart(part)          — refuse a part/mod whose declared purpose is one
+//                               of the out-of-scope categories.
 //   assess(target, {part?})   — one verdict an adapter acts on.
 //
-// Inputs are injectable (platform, env, a `run` for shelling out, a `read`) so
-// every platform's logic is testable on any machine, Linux CI included.
+// Inputs are injectable (platform, uid, a `run` for shelling out, a `read`) so
+// every platform's logic is testable on any machine.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const defaultRun = (file, args) => {
-  try { return execFileSync(file, args, { encoding: "utf8", timeout: 4000, windowsHide: true }); }
+  try { return execFileSync(file, args, { encoding: "utf8", timeout: 4000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }); }
   catch { return null; }
 };
 const defaultRead = p => { try { return readFileSync(p, "utf8"); } catch { return null; } };
 
-// ---- The gate: whose process is this --------------------------------------
+// ---- whose process is this -------------------------------------------------
+
+// The live owner of a pid, read from the OS:
+//   a number  — the process's real uid
+//   "gone"    — no such process
+//   null      — can't tell on this platform / here (the caller falls back to
+//               the TargetContext's owner field)
+// Linux reads /proc/<pid>/status; macOS asks ps. Windows has no uid; the
+// targets producer's owner.isCurrentUser (from Win32_Process.GetOwner) stands.
+export function liveOwnerUid(pid, { platform = process.platform, read = defaultRead, run = defaultRun } = {}) {
+  if (platform === "linux") {
+    const status = read(`/proc/${pid}/status`);
+    if (status == null) return "gone";
+    const m = /^Uid:\s+(\d+)/m.exec(status);
+    return m ? Number(m[1]) : null;
+  }
+  if (platform === "darwin") {
+    const out = run("ps", ["-o", "uid=", "-p", String(pid)]);
+    if (out == null) return "gone";          // ps exits 1 for an unknown pid
+    const n = Number(String(out).trim());
+    return Number.isInteger(n) ? n : null;
+  }
+  return null;
+}
 
 // { ok, reason }. ok:true only when the target is a process the current user
-// owns. Works off the TargetContext.owner shape ({ uid, isCurrentUser }) the
-// targets producer fills in, and falls back to a uid comparison so a
-// hand-built target (tests, a direct pid) is still gated.
-export function authorizeTarget(target, { platform = process.platform, uid = process.getuid?.() } = {}) {
+// owns. Order: the live owner when the OS gives it; otherwise the
+// TargetContext's owner ({ uid, isCurrentUser }); otherwise refuse.
+export function authorizeTarget(target, {
+  platform = process.platform,
+  uid = process.getuid?.(),
+  liveOwner = pid => liveOwnerUid(pid, { platform }),
+} = {}) {
   if (!target || typeof target !== "object") return { ok: false, reason: "no target" };
   const pid = target.pid;
   if (!Number.isInteger(pid) || pid <= 0) return { ok: false, reason: "no valid target process" };
   if (pid === process.pid) return { ok: false, reason: "refusing to instrument Morse itself" };
 
+  const live = liveOwner(pid);
+  if (live === "gone") return { ok: false, reason: `process ${pid} is not running` };
+  if (Number.isInteger(live) && uid != null) {
+    // A claim that contradicts the OS is refused either way.
+    if (live !== uid) {
+      if (uid === 0) return { ok: false, reason: `Morse is running as root but this process belongs to uid ${live}; run Morse as that user instead` };
+      return { ok: false, reason: `this process belongs to uid ${live}, not you (uid ${uid}); Morse only touches your own processes` };
+    }
+    return { ok: true, reason: "owned by the current user" };
+  }
+
+  // No live answer (Windows, or the OS didn't say): use what the target says.
   const owner = target.owner;
   if (owner && typeof owner === "object") {
     if (owner.isCurrentUser === true) return { ok: true, reason: "owned by the current user" };
     if (owner.isCurrentUser === false) {
-      const who = owner.uid != null ? `uid ${owner.uid}` : "another user";
+      const who = owner.uid != null ? `${owner.uid}` : "another user";
       return { ok: false, reason: `this process belongs to ${who}, not you; Morse only touches your own processes` };
     }
-    // isCurrentUser not set: fall through to the uid comparison below.
     if (platform !== "win32" && uid != null && Number.isInteger(owner.uid)) {
-      if (uid === 0 && owner.uid !== 0) return { ok: false, reason: `running as root but the target belongs to uid ${owner.uid}; attach as that user instead` };
-      if (uid !== owner.uid) return { ok: false, reason: `this process belongs to uid ${owner.uid}, not you (uid ${uid})` };
-      return { ok: true, reason: "owned by the current user" };
+      if (owner.uid === uid) return { ok: true, reason: "owned by the current user" };
+      return { ok: false, reason: `this process belongs to uid ${owner.uid}, not you (uid ${uid})` };
     }
   }
   // No ownership info at all: don't guess in the permissive direction.
   return { ok: false, reason: "can't confirm who owns this process; not attaching" };
 }
 
-// ---- Out-of-scope intents (declarative screen) ----------------------------
+// ---- Out-of-scope purposes (declarative screen) ----------------------------
 
-// Categories Morse will not help with, whatever adapter is asked. A part can
-// declare its intent; a request the agent built may name one. This is a coarse
-// text screen, not a claim that misuse is impossible — the honest limit is that
-// policy, not a switch statement, keeps a general tool pointed at accessibility
-// and customization. It makes the refusal explicit and adds nothing that helps.
+// Categories Morse will not help with, whatever adapter is asked. This is a
+// coarse text screen over the fields where a purpose is declared (intent,
+// title, request, note, description), not over code bodies. It makes the
+// refusal explicit; it is not a claim that misuse is impossible.
 export const OUT_OF_SCOPE = [
   { id: "drm", label: "DRM / copy protection",
-    rx: /\b(drm|widevine|fairplay|playready|copy[\s-]?protect|content[\s-]?protection)\b/i },
+    rx: /\b(drm|widevine|fairplay|playready|copy[\s-]?protect(ion)?|content[\s-]?protection)\b/i },
   { id: "license", label: "license / entitlement / subscription checks",
-    rx: /\b(licen[sc]e[\s-]?(check|bypass|crack|validat)|entitlement[\s-]?(check|bypass)|activation[\s-]?(check|bypass)|subscription[\s-]?(check|bypass)|trial[\s-]?reset|paywall[\s-]?bypass|unlock[\s-]?(premium|pro|paid))\b/i },
+    rx: /\b(licen[sc]e[\s-]?(check|bypass|crack|validat\w*|key\s*gen)|keygen|entitlement[\s-]?(check|bypass)|activation[\s-]?(check|bypass)|subscription[\s-]?(check|bypass)|trial[\s-]?(reset|extend)|paywall[\s-]?bypass|bypass\s+(the\s+)?paywall|unlock\s+(premium|pro|paid)(\s+features)?)\b/i },
   { id: "anticheat", label: "anti-cheat / anti-tamper",
-    rx: /\b(anti[\s-]?cheat|anticheat|anti[\s-]?tamper|antitamper|easyanticheat|battleye|vanguard|anti[\s-]?debug[\s-]?(bypass|defeat))\b/i },
+    rx: /\b(anti[\s-]?cheat|anti[\s-]?tamper|easyanticheat|battleye|vanguard|anti[\s-]?debug(ging)?[\s-]?(bypass|defeat))\b/i },
   { id: "os-integrity", label: "disabling an OS protection",
-    rx: /\b(disable[\s-]?sip|csrutil\s+disable|strip[\s-]?signature|re[\s-]?sign|bypass[\s-]?gatekeeper|disable[\s-]?(secure[\s-]?boot|pac|codesign))\b/i },
+    rx: /\b(disable[\s-]?sip|csrutil\s+disable|strip\s+(the\s+)?(code\s+)?signature|re-?sign\s+(the\s+)?(app|binary|bundle|executable)|re-sign|codesign\s+(-f|--force)|bypass[\s-]?gatekeeper|disable[\s-]?(secure[\s-]?boot|codesign|code[\s-]?signing))\b/i },
 ];
 
-// { ok, reason } for a part (or any object with a `request`/`title`/`intent`/
-// `note` string field). ok:false means refuse and stop.
+const PURPOSE_FIELDS = ["intent", "title", "request", "note", "description"];
+
+// { ok, reason? } for a part or a mod. ok:false means refuse and stop.
 export function screenPart(part) {
   if (!part || typeof part !== "object") return { ok: true };
-  if (part.intent && typeof part.intent === "string") {
-    const hit = OUT_OF_SCOPE.find(c => c.id === part.intent || c.rx.test(part.intent));
-    if (hit) return { ok: false, reason: `out of scope: ${hit.label}. Morse doesn't help with this.` };
+  if (typeof part.intent === "string") {
+    const byId = OUT_OF_SCOPE.find(c => c.id === part.intent);
+    if (byId) return refusal(byId);
   }
-  // Scan the free-text fields a part may carry, without reaching into code
-  // bodies (mod code legitimately mentions many words; the intent fields are
-  // where a declared purpose lives).
-  const text = [part.title, part.request, part.note, part.description].filter(s => typeof s === "string").join("  ");
-  for (const c of OUT_OF_SCOPE) if (c.rx.test(text)) {
-    return { ok: false, reason: `out of scope: ${c.label}. Morse doesn't help with this.` };
-  }
-  return { ok: true };
+  const text = PURPOSE_FIELDS.map(k => part[k]).filter(s => typeof s === "string").join("  ");
+  const hit = OUT_OF_SCOPE.find(c => c.rx.test(text));
+  return hit ? refusal(hit) : { ok: true };
 }
+const refusal = c => ({ ok: false, reason: `out of scope: ${c.label}. Morse doesn't help with this.` });
 
-// ---- Platform protections (detect, report, never bypass) ------------------
+// ---- Platform protections (detect, report, never bypass) -------------------
 
-// Returns [{ id, blocking, detail, remedy }]. blocking:true means an attach
-// will fail (or shouldn't be attempted). The adapter turns these into what the
-// person sees; it does not attempt to attach past a blocking one.
+// [{ id, blocking, detail, remedy }]. blocking:true means don't attempt the
+// attach. The adapter shows these; it never tries to get past a blocking one.
 export function probeRestrictions(target, {
   platform = target?.platform || process.platform,
-  env = process.env,
   run = defaultRun,
   read = defaultRead,
 } = {}) {
   if (platform === "darwin") return probeMac(target, run);
-  if (platform === "win32") return probeWindows(target, env, run);
-  return probeLinux(target, read);
+  if (platform === "win32") return probeWindows(target, run);
+  return probeLinux(read);
 }
 
 function probeMac(target, run) {
-  const out = [];
   const exe = target?.exe || "";
-  if (/^\/(System|usr\/(?!local)|bin|sbin|Applications\/(Safari|Mail|Messages)\.app)/.test(exe)) {
-    out.push({ id: "sip", blocking: true,
+  if (/^\/(System\/|usr\/(?!local\/)|bin\/|sbin\/|Applications\/(Safari|Mail|Messages)\.app\/)/.test(exe)) {
+    return [{ id: "sip", blocking: true,
       detail: `${exe} is a system binary protected by System Integrity Protection.`,
-      remedy: "System apps are out of scope. Morse won't disable SIP; point it at an app you installed yourself." });
-    return out;
+      remedy: "System apps are out of scope. Morse won't disable SIP; point it at an app you installed yourself." }];
   }
-  // Prefer the signing info the target producer already read; fall back to codesign.
+  // Prefer the signing info the target producer read; fall back to codesign.
   const sig = target?.signing || null;
-  let hardened = sig?.hardened, getTaskAllow = sig?.entitlements?.["com.apple.security.get-task-allow"];
+  let hardened = sig?.hardened;
+  let getTaskAllow = sig?.entitlements?.["com.apple.security.get-task-allow"] === true;
   if (hardened == null) {
-    const info = run("codesign", ["--display", "--verbose=2", "--entitlements", "-", exe]);
+    const info = exe ? run("codesign", ["--display", "--verbose=2", "--entitlements", "-", exe]) : null;
     if (info == null) {
-      out.push({ id: "signing-unknown", blocking: false,
-        detail: "Couldn't read the code signature (codesign unavailable or not a signed bundle).",
-        remedy: "If attach fails, the hardened runtime is the likely cause." });
-      return out;
+      return [{ id: "signing-unknown", blocking: false,
+        detail: "Couldn't read the code signature (codesign unavailable or the app isn't signed).",
+        remedy: "If attaching fails, the hardened runtime is the likely cause." }];
     }
-    hardened = /flags=.*runtime/i.test(info);
-    getTaskAllow = /com\.apple\.security\.get-task-allow\b[^<]*<true/i.test(info);
+    hardened = /flags=0x[0-9a-f]+\([^)]*\bruntime\b/i.test(info);
+    getTaskAllow = /com\.apple\.security\.get-task-allow[\s\S]{0,80}?<true\s*\/>|\[Key\] com\.apple\.security\.get-task-allow\s*\n\s*\[Value\]\s*\n\s*\[Bool\] true/i.test(info);
   }
   if (hardened && !getTaskAllow) {
-    out.push({ id: "hardened-runtime", blocking: true,
-      detail: "This app uses the hardened runtime without get-task-allow, so macOS won't let any debugger (or Frida) attach.",
-      remedy: "Native instrumentation needs a build you can debug: a debug build, or — only for an app you're entitled to re-sign — one you re-sign yourself. Morse won't strip or forge the app's signature." });
+    return [{ id: "hardened-runtime", blocking: true,
+      detail: "This app uses the hardened runtime without get-task-allow, so macOS won't let a debugger (or Frida) attach.",
+      remedy: "Native instrumentation needs a build you can debug. Morse won't strip or forge the app's signature; the web and ui adapters may still work." }];
   }
-  return out;
+  return [];
 }
 
-function probeWindows(target, env, run) {
+function probeWindows(target, run) {
   const out = [];
-  const groups = run("whoami", ["/groups"]) || "";
-  const mine = /High Mandatory Level/i.test(groups) ? "high"
-    : /System Mandatory Level/i.test(groups) ? "system"
-    : /Medium Mandatory Level/i.test(groups) ? "medium" : "unknown";
-  out.push({ id: "integrity", blocking: false,
-    detail: `Morse is running at ${mine} integrity.`,
-    remedy: "If the target runs elevated (as administrator or System), it's at a higher integrity level and can't be opened from here. Run both the same way — don't elevate just to get around a protection." });
   if (target?.signing?.ppl) {
     out.push({ id: "ppl", blocking: true,
       detail: "The target is a Protected Process (PPL). The OS blocks handles to it by design.",
       remedy: "Protected processes are out of scope." });
   }
+  const groups = run("whoami", ["/groups"]) || "";
+  const mine = /High Mandatory Level/i.test(groups) ? "high"
+    : /System Mandatory Level/i.test(groups) ? "system"
+    : /Medium Mandatory Level/i.test(groups) ? "medium" : null;
+  if (mine) out.push({ id: "integrity", blocking: false,
+    detail: `Morse is running at ${mine} integrity.`,
+    remedy: "A target running elevated (as administrator) can't be opened from a lower level. Run both the same way; don't elevate just to get around a protection." });
   return out;
 }
 
-function probeLinux(target, read) {
+function probeLinux(read) {
   const out = [];
   const scope = (read("/proc/sys/kernel/yama/ptrace_scope") || "").trim();
+  // Morse's own capabilities decide whether it may ptrace, not the target's.
+  const self = read("/proc/self/status") || "";
+  const capEff = /CapEff:\s*([0-9a-f]+)/i.exec(self)?.[1];
+  const hasCap = capEff ? hasPtraceCap(capEff) : null;
   if (scope && scope !== "0") {
-    const blocking = scope !== "1";
+    // 1: only descendants, unless the tracer has CAP_SYS_PTRACE.
+    // 2: only with CAP_SYS_PTRACE.  3: never.
+    const blocking = scope === "3" || (scope === "2" && hasCap !== true);
     out.push({ id: "ptrace_scope", blocking,
-      detail: `kernel.yama.ptrace_scope is ${scope}, which restricts attaching to a process you didn't fork.`,
+      detail: `kernel.yama.ptrace_scope is ${scope}, which restricts attaching to a process Morse didn't start.`,
       remedy: scope === "1"
-        ? "Attach may still work for a process Morse launched. Otherwise this is your kernel setting to change (sysctl kernel.yama.ptrace_scope=0) if it's your machine and you accept the trade-off; Morse won't change it for you."
-        : "Non-child attach is blocked by your kernel. Change kernel.yama.ptrace_scope yourself if it's your machine; Morse won't change it for you." });
+        ? "Attaching to an already-running app may be refused. Changing kernel.yama.ptrace_scope is your decision on your machine; Morse won't change it for you."
+        : "Attaching is blocked by your kernel setting. Morse won't change it or raise its own privileges." });
   }
-  const status = read(`/proc/${target?.pid}/status`) || read("/proc/self/status") || "";
-  const capEff = /CapEff:\s*([0-9a-f]+)/i.exec(status)?.[1];
-  if (capEff && !hasPtraceCap(capEff)) {
+  if (hasCap === false && scope !== "0" && scope !== "") {
     out.push({ id: "cap_sys_ptrace", blocking: false,
-      detail: "This environment doesn't appear to grant CAP_SYS_PTRACE (common inside containers).",
-      remedy: "Run Morse where you have ptrace capability; Morse won't try to raise its own privileges." });
+      detail: "Morse doesn't hold CAP_SYS_PTRACE (normal for a desktop session; common inside containers).",
+      remedy: "Morse won't try to raise its own privileges." });
   }
   return out;
 }
 
 // CAP_SYS_PTRACE is bit 19.
 function hasPtraceCap(hex) {
-  try { return (BigInt("0x" + hex) & (1n << 19n)) !== 0n; } catch { return true; }
+  try { return (BigInt("0x" + hex) & (1n << 19n)) !== 0n; } catch { return null; }
 }
 
-// ---- One verdict ----------------------------------------------------------
+// ---- One verdict -----------------------------------------------------------
 
-// { attachable, gate, restrictions, screen?, text }. When `part` is given its
-// intent is screened too, and a refusal there makes the whole thing not ok.
+// { attachable, gate, restrictions, screen, text }. When `part` is given its
+// purpose is screened too, and a refusal there makes the whole thing not ok.
 export function assess(target, opts = {}) {
   const gate = authorizeTarget(target, opts);
   const screen = opts.part ? screenPart(opts.part) : { ok: true };
   const restrictions = gate.ok ? probeRestrictions(target, opts) : [];
-  const blocked = restrictions.filter(r => r.blocking);
+  const blocked = restrictions.some(r => r.blocking);
   return {
-    attachable: gate.ok && screen.ok && blocked.length === 0,
+    attachable: gate.ok && screen.ok && !blocked,
     gate,
     screen,
     restrictions,
@@ -208,13 +240,12 @@ export function assess(target, opts = {}) {
 
 export function summarise({ gate, screen = { ok: true }, restrictions = [] }) {
   const lines = [];
-  if (gate && !gate.ok) lines.push(`x not attaching: ${gate.reason}`);
-  else if (gate) lines.push(`ok ${gate.reason}`);
+  if (gate) lines.push(gate.ok ? `ok ${gate.reason}` : `x not attaching: ${gate.reason}`);
   if (screen && !screen.ok) lines.push(`x ${screen.reason}`);
   for (const r of restrictions) {
     lines.push(`${r.blocking ? "x" : "!"} ${r.detail}`);
     if (r.remedy) lines.push(`    ${r.remedy}`);
   }
-  if (lines.length === (gate ? 1 : 0) && (!screen || screen.ok)) lines.push("No platform restrictions detected.");
+  if (gate?.ok && screen?.ok !== false && restrictions.length === 0) lines.push("No platform restrictions detected.");
   return lines.join("\n");
 }

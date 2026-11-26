@@ -1,93 +1,85 @@
 // Applying and reverting a mod, transactionally across its parts.
 //
-// applyMod(mod, sessionsByAdapter, { backend }) applies every part of a mod —
-// web/native/ui through the matching adapter session, backend parts through the
-// backend manager. It is all-or-nothing: if any part fails, everything already
-// applied for this mod is reverted and the error is returned. On success it
-// returns a transaction with the live handles and a revert().
+// applyMod(mod, sessions, { backend }) applies every part of a mod: web,
+// native and ui parts through the adapter session of that name, backend parts
+// through the backend manager. All or nothing: if any part fails, everything
+// already applied for this mod is reverted and the error is returned.
 //
-//   sessionsByAdapter = { web?: session, native?: session, ui?: session }
-//   backend           = a backend manager (src/mods/backend.js) — only needed
-//                       when the mod has a backend part.
+//   sessions = { web?, native?, ui? }  adapter sessions (src/adapters)
+//   backend  = { ensureRunning(), deployFeature(idOrDir) }  only for backend parts
 //
-// Note on backend parts: applying one deploys the feature (idempotent) and makes
-// sure the backend is running. Reverting a mod reverts its adapter parts; it
-// does NOT undeploy the feature, because features are shared, hot-loaded and
-// harmless when idle, and another mod may use the same one. Remove a feature
-// explicitly through the backend manager when nothing references it.
+// Backend parts go first, so the feature is up before any web part's code
+// calls it, and each one is granted to the web session (grantBackend): the page
+// may then reach that feature, and no other, through morse.backend(). Revert
+// takes the grant back. It does not undeploy the feature: features are shared,
+// idle when unused, and another mod may use the same one.
+//
+// Returns { ok:true, mod, parts:[{ index, adapter, handle }], backend:[{ index, feature }] }
+//      or { ok:false, error, failedIndex? }.
+// revertTransaction(tx, sessions?) undoes a transaction; calling it again only
+// retries what didn't revert the first time.
 
 import { validateMod, adapterForPart } from "./schema.js";
 import { screenPart } from "../adapters/boundaries.js";
 import { applyBackendPart } from "./backend.js";
 
-// Returns:
-//   { ok:true, mod, parts:[{index, adapter, handle}], backend:[{feature}], revert }
-//   { ok:false, error, failedIndex?, reverted:true }
-export async function applyMod(mod, sessionsByAdapter = {}, { backend = null, validate = true } = {}) {
+const STATE = Symbol("morse.tx");
+
+export async function applyMod(mod, sessions = {}, { backend = null, validate = true } = {}) {
   if (validate) {
     const v = validateMod(mod);
     if (!v.ok) return { ok: false, error: `invalid mod: ${[...v.errors, ...v.partErrors.map(p => `part ${p.index}: ${p.errors.join(", ")}`)].join("; ")}` };
   }
-  // A whole-mod boundary screen (request/title + per part) before anything runs.
-  const modScreen = screenPart({ intent: mod.intent, title: mod.title, request: mod.request });
+  const modScreen = screenPart({ intent: mod.intent, title: mod.title, request: mod.request, description: mod.description });
   if (!modScreen.ok) return { ok: false, error: modScreen.reason };
 
-  const applied = [];      // { index, adapter, handle } for revert
-  const backendParts = [];
+  const tx = { ok: true, mod, parts: [], backend: [] };
+  Object.defineProperty(tx, STATE, { value: { sessions, releases: [] } });
+  const order = mod.parts.map((part, index) => ({ part, index }))
+    .sort((a, b) => (a.part.kind === "backend" ? 0 : 1) - (b.part.kind === "backend" ? 0 : 1));
 
-  const rollback = async () => {
-    for (const a of applied.reverse()) {
-      const session = sessionsByAdapter[a.adapter];
-      try { await session?.revert(a.handle); } catch {}
-    }
-    applied.length = 0;
-  };
-
-  for (let i = 0; i < mod.parts.length; i++) {
-    const part = mod.parts[i];
+  for (const { part, index } of order) {
     try {
-      if (part.kind === "backend") {
-        const r = await applyBackendPart(part, backend);
-        backendParts.push({ index: i, feature: r.feature, endpoint: r.endpoint });
-        continue;
-      }
       const screen = screenPart(part);
       if (!screen.ok) throw new Error(screen.reason);
+      if (part.kind === "backend") {
+        const { feature, endpoint } = await applyBackendPart(part, backend);
+        tx.backend.push({ index, feature });
+        if (typeof sessions.web?.grantBackend === "function") tx[STATE].releases.push(sessions.web.grantBackend(feature, endpoint));
+        continue;
+      }
       const adapter = adapterForPart(part);
-      const session = sessionsByAdapter[adapter];
-      if (!session) throw new Error(`no ${adapter} session is attached for this part`);
+      const session = sessions[adapter];
+      if (!session) throw new Error(`no ${adapter} adapter is attached for this part`);
       const { handle } = await session.apply(part);
-      applied.push({ index: i, adapter, handle });
+      tx.parts.push({ index, adapter, handle });
     } catch (e) {
-      await rollback();
-      return { ok: false, error: `part ${i} (${part.kind}) failed: ${e.message}`, failedIndex: i, reverted: true };
+      await revertTransaction(tx);
+      return { ok: false, error: `part ${index} (${part.kind}) failed: ${e.message}`, failedIndex: index };
     }
   }
-
-  const tx = {
-    ok: true,
-    mod,
-    parts: applied.slice(),
-    backend: backendParts.slice(),
-    async revert() { return revertTransaction(tx, sessionsByAdapter); },
-  };
   return tx;
 }
 
-// Revert a transaction (or any { parts:[{adapter,handle}] }) in reverse order.
-// Returns { ok, failures:[{adapter, error}] }.
-export async function revertTransaction(tx, sessionsByAdapter = {}) {
+// { ok, failures:[{ adapter, index, error }] }. `sessions` defaults to the ones
+// the transaction was applied with.
+export async function revertTransaction(tx, sessions) {
+  if (!tx || !Array.isArray(tx.parts)) return { ok: false, failures: [{ error: "not a transaction from applyMod" }] };
+  if (tx.parts.some(p => !p || !p.handle || !p.adapter)) return { ok: false, failures: [{ error: "that is a mod, not the transaction applyMod returned; nothing was reverted" }] };
+  const state = tx[STATE] || { sessions: {}, releases: [] };
+  const by = sessions || state.sessions;
   const failures = [];
-  const parts = (tx?.parts || []).slice().reverse();
-  for (const p of parts) {
-    const session = sessionsByAdapter[p.adapter];
-    try { const ok = await session?.revert(p.handle); if (ok === false) failures.push({ adapter: p.adapter, error: "revert returned false" }); }
-    catch (e) { failures.push({ adapter: p.adapter, error: e.message }); }
+  for (const p of tx.parts.slice().reverse()) {
+    if (p.reverted) continue;
+    const session = by[p.adapter];
+    if (!session) { failures.push({ adapter: p.adapter, index: p.index, error: `no ${p.adapter} session to revert with` }); continue; }
+    try {
+      if ((await session.revert(p.handle)) === false) failures.push({ adapter: p.adapter, index: p.index, error: "the adapter couldn't revert it" });
+      else p.reverted = true;
+    } catch (e) { failures.push({ adapter: p.adapter, index: p.index, error: e.message }); }
   }
+  for (const release of state.releases.splice(0)) { try { release(); } catch {} }
   return { ok: failures.length === 0, failures };
 }
 
-// revertMod: revert a previously-applied mod given its transaction.
-export async function revertMod(tx, sessionsByAdapter = {}) {
-  return revertTransaction(tx, sessionsByAdapter);
-}
+export const revertMod = revertTransaction;
