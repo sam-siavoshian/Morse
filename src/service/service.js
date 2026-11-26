@@ -106,7 +106,29 @@ export async function createService({
       return m;
     },
     async "mods.toggle"(p) { const m = await comp.mods.setActive(str(p, "id"), bool(p, "active")); modsChanged("toggled", m.id); return m; },
-    async "mods.remove"(p) { const id = str(p, "id"); await comp.mods.remove(id); modsChanged("removed", id); return { ok: true }; },
+    // Removing a kept change takes all of it away: its parts come off the app
+    // (the watcher reverts them), and the Morse Backend features it brought,
+    // with their data, go too, unless another saved mod still uses them. The
+    // bar's confirmation says so. Undo of a preview does the same
+    // (sessions.js removeNewFeatures).
+    async "mods.remove"(p) {
+      const id = str(p, "id");
+      const mod = await comp.mods.get(id).catch(() => null);
+      await comp.mods.remove(id);
+      modsChanged("removed", id);
+      const features = (m) => (m?.parts || []).filter((x) => x?.kind === "backend" && x.feature).map((x) => x.feature);
+      const mine = [...new Set(features(mod))];
+      const removedFeatures = [];
+      if (mine.length) {
+        const rest = await comp.mods.list().catch(() => null);
+        const used = new Set((rest || []).flatMap(features));
+        for (const f of mine) {
+          if (!rest || used.has(f)) continue; // can't tell, or still in use: keep it
+          try { await comp.backend.removeFeature(f); removedFeatures.push(f); } catch (e) { log("remove feature", f, e?.message || e); }
+        }
+      }
+      return { ok: true, removedFeatures };
+    },
     "mods.export": (p) => comp.mods.export(str(p, "id")),
     async "mods.import"(p) {
       if (p.payload == null) throw new RpcError("payload is required (the exported mod)", RPC.invalidParams);
