@@ -2,13 +2,13 @@
 
 # Morse: a universal shortcut for your apps
 
-### Press it over any app. Say what you want. Morse changes the app to match.
+### Add the features your closed-source apps are missing — and host them yourself.
 
-**Reverse engineer the software you run. Remove what you don't want, add what's missing — client-side, or with a fast local backend Morse runs for you.**
+**Press the shortcut over any app, describe a feature, and an agent reverse engineers the app and builds it: the part inside the app, the server behind it, and the data it keeps — all running on your machine.**
 
 **[Website](https://getmorse.vercel.app/) · [Architecture](ARCHITECTURE.md) · [Developer guide](docs/dev/README.md)**
 
-[Quick start](#quick-start) · [How Morse works](#how-morse-works) · [What you can change](#what-you-can-change) · [The Morse Backend](#the-morse-backend) · [Boundaries](#boundaries) · [FAQ](#faq)
+[Quick start](#quick-start) · [How Morse works](#how-morse-works) · [What you can build](#what-you-can-build) · [The Morse Backend](#the-morse-backend) · [Boundaries](#boundaries) · [FAQ](#faq)
 
 </div>
 
@@ -18,24 +18,35 @@
 
 ---
 
-Your apps shipped the vendor's version. Morse lets you keep your own. Press the
-Morse shortcut over **any** app — a website, an Electron app like Slack or
-Spotify, or a native app like Notes or Photoshop — say what you want in plain
-words, and an agent studies how that app works and changes it to match. Save
-your change as a **mod** you can read, turn off, and share.
+A closed-source app is two things you don't control: the client on your
+computer and the vendor's backend. When the feature you need isn't there, you
+wait. Morse adds a third thing you do control: the **Morse Backend**, a small
+server on your own machine — a workshop where the features you add are built
+and self-hosted.
 
-Morse has no server and no account of its own. It drives the coding agent you
-already have — Claude Code, Codex, or an API key — and it runs entirely on your
-machine.
+Press the Morse shortcut over **any** app — Spotify, Slack, Teams, Apple Notes,
+Photoshop, an app nobody has documented — and describe a feature. An agent
+studies how the app works down to the binary with
+[REA (Reverse Engineer Anything)](https://github.com/morluto/rea), then builds
+the feature in three parts:
 
-**What's new in this version:** Morse is no longer limited to apps it can reach
-over the browser's debugging protocol, and you no longer open apps "through"
-Morse. It runs quietly in the background; the shortcut works over whatever app
-is in front of you. Under the hood it uses
-[REA (Reverse Engineer Anything)](https://github.com/morluto/rea) to understand
-any app — Electron, native binaries, .NET, and more — and it can stand up a
-small local backend so a change can involve server-side work, not just the
-screen.
+1. **In the app:** the part you see and use, added to the running app.
+2. **On your Morse Backend:** the server code the feature needs.
+3. **In its own storage:** the data the feature keeps, on your machine.
+
+The vendor's backend keeps doing everything it already did; your feature lives
+beside it. You save the whole thing as a **mod** you can read, turn off, move
+to another machine, and share.
+
+Morse has no cloud and no account. It drives the coding agent you already have
+— Claude Code, Codex, or an API key — and everything, the backend included,
+runs on your computer.
+
+**Why this version exists:** the previous Morse reached only Chromium and
+Electron apps over the browser's debugging protocol, and was good for small
+changes — hiding a panel, recolouring a page. It couldn't build a real feature,
+because a real feature needs a server and data. This version works on any
+binary, and every feature can have a backend.
 
 ## Quick start
 
@@ -103,35 +114,50 @@ are real captures of the overlay in each state, taken over a stand-in window.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design.
 
-## What you can change
+## What you can build
 
-These are **examples to try**, not recorded claims:
+Features, not tweaks. Each of these is a **request to try**, not a recorded
+result, and each needs all three parts:
 
-| The app | Tell Morse |
-| --- | --- |
-| **YouTube** | "Remove Shorts and recommendations. Make the home page subscriptions-only." |
-| **Spotify** | "Add a CSV export for the tracks on this playlist: name, artist, album." |
-| **Slack** | "Give me a keyboard command palette for the actions on this screen." |
-| **A native app** | "Add a button that announces the current item for a screen reader." |
-| **An article behind an overlay** | "Remove the overlay and let me scroll." The article must already be loaded. |
+| The app | Tell Morse | In the app | On your Morse Backend | Stored |
+| --- | --- | --- | --- | --- |
+| **Spotify** | "Add synced lyrics to songs that don't have any." | Lyrics under the player, in time with the song | Transcribes the audio you're playing, with timestamps | Lyrics per track, so each song is done once |
+| **Slack** | "Let me schedule messages to send later." | A *Send later* option in the composer, and a list of what's queued | A scheduler that wakes at the right time | The queue, which survives a restart |
+| **Claude Desktop, ChatGPT** | "Keep a searchable archive of all my conversations." | A search box that finds any past conversation | Indexes each conversation as it happens | The archive, searchable by meaning |
+| **Apple Notes** | "Link related notes and show them beside the one I'm reading." | A *Related* panel | Finds related notes by meaning | An index of your notes |
+| **Microsoft Teams** | "Give every meeting a summary and a list of action items." | A summary panel after each call | Transcribes and summarises | Summaries and action items you can search |
+| **AutoCAD** | "Track every part in my drawings and warn me when stock runs low." | A parts panel beside the drawing | Counts parts across drawings | A parts inventory |
 
-Simple apps (Slack, Discord, VS Code) work out of the box. More complex ones —
-Claude Desktop, ChatGPT Desktop, Microsoft Teams, Photoshop — are reached
-through the native and accessibility adapters; what's possible depends on the
-app and your platform, and `morse doctor` is honest about it.
+Small changes — hiding something, rearranging a screen — still work, but they
+aren't the point.
+
+**Status, honestly:** the parts are built and tested separately: reading apps
+with REA, changing running programs, hosting features on the Morse Backend,
+and running the agent. A full feature like the ones above hasn't yet been built
+end to end by the agent on a real app. That's the next milestone, and
+`morse doctor` tells you what works on your machine today.
 
 ## The Morse Backend
 
-Some features need server-side work. You can't change a vendor's backend — but
-Morse can add a **third box**: a small backend it runs locally, beside the app's
-client and the vendor's own backend (which stays untouched and keeps doing
-everything it already did). New features that need a server live there.
+```
+   the app's client  ───────►  the vendor's backend   (untouched; everything it already did)
+          │
+          └──── your feature ►  your Morse Backend     (on your machine: the features you add)
+                                  ├─ feature: synced lyrics   ─ its code, its data
+                                  ├─ feature: send later      ─ its code, its data
+                                  └─ feature: …
+```
 
-For example: *"add synced lyrics to a song that has none."* The client part of
-the mod sends the audio you're already playing to a Morse Backend feature, which
-transcribes it with timestamps and hands back lines the client displays. The
-agent writes that feature and Morse hosts it — as a Docker container when Docker
-is available, otherwise a plain local process. It listens only on your machine.
+You can't change a vendor's backend, and you don't need to. The Morse Backend
+is your own small server, on your own machine, where each feature you add gets
+its own code, its own storage and its own background jobs, kept apart from the
+others. The agent writes a feature, Morse hosts it — in a Docker container when
+Docker is available, otherwise as a plain local process — and the part of the
+feature inside the app talks to it. It listens only on your machine, behind a
+token.
+
+It's how a closed-source app becomes one you self-host features for: they keep
+working if the vendor never ships them, and they and their data are yours.
 
 ## Boundaries
 

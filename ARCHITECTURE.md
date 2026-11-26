@@ -1,8 +1,13 @@
 # Morse v2 architecture
 
-Morse is a universal shortcut: press the Morse hotkey over **any** app, say what
-you want, and an agent reverse engineers the app and changes it. This document
-is the contract every part of the codebase is built against.
+Morse lets people add real features to closed-source apps and self-host them.
+Press the Morse hotkey over **any** app — any binary, on any OS — describe a
+feature, and an agent reverse engineers the app and builds the feature in three
+parts: a client part inside the running app, a backend part hosted on the
+person's own **Morse Backend**, and the data that feature keeps. Cosmetic
+changes are possible but are the small case; the architecture exists for
+features that need a server and storage. This document is the contract every
+part of the codebase is built against.
 
 ## What changed from v1
 
