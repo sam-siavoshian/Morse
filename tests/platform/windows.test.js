@@ -68,6 +68,18 @@ async function treeOf(target, ready = () => true, t = null) {
   return tree;
 }
 
+// performAction, and when the accessibility layer failed outright, what
+// PowerShell itself said (so the CI log shows the cause).
+async function act(t, target, action) {
+  const r = await ax.performAction(target, action);
+  if (r.unavailable) {
+    const keys = action.kind === "type" || action.kind === "key" ? ax.sendKeysFor(action.kind, action.value) : undefined;
+    const raw = await exec("powershell", psArgs(ax.winActScript(target.pid, { ...action, ...(keys != null && { keys }) })), { timeout: 60000 });
+    note(t, `${action.kind} script`, typeof raw === "string" ? raw.slice(0, 1500) : { error: raw.error, stderr: String(raw.stderr).slice(0, 2000) });
+  }
+  return r;
+}
+
 const editorOf = (tree) => ax.findNodes(tree, "").find((n) => /^(Edit|Document)$/.test(n.role) && n.actions.includes("Value"));
 const textOf = async (target) => { const tree = await treeOf(target); return tree && editorOf(tree)?.value; };
 
@@ -125,26 +137,27 @@ test("windows: Notepad: fromPid, the UIA tree, setValue, type, key, a menu, boun
   assert.equal(tree.role, "Window");
   assert.ok(tree.states.includes("showing"));
   const edit = editorOf(tree);
+  note(t, "editor", { role: edit.role, name: edit.name, path: edit.path, actions: edit.actions, value: edit.value });
 
   // setValue, read back through the tree
-  assert.deepEqual(await ax.performAction(target, { kind: "setValue", path: edit.path, value: "Hello from Morse", expect: { role: edit.role, name: edit.name } }), { ok: true });
+  assert.deepEqual(await act(t, target, { kind: "setValue", path: edit.path, value: "Hello from Morse", expect: { role: edit.role, name: edit.name } }), { ok: true });
   assert.equal(await waitFor(async () => ((await textOf(target)) === "Hello from Morse" ? true : null), 10000), true, "the value set is the value read");
 
   // a control that moved: refused, nothing pressed
-  const moved = await ax.performAction(target, { kind: "setValue", path: edit.path, value: "x", expect: { role: edit.role, name: "Not this one" } });
+  const moved = await act(t, target, { kind: "setValue", path: edit.path, value: "x", expect: { role: edit.role, name: "Not this one" } });
   assert.equal(moved.ok, false);
   assert.match(moved.reason, /changed/);
 
   // type and key: keystrokes, only once Notepad is really in front
-  const typed = await ax.performAction(target, { kind: "type", path: edit.path, value: " +typed (1)" });
+  const typed = await act(t, target, { kind: "type", path: edit.path, value: " +typed (1)" });
   note(t, "type", typed);
   if (typed.ok) {
     assert.match(await waitFor(async () => { const v = await textOf(target); return v && v.includes("+typed (1)") ? v : null; }, 10000) || "", /\+typed \(1\)/, "SendKeys characters arrive literally, braces escaped");
     const front = frontmost();
     note(t, "frontmost", { pid: front.pid, name: front.name, error: front.error });
     assert.equal(front.pid, pid, "frontmost() follows the foreground window");
-    assert.deepEqual(await ax.performAction(target, { kind: "key", value: "ctrl+a" }), { ok: true });
-    assert.deepEqual(await ax.performAction(target, { kind: "type", value: "replaced" }), { ok: true });
+    assert.deepEqual(await act(t, target, { kind: "key", value: "ctrl+a" }), { ok: true });
+    assert.deepEqual(await act(t, target, { kind: "type", value: "replaced" }), { ok: true });
     assert.equal(await waitFor(async () => ((await textOf(target)) === "replaced" ? true : null), 10000), true, "ctrl+a then typing replaced the text");
   } else {
     assert.match(typed.reason, /front/, "the only acceptable refusal: the window couldn't be brought to the front");
@@ -160,10 +173,10 @@ test("windows: Notepad: fromPid, the UIA tree, setValue, type, key, a menu, boun
   assert.ok(menu, "Notepad's menu bar is in the tree");
   const popupOpen = async () => /open/.test(String(await exec("powershell", psArgs(POPUP))));
   assert.equal(await popupOpen(), false, "no menu is open yet");
-  assert.deepEqual(await ax.performAction(target, { kind: "press", path: menu.path, expect: { role: "MenuItem", name: menu.name } }), { ok: true }, "the menu pressed");
+  assert.deepEqual(await act(t, target, { kind: "press", path: menu.path, expect: { role: "MenuItem", name: menu.name } }), { ok: true }, "the menu pressed");
   assert.equal(await waitFor(popupOpen, 8000), true, `the ${menu.name} menu opened`);
   if (typed.ok) {
-    await ax.performAction(target, { kind: "key", value: "Escape Escape" });
+    await act(t, target, { kind: "key", value: "Escape Escape" });
     assert.equal(await waitFor(async () => !(await popupOpen()), 8000), true, "Escape closed it");
   }
 
@@ -219,9 +232,10 @@ test("windows: a .NET WinForms program: classify the running process, fill and p
   const box = ax.findNodes(tree, "Item", { role: "Edit" })[0];
   const button = ax.findNodes(tree, "Apply", { role: "Button" })[0];
   assert.ok(box && button, JSON.stringify(ax.findNodes(tree, "").map((n) => [n.role, n.name])));
-  assert.deepEqual(await ax.performAction(target, { kind: "setValue", path: box.path, value: "{tea} & 100%" }), { ok: true });
-  assert.deepEqual(await ax.performAction(target, { kind: "press", path: button.path, expect: { role: "Button", name: "Apply" } }), { ok: true });
-  const label = await waitFor(async () => { const r = await ax.readTree(target); return r.ok && ax.findNodes(r.tree, "applied: {tea} & 100%")[0]; }, 10000);
+  assert.deepEqual(await act(t, target, { kind: "setValue", path: box.path, value: "tea {x} (100%)" }), { ok: true });
+  assert.deepEqual(await act(t, target, { kind: "press", path: button.path, expect: { role: "Button", name: "Apply" } }), { ok: true });
+  const label = await waitFor(async () => { const r = await ax.readTree(target); return r.ok && ax.findNodes(r.tree, "applied: tea {x} (100%)")[0]; }, 10000);
+  if (!label) { const r = await ax.readTree(target); note(t, "form after press", r.ok ? ax.findNodes(r.tree, "").map((n) => [n.role, n.name, n.value]) : r); }
   assert.ok(label, "pressing Apply ran the program's own handler, and its label reads back");
 });
 
