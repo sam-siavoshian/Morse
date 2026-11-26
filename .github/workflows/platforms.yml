@@ -59,7 +59,27 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         continue-on-error: true
-        run: node --test --test-timeout=300000 tests/integration/e2e.test.js 2>&1 | grep -E "^(not )?ok|error:|# (pass|fail)" | cut -c1-600
+        run: |
+          cat > "$RUNNER_TEMP/chrome-probe.mjs" <<'JS'
+          import http from "node:http"; import { spawn } from "node:child_process"; import { mkdtempSync } from "node:fs"; import os from "node:os"; import path from "node:path"; import { createRequire } from "node:module";
+          const CHROME = createRequire(import.meta.url)(process.env.NODE_PATH + "/playwright").chromium.executablePath();
+          const srv = http.createServer((q, s) => { console.log("  server got", q.url); s.end("<title>hi</title>hi"); });
+          await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+          const url = `http://127.0.0.1:${srv.address().port}/`;
+          for (const [label, extra, opts] of [["node-spawn port=9334", ["--remote-debugging-port=9334"], {}], ["node-spawn port=0", ["--remote-debugging-port=0"], {}], ["detached", ["--remote-debugging-port=9335"], { detached: true }]]) {
+            const prof = mkdtempSync(path.join(os.tmpdir(), "probe-"));
+            const c = spawn(CHROME, ["--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${prof}`, ...extra, url], { stdio: ["ignore", "ignore", "pipe"], ...opts });
+            let err = ""; c.stderr.on("data", (d) => (err += d));
+            await new Promise((r) => setTimeout(r, 9000));
+            const port = extra[0].endsWith("=0") ? (await import("node:fs")).readFileSync(path.join(prof, "DevToolsActivePort"), "utf8").split("\n")[0] : extra[0].split("=")[1];
+            const list = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json()).catch((e) => e.message);
+            console.log(label, JSON.stringify(Array.isArray(list) ? list.filter((x) => x.type === "page").map((x) => x.url) : list), "| stderr:", err.slice(-400).replace(/\s+/g, " "));
+            c.kill();
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+          srv.close();
+          JS
+          node "$RUNNER_TEMP/chrome-probe.mjs"
       - name: npm test
         shell: bash
         run: npm test 2>&1 | tee test.log; exit ${PIPESTATUS[0]}

@@ -52,6 +52,8 @@ public static class MorseWin {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, string l);
   [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("oleacc.dll")] static extern int AccessibleObjectFromPoint(POINT pt, [MarshalAs(UnmanagedType.Interface)] out IAccessible acc, out object child);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; }
   [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
     public int cbSize, flags; public IntPtr active, focus, capture, menuOwner, moveSize, caret; public RECT caretRect;
@@ -76,6 +78,19 @@ public static class MorseWin {
     try { AccessibleChildren(a, 0, n, arr, out got); } catch { got = 0; }
     var o = new object[got]; Array.Copy(arr, o, got); return o;
   }
+  // The MSAA object at a point on screen, when it has this name: the way to
+  // press a Win32 control whose UIA pattern refuses (a menu bar item whose
+  // ExpandCollapse throws "Operation cannot be performed").
+  public static string PressAt(double x, double y, string name) {
+    IAccessible a; object child; var pt = new POINT(); pt.x = (int)x; pt.y = (int)y;
+    if (AccessibleObjectFromPoint(pt, out a, out child) != 0 || a == null) return null;
+    try {
+      if ((a.get_accName(child) ?? "") != (name ?? "")) return null;
+      if (string.IsNullOrEmpty(a.get_accDefaultAction(child))) return null;
+      a.accDoDefaultAction(child); return "ok";
+    } catch { return null; }
+  }
+
   public static IntPtr HwndOf(IAccessible a) { IntPtr h = IntPtr.Zero; try { WindowFromAccessibleObject(a, out h); } catch { } return h; }
 
   // A UIA element, or the MSAA object for its window when UIA sees only a bare Win32 pane.
@@ -220,6 +235,15 @@ public class UiaNode : MorseNode {
     return o;
   }
   public override string Press() {
+    try { return PressUia(); }
+    catch (Exception) {
+      var r = Rect;
+      var alt = r == null ? null : MorseWin.PressAt(r[0] + r[2] / 2, r[1] + r[3] / 2, Name);
+      if (alt != null) return alt;
+      throw;
+    }
+  }
+  string PressUia() {
     var inv = Pat(InvokePattern.Pattern) as InvokePattern; if (inv != null) { inv.Invoke(); return "ok"; }
     var x = Pat(ExpandCollapsePattern.Pattern) as ExpandCollapsePattern;
     if (x != null) { if (x.Current.ExpandCollapseState == ExpandCollapseState.Expanded) x.Collapse(); else x.Expand(); return "ok"; }
