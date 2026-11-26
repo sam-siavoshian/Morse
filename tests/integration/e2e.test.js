@@ -63,7 +63,10 @@ async function pageServer(t) {
 async function startChromium(url, { debugPort = true } = {}) {
   const profile = tempDir("morse-e2e-chrome-");
   const args = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", `--user-data-dir=${profile}`,
-    ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), ...(debugPort ? ["--remote-debugging-port=0"] : []), url];
+    // Linux: as root, and on hosts that restrict unprivileged user namespaces
+    // (Ubuntu 24.04, GitHub's runners), Chromium's sandbox can't start and the
+    // browser exits at once. Playwright passes this flag by default for the same reason.
+    ...(process.platform === "linux" ? ["--no-sandbox"] : []), ...(debugPort ? ["--remote-debugging-port=0"] : []), url];
   const child = spawn(CHROME, args, { stdio: "ignore", detached: false });
   child.on("error", () => {});
   if (debugPort) await waitUntil(() => existsSync(path.join(profile, "DevToolsActivePort")), 15000, "Chromium up");
