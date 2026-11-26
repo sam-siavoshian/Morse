@@ -1,0 +1,27 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--m-bg); color: var(--m-text); font-family: var(--m-font); -webkit-font-smoothing: antialiased; }
+body { padding: 22px 22px 28px; }
+.s-head { display: flex; align-items: center; gap: 13px; margin-bottom: 22px; }
+.mark { width: 34px; height: 34px; }
+.mark svg { width: 100%; height: 100%; color: var(--m-signal-4); }
+h1 { font: 650 var(--m-text-xl)/1.1 var(--m-font); margin: 0; letter-spacing: var(--m-tracking); }
+.s-head p { margin: 3px 0 0; font: 400 var(--m-text-sm)/1.3 var(--m-font); color: var(--m-text-3); }
+.group { border-top: 1px solid var(--m-line); padding: 14px 0; }
+.group:first-child { border-top: 0; }
+.row { display: flex; align-items: center; gap: 14px; min-height: 42px; }
+.row .lbl { flex: 1; min-width: 0; }
+.row .lbl b { display: block; font: 500 var(--m-text-md)/18px var(--m-font); color: var(--m-text); }
+.row .lbl small { display: block; font: 400 var(--m-text-xs)/15px var(--m-font); color: var(--m-text-3); margin-top: 1px; }
+select, .hotkey {
+  min-width: 150px; height: 32px; border-radius: 8px; border: 1px solid var(--m-line);
+  background: var(--m-raised); color: var(--m-text); padding: 0 10px;
+  font: 450 var(--m-text-md)/1 var(--m-font); outline: 0;
+}
+select:focus { border-color: var(--m-signal-3); box-shadow: 0 0 0 3px var(--m-focus); }
+.hotkey { display: inline-flex; align-items: center; gap: 6px; justify-content: center; font-family: var(--m-mono); color: var(--m-text-2); }
+kbd { font: 500 var(--m-text-xs)/1 var(--m-mono); color: var(--m-text-2); background: var(--m-surface); border: 1px solid var(--m-line); border-radius: 5px; padding: 3px 6px; }
+.switch { width: 40px; height: 24px; border-radius: 999px; border: 0; background: var(--m-line-strong); position: relative; cursor: pointer; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: var(--m-text-2); transition: transform var(--m-fast) var(--m-ease); }
+.switch[aria-checked="true"] { background: var(--m-signal-4); }
+.switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--m-bg); }
+:focus-visible { outline: 2px solid var(--m-signal-3); outline-offset: 2px; }

@@ -1,0 +1,68 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(HERE, "..", "..", "src", "service", "cli.js");
+const FAKE_DAEMON = path.join(HERE, "fixtures", "fake-daemon.js");
+
+function run(args, env, input = "\n\n") {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, ...env, FORCE_COLOR: "0" } });
+    let out = "", err = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    child.on("close", (code) => resolve({ code, out, err }));
+    try { child.stdin.write(input); child.stdin.end(); } catch {}
+  });
+}
+
+test("cli: help and version without a daemon", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "morse-cli-"));
+  const env = { MORSE_HOME: home };
+  const v = await run(["--version"], env);
+  assert.match(v.out, /morse 2\.0\.0/);
+  const h = await run(["--help"], env);
+  assert.match(h.out, /the universal shortcut/);
+  assert.match(h.out, /morse do/);
+  await fs.rm(home, { recursive: true, force: true });
+});
+
+test("cli: status reports when Morse is not running, then when it is", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "morse-cli-"));
+  const env = { MORSE_HOME: home };
+  const down = await run([], env);
+  assert.match(down.out, /not running/);
+
+  // Start the fake daemon on this home's socket.
+  const daemon = spawn(process.execPath, [FAKE_DAEMON], { env: { ...process.env, ...env }, detached: true, stdio: "ignore" });
+  try {
+    // Wait for it to be up.
+    let up = false;
+    for (let i = 0; i < 50 && !up; i++) { const r = await run([], env); up = /running/.test(r.out) && !/not running/.test(r.out); if (!up) await new Promise((r) => setTimeout(r, 100)); }
+    assert.ok(up, "daemon came up");
+
+    const apps = await run(["apps"], env);
+    assert.match(apps.out, /Spotify/);
+
+    const doctor = await run(["doctor"], env);
+    assert.match(doctor.out, /agent/);
+
+    // A full request from the terminal, keeping the result.
+    const did = await run(["do", "hide the sidebar"], { ...env });
+    assert.match(did.out, /Spotify/);
+    assert.match(did.out, /Preview ready|Saved as a mod/);
+
+    const mods = await run(["mods"], env);
+    assert.match(mods.out, /Hide the sidebar/);
+  } finally {
+    const exited = new Promise((r) => daemon.once("close", r));
+    try { process.kill(-daemon.pid); } catch { try { process.kill(daemon.pid); } catch {} }
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
+    for (let i = 0; i < 5; i++) { try { await fs.rm(home, { recursive: true, force: true }); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+  }
+});
