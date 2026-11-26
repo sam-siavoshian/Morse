@@ -1,0 +1,54 @@
+// Export / import a mod as a .morse.json file: the portable, shareable form.
+//
+// Export strips local-only run state (safe-start crash counts) and wraps the mod
+// with a small envelope so an importer can tell what it is and refuse something
+// that isn't a Morse mod. Import validates and re-ids on request so importing
+// your own export back doesn't collide.
+
+import { validateMod, newId, MOD_VERSION } from "./schema.js";
+import { stripState } from "./safe-start.js";
+import { migrateMod, isV1 } from "./migrate.js";
+
+export const ENVELOPE = "morse.mod";
+export const EXPORT_EXT = ".morse.json";
+
+// A JSON string ready to write to <title>.morse.json.
+export function exportMod(mod) {
+  const v = validateMod(mod);
+  if (!v.ok) throw new Error(`can't export an invalid mod: ${v.errors.join("; ")}`);
+  const envelope = {
+    _format: ENVELOPE,
+    _v: 1,
+    exportedAt: new Date().toISOString(),
+    mod: stripState({ ...mod, active: mod.active !== false }),
+  };
+  return JSON.stringify(envelope, null, 2);
+}
+
+// Parse a .morse.json string (or object). Returns { ok, mod } | { ok:false, error }.
+// Accepts a bare mod too (not just the envelope) and migrates a v1 mod on import.
+export function importMod(input, { reId = true } = {}) {
+  let data;
+  if (typeof input === "string") { try { data = JSON.parse(input); } catch (e) { return { ok: false, error: `not valid JSON: ${e.message}` }; } }
+  else data = input;
+  if (!data || typeof data !== "object") return { ok: false, error: "nothing to import" };
+
+  let mod = data._format === ENVELOPE ? data.mod : data;
+  if (!mod || typeof mod !== "object") return { ok: false, error: "no mod in the file" };
+
+  if (isV1(mod)) mod = migrateMod(mod);
+  if (mod.morse !== MOD_VERSION) return { ok: false, error: `unsupported mod version ${mod.morse}` };
+
+  const v = validateMod(mod);
+  if (!v.ok) return { ok: false, error: `invalid mod: ${[...v.errors, ...v.partErrors.map(p => `part ${p.index}: ${p.errors.join(", ")}`)].join("; ")}` };
+
+  const clean = stripState(mod);
+  if (reId) clean.id = newId();
+  return { ok: true, mod: clean };
+}
+
+// A safe filename for an exported mod.
+export function exportFilename(mod) {
+  const base = String(mod?.title || mod?.id || "mod").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "mod";
+  return `${base}${EXPORT_EXT}`;
+}
