@@ -100,3 +100,17 @@ test("probeRestrictions reads codesign's report from stderr (hardened + get-task
     assert.ok(!r.some((x) => x.id === "signing-unknown"), "the report was read");
   } finally { process.env.PATH = old; }
 });
+
+test("probeRestrictions sees the hardened runtime in codesign's stderr (no get-task-allow: blocked)", { skip: process.platform === "win32" && "needs a POSIX shell" }, () => {
+  const bin = new URL("./helpers/bin/", import.meta.url).pathname;
+  const old = { PATH: process.env.PATH, G: process.env.FAKE_GET_TASK_ALLOW };
+  process.env.PATH = `${bin}:${old.PATH}`;
+  process.env.FAKE_GET_TASK_ALLOW = "0";
+  try {
+    const r = probeRestrictions({ platform: "darwin", exe: "/Applications/Shipped.app/Contents/MacOS/Shipped" });
+    assert.deepEqual(r.filter((x) => x.blocking).map((x) => x.id), ["hardened-runtime"], JSON.stringify(r));
+  } finally {
+    process.env.PATH = old.PATH;
+    if (old.G === undefined) delete process.env.FAKE_GET_TASK_ALLOW; else process.env.FAKE_GET_TASK_ALLOW = old.G;
+  }
+});
