@@ -22,7 +22,7 @@ information.
 | **AI tool** | The one Morse will use. If none is found, this line has a !. |
 | **app reader** | The part of Morse that works out how an app works. It downloads itself the first time it's needed. |
 | **Frida** | Needed only for apps that aren't built like web pages. |
-| **Docker** | Optional. With it, the Morse Backend runs walled off from the rest of your computer. |
+| **Docker** | Optional. With it, the Morse server runs walled off from the rest of your computer. |
 | **screen** (Linux) | Morse needs your desktop to show its bar. |
 | **permissions** (macOS) | macOS asks the first time Morse uses an app's buttons and menus. |
 

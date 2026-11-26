@@ -74,7 +74,7 @@ it can change.
 | `morse do "<what you want>"` | Builds a feature in an app |
 | `morse apps` | Lists open apps Morse can change |
 | `morse mods` | Lists your saved features ([more](features.md)) |
-| `morse backend` | Shows the Morse Backend ([more](morse-backend.md)) |
+| `morse backend` | Shows the Morse server ([more](morse-backend.md)) |
 | `morse doctor` | Checks what works on this computer |
 | `morse install-login-item` | Starts Morse when you log in (`--remove` to stop) |
 

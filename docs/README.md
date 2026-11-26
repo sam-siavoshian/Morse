@@ -11,7 +11,7 @@ New here? Start with [Getting started](getting-started.md).
 | [Getting started](getting-started.md) | Install Morse, connect your AI tool, build your first feature |
 | [The Morse app](desktop-app.md) | The shortcut, the bar over your app, and the Morse window |
 | [Your features](features.md) | Turn saved features on or off, remove them, share them |
-| [The Morse Backend](morse-backend.md) | The small program on your computer that runs your features' behind-the-scenes work |
+| [The Morse server](morse-backend.md) | The small program on your computer that runs your features' behind-the-scenes work |
 | [Privacy](privacy.md) | What leaves your computer, and when |
 | [Troubleshooting](troubleshooting.md) | What a message means and what to do |
 

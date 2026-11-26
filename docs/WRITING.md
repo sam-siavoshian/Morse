@@ -38,7 +38,7 @@ Write for someone who uses apps, not someone who builds them.
 | reverse engineer | work out how the app works |
 | overlay | the bar (over your app) |
 | hotkey | the shortcut |
-| self-host, server, backend (alone) | the Morse Backend, on your computer |
+| self-host, server, backend (alone) | the Morse server, on your computer |
 
 ## Words people don't know
 
@@ -69,12 +69,12 @@ that.
 | **Morse** | The product. |
 | **the shortcut** | ⌥Space on macOS, Ctrl+Shift+Space elsewhere. Opens the bar. |
 | **the bar** | What opens over your app, where you describe a feature. |
-| **the Morse window** | The window with Welcome, the Morse Backend and Settings. |
+| **the Morse window** | The window with Welcome, the Morse server and Settings. |
 | **the Morse app** | The desktop app: the icon in the menu bar or tray. |
 | **your AI tool** | Claude Code, Codex, or an API key. Morse uses it to build features. |
 | **feature** | What you ask for and get. |
 | **saved feature** | A feature you kept. Morse adds it back each time you open the app. |
-| **the Morse Backend** | The small program on your computer that runs a feature's behind-the-scenes work and keeps its data. |
+| **the Morse server** | The small program on your computer that runs a feature's behind-the-scenes work and keeps its data. |
 
 ## Keep and Undo
 

@@ -43,8 +43,8 @@ A shared feature contains code that runs inside the app, with the same access
 as the app. Morse does not check what that code does. Only add features from
 people you trust, or read the file first.
 
-**Not done yet:** sharing doesn't include a feature's Morse Backend part. A
-shared feature that needs the Morse Backend won't fully work on someone else's
+**Not done yet:** sharing doesn't include a feature's Morse server part. A
+shared feature that needs the Morse server won't fully work on someone else's
 computer yet.
 
 ## If a feature breaks an app

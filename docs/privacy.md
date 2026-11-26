@@ -5,10 +5,10 @@ This page is checked against Morse's code. If they ever disagree,
 
 ## In short
 
-- There's no Morse account and no Morse server.
+- There's no Morse account, and Morse runs no servers of its own.
 - Morse sends nothing to the people who make Morse. No tracking, no ads, no
   crash reports.
-- Your saved features, their data and the Morse Backend stay on your computer.
+- Your saved features, their data and the Morse server stay on your computer.
 - Something leaves your computer only when you ask for a feature. Then your AI
   coding tool sends it to its AI service.
 
@@ -42,23 +42,23 @@ work folder, `~/.morse/work/`.
 |---|---|
 | Your saved features | `~/.morse/mods/` |
 | What Morse learned about each app | `~/.morse/dossiers/` |
-| The Morse Backend and its data | `~/.morse/backend/` |
+| The Morse server and its data | `~/.morse/backend/` |
 | Settings and API keys | `~/.morse/`, which only you can open |
 
 An API key is only sent to the service it's for.
 
-## Speech to text
+## Voice to text
 
 When you speak instead of typing, Morse uses a speech-to-text program on your
 computer if you have one (Whisper). Then nothing leaves your computer.
 Otherwise it uses the online service you set up. You can turn it off in
 Settings.
 
-## The Morse Backend
+## The Morse server
 
 Only programs on your computer can reach it, and only with a secret key. A
 feature can only connect to the websites it lists. See
-[The Morse Backend](morse-backend.md).
+[The Morse server](morse-backend.md).
 
 ## Features someone shares with you
 

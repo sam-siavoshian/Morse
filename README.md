@@ -26,12 +26,12 @@ Each feature can have three parts:
 | Part | What it is | Example: "synced lyrics" in Spotify |
 | --- | --- | --- |
 | **In the app** | What you see and use | Lyrics under the player |
-| **On the Morse Backend** | A small program on your computer that does the work behind the scenes | Turns the song's audio into timed lyrics |
+| **On the Morse server** | A small program on your computer that does the work behind the scenes | Turns the song's audio into timed lyrics |
 | **Its data** | What the feature keeps, on your computer | The lyrics for each song, so each one is done once |
 
 It works on any app on Mac, Windows or Linux, not only web-based ones.
-Everything runs on your computer. There's no Morse account and no Morse
-server.
+Everything runs on your computer. There's no Morse account, and Morse runs no
+servers of its own.
 
 ## Start
 
@@ -86,7 +86,7 @@ not yet built a full feature like these, start to finish, on a real app.
 ## Privacy
 
 - Morse sends nothing to the people who make Morse.
-- Your saved features, their data and the Morse Backend stay on your computer.
+- Your saved features, their data and the Morse server stay on your computer.
 - When you ask for a feature, your AI coding tool sends your request and what
   Morse learned about the app to its own AI service (Anthropic or OpenAI),
   under your account with them.

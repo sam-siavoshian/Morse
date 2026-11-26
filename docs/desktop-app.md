@@ -44,14 +44,14 @@ The bar follows your computer's light or dark mode.
 
 Click the menu bar or tray icon to open it. It has three pages:
 
-| Welcome | The Morse Backend | Settings |
+| Welcome | Features | Settings |
 |---|---|---|
-| ![The first-run page](screenshots/v2/window-welcome-light.png) | ![The Morse Backend page](screenshots/v2/window-backend-light.png) | ![Settings](screenshots/v2/window-settings-light.png) |
+| ![The first-run page](screenshots/v2/window-welcome-light.png) | ![The Features page](screenshots/v2/window-backend-light.png) | ![Settings](screenshots/v2/window-settings-light.png) |
 
 - **Welcome:** shown the first time.
-- **The Morse Backend:** every feature it runs, and the data each one keeps.
-  See [The Morse Backend](morse-backend.md).
-- **Settings:** which AI tool and model to use, where the Morse Backend runs,
+- **Features:** the server, every feature it runs, and the data each one keeps.
+  See [The Morse server](morse-backend.md).
+- **Settings:** which AI tool and model to use, how the server runs,
   speech to text, starting Morse when you sign in, and less motion.
 
 Settings are kept in `~/.morse/settings.json`. The `morse` command uses the
