@@ -1,22 +1,21 @@
-// The injectable host context. Every filesystem read and every process/shell
-// query in the targets area goes through one of these, so macOS and Windows
-// discovery and classification run against fixture trees on Linux CI, and the
-// real implementation is the only place that touches the actual machine.
+// The injectable host. Every file read and every process or window query in
+// src/targets goes through one of these, so the macOS and Windows logic runs
+// against in-memory fixtures on Linux CI, and this file is the only place that
+// touches the real machine.
 //
-// Two halves:
-//   fs-like:  exists / isDir / readdir / read / readRange / realpath / size
-//             — rooted at `root` (a fixture tree) when given, like v1
-//             daemon/apps.js's hostContext.
-//   process:  listProcesses / activeWindowPid / exePath / processOwner /
-//             windowInfo — and `run(file, args)` for the occasional shell-out
-//             (codesign, plutil, osascript, PowerShell, xdotool/xprop).
+//   fs half:       exists / isDir / readdir / read / readRange / stat
+//   process half:  listProcesses / exePath / processOwner / activeWindow /
+//                  windowInfo
+//   run(file, args, { timeout, all })   the occasional shell-out (ps, codesign,
+//                  PowerShell, tasklist, osascript, xdotool)
+//   currentUser()  { uid, name } of the user Morse runs as
 //
-// Read-only throughout: it reads process tables and the first bytes of files.
-// It never attaches, maps memory, or writes anything.
+// Read-only throughout: it reads process tables and file bytes. It never
+// attaches to a process, maps memory, or writes anything.
 
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
-  existsSync, readdirSync, statSync, realpathSync,
+  existsSync, readdirSync, statSync, readlinkSync,
   openSync, readSync, closeSync, fstatSync, constants as fsc,
 } from "node:fs";
 import os from "node:os";
@@ -24,115 +23,129 @@ import path from "node:path";
 
 export const READ_MAX = 8 * 1024 * 1024;
 
+// run(file, args, { timeout, all }) → string or null.
+//   default: stdout when the program exits 0, else null.
+//   all:     stdout + stderr whatever the exit code (codesign writes its report
+//            to stderr and exits 1 for an unsigned file); null only when the
+//            program couldn't be started or timed out.
+// stdio is always piped, so a failing helper never writes into the daemon's
+// own stderr.
+export function defaultRun(file, args, { timeout = 4000, all = false } = {}) {
+  const r = spawnSync(file, args, { encoding: "utf8", timeout, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20 });
+  if (r.error) return null;
+  if (all) return `${r.stdout || ""}${r.stderr || ""}`;
+  return r.status === 0 ? r.stdout : null;
+}
+
 function openRegular(f) {
   const fd = openSync(f, fsc.O_RDONLY | (fsc.O_NONBLOCK || 0));
-  try { if (!fstatSync(fd).isFile()) throw new Error("not a file"); }
+  try { if (!fstatSync(fd).isFile()) throw new Error("not a regular file"); }
   catch (e) { closeSync(fd); throw e; }
   return fd;
 }
-function readAtFd(fd, start, length) {
+function readAt(fd, start, length) {
   const b = Buffer.alloc(length);
   let n = 0;
   while (n < length) { const got = readSync(fd, b, n, length - n, start + n); if (!got) break; n += got; }
   return b.subarray(0, n);
 }
 
-const defaultRun = (file, args, { timeout = 4000 } = {}) => {
-  try { return execFileSync(file, args, { encoding: "utf8", timeout, windowsHide: true }); }
-  catch { return null; }
+const realFs = {
+  exists: p => existsSync(p),
+  isDir: p => { try { return statSync(p).isDirectory(); } catch { return false; } },
+  readdir: p => { try { return readdirSync(p); } catch { return []; } },
+  // The whole file, or null when it's missing, not a regular file, or > max.
+  read: (p, max = READ_MAX) => {
+    try {
+      const fd = openRegular(p);
+      try { const { size } = fstatSync(fd); return size > max ? null : readAt(fd, 0, size); }
+      finally { closeSync(fd); }
+    } catch { return null; }
+  },
+  readRange: (p, start, length) => {
+    try { const fd = openRegular(p); try { return readAt(fd, start, length); } finally { closeSync(fd); } }
+    catch { return null; }
+  },
+  stat: p => { try { const s = statSync(p); return { size: s.size, mtimeMs: s.mtimeMs }; } catch { return null; } },
 };
 
-// createHost({ platform, env, home, root, fs, run, proc }) — all optional.
-//   fs:   override any of exists/isDir/readdir/read/readRange/realpath/size
-//   run:  override the shell-out used for codesign/plutil/osascript/...
-//   proc: override any of listProcesses/activeWindowPid/exePath/processOwner/
-//         windowInfo (fixtures inject these to simulate a running machine)
+// createHost({ platform, env, fs, run, proc, user }) — every field optional.
+//   fs:   override any of the fs half (fixtures pass an in-memory tree)
+//   run:  override the shell-out
+//   proc: override any of the process half (fixtures simulate a machine)
+//   user: override currentUser() → { uid, name }
 export function createHost(over = {}) {
   const platform = over.platform || process.platform;
   const env = over.env || process.env;
-  const home = over.home || os.homedir();
-  const root = over.root || "";
-  const pp = platform === "win32" ? path.win32 : path.posix;
   const run = over.run || defaultRun;
-
-  const real = p => {
-    if (!root) return p;
-    if (platform === "win32") return path.join(root, ...String(p).replace(/^([A-Za-z]):/, "$1").split(/[\\/]+/).filter(Boolean));
-    return path.join(root, p);
+  const pp = platform === "win32" ? path.win32 : path.posix;
+  const user = over.user || realUser(platform, env);
+  return {
+    platform, env, pp, run,
+    ...realFs, ...(over.fs || {}),
+    process: { ...realProc(platform, run, env), ...(over.proc || {}) },
+    currentUser: () => user,
   };
-
-  const realFs = {
-    exists: p => existsSync(real(p)),
-    isDir: p => { try { return statSync(real(p)).isDirectory(); } catch { return false; } },
-    readdir: p => { try { return readdirSync(real(p)); } catch { return []; } },
-    read: (p, max = READ_MAX) => {
-      try {
-        const fd = openRegular(real(p));
-        try { const size = fstatSync(fd).size; return size > max ? null : readAtFd(fd, 0, size); }
-        finally { closeSync(fd); }
-      } catch { return null; }
-    },
-    readRange: (p, start, length) => {
-      try { const fd = openRegular(real(p)); try { return readAtFd(fd, start, length); } finally { closeSync(fd); } }
-      catch { return null; }
-    },
-    realpath: p => {
-      try {
-        const r = realpathSync(real(p));
-        if (!root) return r;
-        const rootReal = realpathSync(root);
-        if (!r.startsWith(rootReal)) return p;
-        const parts = path.relative(rootReal, r).split(path.sep);
-        return platform === "win32" ? `${parts[0]}:\\${parts.slice(1).join("\\")}` : "/" + parts.join("/");
-      } catch { return p; }
-    },
-    size: p => { try { return statSync(real(p)).size; } catch { return null; } },
-  };
-  const fs = { ...realFs, ...(over.fs || {}) };
-
-  const host = {
-    platform, env, home, root, pp, real, run, ...fs,
-    process: { ...defaultProc(platform, run, env), ...(over.proc || {}) },
-  };
-
-  host.var = name => env[name] || {
-    LOCALAPPDATA: pp.join(home, "AppData", "Local"),
-    APPDATA: pp.join(home, "AppData", "Roaming"),
-    ProgramFiles: "C:\\Program Files",
-    "ProgramFiles(x86)": "C:\\Program Files (x86)",
-    ProgramData: "C:\\ProgramData",
-    SystemRoot: "C:\\Windows",
-    USERPROFILE: home,
-  }[name] || "";
-  host.expand = p => String(p).replace(/%([^%]+)%/g, (_, v) => host.var(v));
-  host.currentUser = () => {
-    try { return os.userInfo().username || (platform === "win32" ? env.USERNAME : env.USER) || null; }
-    catch { return (platform === "win32" ? env.USERNAME : env.USER) || null; }
-  };
-  return host;
 }
 
-// ---- real process/window queries -----------------------------------------
-// Each is best-effort and returns null on failure; fixtures override them.
-function defaultProc(platform, run, env) {
+// posix: the numeric uid (what ps and /proc report); win32: the user name.
+function realUser(platform, env) {
+  let name = null;
+  try { name = os.userInfo().username || null; } catch { name = (platform === "win32" ? env.USERNAME : env.USER) || null; }
+  const uid = platform === "win32" ? name : (typeof process.getuid === "function" ? process.getuid() : null);
+  return { uid, name };
+}
+
+// ---- the real process / window queries ------------------------------------
+// Each is best-effort and returns null / "" / [] on failure.
+
+function realProc(platform, run, env) {
+  const noX = () => platform === "linux" && !env.DISPLAY;
   return {
-    // [{ pid, ppid, exe, cmd }]
-    listProcesses() {
-      try {
-        if (platform === "win32") {
-          const q = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | " +
-            "Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
-          const out = run("powershell", ["-NoProfile", "-NonInteractive", "-Command", q], { timeout: 20000 });
-          return parseWinProcesses((out || "").replace(/^\uFEFF/, ""));
+    // [{ pid, ppid, uid, exe, cmd }]. uid is a number on posix and a user name
+    // on Windows (null when unknown); exe is "" when it can't be read here.
+    // Windows user names cost a second, slow call (tasklist /v), so they are
+    // read only when asked for ({ owners: true }); the watcher's frequent
+    // listing doesn't need them.
+    listProcesses({ owners = false } = {}) {
+      if (platform === "win32") {
+        const q = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | " +
+          "Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
+        const rows = parseWinProcesses(run("powershell", ["-NoProfile", "-NonInteractive", "-Command", q], { timeout: 20000 }) || "");
+        if (owners) {
+          const users = parseTasklist(run("tasklist", ["/v", "/fo", "csv", "/nh"], { timeout: 20000 }) || "");
+          for (const r of rows) r.uid = users.get(r.pid) ?? null;
         }
-        return parsePs(run("ps", ["-A", "-ww", "-o", "pid=,ppid=,command="], { timeout: 8000 }) || "");
-      } catch { return []; }
-    },
-    activeWindowPid() {
+        return rows;
+      }
+      const rows = parsePs(run("ps", ["-A", "-ww", "-o", "pid=,ppid=,uid=,command="], { timeout: 8000 }) || "");
       if (platform === "darwin") {
-        const out = run("osascript", ["-e", 'tell application "System Events" to get unix id of first process whose frontmost is true']);
-        const n = Number((out || "").trim());
-        return Number.isInteger(n) && n > 0 ? n : null;
+        // comm is the full executable path on macOS; it is listed alone because
+        // both it and command can contain spaces.
+        const comm = parsePsComm(run("ps", ["-A", "-o", "pid=,comm="], { timeout: 8000 }) || "");
+        for (const r of rows) r.exe = comm.get(r.pid) || "";
+      } else if (platform === "linux") {
+        for (const r of rows) r.exe = linuxExe(r.pid);
+      }
+      return rows;
+    },
+    exePath(pid, row) {
+      if (row?.exe) return row.exe;
+      if (platform === "linux") return linuxExe(pid);
+      if (platform === "darwin") return (run("ps", ["-p", String(pid), "-o", "comm="]) || "").trim();
+      return "";
+    },
+    // The owner of one pid when the listing didn't carry it (same units as uid).
+    processOwner(pid) {
+      if (platform === "win32") return null;
+      const out = (run("ps", ["-o", "uid=", "-p", String(pid)]) || "").trim();
+      return /^\d+$/.test(out) ? Number(out) : null;
+    },
+    // { pid, window } for the window that has focus, or null.
+    activeWindow() {
+      if (platform === "darwin") {
+        const n = Number((run("osascript", ["-e", 'tell application "System Events" to get unix id of first process whose frontmost is true']) || "").trim());
+        return Number.isInteger(n) && n > 0 ? { pid: n, window: null } : null;
       }
       if (platform === "win32") {
         const ps = [
@@ -142,76 +155,87 @@ function defaultProc(platform, run, env) {
           "'@", "Add-Type $s",
           "$p=0;[void][W]::GetWindowThreadProcessId([W]::GetForegroundWindow(),[ref]$p);$p",
         ].join("\n");
-        const n = Number((run("powershell", ["-NoProfile", "-NonInteractive", "-Command", ps]) || "").trim());
-        return Number.isInteger(n) && n > 0 ? n : null;
+        const n = Number((run("powershell", ["-NoProfile", "-NonInteractive", "-Command", ps], { timeout: 10000 }) || "").trim());
+        return Number.isInteger(n) && n > 0 ? { pid: n, window: null } : null;
       }
-      if (env.WAYLAND_DISPLAY && !env.DISPLAY) return null;
-      const byId = (run("xdotool", ["getactivewindow", "getwindowpid"]) || "").trim();
-      if (byId && Number(byId) > 0) return Number(byId);
-      const win = (run("xdotool", ["getactivewindow"]) || "").trim();
-      if (win) {
-        const prop = run("xprop", ["-id", win, "_NET_WM_PID"]);
-        const m = prop && /_NET_WM_PID\D+(\d+)/.exec(prop);
-        if (m) return Number(m[1]);
-      }
-      return null;
+      if (noX()) return null; // pure Wayland exposes no other app's window
+      const id = (run("xdotool", ["getactivewindow"]) || "").trim();
+      if (!id) return null;
+      let pid = Number((run("xdotool", ["getwindowpid", id]) || "").trim());
+      if (!(pid > 0)) pid = Number(/_NET_WM_PID\D+(\d+)/.exec(run("xprop", ["-id", id, "_NET_WM_PID"]) || "")?.[1]);
+      return pid > 0 ? { pid, window: x11Window(run, id) } : null;
     },
-    exePath(pid, row) {
-      if (platform === "win32") return row?.exe || argv0(row?.cmd) || "";
-      if (platform === "linux") {
-        const link = (run("readlink", ["-f", `/proc/${pid}/exe`]) || "").trim();
-        if (link) return link;
-      }
-      if (platform === "darwin") {
-        const p = (run("ps", ["-p", String(pid), "-o", "comm="]) || "").trim();
-        if (p) return p;
-      }
-      return argv0(row?.cmd) || "";
-    },
-    processOwner(pid) {
-      if (platform === "win32") {
-        const out = run("powershell", ["-NoProfile", "-NonInteractive", "-Command",
-          `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' | Invoke-CimMethod -MethodName GetOwner).User`]);
-        return (out || "").trim() || null;
-      }
-      return (run("ps", ["-o", "user=", "-p", String(pid)]) || "").trim() || null;
-    },
-    // { title, bounds:{x,y,width,height}, display } or null (no visible window).
+    // The first visible window of a pid: { title, bounds, display } or null.
+    // macOS and Windows return null here: reading another app's window there
+    // needs Accessibility / UI Automation, which the desktop shell owns.
     windowInfo(pid) {
-      if (platform === "linux") {
-        if (env.WAYLAND_DISPLAY && !env.DISPLAY) return null;
-        const ids = (run("xdotool", ["search", "--pid", String(pid)]) || "").split(/\s+/).filter(Boolean);
-        const id = ids[0];
-        if (!id) return null;
-        const geom = run("xdotool", ["getwindowgeometry", "--shell", id]);
-        const title = (run("xdotool", ["getwindowname", id]) || "").trim() || null;
-        const b = parseLinuxGeometry(geom);
-        return b ? { title, bounds: b, display: null } : (title ? { title, bounds: null, display: null } : null);
-      }
-      // macOS/Windows real window geometry is best handled by the shell/overlay;
-      // fixtures override this. Returning null is honest here.
-      return null;
+      if (platform !== "linux" || noX()) return null;
+      const id = (run("xdotool", ["search", "--onlyvisible", "--pid", String(pid)]) || "").split(/\s+/).find(Boolean);
+      return id ? x11Window(run, id) : null;
     },
   };
 }
 
-const argv0 = cmd => {
-  if (!cmd) return "";
-  const s = String(cmd).trim();
-  if (s[0] === '"') return s.slice(1, s.indexOf('"', 1));
-  return s.split(/\s+/)[0];
-};
-
-export function parsePs(text) {
-  return String(text).split("\n").map(l => l.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
-    .map(m => ({ pid: Number(m[1]), ppid: Number(m[2]), cmd: m[3], exe: "" }));
+function linuxExe(pid) {
+  try { return readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, ""); } catch { return ""; }
 }
+
+function x11Window(run, id) {
+  const bounds = parseLinuxGeometry(run("xdotool", ["getwindowgeometry", "--shell", id]));
+  const title = (run("xdotool", ["getwindowname", id]) || "").trim() || null;
+  return bounds || title ? { title, bounds, display: null } : null;
+}
+
+// ---- pure parsers (exported for tests) ------------------------------------
+
+// `ps -o pid=,ppid=,uid=,command=` → rows (exe left for the caller to fill).
+export function parsePs(text) {
+  const out = [];
+  for (const line of String(text).split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), uid: Number(m[3]), exe: "", cmd: m[4].trimEnd() });
+  }
+  return out;
+}
+
+// `ps -o pid=,comm=` → Map(pid → executable path).
+export function parsePsComm(text) {
+  const out = new Map();
+  for (const line of String(text).split("\n")) {
+    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    if (m) out.set(Number(m[1]), m[2]);
+  }
+  return out;
+}
+
+// Get-CimInstance Win32_Process | ConvertTo-Json → rows. A single process
+// serialises as an object, not an array.
 export function parseWinProcesses(json) {
   let list;
-  try { list = JSON.parse(json); } catch { return []; }
+  try { list = JSON.parse(String(json).replace(/^﻿/, "")); } catch { return []; }
   if (!Array.isArray(list)) list = [list];
-  return list.filter(Boolean).map(p => ({ pid: p.ProcessId, ppid: p.ParentProcessId, exe: p.ExecutablePath || "", cmd: p.CommandLine || p.ExecutablePath || "" }));
+  return list.filter(p => p && Number.isInteger(p.ProcessId)).map(p => ({
+    pid: p.ProcessId, ppid: p.ParentProcessId ?? null, uid: null,
+    exe: p.ExecutablePath || "", cmd: p.CommandLine || p.ExecutablePath || "",
+  }));
 }
+
+// `tasklist /v /fo csv /nh` → Map(pid → user name without the domain). "N/A"
+// (a process this user can't query) is left out, i.e. unknown.
+export function parseTasklist(csv) {
+  const out = new Map();
+  for (const line of String(csv).split(/\r?\n/)) {
+    const cols = [...line.matchAll(/"((?:[^"]|"")*)"/g)].map(m => m[1].replace(/""/g, '"'));
+    if (cols.length < 7) continue;
+    const pid = Number(cols[1]);
+    const user = cols[6];
+    if (!Number.isInteger(pid) || !user || /^N\/A$/i.test(user)) continue;
+    out.set(pid, user.split("\\").pop());
+  }
+  return out;
+}
+
+// `xdotool getwindowgeometry --shell` → { x, y, width, height } or null.
 export function parseLinuxGeometry(out) {
   if (!out) return null;
   const get = k => { const m = new RegExp(`^${k}=(-?\\d+)`, "m").exec(out); return m ? Number(m[1]) : null; };

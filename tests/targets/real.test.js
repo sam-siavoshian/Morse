@@ -1,46 +1,59 @@
-// Real verification on the host running the tests: spawn a process, resolve it
-// with fromPid, and classify real system binaries. Skips cleanly where a
-// capability is missing (e.g. no /proc, or the binary isn't present).
+// The real host, on the machine running the tests: real ps, /proc and binaries.
+// Each test says why when it skips; none passes by returning early.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-import { classify, fromPid } from "../../src/targets/index.js";
+import { classify, fromPid, list, createHost } from "../../src/targets/index.js";
+import { readAsarFile } from "../../src/targets/bundle.js";
 
-const whichReal = bin => {
-  try { return execFileSync("readlink", ["-f", execFileSync("which", [bin]).toString().trim()]).toString().trim(); }
-  catch { return null; }
-};
-
-test("classify a real ELF system binary", { skip: process.platform !== "linux" }, () => {
-  const ls = ["/bin/ls", "/usr/bin/ls"].find(existsSync);
-  if (!ls) return; // nothing to classify
-  const c = classify(ls);
-  assert.equal(c.format, "elf");
-  assert.equal(c.kind, "native");
-  assert.ok(["x86_64", "arm64"].includes(c.arch));
-});
+const posix = process.platform !== "win32";
+const nodeArch = process.arch;
 
 test("classify the running Node binary", () => {
-  const node = whichReal("node") || process.execPath;
-  const c = classify(node);
-  assert.ok(c.format, "expected a recognised binary format");
+  const c = classify(process.execPath);
+  assert.equal(c.format, { linux: "elf", darwin: "macho", win32: "pe" }[process.platform]);
+  assert.ok(c.arch === nodeArch || c.arch === "universal", `arch ${c.arch} vs process.arch ${nodeArch}`);
   assert.equal(c.kind, "native");
 });
 
-test("spawn a process and resolve it with fromPid", { skip: process.platform === "win32" }, async () => {
-  const child = spawn("sleep", ["5"]);
+test("a spawned process resolves through the real process table", { skip: !posix && "needs ps" }, async () => {
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{}, 10000)"], { stdio: "ignore" });
   try {
-    await new Promise(r => setTimeout(r, 300));
+    await new Promise(r => setTimeout(r, 200));
     const ctx = fromPid(child.pid);
-    if (ctx.error) return; // no /proc or ps in this sandbox — skip cleanly
-    assert.equal(ctx.pid, child.pid);
-    assert.ok(ctx.exe.endsWith("sleep"));
-    assert.equal(ctx.format, "elf");
+    assert.equal(ctx.error, undefined, ctx.error);
+    assert.ok(ctx.pids.includes(child.pid));
+    assert.equal(ctx.exe, classify(process.execPath).exe);
+    assert.equal(ctx.owner.uid, process.getuid());
     assert.equal(ctx.owner.isCurrentUser, true);
-    assert.ok(ctx.capabilities.native.ok, "own process should be natively attachable");
+    assert.equal(ctx.capabilities.native.ok, true);
+    // list() sees it too (Morse's own pid is left out, the child isn't).
+    const entry = list().find(t => t.pids.includes(child.pid));
+    assert.ok(entry, "the child shows up in list()");
+    assert.equal(list().some(t => t.pid === process.pid), false, "Morse doesn't list itself as its own app");
   } finally {
     child.kill();
   }
+});
+
+test("fromPid for a pid that doesn't exist", () => {
+  assert.match(fromPid(2 ** 22 + 12345).error, /no running process/);
+});
+
+test("the real shell-out captures stderr only when asked", { skip: !posix && "uses sh" }, () => {
+  const host = createHost();
+  assert.equal(host.run("sh", ["-c", "echo out; echo err >&2; exit 3"]), null);
+  assert.equal(host.run("sh", ["-c", "echo out; echo err >&2; exit 3"], { all: true }), "out\nerr\n");
+  assert.equal(host.run("definitely-not-a-program-morse", []), null);
+});
+
+// The Electron shipped with the desktop shell carries a real asar.
+const realAsar = fileURLToPath(new URL("../../app/node_modules/electron/dist/resources/default_app.asar", import.meta.url));
+test("readAsarFile reads a file out of a real Electron asar", { skip: !existsSync(realAsar) && "app/ dependencies not installed" }, () => {
+  const pkg = JSON.parse(readAsarFile(createHost(), realAsar, "package.json").toString("utf8"));
+  assert.equal(pkg.main, "main.js");
+  assert.equal(readAsarFile(createHost(), realAsar, "no-such-file.json"), null);
 });

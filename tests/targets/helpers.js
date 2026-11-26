@@ -1,156 +1,149 @@
-// Test helpers for the targets area: an in-memory host backed by a path→Buffer
-// map, plus builders for binary headers (ELF / Mach-O / PE) and fixture app
-// trees. Lets every platform's discovery and classification run on Linux CI
-// without a real filesystem or process table.
+// Test helpers for src/targets: an in-memory host (path → Buffer map plus a
+// simulated process table), builders for real binary headers, and fixture app
+// trees for each platform.
 
 import path from "node:path";
 import { createHost } from "../../src/targets/index.js";
 
-// ---- binary header builders ----------------------------------------------
+// ---- binary headers ---------------------------------------------------------
 
-// ELF64, little-endian, x86_64 (machine 0x3e) or arm64 (0xb7).
+// ELF, little-endian. machine: 0x3e x86-64, 0xb7 aarch64.
 export function elf({ bits = 64, machine = 0x3e } = {}) {
   const b = Buffer.alloc(64);
-  b[0] = 0x7f; b[1] = 0x45; b[2] = 0x4c; b[3] = 0x46;
-  b[4] = bits === 64 ? 2 : 1; b[5] = 1; // class, little-endian
+  b.set([0x7f, 0x45, 0x4c, 0x46, bits === 64 ? 2 : 1, 1]);
   b.writeUInt16LE(machine, 18);
   return b;
 }
 
-// Mach-O thin 64-bit, little-endian. cpu: arm64 (0x0100000c) or x86_64 (0x01000007).
+// Thin 64-bit Mach-O as it sits on disk (little-endian: bytes CF FA ED FE).
 export function macho({ cpu = 0x0100000c } = {}) {
   const b = Buffer.alloc(32);
-  b.writeUInt32BE(0xcffaedfe, 0); // LE 64-bit magic as it appears in the file
+  b.writeUInt32LE(0xfeedfacf, 0);
   b.writeUInt32LE(cpu >>> 0, 4);
   return b;
 }
 
-// PE, x86_64. `managed` sets a non-zero CLI header (data directory 14) so the
-// classifier sees a .NET assembly.
+// PE32+. `managed` sets the CLR runtime header (data directory 14).
 export function pe({ machine = 0x8664, managed = false } = {}) {
   const b = Buffer.alloc(0x400);
-  b[0] = 0x4d; b[1] = 0x5a; // MZ
-  const peOff = 0x80;
-  b.writeUInt32LE(peOff, 0x3c);
-  b[peOff] = 0x50; b[peOff + 1] = 0x45; // PE\0\0
-  b.writeUInt16LE(machine, peOff + 4);
-  b.writeUInt16LE(0x20b, peOff + 24); // PE32+ optional header magic
-  if (managed) {
-    const dirBase = peOff + 24 + 112;
-    b.writeUInt32LE(0x2000, dirBase + 14 * 8); // COM descriptor RVA
-  }
+  b.set([0x4d, 0x5a]);
+  const off = 0x80;
+  b.writeUInt32LE(off, 0x3c);
+  b.writeUInt32BE(0x50450000, off);
+  b.writeUInt16LE(machine, off + 4);
+  b.writeUInt16LE(0x20b, off + 24);
+  if (managed) b.writeUInt32LE(0x2008, off + 24 + 112 + 14 * 8);
   return b;
 }
 
-// ---- in-memory host -------------------------------------------------------
-
-// makeHost({ platform, files, procs, run, env })
-//   files: { "<abs path>": Buffer|string }  (directories are inferred)
-//   procs: array of { pid, ppid, exe, cmd } for listProcesses(), or a full
-//          proc override object
-//   run:   (file,args)=>string|null  for codesign / PowerShell / xdotool
-export function makeHost({ platform = "linux", files = {}, procs = [], run, env } = {}) {
-  const pp = platform === "win32" ? path.win32 : path.posix;
-  const map = new Map();
-  for (const [k, v] of Object.entries(files)) map.set(normalize(pp, k), Buffer.isBuffer(v) ? v : Buffer.from(String(v)));
-  const dirs = new Set();
-  for (const k of map.keys()) {
-    let d = pp.dirname(k);
-    while (d && d !== pp.dirname(d)) { dirs.add(d); d = pp.dirname(d); }
-    dirs.add(pp.dirname(d));
+// An asar archive holding the given files (enough of the real format for the
+// header reader: pickle sizes, JSON header, then file bytes).
+export function asar(files) {
+  const entries = {};
+  const blobs = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(files)) {
+    const buf = Buffer.from(content);
+    entries[name] = { size: buf.length, offset: String(offset) };
+    blobs.push(buf);
+    offset += buf.length;
   }
+  const json = Buffer.from(JSON.stringify({ files: entries }));
+  const padded = Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4)]);
+  const head = Buffer.alloc(16);
+  head.writeUInt32LE(4, 0);
+  head.writeUInt32LE(padded.length + 8, 4);
+  head.writeUInt32LE(padded.length + 4, 8);
+  head.writeUInt32LE(json.length, 12);
+  return Buffer.concat([head, padded, ...blobs]);
+}
 
-  const fs = {
-    exists: p => { p = normalize(pp, p); return map.has(p) || dirs.has(p); },
-    isDir: p => { p = normalize(pp, p); return dirs.has(p) && !map.has(p); },
-    readdir: p => {
-      p = normalize(pp, p);
-      const names = new Set();
-      for (const k of [...map.keys(), ...dirs]) {
-        if (k !== p && pp.dirname(k) === p) names.add(pp.basename(k));
-      }
-      return [...names];
+// ---- in-memory host -----------------------------------------------------------
+
+// makeHost({ platform, files, procs, active, windows, run, uid, owners })
+//   files:   { "<abs path>": Buffer|string }  (directories are inferred)
+//   procs:   [{ pid, ppid, uid, exe, cmd }] — uid defaults to the test user
+//   active:  { pid, window } returned by activeWindow(), or null
+//   windows: { [pid]: window } for windowInfo()
+//   run:     (file, args, opts) => string|null  (codesign, PowerShell…)
+//   uid:     the current user's uid (default 501; a name on win32)
+export function makeHost({ platform = "linux", files = {}, procs = [], active = null, windows = {}, run, uid } = {}) {
+  const pp = platform === "win32" ? path.win32 : path.posix;
+  const me = uid ?? (platform === "win32" ? "tester" : 501);
+  const norm = p => (platform === "win32" ? String(p).replace(/\//g, "\\") : String(p));
+  const map = new Map(Object.entries(files).map(([k, v]) => [norm(k), Buffer.isBuffer(v) ? v : Buffer.from(String(v))]));
+  const dirs = new Set();
+  for (const k of map.keys()) for (let d = pp.dirname(k); d !== pp.dirname(d); d = pp.dirname(d)) dirs.add(d);
+
+  const rows = procs.map(p => ({ uid: me, exe: "", cmd: p.exe || "", ...p }));
+  return createHost({
+    platform,
+    env: platform === "linux" ? { DISPLAY: ":0" } : {},
+    user: { uid: me, name: String(me) },
+    run: run || (() => null),
+    fs: {
+      exists: p => map.has(norm(p)) || dirs.has(norm(p)),
+      isDir: p => dirs.has(norm(p)),
+      readdir: p => [...new Set([...map.keys(), ...dirs].filter(k => pp.dirname(k) === norm(p) && k !== norm(p)).map(k => pp.basename(k)))],
+      read: p => map.get(norm(p)) ?? null,
+      readRange: (p, start, length) => map.get(norm(p))?.subarray(start, start + length) ?? null,
+      stat: p => (map.has(norm(p)) ? { size: map.get(norm(p)).length, mtimeMs: 1 } : dirs.has(norm(p)) ? { size: 0, mtimeMs: 1 } : null),
     },
-    read: p => map.get(normalize(pp, p)) ?? null,
-    readRange: (p, start, length) => { const b = map.get(normalize(pp, p)); return b ? b.subarray(start, start + length) : null; },
-    realpath: p => p,
-    size: p => map.get(normalize(pp, p))?.length ?? null,
-  };
-
-  const proc = Array.isArray(procs) ? {
-    listProcesses: () => procs,
-    activeWindowPid: () => procs[0]?.pid ?? null,
-    exePath: (pid, row) => row?.exe || procs.find(p => p.pid === pid)?.exe || "",
-    processOwner: () => (env?.USER || "tester"),
-    windowInfo: () => null,
-  } : procs;
-
-  const user = (env && env.USER) || "tester";
-  const host = createHost({ platform, env: { USER: user, USERNAME: user, ...(env || {}) }, fs, proc, run: run || (() => null) });
-  // Deterministic identity for fixtures (the real os.userInfo() would win).
-  host.currentUser = () => user;
-  return host;
+    proc: {
+      listProcesses: () => rows,
+      exePath: (pid, row) => row?.exe || rows.find(r => r.pid === pid)?.exe || "",
+      processOwner: pid => rows.find(r => r.pid === pid)?.uid ?? null,
+      activeWindow: () => active,
+      windowInfo: pid => windows[pid] || null,
+    },
+  });
 }
 
-function normalize(pp, p) {
-  return pp === path.win32 ? p.replace(/\//g, "\\") : p;
+// ---- fixture app trees ----------------------------------------------------------
+
+export function plistXml(obj) {
+  const val = v => typeof v === "boolean" ? `<${v}/>` : typeof v === "number" ? `<integer>${v}</integer>` : `<string>${v}</string>`;
+  const body = Object.entries(obj).map(([k, v]) => `  <key>${k}</key>\n  ${val(v)}`).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n${body}\n</dict>\n</plist>\n`;
 }
 
-// ---- fixture app trees ----------------------------------------------------
-
-// A macOS Electron bundle (Tunes-like).
+// A macOS Electron app with a renderer helper bundle inside Frameworks.
 export function macElectronBundle(root = "/Applications/Tunes.app") {
-  const info = plistXml({ CFBundleName: "Tunes", CFBundleDisplayName: "Tunes", CFBundleIdentifier: "com.example.tunes", CFBundleShortVersionString: "1.4.2", CFBundleExecutable: "Tunes" });
-  const elecInfo = plistXml({ CFBundleShortVersionString: "30.0.1", CFBundleVersion: "30.0.1" });
   return {
-    [`${root}/Contents/Info.plist`]: info,
+    [`${root}/Contents/Info.plist`]: plistXml({ CFBundleName: "Tunes", CFBundleIdentifier: "com.example.tunes", CFBundleShortVersionString: "1.4.2", CFBundleExecutable: "Tunes" }),
     [`${root}/Contents/MacOS/Tunes`]: macho(),
-    [`${root}/Contents/Frameworks/Electron Framework.framework/Resources/Info.plist`]: elecInfo,
-    [`${root}/Contents/Resources/app.asar`]: Buffer.from("fake-asar"),
+    [`${root}/Contents/Frameworks/Electron Framework.framework/Resources/Info.plist`]: plistXml({ CFBundleVersion: "30.0.1" }),
+    [`${root}/Contents/Frameworks/Tunes Helper (Renderer).app/Contents/MacOS/Tunes Helper (Renderer)`]: macho(),
+    [`${root}/Contents/Resources/app.asar`]: asar({ "package.json": JSON.stringify({ name: "tunes", version: "1.4.2" }) }),
   };
 }
 
-// A native macOS app, SIP-protected (system Notes-like), hardened runtime.
-export function macNativeApp(root = "/System/Applications/Notes.app") {
+// A system app under SIP.
+export function macNotesApp(root = "/System/Applications/Notes.app") {
   return {
     [`${root}/Contents/Info.plist`]: plistXml({ CFBundleName: "Notes", CFBundleIdentifier: "com.apple.Notes", CFBundleShortVersionString: "4.11", CFBundleExecutable: "Notes" }),
     [`${root}/Contents/MacOS/Notes`]: macho(),
   };
 }
 
-// A Mac Catalyst / Swift app (UIKit-derived, with Swift dylibs).
-export function macCatalystApp(root = "/Applications/Swifty.app") {
+// A third-party native macOS app.
+export function macNativeApp(root = "/Applications/Swifty.app") {
   return {
-    [`${root}/Contents/Info.plist`]: plistXml({ CFBundleName: "Swifty", CFBundleIdentifier: "com.example.swifty", CFBundleShortVersionString: "2.0", CFBundleExecutable: "Swifty", UIDeviceFamily: 1 }),
-    [`${root}/Contents/MacOS/Swifty`]: macho(),
-    [`${root}/Contents/Frameworks/libswiftCore.dylib`]: macho(),
+    [`${root}/Contents/Info.plist`]: plistXml({ CFBundleName: "Swifty", CFBundleIdentifier: "com.example.swifty", CFBundleShortVersionString: "2.0", CFBundleExecutable: "Swifty" }),
+    [`${root}/Contents/MacOS/Swifty`]: macho({ cpu: 0x01000007 }),
   };
 }
 
-// A Windows native PE app.
-export function winNativeApp(dir = "C:\\Program Files\\Widget") {
-  return { [`${dir}\\Widget.exe`]: pe() };
-}
+export const winNativeApp = (dir = "C:\\Program Files\\Widget") => ({ [`${dir}\\Widget.exe`]: pe() });
 
-// A Windows .NET app (managed PE + runtimeconfig).
-export function winDotnetApp(dir = "C:\\Program Files\\Managed") {
-  return {
-    [`${dir}\\Managed.exe`]: pe({ managed: true }),
-    [`${dir}\\Managed.runtimeconfig.json`]: JSON.stringify({ runtimeOptions: {} }),
-  };
-}
+// A .NET Framework app: a managed PE with nothing else next to it, so only the
+// CLR header can tell.
+export const winDotnetApp = (dir = "C:\\Program Files\\Managed") => ({ [`${dir}\\Managed.exe`]: pe({ managed: true }) });
 
-// A Linux ELF app.
-export function linuxElfApp(dir = "/opt/widget") {
-  return { [`${dir}/widget`]: elf() };
-}
+// A Windows Electron app (Squirrel-style layout).
+export const winElectronApp = (dir = "C:\\Users\\tester\\AppData\\Local\\Chat\\app-2.0.0") => ({
+  [`${dir}\\Chat.exe`]: pe(),
+  [`${dir}\\resources\\app.asar`]: asar({ "package.json": JSON.stringify({ productName: "Chat", version: "2.0.0" }) }),
+});
 
-// ---- plist ----------------------------------------------------------------
-
-export function plistXml(obj) {
-  const body = Object.entries(obj).map(([k, v]) => {
-    const val = typeof v === "boolean" ? `<${v}/>` : typeof v === "number" ? `<integer>${v}</integer>` : `<string>${v}</string>`;
-    return `  <key>${k}</key>\n  ${val}`;
-  }).join("\n");
-  return `<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n${body}\n</dict>\n</plist>\n`;
-}
+export const linuxElfApp = (dir = "/opt/widget") => ({ [`${dir}/widget`]: elf() });

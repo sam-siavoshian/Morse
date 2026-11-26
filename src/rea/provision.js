@@ -13,6 +13,7 @@ import { createRequire } from "node:module";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const execFileP = promisify(execFile);
 
@@ -20,22 +21,26 @@ const execFileP = promisify(execFile);
 // back to this when resolving an npx invocation.
 export const REA_PIN = "6.10.1";
 
-// Resolve the local rea-agents install (its bin script), or null.
-export function localReaScript({ cwd = process.cwd() } = {}) {
-  try {
-    const require = createRequire(path.join(cwd, "noop.js"));
-    const pkgPath = require.resolve("rea-agents/package.json");
-    const pkg = require("rea-agents/package.json");
-    const binRel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.rea || pkg.bin?.["rea-agents"];
-    if (!binRel) return null;
-    return { script: path.join(path.dirname(pkgPath), binRel), version: pkg.version || null };
-  } catch { return null; }
+// The local rea-agents install ({ script, version }), or null. Resolved from
+// Morse's own location first — a global `npm i -g morse-cli` keeps rea-agents
+// in Morse's node_modules, not wherever the daemon was started — then from
+// `cwd`.
+export function localReaScript({ cwd = process.cwd(), from = [fileURLToPath(import.meta.url), path.join(cwd, "noop.js")] } = {}) {
+  for (const base of from) {
+    try {
+      const require = createRequire(base);
+      const pkgPath = require.resolve("rea-agents/package.json");
+      const pkg = require(pkgPath);
+      const binRel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.rea || pkg.bin?.["rea-agents"];
+      if (binRel) return { script: path.join(path.dirname(pkgPath), binRel), version: pkg.version || null };
+    } catch { /* try the next base */ }
+  }
+  return null;
 }
 
 // How to run REA with a given subcommand argv. Local install first (run the
 // script with this Node), then `npx -y rea-agents@<pin>`.
-export function reaCommand(subArgs = ["mcp"], { cwd = process.cwd(), env = process.env } = {}) {
-  const local = localReaScript({ cwd });
+export function reaCommand(subArgs = ["mcp"], { cwd = process.cwd(), env = process.env, local = localReaScript({ cwd }) } = {}) {
   if (local) {
     return { command: process.execPath, args: [local.script, ...subArgs], env, source: "local", version: local.version };
   }
@@ -57,30 +62,32 @@ export function reaMcpConfig({ cwd = process.cwd(), env = process.env } = {}) {
 export const REA_ENV_KEYS = [
   "GHIDRA_INSTALL_DIR", "HOPPER_LAUNCHER_PATH", "REA_IDA_MCP_CONFIG",
   "REA_KUNA_COMMAND", "REA_JADX_MCP_JAR", "REA_PWNTOOLS_PYTHON",
-  "JAVA_HOME", "PATH",
+  "JAVA_HOME",
+  // Not REA settings, but what a Node/npx child needs to run at all.
+  "PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TEMP", "TMP", "SystemRoot",
 ];
 
 // Is a tool on PATH? (objdump / rizin, which REA shells to.)
 function onPath(bin) {
   try {
     const finder = process.platform === "win32" ? "where" : "which";
-    const out = execFileSync(finder, [bin], { encoding: "utf8", windowsHide: true }).trim();
+    const out = execFileSync(finder, [bin], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim();
     return out ? out.split(/\r?\n/)[0] : null;
   } catch { return null; }
 }
 
 // Run `rea doctor --json` and report readiness. Bounded, never installs.
-export async function ensureRea({ cwd = process.cwd(), env = process.env, timeoutMs = 60000 } = {}) {
-  const cmd = reaCommand(["doctor", "--json"], { cwd, env });
+// `cmd` overrides how doctor is run ({ command, args, source, version }).
+export async function ensureRea({ cwd = process.cwd(), env = process.env, timeoutMs = 60000, cmd = reaCommand(["doctor", "--json"], { cwd, env }) } = {}) {
   let doctor = null, error = null;
   try {
     const { stdout } = await execFileP(cmd.command, cmd.args, { env, cwd, timeout: timeoutMs, maxBuffer: 16 << 20, windowsHide: true });
-    doctor = JSON.parse(firstJson(stdout));
+    doctor = parseDoctor(stdout);
   } catch (e) {
     // `rea doctor` exits non-zero when unhealthy but still prints the JSON
     // report to stdout; use it rather than treating this as a hard failure.
     error = e;
-    if (e.stdout) { try { doctor = JSON.parse(firstJson(e.stdout)); error = null; } catch {} }
+    if (e.stdout) { try { doctor = parseDoctor(e.stdout); error = null; } catch {} }
   }
 
   if (!doctor) {
@@ -106,8 +113,8 @@ export async function ensureRea({ cwd = process.cwd(), env = process.env, timeou
 
   const present = engines.filter(e => e.available).map(e => e.id);
   const diagnostics = [];
-  if (!present.length && !objdump && !rizin) {
-    diagnostics.push("No decompilation/analysis provider is present (Ghidra, Hopper, IDA, Kuna, objdump, rizin). REA can still read static facts — headers, exports, imports, hardening, Electron/JS graphs, .NET metadata — but no pseudocode or function-boundary analysis. Install one and point REA at it (e.g. GHIDRA_INSTALL_DIR); Morse won't install it for you.");
+  if (!present.length) {
+    diagnostics.push("No decompiler is set up for REA (Ghidra, Hopper, IDA or Kuna). REA still reads static facts — headers, exports, imports, hardening, Electron/JS graphs, .NET metadata — but not function boundaries or pseudocode. Install one and point REA at it (e.g. GHIDRA_INSTALL_DIR); Morse won't install it for you.");
   }
   for (const e of engines) if (!e.available && e.remediation) diagnostics.push(`${e.id}: ${e.remediation}`);
 
@@ -143,7 +150,11 @@ function mapEngines(doctor) {
   return [...out.values()];
 }
 
-function firstJson(s) {
+// The JSON report, skipping any banner lines before it.
+function parseDoctor(stdout) {
+  const s = String(stdout);
   const i = s.indexOf("{");
-  return i >= 0 ? s.slice(i) : s;
+  const d = JSON.parse(i >= 0 ? s.slice(i) : s);
+  if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error("rea doctor printed no report");
+  return d;
 }

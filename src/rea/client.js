@@ -1,203 +1,198 @@
-// ReaClient — MCP over stdio to `rea-agents mcp`, a small JSON-RPC 2.0 client
-// written by hand (no SDK dependency, per ARCHITECTURE.md). It handles:
-//   - initialize + notifications/initialized handshake
-//   - tools/list and tools/call with per-call timeouts
-//   - cancellation (notifications/cancelled + local reject)
-//   - stderr capture (REA logs JSON lines to stderr)
-//   - clean shutdown, and one automatic restart if the child crashes
+// ReaClient — MCP over stdio to `rea mcp`: newline-delimited JSON-RPC 2.0,
+// written by hand (no SDK dependency).
 //
-// MCP's stdio framing is newline-delimited JSON. REA speaks exactly that.
-// Nothing here instruments or modifies a target: REA is read-only by design.
+//   start()                 spawn + initialize handshake
+//   listTools()             tools/list (cached)
+//   call(name, args, opts)  tools/call → the parsed result; opts { timeoutMs, signal }
+//   stop()                  kill the child and fail anything in flight
+//
+// A call that finds the child dead (it crashed earlier) restarts it first; a
+// crash *during* a call restarts and retries that call once. REA's tools only
+// read, so a retry is safe. A timeout or tool error never restarts anything.
+// Requests the server sends to the client (ping, roots/list…) are answered so
+// they can't be mistaken for responses.
 
 import { spawn } from "node:child_process";
 
 const PROTOCOL_VERSION = "2024-11-05";
+const MAX_RESTARTS = 3; // consecutive, reset by any successful call
 
 export class ReaClient {
-  // resolve(): { command, args, env } — from provision.reaCommand(). Passing it
-  // in keeps the client independent of how REA is located.
-  constructor({ command, args = ["mcp"], env = process.env, cwd, stderrLimit = 64 * 1024, onLog } = {}) {
+  constructor({ command, args = ["mcp"], env = process.env, cwd, stderrLimit = 64 * 1024, onLog, startTimeoutMs = 60000 } = {}) {
     if (!command) throw new Error("ReaClient needs a command (see reaCommand())");
-    this.command = command;
-    this.args = args;
-    this.env = env;
-    this.cwd = cwd;
-    this.stderrLimit = stderrLimit;
-    this.onLog = onLog;
+    Object.assign(this, { command, args, env, cwd, stderrLimit, onLog, startTimeoutMs });
     this.proc = null;
-    this.buf = "";
     this.stderr = "";
     this.id = 0;
     this.pending = new Map();
     this.tools = null;
     this.serverInfo = null;
-    this.started = false;
     this.restarts = 0;
-    this.maxRestarts = 1;
+    this.starting = null;
     this.closed = false;
   }
 
   async start() {
     this.closed = false;
-    await this.#spawn();
-    const init = await this.request("initialize", {
-      protocolVersion: PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: "morse", version: "2" },
-    });
-    this.serverInfo = init?.serverInfo || null;
-    this.#notify("notifications/initialized", {});
-    this.started = true;
+    this.#spawn();
+    try {
+      const init = await this.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "morse", version: "2" },
+      }, { timeoutMs: this.startTimeoutMs });
+      this.serverInfo = init?.serverInfo || null;
+    } catch (e) {
+      this.#kill();
+      const tail = this.stderr.trim().split("\n").slice(-3).join(" | ");
+      throw new Error(`couldn't start REA (${this.command}): ${e.message}${tail ? ` — ${tail}` : ""}`);
+    }
+    this.#send({ jsonrpc: "2.0", method: "notifications/initialized", params: {} });
     return this;
   }
 
   #spawn() {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const proc = spawn(this.command, this.args, { env: this.env, cwd: this.cwd, stdio: ["pipe", "pipe", "pipe"] });
-      proc.stdout.setEncoding("utf8");
-      proc.stdout.on("data", d => this.#onData(d));
-      proc.stderr.setEncoding("utf8");
-      proc.stderr.on("data", d => {
-        this.stderr = (this.stderr + d).slice(-this.stderrLimit);
-        if (this.onLog) for (const line of String(d).split("\n")) if (line.trim()) this.onLog(line.trim());
-      });
-      proc.on("error", e => { if (!settled) { settled = true; reject(new Error(`couldn't start REA (${this.command}): ${e.message}`)); } });
-      proc.on("exit", (code, signal) => this.#onExit(code, signal));
-      this.proc = proc;
-      // stdout 'data' or a tick means it's up; the first request will confirm.
-      setImmediate(() => { if (!settled && this.proc) { settled = true; resolve(); } });
+    const proc = spawn(this.command, this.args, { env: this.env, cwd: this.cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    this.proc = proc;
+    let buf = "";
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", d => {
+      buf += d;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) this.#onLine(line);
+      }
     });
+    proc.stderr.setEncoding("utf8");
+    proc.stderr.on("data", d => {
+      this.stderr = (this.stderr + d).slice(-this.stderrLimit);
+      if (this.onLog) for (const line of d.split("\n")) if (line.trim()) this.onLog(line.trim());
+    });
+    // Writing to a child that already exited raises EPIPE on stdin; without a
+    // listener that would crash the daemon.
+    proc.stdin.on("error", () => {});
+    proc.on("error", e => this.#onGone(proc, e.message));
+    proc.on("exit", (code, signal) => this.#onGone(proc, `exited (code ${code}${signal ? `, ${signal}` : ""})`));
   }
 
-  #onData(chunk) {
-    this.buf += chunk;
-    let nl;
-    while ((nl = this.buf.indexOf("\n")) >= 0) {
-      const line = this.buf.slice(0, nl).trim();
-      this.buf = this.buf.slice(nl + 1);
-      if (!line) continue;
-      let msg;
-      try { msg = JSON.parse(line); } catch { continue; }
-      if (msg.id == null) continue; // a server notification; ignored
-      const p = this.pending.get(msg.id);
-      if (!p) continue;
-      this.pending.delete(msg.id);
-      clearTimeout(p.timer);
-      if (msg.error) p.reject(Object.assign(new Error(msg.error.message || "rea error"), { rpc: msg.error }));
-      else p.resolve(msg.result);
+  #onLine(line) {
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (msg.method) {
+      // A request from the server: answer it (ping is the one we support).
+      if (msg.id != null) {
+        this.#send(msg.method === "ping"
+          ? { jsonrpc: "2.0", id: msg.id, result: {} }
+          : { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `client does not support ${msg.method}` } });
+      }
+      return;
     }
+    const p = this.pending.get(msg.id);
+    if (!p) return;
+    this.pending.delete(msg.id);
+    p.done();
+    if (msg.error) p.reject(Object.assign(new Error(msg.error.message || "REA error"), { rpc: msg.error }));
+    else p.resolve(msg.result);
   }
 
-  #onExit(code, signal) {
-    const err = new Error(`REA mcp exited (code ${code}${signal ? `, ${signal}` : ""})`);
-    for (const { reject, timer } of this.pending.values()) { clearTimeout(timer); reject(err); }
-    this.pending.clear();
+  // A child exited or failed to spawn. Only the current child's death fails
+  // the requests in flight; a late exit of a replaced child changes nothing.
+  #onGone(proc, why) {
+    if (proc !== this.proc) return;
     this.proc = null;
-    this.started = false;
+    const err = Object.assign(new Error(`REA ${why}`), { crashed: true });
+    for (const p of this.pending.values()) { p.done(); p.reject(err); }
+    this.pending.clear();
   }
 
-  #notify(method, params) {
-    try { this.proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n"); } catch {}
+  #send(msg) {
+    try { this.proc?.stdin.write(JSON.stringify(msg) + "\n"); } catch {}
+  }
+
+  #kill() {
+    const proc = this.proc;
+    this.proc = null;
+    for (const p of this.pending.values()) { p.done(); p.reject(new Error("REA client stopped")); }
+    this.pending.clear();
+    if (!proc) return;
+    try { proc.stdin.end(); } catch {}
+    try { proc.kill("SIGKILL"); } catch {}
   }
 
   request(method, params, { timeoutMs = 120000, signal } = {}) {
-    if (!this.proc) return Promise.reject(new Error("REA is not running"));
+    if (!this.proc) return Promise.reject(Object.assign(new Error("REA is not running"), { crashed: true }));
+    if (signal?.aborted) return Promise.reject(Object.assign(new Error(`REA ${method} cancelled`), { cancelled: true }));
     const id = ++this.id;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const cancel = reason => {
         this.pending.delete(id);
-        this.#notify("notifications/cancelled", { requestId: id, reason: "timeout" });
-        reject(new Error(`REA ${method} timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-      const onAbort = () => {
-        this.pending.delete(id);
-        clearTimeout(timer);
-        this.#notify("notifications/cancelled", { requestId: id, reason: "cancelled" });
-        reject(Object.assign(new Error(`REA ${method} cancelled`), { cancelled: true }));
+        done();
+        this.#send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id, reason } });
       };
-      if (signal) {
-        if (signal.aborted) return onAbort();
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-      this.pending.set(id, { resolve, reject, timer });
-      try { this.proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); }
-      catch (e) { this.pending.delete(id); clearTimeout(timer); reject(e); }
+      const timer = setTimeout(() => { cancel("timeout"); reject(new Error(`REA ${method} timed out after ${timeoutMs}ms`)); }, timeoutMs);
+      const onAbort = () => { cancel("cancelled"); reject(Object.assign(new Error(`REA ${method} cancelled`), { cancelled: true })); };
+      const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, { resolve, reject, done });
+      this.#send({ jsonrpc: "2.0", id, method, params });
     });
   }
 
   async listTools({ force = false } = {}) {
     if (this.tools && !force) return this.tools;
-    const res = await this.request("tools/list", {});
-    this.tools = res?.tools || [];
+    await this.#ensureUp();
+    this.tools = (await this.request("tools/list", {}))?.tools || [];
     return this.tools;
   }
 
-  // Call a tool and return its structured result. REA returns results as a
-  // text content part holding JSON; we parse it. A tool error throws with the
-  // RPC error attached. If the child isn't up (it crashed on an earlier call),
-  // it is restarted first; a crash during this call gets one restart + retry.
   async call(name, args = {}, opts = {}) {
-    await this.#ensureUp(false);
+    await this.#ensureUp();
     let res;
     try {
       res = await this.request("tools/call", { name, arguments: args }, opts);
     } catch (e) {
-      // Only a crash (the child is gone) warrants a restart+retry. A timeout or
-      // a tool error leaves the process healthy — rethrow without restarting,
-      // so a slow call never orphans a running child.
-      if (this.closed || e.cancelled || this.proc) throw e;
-      await this.#ensureUp(true);
+      if (!e.crashed || this.closed) throw e;
+      await this.#ensureUp();
       res = await this.request("tools/call", { name, arguments: args }, opts);
     }
-    this.restarts = 0; // a successful call clears the restart budget
+    this.restarts = 0;
     return parseToolResult(res);
   }
 
-  // Make sure the child is running, restarting it if it died. `force` means a
-  // restart is required even if a (stale) handle exists. Bounded so a server
-  // that crashes on startup can't loop forever.
-  async #ensureUp(force) {
+  // Concurrent calls that find the child dead share one restart.
+  async #ensureUp() {
     if (this.closed) throw new Error("REA client is closed");
-    if (this.proc && !force) return;
-    if (this.restarts >= this.maxRestarts + 4) throw new Error("REA keeps crashing on restart; giving up");
-    this.restarts++;
-    await this.start();
+    if (this.proc && !this.starting) return;
+    if (!this.starting) {
+      if (this.restarts >= MAX_RESTARTS) throw new Error(`REA keeps crashing (restarted ${MAX_RESTARTS} times); giving up`);
+      this.restarts++;
+      this.starting = this.start().finally(() => { this.starting = null; });
+    }
+    await this.starting;
   }
 
   async stop() {
     this.closed = true;
-    const proc = this.proc;
-    this.proc = null;
-    this.started = false;
-    for (const { reject, timer } of this.pending.values()) { clearTimeout(timer); reject(new Error("REA client stopped")); }
-    this.pending.clear();
-    if (!proc) return;
-    // Kill and let Node's natural 'close'/'exit' flow reap the child and
-    // release its stdio handles (destroying them by hand strands the handles).
-    try { proc.stdin.end(); } catch {}
-    try { proc.kill("SIGKILL"); } catch {}
+    this.#kill();
   }
 }
 
-// REA tool result → structured JSON (or text, or the raw result).
+// A tools/call result → its data: structuredContent when present, else the
+// first text part parsed as JSON (REA's form), else the text. An isError
+// result throws with REA's message.
 export function parseToolResult(res) {
-  if (res && res.isError) {
-    const text = contentText(res);
-    throw Object.assign(new Error(text || "REA tool error"), { toolError: true, result: res });
-  }
+  const text = Array.isArray(res?.content) ? res.content.find(c => c?.type === "text")?.text : undefined;
+  if (res?.isError) throw Object.assign(new Error(toolErrorMessage(text) || "REA tool error"), { toolError: true, result: res });
   if (res?.structuredContent != null) return res.structuredContent;
-  const content = res?.content;
-  if (Array.isArray(content)) {
-    const json = content.find(c => c.type === "json" || c.json != null);
-    if (json) return json.json ?? json.data ?? null;
-    const text = content.find(c => c.type === "text");
-    if (text) { try { return JSON.parse(text.text); } catch { return text.text; } }
-  }
-  return res ?? null;
+  if (text === undefined) return res ?? null;
+  try { return JSON.parse(text); } catch { return text; }
 }
 
-function contentText(res) {
-  const t = Array.isArray(res?.content) ? res.content.find(c => c.type === "text") : null;
-  return t?.text || "";
+// REA reports a tool error as JSON text: { error: { code, message, … } }.
+function toolErrorMessage(text) {
+  if (!text) return "";
+  try { const e = JSON.parse(text)?.error; if (e?.message) return e.code ? `${e.message} (${e.code})` : e.message; } catch {}
+  return text;
 }

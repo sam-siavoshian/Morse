@@ -1,52 +1,72 @@
-// Signing and OS-protection facts, per platform, through the injectable host's
-// `run` (so fixtures feed codesign/PowerShell output on Linux CI).
+// Signing and OS-protection facts, through the host's `run` (so fixtures feed
+// codesign / PowerShell output on Linux CI).
 //
-//   darwin: codesign — signed, hardened runtime, get-task-allow, team id,
-//           entitlements; plus SIP for system locations.
-//   win32:  Authenticode presence (best-effort via PowerShell).
-//   linux:  ELF has no real code signature; null, with a stripped hint left to
-//           the binary layer.
+//   darwin: { signed, hardened, sip, getTaskAllow, teamId, authority,
+//             entitlements }  from `codesign --display`
+//   win32:  { signed, authenticode }  from Get-AuthenticodeSignature
+//   linux:  null (ELF carries no OS-enforced code signature)
 //
-// Read-only: codesign --display and Get-AuthenticodeSignature only read. Morse
-// never strips or re-signs anything.
+// `entitlements` is keyed by the real entitlement names, e.g.
+// { "com.apple.security.get-task-allow": true } — src/adapters/boundaries.js
+// reads it that way. Read-only: Morse never strips or re-signs anything.
 
-// Locations protected by System Integrity Protection: read-only, out of scope.
-const SIP_RE = /^\/(System|usr\/(?!local)|bin|sbin|Applications\/(Safari|Mail|Messages|FaceTime|Photos|Notes|Reminders|Calendar|Contacts)\.app)/;
+import { parsePlist } from "./plist.js";
 
-export function isSipProtected(exe) {
-  return SIP_RE.test(String(exe || ""));
+// Locations protected by System Integrity Protection.
+const SIP_RE = /^\/(System|usr(?!\/local(\/|$))|bin|sbin|Applications\/(Safari|Mail|Messages|FaceTime|Photos|Notes|Reminders|Calendar|Contacts)\.app)(\/|$)/;
+
+export function isSipProtected(p) {
+  return SIP_RE.test(String(p || ""));
 }
 
-// { signed, hardened, sip, getTaskAllow, teamId, entitlements, authority } for
-// darwin, { signed, authenticode } for win32, or null for linux.
 export function signingFacts(host, { exe, bundle } = {}) {
-  const platform = host.platform;
-  if (platform === "darwin") return macSigning(host, { exe, bundle });
-  if (platform === "win32") return winSigning(host, exe);
+  if (host.platform === "darwin") return macSigning(host, { exe, bundle });
+  if (host.platform === "win32") return winSigning(host, exe);
   return null;
 }
 
+// codesign prints the signature report on stderr and the entitlements plist
+// on stdout, and exits 1 for an unsigned file, so both streams are read
+// whatever the exit code.
 function macSigning(host, { exe, bundle }) {
-  const target = bundle || exe;
   const sip = isSipProtected(exe) || isSipProtected(bundle);
-  const info = host.run("codesign", ["--display", "--verbose=2", "--entitlements", ":-", target]);
-  if (info == null) {
-    return { signed: null, hardened: null, sip, getTaskAllow: null, teamId: null, entitlements: null, authority: null, note: "codesign unavailable or path not a signed bundle" };
+  const out = host.run("codesign", ["--display", "--verbose=2", "--entitlements", ":-", bundle || exe], { all: true });
+  return { sip, ...parseCodesign(out) };
+}
+
+// codesign output → { signed, hardened, getTaskAllow, teamId, authority,
+// entitlements }. null facts mean "couldn't tell".
+export function parseCodesign(out) {
+  const unknown = { signed: null, hardened: null, getTaskAllow: null, teamId: null, authority: null, entitlements: null };
+  if (out == null) return { ...unknown, note: "codesign unavailable" };
+  const text = String(out);
+  if (/code object is not signed at all/i.test(text)) {
+    return { ...unknown, signed: false, hardened: false, getTaskAllow: false };
   }
-  const hardened = /flags=\S*runtime/i.test(info) || /\bruntime\b/i.test(info);
-  const getTaskAllow = /com\.apple\.security\.get-task-allow\b[^<]*<true/i.test(info) || /get-task-allow\]?\s*=?\s*true/i.test(info);
-  const teamId = /\bTeamIdentifier=([A-Z0-9]+)/i.exec(info)?.[1] || null;
-  const authority = /\bAuthority=([^\n]+)/i.exec(info)?.[1]?.trim() || null;
-  const entitlements = /get-task-allow/i.test(info) ? { getTaskAllow } : null;
-  const signed = teamId != null || authority != null || /Signature=/i.test(info);
-  return { signed, hardened, sip, getTaskAllow, teamId, entitlements, authority };
+  const flags = /^CodeDirectory\b.*\bflags=0x[0-9a-f]+\(([^)]*)\)/im.exec(text);
+  if (!flags && !/^(Identifier|Authority|TeamIdentifier)=/m.test(text)) {
+    return { ...unknown, note: "codesign gave no signature report" };
+  }
+  const xml = /<\?xml[\s\S]*?<\/plist>/.exec(text)?.[0];
+  const entitlements = xml ? parsePlist(xml) : {};
+  // Older codesign prints entitlements as "[Key] …\n[Value]\n[Bool] true".
+  for (const m of text.matchAll(/\[Key\]\s*(\S+)\s*\n\s*\[Value\]\s*\n\s*\[Bool\]\s*(true|false)/g)) entitlements[m[1]] = m[2] === "true";
+  const team = /^TeamIdentifier=(.+)$/m.exec(text)?.[1]?.trim();
+  return {
+    signed: true,
+    hardened: flags ? /(^|,)\s*runtime\s*(,|$)/.test(flags[1]) : null,
+    getTaskAllow: entitlements["com.apple.security.get-task-allow"] === true,
+    teamId: team && team !== "not set" ? team : null,
+    authority: /^Authority=(.+)$/m.exec(text)?.[1]?.trim() || null,
+    entitlements,
+  };
 }
 
 function winSigning(host, exe) {
   if (!exe) return { signed: null, authenticode: null };
   const out = host.run("powershell", ["-NoProfile", "-NonInteractive", "-Command",
-    `(Get-AuthenticodeSignature -LiteralPath '${String(exe).replace(/'/g, "''")}').Status`]);
-  if (out == null) return { signed: null, authenticode: null };
-  const status = out.trim();
-  return { signed: status === "Valid", authenticode: status || null };
+    `(Get-AuthenticodeSignature -LiteralPath '${String(exe).replace(/'/g, "''")}').Status`], { timeout: 10000 });
+  const status = out == null ? "" : out.trim();
+  if (!status) return { signed: null, authenticode: null };
+  return { signed: status === "Valid", authenticode: status };
 }

@@ -1,130 +1,71 @@
-// Pure binary-header facts: format, arch, and the Electron fuse wire. Nothing
-// here touches the filesystem or a process — it works on Buffers, so every
-// platform's logic is unit-testable on Linux CI with a handful of bytes.
+// Binary-header facts: format and architecture from the first bytes of a file.
+// Works on Buffers only, so every platform's logic is unit-testable on Linux.
 //
-// Salvaged and merged from v1's native-dbi/discover.js (classifyHeader) and
-// daemon/fuses.js (the fuse wire reader). Read-only by nature.
+// Architectures use Node's process.arch names (x64, ia32, arm64, arm,
+// riscv64), as the TargetContext contract does, plus "universal" for a
+// multi-slice Mach-O.
 
-export const BINARY_FORMATS = ["macho", "pe", "elf"];
+// How many bytes classifyHeader needs (it chases the PE header offset).
+export const HEADER_BYTES = 0x400;
 
-// Magic-number classification of the first bytes of a file.
-// Returns { format: "macho"|"pe"|"elf"|null, arch: string|null, bits, endian }.
+// → { format: "macho"|"pe"|"elf"|null, arch, bits, endian }
 export function classifyHeader(buf) {
-  if (!buf || buf.length < 4) return { format: null, arch: null, bits: null, endian: null };
-  const be32 = o => buf.readUInt32BE(o);
-  const le32 = o => buf.readUInt32LE(o);
-  const le16 = o => buf.readUInt16LE(o);
+  const none = { format: null, arch: null, bits: null, endian: null };
+  if (!buf || buf.length < 4) return none;
 
-  // Mach-O: thin (FEEDFACE/FEEDFACF) in BE or LE byte order, plus the fat/
-  // universal wrapper CAFEBABE/CAFEBABF (a container over thin slices).
-  const m = be32(0);
-  if (m === 0xcafebabe || m === 0xcafebabf) return { format: "macho", arch: "universal", bits: null, endian: null };
-  if (m === 0xfeedface || m === 0xcefaedfe) {
-    const cpu = m === 0xfeedface ? be32(4) : le32(4);
-    return { format: "macho", arch: machoArch(cpu), bits: 32, endian: m === 0xfeedface ? "big" : "little" };
+  // Mach-O: thin FEEDFACE / FEEDFACF in either byte order; fat CAFEBABE(F).
+  // (Java class files also start with CAFEBABE; they never pass as an app
+  // executable here because a fat header's slice count is small.)
+  const m = buf.readUInt32BE(0);
+  if ((m === 0xcafebabe || m === 0xcafebabf) && buf.length >= 8 && buf.readUInt32BE(4) > 0 && buf.readUInt32BE(4) < 32) {
+    return { format: "macho", arch: "universal", bits: null, endian: "big" };
   }
-  if (m === 0xfeedfacf || m === 0xcffaedfe) {
-    const cpu = m === 0xfeedfacf ? be32(4) : le32(4);
-    return { format: "macho", arch: machoArch(cpu), bits: 64, endian: m === 0xfeedfacf ? "big" : "little" };
+  const thin = { 0xfeedface: [32, "big"], 0xcefaedfe: [32, "little"], 0xfeedfacf: [64, "big"], 0xcffaedfe: [64, "little"] }[m];
+  if (thin) {
+    if (buf.length < 8) return { format: "macho", arch: null, bits: thin[0], endian: thin[1] };
+    const cpu = thin[1] === "big" ? buf.readUInt32BE(4) : buf.readUInt32LE(4);
+    return { format: "macho", arch: MACHO_CPU[cpu >>> 0] ?? null, bits: thin[0], endian: thin[1] };
   }
 
-  // PE: "MZ", then "PE\0\0" and a machine field at e_lfanew.
+  // PE: "MZ", then "PE\0\0" at e_lfanew, then the machine field.
   if (buf[0] === 0x4d && buf[1] === 0x5a) {
     if (buf.length >= 0x40) {
-      const peOff = le32(0x3c);
-      if (peOff + 6 <= buf.length && buf[peOff] === 0x50 && buf[peOff + 1] === 0x45) {
-        const machine = le16(peOff + 4);
-        return { format: "pe", arch: peArch(machine), bits: machine === 0x14c ? 32 : 64, endian: "little" };
+      const off = buf.readUInt32LE(0x3c);
+      if (off + 6 <= buf.length && buf.readUInt32BE(off) === 0x50450000) {
+        const machine = buf.readUInt16LE(off + 4);
+        const arch = PE_MACHINE[machine] ?? null;
+        return { format: "pe", arch, bits: arch == null ? null : (arch === "ia32" || arch === "arm" ? 32 : 64), endian: "little" };
       }
     }
     return { format: "pe", arch: null, bits: null, endian: "little" };
   }
 
-  // ELF: 0x7F 'E' 'L' 'F'. class at 4 (1=32, 2=64), data at 5 (1=LE, 2=BE),
-  // machine at 18 in the file's byte order.
+  // ELF: class at 4 (1=32, 2=64), data at 5 (1=LE, 2=BE), e_machine at 18.
   if (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) {
     const bits = buf[4] === 2 ? 64 : buf[4] === 1 ? 32 : null;
     const endian = buf[5] === 1 ? "little" : buf[5] === 2 ? "big" : null;
-    let machine = null;
-    if (buf.length >= 20) machine = endian === "big" ? buf.readUInt16BE(18) : le16(18);
-    return { format: "elf", arch: elfArch(machine, bits), bits, endian };
+    const machine = buf.length >= 20 && endian ? (endian === "big" ? buf.readUInt16BE(18) : buf.readUInt16LE(18)) : null;
+    return { format: "elf", arch: ELF_MACHINE[machine] ?? null, bits, endian };
   }
-
-  return { format: null, arch: null, bits: null, endian: null };
+  return none;
 }
 
-function machoArch(cpu) {
-  // CPU_ARCH_ABI64 = 0x01000000; arm64 = 12|ABI64, x86_64 = 7|ABI64, arm = 12, x86 = 7.
-  switch (cpu >>> 0) {
-    case 0x0100000c: return "arm64";
-    case 0x01000007: return "x86_64";
-    case 0x0000000c: return "arm";
-    case 0x00000007: return "x86";
-    default: return null;
-  }
-}
+const MACHO_CPU = { 0x0100000c: "arm64", 0x01000007: "x64", 0x0000000c: "arm", 0x00000007: "ia32" };
+const PE_MACHINE = { 0x8664: "x64", 0x014c: "ia32", 0xaa64: "arm64", 0x01c0: "arm", 0x01c4: "arm" };
+const ELF_MACHINE = { 0x3e: "x64", 0x03: "ia32", 0xb7: "arm64", 0x28: "arm", 0xf3: "riscv64" };
 
-function peArch(machine) {
-  switch (machine) {
-    case 0x8664: return "x86_64";
-    case 0x14c: return "x86";
-    case 0xaa64: return "arm64";
-    case 0x1c0: case 0x1c4: return "arm";
-    default: return null;
-  }
-}
-
-function elfArch(machine, bits) {
-  switch (machine) {
-    case 0x3e: return "x86_64";
-    case 0xb7: return "arm64";
-    case 0x03: return "x86";
-    case 0x28: return "arm";
-    case 0xf3: return "riscv";
-    default: return bits ? `${bits}-bit` : null;
-  }
-}
-
-// How many header bytes to read for classifyHeader + a PE offset chase.
-export const HEADER_BYTES = 0x200;
-
-// ---- Electron fuse wire ---------------------------------------------------
-// Electron bakes a "fuse wire" into its binary: a sentinel followed by
-// [version, length, ...one byte per fuse]. "1" on, "0" off, "r" removed.
-// Reading it tells us an app is Electron and whether it honours inspector
-// flags / validates its own ASAR. Read-only: Morse never rewrites it (that
-// would break the code signature).
-
-export const FUSE_SENTINEL = Buffer.from("dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX");
-export const FUSE_NAMES = [
-  "RunAsNode",
-  "EnableCookieEncryption",
-  "EnableNodeOptionsEnvironmentVariable",
-  "EnableNodeCliInspectArguments",
-  "EnableEmbeddedAsarIntegrityValidation",
-  "OnlyLoadAppFromAsar",
-  "LoadBrowserProcessSpecificV8Snapshot",
-  "GrantFileProtocolExtraPrivileges",
-  "WasmTrapHandlers",
-];
-
-function fuseWireAt(buf, at) {
-  const o = at + FUSE_SENTINEL.length;
-  if (o + 2 > buf.length) return null;
-  const version = buf[o];
-  const length = Math.min(buf[o + 1], buf.length - o - 2);
-  const fuses = {};
-  for (let i = 0; i < length; i++) {
-    const b = String.fromCharCode(buf[o + 2 + i]);
-    fuses[FUSE_NAMES[i] || `Fuse${i}`] = b === "1" ? "enabled" : b === "0" ? "disabled" : b === "r" ? "removed" : `unknown(${b})`;
-  }
-  return { version, length, fuses };
-}
-
-// The first fuse wire in a buffer, or null. For small reads only; a whole
-// Electron Framework is hundreds of MB and read incrementally elsewhere.
-export function readFuseWire(buf) {
-  if (!buf) return null;
-  const at = buf.indexOf(FUSE_SENTINEL);
-  return at < 0 ? null : fuseWireAt(buf, at);
+// A managed (.NET) PE has a non-zero CLR runtime header: data directory 14 of
+// the optional header.
+export function isManagedPe(buf) {
+  try {
+    if (!buf || buf.length < 0x40 || buf[0] !== 0x4d || buf[1] !== 0x5a) return false;
+    const off = buf.readUInt32LE(0x3c);
+    if (off + 26 > buf.length || buf.readUInt32BE(off) !== 0x50450000) return false;
+    const opt = off + 24;
+    const magic = buf.readUInt16LE(opt);
+    const dirs = opt + (magic === 0x20b ? 112 : magic === 0x10b ? 96 : NaN);
+    const entry = dirs + 14 * 8;
+    if (!(entry + 8 <= buf.length)) return false;
+    return buf.readUInt32LE(entry) !== 0;
+  } catch { return false; }
 }

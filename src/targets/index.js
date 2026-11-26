@@ -1,44 +1,57 @@
-// src/targets — discovery + classification, producing the TargetContext the
+// src/targets — discovery and classification, producing the TargetContext the
 // rest of Morse is built against (ARCHITECTURE.md §TargetContext).
 //
-//   frontmost()      the app under the frontmost window → a TargetContext
-//   fromPid(pid)     a running process → a TargetContext
-//   find(nameOrPath) a path to an app/exe, or a name matched against list()
-//   list()           every app Morse can see running now
-//   classify(exe)    the static shape of one executable (no running process)
+//   frontmost()       the app with the focused window → TargetContext
+//   fromPid(pid)      a running process → TargetContext
+//   find(nameOrPath)  a path to an app/exe, or a name matched against list()
+//   list()            the apps running now, one context per app
+//   classify(exe)     the static shape of one executable
 //
-// All pure header/plist/asar parsing and every process query goes through an
-// injectable host (createHost), so each platform's logic runs against fixture
-// trees on Linux CI. Pass { host } to any export to use a fixture host.
+// frontmost/fromPid/find answer a miss with { error, hint? } instead of
+// throwing. Every function is synchronous and takes an optional { host }
+// (createHost) so each platform's logic runs against fixtures on Linux CI.
 
 import { createHost } from "./host.js";
 import { classify as classifyExe } from "./classify.js";
 import { bundleOf } from "./bundle.js";
 import { computeCapabilities } from "./capabilities.js";
-import {
-  frontmostPid, frontmostHint, rowFor, exeFor, ownerFor, windowFor,
-  groupPids, stableId,
-} from "./discover.js";
+import { ownerOf, exeOf, groupPids, appPids, isHelperProcess, isSystemProcess, stableId } from "./discover.js";
 
 export { createHost } from "./host.js";
-export { frontmostHint } from "./discover.js";
 
-// The static shape of one executable. No running process is required.
-export function classify(exe, { host = createHost() } = {}) {
+// One real host for the process lifetime, so the classification cache below
+// survives between calls (the service's watcher calls list() on a timer).
+let realHost = null;
+const defaultHost = () => (realHost ??= createHost());
+
+// Classification is the expensive part (file reads, codesign). Cache it per
+// host, keyed by path and invalidated when the binary's size or mtime changes.
+const caches = new WeakMap();
+function classifyCached(host, path) {
+  let cache = caches.get(host);
+  if (!cache) caches.set(host, (cache = new Map()));
+  const st = host.stat?.(path);
+  const sig = st ? `${st.size}:${st.mtimeMs}` : null;
+  const hit = cache.get(path);
+  if (hit && sig && hit.sig === sig) return hit.cls;
+  const cls = classifyExe(path, { host });
+  if (sig) {
+    if (cache.size > 500) cache.delete(cache.keys().next().value);
+    cache.set(path, { sig, cls });
+  }
+  return cls;
+}
+
+export function classify(exe, { host = defaultHost() } = {}) {
   return classifyExe(exe, { host });
 }
 
-// Assemble a full TargetContext from a classification plus live process facts.
-function assemble(host, { cls, pid, pids, owner, window }) {
-  const id = stableId({ bundleId: cls.bundleId, bundle: cls.bundle, exe: cls.exe });
-  const capabilities = computeCapabilities({
-    kind: cls.kind, format: cls.format, signing: cls.signing, owner, platform: host.platform,
-  });
+function assemble(host, { cls, pid = null, pids = [], owner = null, window = null }) {
   return {
-    id,
+    id: stableId({ bundleId: cls.bundleId, bundle: cls.bundle, exe: cls.exe }),
     name: cls.name,
-    pid: pid ?? null,
-    pids: pids ?? (pid ? [pid] : []),
+    pid,
+    pids,
     exe: cls.exe,
     bundle: cls.bundle,
     version: cls.version,
@@ -50,91 +63,110 @@ function assemble(host, { cls, pid, pids, owner, window }) {
     signing: cls.signing,
     owner,
     window,
-    capabilities,
+    capabilities: computeCapabilities({ kind: cls.kind, format: cls.format, signing: cls.signing, owner, platform: host.platform }),
   };
 }
 
-// A running PID → TargetContext (or { error } when the PID can't be resolved).
-export function fromPid(pid, { host = createHost() } = {}) {
-  if (!Number.isInteger(pid) || pid <= 0) return { error: "a positive integer pid is required" };
-  const row = rowFor(host, pid);
-  const exe = exeFor(host, pid, row);
-  if (!exe) return { error: `couldn't resolve the executable for pid ${pid}` };
+// The context for one running process, given the process table. `window`,
+// when known (the focused window from frontmost), wins over a lookup.
+function contextFor(host, pid, procs, window) {
+  const row = procs.find(p => p.pid === pid) || null;
+  const exe = exeOf(host, pid, row);
+  if (!exe) {
+    return row
+      ? { error: `couldn't read the executable of pid ${pid}`, hint: "It may belong to another user, or be a kernel thread." }
+      : { error: `no running process with pid ${pid}` };
+  }
   const bundle = host.platform === "darwin" ? bundleOf(exe) : null;
-  const cls = classifyExe(bundle || exe, { host });
-  const owner = ownerFor(host, pid);
-  const pids = groupPids(host, { pid, exe: cls.exe, bundle: cls.bundle });
-  const window = windowFor(host, pids[0] === pid ? pid : pids[0]) || windowFor(host, pid);
-  return assemble(host, { cls, pid: pids[0], pids, owner, window });
+  const cls = classifyCached(host, bundle || exe);
+  const pids = groupPids(host, { pid, exe: cls.exe, bundle: cls.bundle, procs });
+  const main = pids[0];
+  const owner = ownerOf(host, main, procs.find(p => p.pid === main) || row);
+  return assemble(host, { cls, pid: main, pids, owner, window: window ?? windowOf(host, main, pid) });
 }
 
-// The app under the frontmost window → TargetContext (or { error, hint }).
-export function frontmost({ host = createHost() } = {}) {
-  const pid = frontmostPid(host);
-  if (!pid) return { error: "no frontmost window", hint: frontmostHint(host) };
-  return fromPid(pid, { host });
+function windowOf(host, ...pids) {
+  for (const pid of new Set(pids)) {
+    try { const w = host.process.windowInfo(pid); if (w) return w; } catch {}
+  }
+  return null;
 }
 
-// A path to an app/exe, or a name. A path classifies directly (no running
-// process); a name is matched against the running apps from list().
-export function find(nameOrPath, { host = createHost() } = {}) {
+export function fromPid(pid, { host = defaultHost() } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return { error: "a positive integer pid is required" };
+  return contextFor(host, pid, host.process.listProcesses({ owners: true }), null);
+}
+
+export function frontmost({ host = defaultHost() } = {}) {
+  const active = host.process.activeWindow();
+  if (!active?.pid) return { error: "couldn't tell which window is in front", hint: frontmostHint(host) };
+  return contextFor(host, active.pid, host.process.listProcesses({ owners: true }), active.window);
+}
+
+export function frontmostHint(host = defaultHost()) {
+  if (host.platform === "linux" && !host.env.DISPLAY) {
+    return host.env.WAYLAND_DISPLAY
+      ? "Wayland doesn't let one app see another's window. Pick the app by name or PID instead."
+      : "No X display. Pick the app by name or PID instead.";
+  }
+  if (host.platform === "linux") return "Install xdotool to follow the focused window, or pick the app by name or PID.";
+  if (host.platform === "darwin") return "Allow Morse to control System Events (System Settings → Privacy & Security → Automation), or pick the app by name or PID.";
+  return "Couldn't read the focused window. Pick the app by name or PID.";
+}
+
+// A path classifies directly (attaching the running process when there is
+// one); anything else is a name matched against list().
+export function find(nameOrPath, { host = defaultHost() } = {}) {
   const q = String(nameOrPath || "").trim();
   if (!q) return { error: "give an app name or a path" };
-  const looksLikePath = /[\\/]/.test(q) || /\.(app|exe)$/i.test(q);
-  if (looksLikePath && (host.exists(q) || host.exists(bundleOf(q) || ""))) {
-    const cls = classifyExe(q, { host });
-    // Attach a running pid if one of its processes is up.
-    const running = list({ host }).find(t => t.exe === cls.exe || (cls.bundle && t.bundle === cls.bundle));
-    if (running) return running;
-    return assemble(host, { cls, pid: null, pids: [], owner: null, window: null });
+  if (host.pp.isAbsolute(q)) {
+    if (!host.exists(q)) return { error: `nothing at ${q}` };
+    const cls = classifyCached(host, (host.platform === "darwin" && bundleOf(q)) || q);
+    if (!cls.format && cls.kind === "unknown") return { error: `${q} isn't an app or executable Morse recognises` };
+    return list({ host }).find(a => a.exe === cls.exe || (cls.bundle && a.bundle === cls.bundle)) || assemble(host, { cls });
   }
-  const apps = list({ host });
-  const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const norm = s => String(s || "").toLowerCase().replace(/\.(app|exe)$/, "").replace(/[^a-z0-9]/g, "");
   const nq = norm(q);
-  const scored = apps.map(a => {
-    const nn = norm(a.name);
-    let s = 0;
-    if (nn === nq) s = 100;
-    else if (nq.length >= 2 && nn.startsWith(nq)) s = 90;
-    else if (nq.length >= 3 && nn.includes(nq)) s = 70;
-    return { a, s };
-  }).filter(x => x.s > 0).sort((x, y) => y.s - x.s);
-  if (!scored.length) return { error: `no running app matches "${q}"`, hint: "run list() to see running targets, or pass a path" };
-  const top = scored.filter(x => x.s === scored[0].s);
-  if (top.length > 1 && scored[0].s < 100) return { error: `"${q}" is ambiguous`, candidates: top.map(x => x.a.name) };
+  if (!nq) return { error: `"${q}" isn't an app name` };
+  const score = a => {
+    const names = [a.name, host.pp.basename(a.exe || "")].map(norm);
+    if (names.includes(nq) || (a.bundle && norm(host.pp.basename(a.bundle)) === nq)) return 3;
+    if (names.some(n => n.startsWith(nq))) return 2;
+    if (nq.length >= 3 && names.some(n => n.includes(nq))) return 1;
+    return 0;
+  };
+  const scored = list({ host }).map(a => ({ a, s: score(a) })).filter(x => x.s > 0);
+  if (!scored.length) return { error: `no running app matches "${q}"`, hint: "See the running apps with `morse apps`, or give a path." };
+  const best = Math.max(...scored.map(x => x.s));
+  const top = scored.filter(x => x.s === best);
+  if (top.length > 1) return { error: `"${q}" matches ${top.length} running apps`, hint: `Be more specific: ${top.map(x => x.a.name).join(", ")}`, candidates: top.map(x => x.a.name) };
   return top[0].a;
 }
 
-// Every app Morse can see running. One context per distinct executable; the
-// main process of each group is used. Helpers and obvious non-apps are skipped.
-export function list({ host = createHost() } = {}) {
-  const procs = host.process.listProcesses();
-  const me = typeof process !== "undefined" ? process.pid : null;
+// Every app running now, one context per app (per executable, or per .app
+// bundle on macOS), sorted by name. `pids` holds every process of the app,
+// across instances; `pid` is the main process of the oldest instance (use
+// fromPid for one particular instance). Chromium helpers, OS services and
+// Morse's own process are not listed as apps of their own.
+export function list({ host = defaultHost() } = {}) {
+  const procs = host.process.listProcesses({ owners: true }).filter(p => p.pid !== process.pid);
   const seen = new Set();
   const out = [];
   for (const p of procs) {
-    if (p.pid === me) continue;
-    if (/\s"?--type=/.test(p.cmd)) continue; // renderer/helper child processes
-    const exe = exeFor(host, p.pid, p);
-    if (!exe || isSystemPath(exe, host.platform)) continue;
-    const bundle = host.platform === "darwin" ? bundleOf(exe) : null;
-    const key = bundle || exe;
+    if (isHelperProcess(p)) continue;
+    const exe = exeOf(host, p.pid, p);
+    if (!exe || isSystemProcess(exe, host.platform)) continue;
+    const key = (host.platform === "darwin" && bundleOf(exe)) || exe;
     if (seen.has(key)) continue;
     seen.add(key);
     let cls;
-    try { cls = classifyExe(bundle || exe, { host }); } catch { continue; }
-    if (!cls.format && cls.kind === "unknown") continue; // not a classifiable app
-    const owner = ownerFor(host, p.pid);
-    const pids = groupPids(host, { pid: p.pid, exe: cls.exe, bundle: cls.bundle, procs });
-    const window = windowFor(host, pids[0]);
-    out.push(assemble(host, { cls, pid: pids[0], pids, owner, window }));
+    try { cls = classifyCached(host, key); } catch { continue; }
+    if (!cls.format && cls.kind === "unknown") continue; // nothing Morse recognises
+    const pids = appPids(host, { exe: cls.exe, bundle: cls.bundle, procs });
+    if (!pids.includes(p.pid)) pids.push(p.pid); // exe seen via argv[0] only
+    const main = pids[0];
+    const owner = ownerOf(host, main, procs.find(r => r.pid === main) || p);
+    out.push(assemble(host, { cls, pid: main, pids, owner, window: windowOf(host, main) }));
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function isSystemPath(exe, platform) {
-  if (platform === "linux") return /^\/(usr\/lib|lib|lib64|usr\/libexec|sbin|usr\/sbin)\//.test(exe) || /\/(systemd|dbus-daemon|Xorg|gnome-shell|pipewire|pulseaudio)(-\w+)?$/.test(exe);
-  if (platform === "darwin") return /^\/(System|usr\/libexec|usr\/sbin|sbin)\//.test(exe);
-  if (platform === "win32") return /\\Windows\\(System32|SysWOW64)\\/i.test(exe);
-  return false;
 }

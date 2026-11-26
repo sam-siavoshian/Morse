@@ -5,8 +5,6 @@
 // arch facts come from the Mach-O/PE/ELF header in binary.js; this adds the
 // filesystem evidence around the binary.
 //
-// Salvaged from v1 daemon/apps.js (readBundle, appPackage, engineAt) and
-// generalised beyond "is it Electron" for the v2 classifier.
 
 import { parsePlistBuffer } from "./plist.js";
 
@@ -18,28 +16,27 @@ export function bundleOf(p) {
   return /^(.*?\.app)(\/|$)/.exec(String(p || ""))?.[1] || null;
 }
 
-// Read an Electron app's package.json (name, version). `resources` is the dir
-// holding app/ or app.asar. Only the asar header and the one file are read.
-export function appPackage(host, { resources }) {
+// One top-level file out of an asar archive, read through its header without
+// unpacking anything. Returns a Buffer, or null.
+export function readAsarFile(host, asar, name, maxBytes = 1 << 20) {
+  try {
+    const sizes = host.readRange(asar, 0, 16);
+    if (!sizes || sizes.length < 16) return null;
+    const headerSize = sizes.readUInt32LE(4);
+    const jsonSize = sizes.readUInt32LE(12);
+    if (jsonSize > ASAR_HEADER_MAX || jsonSize > headerSize) return null;
+    const f = JSON.parse(host.readRange(asar, 16, jsonSize).toString("utf8")).files?.[name];
+    if (!f || f.unpacked || !(Number(f.size) <= maxBytes)) return null;
+    const buf = host.readRange(asar, 8 + headerSize + Number(f.offset), Number(f.size));
+    return buf && buf.length === Number(f.size) ? buf : null;
+  } catch { return null; }
+}
+
+// An Electron app's display name and version from its package.json.
+// `resources` is the dir holding app/ or the asar.
+export function appPackage(host, { resources, asarName = "app.asar" }) {
   const pp = host.pp;
-  let text = host.read(pp.join(resources, "app", "package.json"))?.toString("utf8");
-  if (!text) {
-    const asar = pp.join(resources, "app.asar");
-    try {
-      const sizes = host.readRange(asar, 0, 16);
-      if (sizes && sizes.length >= 16) {
-        const headerSize = sizes.readUInt32LE(4);
-        const jsonSize = sizes.readUInt32LE(12);
-        if (jsonSize <= ASAR_HEADER_MAX && jsonSize <= headerSize) {
-          const header = JSON.parse(host.readRange(asar, 16, jsonSize).toString("utf8"));
-          const f = header.files?.["package.json"];
-          if (f && !f.unpacked && Number(f.size) < (1 << 20)) {
-            text = host.readRange(asar, 8 + headerSize + Number(f.offset), Number(f.size)).toString("utf8");
-          }
-        }
-      }
-    } catch {}
-  }
+  const text = (host.read(pp.join(resources, "app", "package.json")) || readAsarFile(host, pp.join(resources, asarName), "package.json"))?.toString("utf8");
   let product = null;
   try { product = JSON.parse(host.read(pp.join(resources, "app", "product.json"))?.toString("utf8")); } catch {}
   try {
@@ -75,24 +72,19 @@ export function readBundle(host, bundle) {
   }
   const pkg = electron || hasAsarApp(host, resources) ? appPackage(host, { resources }) : {};
   return {
-    kind: "mac-bundle",
     bundle,
     name: info.CFBundleDisplayName || info.CFBundleName || pkg.name || base,
     bundleId: info.CFBundleIdentifier || null,
     version: info.CFBundleShortVersionString || info.CFBundleVersion || pkg.version || null,
     exe: pp.join(macOS, exeName),
     frameworks,
-    minimumSystemVersion: info.LSMinimumSystemVersion || null,
     plist: info,
     electron,
-    // Catalyst apps declare an iOS-derived platform / UIDevice keys.
-    catalyst: !!(info.UIDeviceFamily || info.CFBundleSupportedPlatforms?.includes?.("MacCatalyst") || info.DTPlatformName === "macosx" && info.UIDeviceFamily),
-    hasAsarApp: hasAsarApp(host, resources),
   };
 }
 
 // For a Windows/Linux install, the runtime evidence sitting next to the exe.
-//   { runtime: "electron"|"cef"|"chromium"|"qt"|null, electron?, version?, productName? }
+//   { runtime: "electron"|"cef"|"chromium"|"qt"|"dotnet"|null, electron?, version?, productName? }
 export function siblingRuntime(host, exe) {
   const pp = host.pp;
   const dir = pp.dirname(exe);

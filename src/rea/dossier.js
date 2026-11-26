@@ -1,368 +1,458 @@
-// buildDossier / loadDossier — the bounded quick pass that turns a target into
-// the Dossier in ARCHITECTURE.md, cached per app version under paths.dossiers.
-// The agent digs deeper itself through the `rea` MCP server; this is the fast,
-// honest overview that routes by kind and records evidence and limits.
+// buildDossier / loadDossier — the quick, bounded REA pass that turns a
+// TargetContext into the Dossier of ARCHITECTURE.md, cached per app version at
+// ~/.morse/dossiers/<target.id>/<version>.json. The agent digs deeper itself
+// through the `rea` MCP server; this is the overview it starts from.
 //
-//   electron/cef/webview → JS/Electron application graph (modules, IPC,
-//                          bridges, routes) + Electron fuses
-//   browser              → components only (it's Chromium itself)
-//   native               → hardening, exports, imports, ObjC/Swift, rust/go,
-//                          and function candidates when a decompile engine is
-//                          present
-//   dotnet               → .NET assembly identity + member inventory
+//   electron / cef / webview  Electron fuses + the JS application: entry,
+//                             IPC channels, contextBridge APIs, windows,
+//                             endpoints, modules, routes
+//   browser                   components only (the renderer is Chromium)
+//   dotnet                    assembly identity + member counts
+//   native / qt / flutter /   hardening, exports, imports, Mach-O/ObjC/Swift
+//   java                      facts on macOS, Rust/Go metadata; exported
+//                             functions as hook candidates; the procedure
+//                             count when a decompiler is bound
 //
-// Every REA call is guarded: a missing tool, missing provider, or non-macOS
-// host becomes a `limits` entry, never a crash. Results carry REA evidence ids,
-// collected into `evidence`.
+// Every REA call is guarded: a failure becomes a `limits` entry, never a
+// throw. The whole pass shares one time budget. Evidence ids are REA's
+// content digests of each result, so the agent can cite and re-derive them.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { paths } from "../shared/paths.js";
 import { createHost } from "../targets/index.js";
 import { ReaClient } from "./client.js";
 import { reaCommand } from "./provision.js";
 
-export function dossierDir(target) {
-  return path.join(paths.dossiers, sanitize(target.id || "unknown"));
-}
-export function dossierFile(target) {
-  return path.join(dossierDir(target), `${sanitize(target.version || "unknown")}.json`);
-}
+const CALL_TIMEOUT_MS = 60000;
+// REA's default per-file read cap is 64 MiB; Electron Framework, Chrome and
+// Node are bigger than that.
+const MAX_FILE_BYTES = 512 * 1024 * 1024;
+
+// ---- cache ------------------------------------------------------------------
+
 const sanitize = s => String(s).replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120);
 
-// Load a cached dossier for this target+version, or null.
-export async function loadDossier(target) {
-  try { return JSON.parse(await fs.readFile(dossierFile(target), "utf8")); }
-  catch { return null; }
+// The cache key is the app version. Without one, it's a fingerprint of the
+// executable (size + mtime) so an updated binary never reuses a stale pass.
+function versionKey(target, host) {
+  if (target.version) return sanitize(target.version);
+  const st = target.exe ? host.stat?.(target.exe) : null;
+  if (!st) return "unknown";
+  return "unversioned-" + crypto.createHash("sha256").update(`${target.exe}:${st.size}:${st.mtimeMs}`).digest("hex").slice(0, 12);
 }
 
-async function saveDossier(target, dossier) {
+export function dossierDir(target, { dir = paths.dossiers } = {}) {
+  return path.join(dir, sanitize(target.id || "unknown"));
+}
+export function dossierFile(target, { dir = paths.dossiers, host = createHost() } = {}) {
+  return path.join(dossierDir(target, { dir }), `${versionKey(target, host)}.json`);
+}
+
+// The cached dossier for this target and version, or null.
+export async function loadDossier(target, { dir, host } = {}) {
   try {
-    await fs.mkdir(dossierDir(target), { recursive: true, mode: 0o700 });
-    await fs.writeFile(dossierFile(target), JSON.stringify(dossier, null, 2));
-  } catch { /* caching is best-effort */ }
-  return dossier;
+    const d = JSON.parse(await fs.readFile(dossierFile(target, { dir, host }), "utf8"));
+    return d && typeof d === "object" && d.target ? d : null;
+  } catch { return null; }
 }
 
-// buildDossier(target, { depth, client, host, cwd, env, cache })
-//   depth: how many function candidates to analyze deeply (default 6, bounded)
-//   client: an injected ReaClient (tests pass a fake); otherwise one is spawned
-//   cache: false to skip the cache read/write (default true)
+async function saveDossier(target, dossier, { dir, host }) {
+  const file = dossierFile(target, { dir, host });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await fs.writeFile(tmp, JSON.stringify(dossier, null, 2), { mode: 0o600 });
+    await fs.rename(tmp, file); // atomic: a concurrent reader sees old or new, never half
+  } catch {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
+// ---- build ------------------------------------------------------------------
+
+// buildDossier(target, { depth, client, host, cwd, env, cache, dir, budgetMs, signal })
+//   depth:    how many hook candidates to list (default 6, at most 64)
+//   client:   a started ReaClient to use (tests inject one); else one is
+//             spawned for this pass and stopped after it
+//   cache:    false skips reading and writing the cache
+//   budgetMs: the time budget for the whole pass (default 2 minutes)
+//   reaCmd:   { command, args } to spawn instead of reaCommand(["mcp"])
 export async function buildDossier(target, {
-  depth = 6, client, host = createHost(), cwd = process.cwd(), env = process.env, cache = true,
+  depth = 6, client, host = createHost(), cwd = process.cwd(), env = process.env,
+  cache = true, dir, budgetMs = 120000, signal, reaCmd,
 } = {}) {
   if (cache) {
-    const cached = await loadDossier(target);
+    const cached = await loadDossier(target, { dir, host });
     if (cached) return cached;
   }
 
   let own = false;
   if (!client) {
-    const cmd = reaCommand(["mcp"], { cwd, env });
+    const cmd = reaCmd || reaCommand(["mcp"], { cwd, env });
     client = new ReaClient({ command: cmd.command, args: cmd.args, env });
     try { await client.start(); } catch (e) {
-      const dossier = emptyDossier(target, null, [`REA unavailable: ${e.message}`]);
-      return cache ? saveDossier(target, dossier) : dossier;
+      // Not cached: REA may well be there next time.
+      return dossierOf(target, { limits: [`REA unavailable: ${oneLine(e.message)}`] });
     }
     own = true;
   }
 
-  const ctx = { client, host, target, depth: Math.max(0, Math.min(depth, 32)), evidence: [], limits: [], components: [], summary: "" };
+  const ctx = {
+    client, host, target, signal,
+    depth: Math.max(0, Math.min(Number(depth) || 0, 64)),
+    deadline: Date.now() + budgetMs,
+    evidence: [], limits: [], components: [{ type: "runtime", runtimes: target.runtimes || [] }],
+    js: null, native: null, dotnet: null, calls: 0, failures: 0,
+  };
+  let aborted = false;
   try {
     await route(ctx);
   } catch (e) {
-    ctx.limits.push(`dossier pass aborted: ${e.message}`);
+    aborted = true;
+    ctx.limits.push(`dossier pass stopped: ${oneLine(e.message)}`);
   } finally {
     if (own) await client.stop();
   }
 
-  const dossier = {
-    target: compactTarget(target),
-    createdAt: new Date().toISOString(),
-    reaVersion: client.serverInfo?.version || null,
-    summary: ctx.summary || summarize(target, ctx),
-    components: ctx.components,
-    js: ctx.js || null,
-    native: ctx.native || null,
-    dotnet: ctx.dotnet || null,
-    evidence: dedupeEvidence(ctx.evidence),
-    limits: ctx.limits,
-  };
-  return cache ? saveDossier(target, dossier) : dossier;
+  const dossier = dossierOf(target, { ...ctx, reaVersion: client.serverInfo?.version || null });
+  // Cache only a pass that ran: not one cut short, nor one where REA failed
+  // every call (it was broken, not the app).
+  const ran = !aborted && !(ctx.calls > 0 && ctx.failures === ctx.calls);
+  if (cache && ran) await saveDossier(target, dossier, { dir, host });
+  return dossier;
 }
 
-// ---- routing --------------------------------------------------------------
+function dossierOf(target, { reaVersion = null, components, js = null, native = null, dotnet = null, evidence = [], limits = [] }) {
+  components ??= [{ type: "runtime", runtimes: target.runtimes || [] }];
+  const d = {
+    target: {
+      id: target.id, name: target.name, kind: target.kind, version: target.version ?? null,
+      exe: target.exe, bundle: target.bundle ?? null, format: target.format ?? null,
+      arch: target.arch ?? null, platform: target.platform, runtimes: target.runtimes || [],
+    },
+    createdAt: new Date().toISOString(),
+    reaVersion,
+    summary: "",
+    components,
+    js, native, dotnet,
+    evidence: dedupe(evidence, e => e.id).slice(0, 100),
+    limits,
+  };
+  d.summary = summarize(d);
+  return d;
+}
+
+// ---- routes -----------------------------------------------------------------
 
 async function route(ctx) {
   const kind = ctx.target.kind;
+  if (!ctx.target.exe) { ctx.limits.push("the target has no executable path to analyse"); return; }
   if (kind === "electron" || kind === "cef" || kind === "webview") return routeJs(ctx);
-  if (kind === "browser") return routeBrowser(ctx);
+  if (kind === "browser") {
+    ctx.limits.push("browser: the renderer is Chromium itself; inspect the loaded page with the web adapter instead of a bundled app graph");
+    return;
+  }
   if (kind === "dotnet") return routeDotnet(ctx);
-  if (kind === "native" || kind === "qt" || kind === "flutter" || kind === "java") return routeNative(ctx);
-  ctx.limits.push(`no dossier route for kind "${kind}"; recorded components only`);
-  ctx.components.push({ type: "runtime", runtimes: ctx.target.runtimes });
+  if (["native", "qt", "flutter", "java"].includes(kind)) {
+    if (kind === "java") ctx.limits.push("java: this pass reads the JVM launcher binary, not the application's jars");
+    if (kind === "flutter") ctx.limits.push("flutter: Dart code is AOT-compiled into a separate library this pass doesn't read");
+    return routeNative(ctx);
+  }
+  ctx.limits.push(`no dossier route for kind "${kind}"`);
 }
 
 async function routeJs(ctx) {
-  const { target } = ctx;
-  ctx.components.push({ type: "runtime", runtimes: target.runtimes });
-
-  // Fuses come from the Electron binary, not a .js source file.
-  if (target.kind === "electron" && target.exe && !/\.(js|mjs|cjs|asar)$/i.test(target.exe)) {
-    const fuses = await call(ctx, "inspect_electron_fuses", { path: target.exe });
-    if (fuses.ok) ctx.components.push({ type: "electron-fuses", facts: trimObj(fuses.data?.normalized_result || fuses.data, 1500) });
-    else ctx.limits.push(`inspect_electron_fuses: ${fuses.error}`);
+  const { target, host } = ctx;
+  if (target.kind === "electron") {
+    // macOS keeps the fuse wire in Electron Framework; REA finds it from the bundle.
+    const at = target.platform === "darwin" && target.bundle ? target.bundle : target.exe;
+    if (!/\.(c|m)?js$/i.test(at)) {
+      const r = await call(ctx, "inspect_electron_fuses", { path: at });
+      if (r.ok) {
+        const fuses = fusesOf(r.data);
+        if (fuses) ctx.components.push({ type: "electron-fuses", ...fuses });
+        else ctx.limits.push("no Electron fuse wire found in the binary; fuse state is unknown");
+      }
+    }
   }
 
-  const input = jsInputPath(ctx.host, target);
-  if (!input) {
-    ctx.limits.push("couldn't locate the app's JavaScript (app.asar / app dir) to analyze");
-    ctx.js = null;
-    return;
-  }
-  // `complete` inlines the application graph (nodes/edges/routes); `summary`
-  // returns only coverage counts. We extract a bounded slice either way.
-  const res = await call(ctx, "analyze_javascript_application", { input_path: input, detail: "complete" });
-  if (!res.ok) { ctx.limits.push(`analyze_javascript_application: ${res.error}`); ctx.js = null; return; }
-  const nr = res.data?.normalized_result || res.data;
-  ctx.js = extractJs(nr);
-  const jsLimits = arr(nr?.limitations).map(l => (typeof l === "string" ? l : JSON.stringify(l)));
-  for (const l of jsLimits.slice(0, 5)) ctx.limits.push(`js: ${l}`);
-  if (jsLimits.length > 5) ctx.limits.push(`js: …and ${jsLimits.length - 5} more analysis limitations`);
-  ctx.components.push({ type: "js-app", inputPath: input, coverage: nr?.coverage || nr?.graph?.coverage || null });
-}
+  const input = jsInputPath(host, target);
+  if (!input) { ctx.limits.push("couldn't find the app's JavaScript (app.asar or app/) to analyse"); return; }
+  const remaining = ctx.deadline - Date.now();
+  const res = await call(ctx, "analyze_javascript_application", {
+    input_path: input, detail: "summary", analysis_timeout_ms: Math.max(1000, Math.min(remaining - 5000, 90000)),
+  }, { timeoutMs: Math.min(remaining, 120000) });
+  if (!res.ok) return;
+  const nr = res.data?.normalized_result || {};
+  const parent = nr.parent_evidence_id;
+  const sum = nr.summary || {};
+  const js = {
+    inputPath: input,
+    entry: null,
+    modules: [], ipc: [], bridges: [], windows: [], endpoints: [], routes: [],
+    commands: [], // not extracted by the quick pass
+    statistics: sum.statistics || null,
+    electron: sum.electron || null,
+    evidenceId: parent || null,
+  };
+  for (const l of arr(nr.limitations).slice(0, 5)) ctx.limits.push(`js: ${oneLine(l)}`);
+  if (arr(nr.limitations).length > 5) ctx.limits.push(`js: …and ${nr.limitations.length - 5} more (evidence ${parent})`);
+  ctx.js = js;
+  if (!parent) { ctx.limits.push("js: REA returned no retained evidence id, so no facts were read"); return; }
 
-async function routeBrowser(ctx) {
-  ctx.components.push({ type: "runtime", runtimes: ctx.target.runtimes });
-  ctx.js = null;
-  ctx.limits.push("browser target: the renderer is Chromium itself; per-site analysis happens against the loaded page, not a bundled app graph");
+  const source = { kind: "retained-evidence", evidence_id: parent };
+  const facts = await call(ctx, "inspect_analysis_view", { source, view: {
+    kind: "javascript-facts",
+    where: { kinds: ["electron-main", "ipc-channel", "ipc-handler", "context-bridge-api", "browser-window", "endpoint"] },
+    property_keys: ["resolved_path", "declared_path", "channel", "side", "api_key", "members", "preload_path", "value"],
+    offset: 0, limit: 200,
+  } });
+  if (facts.ok) {
+    const rows = arr(facts.data?.normalized_result?.rows);
+    const ipc = new Map(), bridges = new Map();
+    for (const r of rows) {
+      const p = r.properties || {}, at = whereOf(r);
+      if (r.kind === "electron-main") js.entry ??= p.resolved_path || p.declared_path || null;
+      else if ((r.kind === "ipc-channel" || r.kind === "ipc-handler") && typeof p.channel === "string") {
+        const e = ipc.get(p.channel) || ipc.set(p.channel, { channel: p.channel, where: [] }).get(p.channel);
+        if (at && !e.where.includes(at)) e.where.push(at);
+      } else if (r.kind === "context-bridge-api" && p.api_key) {
+        bridges.set(p.api_key, { api: p.api_key, members: arr(p.members).map(m => (typeof m === "string" ? m : m?.name)).filter(Boolean).slice(0, 50), where: at });
+      } else if (r.kind === "browser-window") js.windows.push({ preload: p.preload_path ?? null, where: at });
+      else if (r.kind === "endpoint" && p.value != null) js.endpoints.push(String(p.value));
+    }
+    js.ipc = [...ipc.values()].slice(0, 100);
+    js.bridges = [...bridges.values()];
+    js.windows = js.windows.slice(0, 20);
+    js.endpoints = [...new Set(js.endpoints)].slice(0, 50);
+    if (facts.data?.normalized_result?.coverage?.exhausted === false) ctx.limits.push(`js: more Electron facts than the first 200 (evidence ${parent})`);
+  }
+
+  const mods = await call(ctx, "inspect_analysis_view", { source, view: {
+    kind: "javascript-facts", where: { kinds: ["javascript-module"] }, property_keys: ["path"], offset: 0, limit: 500,
+  } });
+  if (mods.ok) {
+    js.modules = [...new Set(arr(mods.data?.normalized_result?.rows).map(r => r.properties?.path || whereOf(r)?.replace(/:\d+$/, "")).filter(Boolean))].slice(0, 200);
+  }
+
+  const routes = await call(ctx, "inspect_analysis_view", { source, view: { kind: "javascript-routes", collection: "routes", offset: 0, limit: 64 } });
+  if (routes.ok) js.routes = arr(routes.data?.normalized_result?.items).map(i => i?.path).filter(Boolean);
+  ctx.components.push({ type: "js-app", inputPath: input, statistics: js.statistics });
 }
 
 async function routeDotnet(ctx) {
-  const { target } = ctx;
-  ctx.components.push({ type: "runtime", runtimes: target.runtimes });
-  const id = await call(ctx, "inspect_managed_artifact", { path: target.exe, detail: "summary" });
-  if (!id.ok) { ctx.limits.push(`inspect_managed_artifact: ${id.error}`); return; }
-  const nr = id.data?.normalized_result || id.data;
+  const { target, host } = ctx;
+  // A .NET Core app's .exe is a native apphost; the IL is in <name>.dll.
+  const pp = host.pp;
+  const dll = pp.join(pp.dirname(target.exe), pp.basename(target.exe).replace(/\.exe$/i, "") + ".dll");
+  const assemblyPath = /\.exe$/i.test(target.exe) && host.exists(dll) ? dll : target.exe;
+  const art = await call(ctx, "inspect_managed_artifact", { path: assemblyPath, detail: "summary" });
+  if (!art.ok) return;
+  const s = art.data?.normalized_result?.summary || {};
+  if (s.classification?.status === "not-managed") { ctx.limits.push(`${assemblyPath} has no .NET metadata`); return; }
   ctx.dotnet = {
-    identity: pick(nr, ["assembly", "mvid", "frameworks", "identity", "classification"]),
-    counts: nr?.counts || nr?.coverage || null,
+    path: assemblyPath,
+    assembly: s.assembly ?? null,
+    module: s.module ?? null,
+    frameworks: arr(s.target_frameworks),
+    runtime: s.classification?.runtime_family ?? null,
+    counts: null,
   };
-  const members = await call(ctx, "inspect_managed_members", { path: target.exe, detail: "summary" });
-  if (members.ok) {
-    const mr = members.data?.normalized_result || members.data;
-    ctx.dotnet.members = { counts: mr?.counts || null };
-  } else ctx.limits.push(`inspect_managed_members: ${members.error}`);
+  const mem = await call(ctx, "inspect_managed_members", { path: assemblyPath, detail: "summary" });
+  if (mem.ok) ctx.dotnet.counts = mem.data?.normalized_result?.summary?.reported_counts ?? null;
 }
 
 async function routeNative(ctx) {
   const { target } = ctx;
-  ctx.components.push({ type: "runtime", runtimes: target.runtimes });
-  const native = { exports: [], imports: [], classes: [], candidates: [], hardening: null };
-
-  // Hardening — offline, works for ELF/PE/Mach-O.
-  const hard = await call(ctx, "inspect_binary_hardening", { path: target.exe });
-  if (hard.ok) native.hardening = summariseHardening(hard.data?.normalized_result || hard.data);
-  else ctx.limits.push(`inspect_binary_hardening: ${hard.error}`);
-
-  // Exports / imports.
-  if (target.format === "macho") {
-    // inspect_macho needs a macOS host; on other hosts it's unsupported.
-    const macho = await openAnd(ctx, "inspect_macho", { detail: "summary" });
-    if (macho.ok) native.machoSummary = trimObj(macho.data?.normalized_result || macho.data, 800);
-    else ctx.limits.push(`inspect_macho: ${macho.error} (Mach-O inspection needs a macOS host)`);
-    // ObjC / Swift metadata (also macOS-bound).
-    const objc = await openAnd(ctx, "get_objc_classes", {});
-    if (objc.ok) native.classes = namesOf(objc.data).slice(0, 200);
-    else ctx.limits.push(`get_objc_classes: ${objc.error}`);
-    const swift = await openAnd(ctx, "analyze_swift_types", {});
-    if (swift.ok) native.swift = trimObj(swift.data, 600);
-    else ctx.limits.push(`analyze_swift_types: ${swift.error}`);
-  } else {
-    const ex = await call(ctx, "inspect_native_exports", { path: target.exe, detail: "complete" });
-    if (ex.ok) native.exports = countOrNames(ex.data?.normalized_result || ex.data);
-    else ctx.limits.push(`inspect_native_exports: ${ex.error}`);
-    if (target.format === "pe") {
-      const im = await call(ctx, "inspect_pe_imports", { path: target.exe, detail: "complete" });
-      if (im.ok) native.imports = countOrNames(im.data?.normalized_result || im.data);
-      else ctx.limits.push(`inspect_pe_imports: ${im.error}`);
-    } else if (target.format === "elf") {
-      const dep = await call(ctx, "inspect_elf_dependencies", { path: target.exe, detail: "complete" });
-      if (dep.ok) native.imports = countOrNames(dep.data?.normalized_result || dep.data);
-      else ctx.limits.push(`inspect_elf_dependencies: ${dep.error}`);
-    }
-  }
-
-  // Rust / Go embedded metadata — offline, cheap, often decisive.
-  const rust = await call(ctx, "inspect_rust_binary", { path: target.exe, detail: "summary" });
-  if (rust.ok && !rust.data?.error) native.rust = trimObj(rust.data?.normalized_result || rust.data, 400);
-  const go = await call(ctx, "inspect_go_binary", { path: target.exe, detail: "summary" });
-  if (go.ok && !go.data?.error) native.go = trimObj(go.data?.normalized_result || go.data, 400);
-
-  // Function candidates need a decompile engine (Ghidra/Hopper/IDA/Kuna).
-  await nativeCandidates(ctx, native);
-
+  const exe = target.exe;
+  const native = { hardening: null, exports: null, imports: null, libraries: [], classes: [], candidates: [], procedures: null };
   ctx.native = native;
-}
 
-// Open the binary, check whether an analysis provider is bound, then list a
-// bounded set of procedures as candidates. No engine → an honest limit.
-async function nativeCandidates(ctx, native) {
-  const opened = await call(ctx, "open_binary", { path: ctx.target.exe });
-  if (!opened.ok) { ctx.limits.push(`open_binary: ${opened.error}`); return; }
-  const session = await call(ctx, "binary_session", { detail: "summary" });
-  const bound = boundProvider(session.ok ? session.data : null);
-  if (!bound) {
-    ctx.limits.push("no decompilation provider is bound (Ghidra/Hopper/IDA/Kuna absent), so function boundaries and pseudocode are unavailable; static facts above still hold");
-    await call(ctx, "close_binary", {});
-    return;
-  }
-  const procs = await call(ctx, "list_procedures", { detail: "summary" });
-  if (procs.ok) {
-    const rows = rowsOf(procs.data).slice(0, Math.max(0, ctx.depth));
-    for (const p of rows) {
-      const name = p.name || p.symbol || null;
-      const address = p.address ?? p.start ?? null;
-      native.candidates.push({ name, address, size: p.size ?? null, evidence: name ? "symbol" : "procedure", provider: bound });
+  const hard = await call(ctx, "inspect_binary_hardening", { path: exe, max_file_bytes: MAX_FILE_BYTES });
+  if (hard.ok) native.hardening = hardeningOf(hard.data?.normalized_result);
+
+  if (target.format === "pe" || target.format === "elf") {
+    const ex = await call(ctx, "inspect_native_exports", { path: exe, max_file_bytes: MAX_FILE_BYTES, detail: "complete" }, { quiet: true });
+    if (!ex.ok) {
+      // Too many exports to send inline: take the count from the summary view.
+      const sum = await call(ctx, "inspect_native_exports", { path: exe, max_file_bytes: MAX_FILE_BYTES, detail: "summary" });
+      if (sum.ok) {
+        const nr = sum.data?.normalized_result;
+        native.exports = { count: nr?.coverage?.total ?? null, names: [], evidenceId: nr?.parent_evidence_id || null };
+        ctx.limits.push(`inspect_native_exports: too many exports to list inline (${native.exports.count ?? "?"}); page them through the rea server`);
+      }
+    } else {
+      const rows = arr(ex.data?.normalized_result?.exports);
+      native.exports = { count: rows.length, names: rows.map(r => r.name).filter(Boolean).slice(0, 200) };
+      // Exported functions are hookable by name, with the export table as evidence.
+      native.candidates = rows
+        .filter(r => r.name && !r.forwarder && (r.type == null || r.type === "function"))
+        .slice(0, ctx.depth)
+        .map(r => ({ name: r.name, address: r.address ?? r.value ?? null, evidence: "export", evidenceId: ex.data.evidence_id || null }));
     }
-  } else ctx.limits.push(`list_procedures: ${procs.error}`);
-  await call(ctx, "close_binary", {});
+  }
+  if (target.format === "pe") {
+    const im = await call(ctx, "inspect_pe_imports", { path: exe, max_file_bytes: MAX_FILE_BYTES });
+    if (im.ok) {
+      const dlls = arr(im.data?.normalized_result?.imports);
+      native.libraries = dlls.map(d => d.name).filter(Boolean);
+      const fns = dlls.flatMap(d => arr(d.functions).map(f => `${d.name}!${f.name ?? `#${f.ordinal}`}`));
+      native.imports = { count: fns.length, names: fns.slice(0, 200) };
+    }
+  } else if (target.format === "elf") {
+    const dep = await call(ctx, "inspect_elf_dependencies", { path: exe, max_file_bytes: MAX_FILE_BYTES, detail: "complete" });
+    if (dep.ok) {
+      const nr = dep.data?.normalized_result || {};
+      native.libraries = arr(nr.needed).map(n => n.name).filter(Boolean);
+      const names = arr(nr.imports).map(i => (typeof i === "string" ? i : i?.name)).filter(Boolean);
+      native.imports = { count: names.length, names: names.slice(0, 200) };
+    }
+  }
+
+  const rust = await call(ctx, "inspect_rust_binary", { path: exe, detail: "summary" });
+  const rs = rust.ok ? rust.data?.normalized_result?.summary : null;
+  if (rs && (rs.auditable_metadata || rs.rustc_commit)) native.rust = { rustc: rs.rustc_commit ?? null, auditable: !!rs.auditable_metadata };
+  const go = await call(ctx, "inspect_go_binary", { path: exe, detail: "summary" });
+  const gs = go.ok ? go.data?.normalized_result?.summary : null;
+  if (gs?.build_info) native.go = trim(gs.build_info, 600);
+
+  // Everything below works on REA's open-binary session.
+  const opened = await call(ctx, "open_binary", { path: exe });
+  if (!opened.ok) return;
+  try {
+    if (target.format === "macho") {
+      const m = await call(ctx, "inspect_macho", { detail: "summary" });
+      if (m.ok) native.macho = trim(m.data?.normalized_result?.summary ?? null, 1500);
+      const objc = await call(ctx, "get_objc_classes", {});
+      if (objc.ok) native.classes = namesOf(objc.data).slice(0, 200);
+    }
+    const session = await call(ctx, "binary_session", { detail: "summary" });
+    const provider = session.ok ? session.data?.result?.analysis_provider_binding?.provider?.id || null : null;
+    if (!provider) {
+      ctx.limits.push("no decompiler is bound (Ghidra/Hopper/IDA/Kuna), so function boundaries and pseudocode aren't available; the hook candidates are exports only");
+      return;
+    }
+    const procs = await call(ctx, "list_procedures", { detail: "summary" });
+    if (procs.ok) {
+      const nr = procs.data?.normalized_result || {};
+      native.procedures = { provider, count: nr.coverage?.total ?? null, evidenceId: nr.parent_evidence_id || null };
+    }
+  } finally {
+    await call(ctx, "close_binary", {}, { quiet: true });
+  }
 }
 
-// ---- REA call helpers -----------------------------------------------------
+// ---- REA call ---------------------------------------------------------------
 
-async function call(ctx, name, args) {
+async function call(ctx, name, args, { timeoutMs = CALL_TIMEOUT_MS, quiet = false } = {}) {
+  const remaining = ctx.deadline - Date.now();
+  if (remaining < 1000) {
+    if (!quiet) ctx.limits.push(`${name}: skipped, the dossier's time budget was spent`);
+    return { ok: false };
+  }
+  if (ctx.signal?.aborted) throw new Error("cancelled");
+  ctx.calls++;
   try {
-    const data = await ctx.client.call(name, args, { timeoutMs: 60000 });
-    collectEvidence(ctx, data);
+    const data = await ctx.client.call(name, args, { timeoutMs: Math.min(timeoutMs, remaining), signal: ctx.signal });
+    const id = data?.evidence_id;
+    if (id) ctx.evidence.push({ id, operation: data.operation === "inspect_analysis_view" ? `${data.normalized_result?.parent_operation || name} (view)` : data.operation || name });
     return { ok: true, data };
   } catch (e) {
-    return { ok: false, error: oneLine(e.message) };
+    if (e.cancelled) throw e;
+    ctx.failures++;
+    if (!quiet) ctx.limits.push(`${name}: ${oneLine(e.message)}`);
+    return { ok: false };
   }
 }
 
-// Tools that operate on the already-open binary. Ensures it's open first.
-async function openAnd(ctx, name, args) {
-  if (!ctx._opened) {
-    const o = await call(ctx, "open_binary", { path: ctx.target.exe });
-    if (!o.ok) return { ok: false, error: `open_binary failed: ${o.error}` };
-    ctx._opened = true;
-  }
-  return call(ctx, name, args);
+// ---- shaping ----------------------------------------------------------------
+
+function fusesOf(data) {
+  const nr = data?.normalized_result;
+  const wire = arr(nr?.slices).flatMap(s => arr(s.sentinels))[0];
+  if (!wire) return null;
+  const fuses = {};
+  for (const f of arr(wire.fuses)) if (f?.name) fuses[f.name] = f.state;
+  const implications = {};
+  for (const i of arr(nr.runtime_implications)) if (i?.subject) implications[i.subject] = i.outcome;
+  return { wireVersion: wire.wire_version ?? null, fuses, implications, evidenceId: data.evidence_id || null };
 }
 
-function boundProvider(session) {
-  if (!session) return null;
-  const nr = session.normalized_result || session;
-  const b = nr?.analysis_provider_binding || nr?.provider_binding || nr?.binding;
-  if (b && (b.id || b.provider?.id)) return b.id || b.provider?.id;
-  return null;
-}
-
-// ---- shaping helpers ------------------------------------------------------
-
-function extractJs(nr) {
-  if (!nr) return null;
-  const graph = nr.graph || nr;
-  const nodes = arr(graph.nodes);
-  const byKind = {};
-  for (const n of nodes) { const k = n.kind || "node"; byKind[k] = (byKind[k] || 0) + 1; }
-  const modules = nodes.filter(n => /module|file|source|script/i.test(n.kind || "")).map(nodeLabel).filter(Boolean).slice(0, 200);
-  const ipc = nodes.filter(n => /ipc|channel|message/i.test(n.kind || "")).map(nodeLabel).filter(Boolean).slice(0, 100);
-  const bridges = nodes.filter(n => /bridge|preload|contextBridge|expose/i.test(n.kind || "")).map(nodeLabel).filter(Boolean).slice(0, 100);
-  const routes = arr(nr.route_inventory?.routes || nr.routes).map(r => (typeof r === "string" ? r : r.path || r.route || r.id)).filter(Boolean).slice(0, 200);
-  return {
-    nodeKinds: byKind,
-    modules,
-    ipc,
-    bridges,
-    routes,
-    commands: [],
-    statistics: nr.statistics || nr.summary || null,
-  };
-}
-const nodeLabel = n => n?.observations?.[0]?.label || n?.identity?.key || n?.node_id || null;
-
-function summariseHardening(nr) {
+function hardeningOf(nr) {
   const img = arr(nr?.images)[0];
-  if (!img) return trimObj(nr, 300);
-  const out = {};
-  for (const r of arr(img.rows)) out[r.property] = r.state;
-  return { format: img.format, arch: img.architecture, bits: img.bits, ...out };
+  if (!img) return null;
+  const out = { format: img.format ?? null, arch: img.architecture ?? null, bits: img.bits ?? null };
+  for (const r of arr(img.rows)) if (r?.property) out[r.property] = r.state;
+  return out;
 }
 
-// { names:[...], count } — names when the rows carry them, else just a count.
-function countOrNames(nr) {
-  const rows = rowsOf(nr);
-  const names = rows.map(r => (typeof r === "string" ? r : r.name || r.symbol || r.value || r.path || r.library)).filter(Boolean);
-  const c = nr?.counts || nr?.coverage;
-  const count = names.length || (c?.total ?? c?.examined ?? null);
-  return { count, names: names.slice(0, 200) };
+function namesOf(data) {
+  const nr = data?.normalized_result ?? data?.result ?? data;
+  const rows = Array.isArray(nr) ? nr : arr(nr?.classes ?? nr?.rows ?? nr?.items);
+  return rows.map(r => (typeof r === "string" ? r : r?.name || r?.value)).filter(Boolean);
 }
 
-function rowsOf(res) {
-  const nr = res?.normalized_result || res;
-  if (!nr) return [];
-  if (Array.isArray(nr)) return nr;
-  for (const k of ["rows", "items", "results", "entries", "symbols", "exports", "imports", "procedures", "strings", "names", "dependencies", "packages", "classes"]) {
-    if (Array.isArray(nr[k])) return nr[k];
-  }
-  return [];
-}
-function namesOf(res) {
-  return rowsOf(res).map(r => (typeof r === "string" ? r : r.name || r.label || r.value)).filter(Boolean);
+// "main.js:119" from a fact row's evidence location.
+function whereOf(row) {
+  const v = row?.evidence?.location?.available ? row.evidence.location.value : null;
+  if (!v) return null;
+  if (v.kind === "source-range") return v.start?.line != null ? `${v.source}:${v.start.line}` : v.source;
+  return v.path || null;
 }
 
-function collectEvidence(ctx, data) {
-  const id = data?.evidence_id || data?.parameters?.parent_evidence_id;
-  const op = data?.operation || data?.normalized_result?.parent_operation;
-  if (id) ctx.evidence.push({ id, operation: op || null });
-}
-function dedupeEvidence(list) {
-  const seen = new Set(); const out = [];
-  for (const e of list) { if (seen.has(e.id)) continue; seen.add(e.id); out.push(e); }
-  return out.slice(0, 100);
-}
-
-function summarize(target, ctx) {
-  const bits = [`${target.name} — ${target.kind}`];
-  if (target.version) bits[0] += ` ${target.version}`;
-  if (target.format) bits.push(`${target.format}/${target.arch || "?"}`);
-  if (ctx.js) bits.push(`${Object.values(ctx.js.nodeKinds || {}).reduce((a, b) => a + b, 0)} JS nodes`);
-  if (ctx.native?.candidates?.length) bits.push(`${ctx.native.candidates.length} function candidates`);
-  if (ctx.limits.length) bits.push(`${ctx.limits.length} limits`);
-  return bits.join(" · ");
-}
-
-// ---- small utils ----------------------------------------------------------
-
+// Where the app's JavaScript is: the bundle's or install dir's app.asar / app/,
+// or (an unpacked app run by a stock Electron) the dir with package.json.
 function jsInputPath(host, target) {
   const pp = host.pp;
-  const candidates = [];
+  const cands = [];
   if (target.bundle) {
     const res = pp.join(target.bundle, "Contents", "Resources");
-    candidates.push(pp.join(res, "app.asar"), pp.join(res, "app"));
+    cands.push(pp.join(res, "app.asar"), pp.join(res, "app"));
   }
-  if (target.exe) {
-    const dir = pp.dirname(target.exe);
-    candidates.push(pp.join(dir, "resources", "app.asar"), pp.join(dir, "resources", "app"));
-    // Unpacked / dev app: the exe sits in the app dir itself (package.json next
-    // to it, like demo/electron-app).
-    if (host.exists(pp.join(dir, "package.json"))) candidates.push(dir);
-  }
-  for (const c of candidates) if (host.exists(c)) return host.real ? host.real(c) : c;
-  return null;
+  const dir = pp.dirname(target.exe);
+  cands.push(pp.join(dir, "resources", "app.asar"), pp.join(dir, "resources", "app"));
+  if (host.exists(pp.join(dir, "package.json"))) cands.push(dir);
+  return cands.find(c => host.exists(c)) || null;
 }
 
-function compactTarget(t) {
-  return { id: t.id, name: t.name, kind: t.kind, version: t.version, exe: t.exe, bundle: t.bundle, format: t.format, arch: t.arch, platform: t.platform, runtimes: t.runtimes };
-}
-function emptyDossier(target, reaVersion, limits) {
-  return { target: compactTarget(target), createdAt: new Date().toISOString(), reaVersion, summary: `${target.name} — ${target.kind}`, components: [{ type: "runtime", runtimes: target.runtimes }], js: null, native: null, dotnet: null, evidence: [], limits };
+function summarize(d) {
+  const t = d.target;
+  const parts = [`${t.name} — ${t.kind}${t.version ? ` ${t.version}` : ""}${t.format ? ` (${t.format}/${t.arch || "?"})` : ""}`];
+  const fuses = d.components.find(c => c.type === "electron-fuses");
+  if (fuses?.fuses) {
+    const on = k => fuses.fuses[k];
+    parts.push(`fuses: inspect args ${on("EnableNodeCliInspectArguments") ?? "?"}, asar integrity ${on("EnableEmbeddedAsarIntegrityValidation") ?? "?"}`);
+  }
+  if (d.js) {
+    if (d.js.entry) parts.push(`main ${d.js.entry}`);
+    if (d.js.ipc.length) parts.push(`${d.js.ipc.length} IPC channel(s): ${d.js.ipc.slice(0, 8).map(i => i.channel).join(", ")}`);
+    if (d.js.bridges.length) parts.push(`bridge ${d.js.bridges.map(b => `window.${b.api}${b.members.length ? ` (${b.members.slice(0, 6).join(", ")})` : ""}`).join("; ")}`);
+    if (d.js.modules.length) parts.push(`${d.js.modules.length} module(s)`);
+    if (d.js.routes.length) parts.push(`${d.js.routes.length} route(s)`);
+  }
+  if (d.native) {
+    const n = d.native;
+    if (n.libraries.length) parts.push(`links ${n.libraries.slice(0, 6).join(", ")}${n.libraries.length > 6 ? "…" : ""}`);
+    if (n.exports) parts.push(`${n.exports.count} export(s)`);
+    if (n.imports) parts.push(`${n.imports.count} import(s)`);
+    if (n.classes.length) parts.push(`${n.classes.length} ObjC class(es)`);
+    if (n.rust) parts.push("Rust");
+    if (n.go) parts.push("Go");
+    if (n.procedures) parts.push(`${n.procedures.count ?? "?"} procedures via ${n.procedures.provider}`);
+    if (n.candidates.length) parts.push(`hook candidates: ${n.candidates.map(c => c.name).join(", ")}`);
+  }
+  if (d.dotnet) parts.push(`.NET ${d.dotnet.frameworks.join(", ") || "assembly"}${d.dotnet.counts?.types != null ? `, ${d.dotnet.counts.types} types` : ""}`);
+  if (d.limits.length) parts.push(`${d.limits.length} limit(s) recorded`);
+  return parts.join(" · ");
 }
 
 const arr = x => (Array.isArray(x) ? x : []);
-const pick = (o, keys) => { const out = {}; for (const k of keys) if (o && o[k] != null) out[k] = o[k]; return out; };
-const oneLine = s => String(s || "").replace(/\s+/g, " ").slice(0, 240);
-function trimObj(o, n) { const s = typeof o === "string" ? o : JSON.stringify(o); return s.length > n ? JSON.parse(JSON.stringify(shallow(o, n))) : o; }
-function shallow(o, n) { try { const s = JSON.stringify(o); if (s.length <= n) return o; } catch {} if (Array.isArray(o)) return o.slice(0, 20); if (o && typeof o === "object") { const out = {}; let c = 0; for (const [k, v] of Object.entries(o)) { if (c++ > 30) break; out[k] = typeof v === "object" && v ? "[…]" : v; } return out; } return o; }
+const oneLine = s => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+const dedupe = (list, key) => { const seen = new Set(); return list.filter(x => !seen.has(key(x)) && seen.add(key(x))); };
+function trim(v, max) {
+  if (v == null) return null;
+  const s = JSON.stringify(v);
+  return s.length <= max ? v : { truncated: true, preview: s.slice(0, max) };
+}

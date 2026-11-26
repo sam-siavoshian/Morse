@@ -1,72 +1,160 @@
-// Discovery and process grouping against a simulated process table, plus the
-// TargetContext assembly from fromPid/list/find.
+// fromPid / frontmost / list / find against a simulated process table.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { fromPid, list, find } from "../../src/targets/index.js";
-import { groupPids, stableId } from "../../src/targets/discover.js";
-import { makeHost, linuxElfApp, macElectronBundle } from "./helpers.js";
+import { fromPid, frontmost, list, find } from "../../src/targets/index.js";
+import { groupPids, stableId, ownerOf, isSystemProcess } from "../../src/targets/discover.js";
+import { makeHost, elf, linuxElfApp, macElectronBundle, macNotesApp } from "./helpers.js";
 
-test("groupPids groups renderers under the main process", () => {
+const TUNES = "/Applications/Tunes.app";
+const TUNES_EXE = `${TUNES}/Contents/MacOS/Tunes`;
+const HELPER = `${TUNES}/Contents/Frameworks/Tunes Helper (Renderer).app/Contents/MacOS/Tunes Helper (Renderer)`;
+
+test("groupPids: macOS helpers in the bundle join the app; a process that merely names the bundle doesn't", () => {
   const procs = [
-    { pid: 100, ppid: 1, exe: "/opt/widget/widget", cmd: "/opt/widget/widget" },
-    { pid: 101, ppid: 100, exe: "/opt/widget/widget", cmd: "/opt/widget/widget --type=renderer" },
-    { pid: 102, ppid: 100, exe: "/opt/widget/widget", cmd: "/opt/widget/widget --type=gpu-process" },
-    { pid: 200, ppid: 1, exe: "/usr/bin/other", cmd: "/usr/bin/other" },
+    { pid: 300, ppid: 1, exe: TUNES_EXE, cmd: TUNES_EXE },
+    { pid: 301, ppid: 300, exe: HELPER, cmd: `${HELPER} --type=renderer` },
+    { pid: 400, ppid: 1, exe: "/usr/bin/codesign", cmd: `/usr/bin/codesign -dv ${TUNES}` },
+    { pid: 401, ppid: 1, exe: "/Applications/Tunes.app.backup/x", cmd: "/Applications/Tunes.app.backup/x" },
   ];
-  const host = makeHost({ platform: "linux", files: linuxElfApp(), procs });
-  const pids = groupPids(host, { pid: 100, exe: "/opt/widget/widget", bundle: null, procs });
-  assert.deepEqual(pids, [100, 101, 102]);
-  assert.equal(pids[0], 100, "main process first");
+  const host = makeHost({ platform: "darwin", procs });
+  // Asked from the renderer: the main process still comes first.
+  assert.deepEqual(groupPids(host, { pid: 301, exe: TUNES_EXE, bundle: TUNES, procs }), [300, 301]);
 });
 
-test("fromPid assembles a full TargetContext", () => {
-  const procs = [{ pid: 55, ppid: 1, exe: "/opt/widget/widget", cmd: "/opt/widget/widget" }];
-  const host = makeHost({ platform: "linux", files: linuxElfApp(), procs });
-  const ctx = fromPid(55, { host });
+test("groupPids: one instance's process tree; a sibling binary and a second instance are not in it", () => {
+  const W = "/opt/widget/widget";
+  const procs = [
+    { pid: 50, ppid: 1, exe: W, cmd: `${W} --profile=old` },           // an older, separate instance
+    { pid: 51, ppid: 50, exe: W, cmd: `${W} --type=renderer` },
+    { pid: 100, ppid: 1, exe: W, cmd: W },
+    { pid: 101, ppid: 100, exe: W, cmd: `${W} --type=zygote` },
+    { pid: 105, ppid: 101, exe: W, cmd: `${W} --type=renderer` },      // grandchild via the zygote
+    { pid: 102, ppid: 100, exe: "/opt/widget/widget-updater", cmd: "/opt/widget/widget-updater" },
+  ];
+  const host = makeHost({ procs });
+  assert.deepEqual(groupPids(host, { pid: 105, exe: W, bundle: null, procs }), [100, 101, 105]);
+  assert.deepEqual(groupPids(host, { pid: 50, exe: W, bundle: null, procs }), [50, 51]);
+});
+
+test("fromPid assembles the TargetContext from the main process", () => {
+  const procs = [
+    { pid: 55, ppid: 1, exe: "/opt/widget/widget", cmd: "/opt/widget/widget" },
+    { pid: 56, ppid: 55, exe: "/opt/widget/widget", cmd: "/opt/widget/widget --type=gpu-process" },
+  ];
+  const host = makeHost({ files: linuxElfApp(), procs, windows: { 55: { title: "Widget", bounds: { x: 0, y: 0, width: 640, height: 480 }, display: null } } });
+  const ctx = fromPid(56, { host });
   assert.equal(ctx.pid, 55);
-  assert.equal(ctx.kind, "native");
-  assert.equal(ctx.format, "elf");
-  assert.equal(ctx.platform, "linux");
-  assert.ok(ctx.id);
-  assert.ok(ctx.capabilities.ui.ok);
-  assert.equal(ctx.owner.isCurrentUser, true);
+  assert.deepEqual(ctx.pids, [55, 56]);
+  assert.deepEqual([ctx.kind, ctx.format, ctx.arch, ctx.platform], ["native", "elf", "x64", "linux"]);
+  assert.deepEqual(ctx.owner, { uid: 501, isCurrentUser: true });
+  assert.equal(ctx.window.title, "Widget");
+  assert.equal(ctx.capabilities.native.ok, true);
+  assert.equal(ctx.id, stableId({ exe: "/opt/widget/widget" }));
 });
 
-test("fromPid rejects a bad pid", () => {
-  const host = makeHost({ platform: "linux" });
-  assert.ok(fromPid(0, { host }).error);
-  assert.ok(fromPid(99999, { host }).error);
+test("fromPid: bad pid, missing pid, unreadable executable", () => {
+  const host = makeHost({ procs: [{ pid: 7, ppid: 1, exe: "", cmd: "[kworker/0:1]" }] });
+  assert.match(fromPid(0, { host }).error, /positive integer/);
+  assert.match(fromPid(99999, { host }).error, /no running process/);
+  assert.match(fromPid(7, { host }).error, /couldn't read the executable/);
 });
 
-test("list enumerates distinct running apps, skipping helpers", () => {
+test("fromPid: another user's process is reported, with no capabilities", () => {
+  const host = makeHost({ files: linuxElfApp(), procs: [{ pid: 9, ppid: 1, uid: 0, exe: "/opt/widget/widget", cmd: "/opt/widget/widget" }] });
+  const ctx = fromPid(9, { host });
+  assert.deepEqual(ctx.owner, { uid: 0, isCurrentUser: false });
+  assert.equal(ctx.capabilities.native.ok, false);
+});
+
+test("ownerOf compares uids, not user names; unknown stays unknown", () => {
+  const host = makeHost({ uid: 1000 });
+  assert.deepEqual(ownerOf(host, 1, { uid: 1000 }), { uid: 1000, isCurrentUser: true });
+  assert.deepEqual(ownerOf(host, 1, { uid: 1001 }), { uid: 1001, isCurrentUser: false });
+  assert.deepEqual(ownerOf(host, 12345, null), { uid: null, isCurrentUser: null });
+  const win = makeHost({ platform: "win32", uid: "Sam" });
+  assert.equal(ownerOf(win, 1, { uid: "sam" }).isCurrentUser, true, "Windows user names compare case-insensitively");
+});
+
+test("frontmost uses the focused window's pid and that exact window", () => {
+  const win = { title: "Tunes — Queue", bounds: { x: 10, y: 20, width: 900, height: 700 }, display: null };
+  const procs = [{ pid: 300, ppid: 1, exe: TUNES_EXE, cmd: TUNES_EXE }];
+  const host = makeHost({ platform: "darwin", files: macElectronBundle(), procs, active: { pid: 300, window: win }, windows: { 300: { title: "other" } } });
+  const ctx = frontmost({ host });
+  assert.equal(ctx.name, "Tunes");
+  assert.equal(ctx.window, win);
+  assert.equal(ctx.kind, "electron");
+});
+
+test("frontmost with no focused window explains why", () => {
+  const host = makeHost({ active: null });
+  host.env.DISPLAY = undefined; host.env.WAYLAND_DISPLAY = "wayland-0";
+  const r = frontmost({ host });
+  assert.match(r.error, /in front/);
+  assert.match(r.hint, /Wayland/);
+});
+
+test("list: one entry per app, helpers folded in, OS services dropped, /usr/lib apps kept", () => {
   const procs = [
-    { pid: 10, ppid: 1, exe: "/opt/widget/widget", cmd: "/opt/widget/widget" },
-    { pid: 11, ppid: 10, exe: "/opt/widget/widget", cmd: "/opt/widget/widget --type=renderer" },
+    { pid: 10, ppid: 1, exe: "/usr/lib/firefox/firefox", cmd: "/usr/lib/firefox/firefox" },
+    { pid: 11, ppid: 10, exe: "/usr/lib/firefox/firefox", cmd: "/usr/lib/firefox/firefox -contentproc --type=tab" },
+    { pid: 12, ppid: 1, exe: "/usr/lib/systemd/systemd-journald", cmd: "/usr/lib/systemd/systemd-journald" },
+    { pid: 13, ppid: 1, exe: "/usr/libexec/gvfsd", cmd: "/usr/libexec/gvfsd" },
+    { pid: 14, ppid: 1, exe: "", cmd: "[kthreadd]" },
+    { pid: 15, ppid: 1, exe: "/opt/widget/widget", cmd: "/opt/widget/widget" },
+    { pid: 16, ppid: 1, exe: "/home/u/notes.txt", cmd: "/home/u/notes.txt" },
   ];
-  const host = makeHost({ platform: "linux", files: linuxElfApp(), procs });
-  const apps = list({ host });
-  assert.equal(apps.length, 1);
-  assert.equal(apps[0].name, "widget");
-  assert.deepEqual(apps[0].pids, [10, 11]);
+  const files = { "/usr/lib/firefox/firefox": elf(), "/usr/lib/systemd/systemd-journald": elf(), "/usr/libexec/gvfsd": elf(), ...linuxElfApp(), "/home/u/notes.txt": "hello" };
+  const apps = list({ host: makeHost({ files, procs }) });
+  assert.deepEqual(apps.map(a => [a.name, a.pids]), [["firefox", [10, 11]], ["widget", [15]]]);
 });
 
-test("find by name matches a running app; ambiguity reported", () => {
-  const procs = [{ pid: 10, ppid: 1, exe: "/opt/widget/widget", cmd: "/opt/widget/widget" }];
-  const host = makeHost({ platform: "linux", files: linuxElfApp(), procs });
-  const hit = find("widget", { host });
-  assert.equal(hit.name, "widget");
-  assert.ok(find("nonesuch", { host }).error);
+test("list: two instances of one app are one entry holding both trees, oldest first", () => {
+  const W = "/opt/widget/widget";
+  const procs = [
+    { pid: 300, ppid: 1, exe: W, cmd: `${W} --profile=b` },
+    { pid: 301, ppid: 300, exe: W, cmd: `${W} --type=renderer` },
+    { pid: 200, ppid: 1, exe: W, cmd: `${W} --profile=a` },
+  ];
+  const [app] = list({ host: makeHost({ files: linuxElfApp(), procs }) });
+  assert.equal(app.pid, 200);
+  assert.deepEqual(app.pids, [200, 300, 301]);
+  assert.deepEqual(fromPid(301, { host: makeHost({ files: linuxElfApp(), procs }) }).pids, [300, 301], "fromPid keeps to one instance");
 });
 
-test("find by path classifies a macOS bundle even when not running", () => {
+test("list on macOS: apps under /System/Applications count, system daemons don't", () => {
+  const procs = [
+    { pid: 20, ppid: 1, exe: "/System/Applications/Notes.app/Contents/MacOS/Notes", cmd: "/System/Applications/Notes.app/Contents/MacOS/Notes" },
+    { pid: 21, ppid: 1, exe: "/System/Library/PrivateFrameworks/X.framework/Versions/A/xpcd", cmd: "xpcd" },
+    { pid: 22, ppid: 1, exe: "/usr/libexec/logd", cmd: "/usr/libexec/logd" },
+  ];
+  const apps = list({ host: makeHost({ platform: "darwin", files: macNotesApp(), procs }) });
+  assert.deepEqual(apps.map(a => a.name), ["Notes"]);
+  assert.equal(isSystemProcess("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", "darwin"), false);
+});
+
+test("find: by name (exact beats prefix), ambiguity, by path whether running or not", () => {
+  const procs = [
+    { pid: 30, ppid: 1, exe: "/opt/code/code", cmd: "/opt/code/code" },
+    { pid: 31, ppid: 1, exe: "/opt/codex/codex", cmd: "/opt/codex/codex" },
+    { pid: 32, ppid: 1, exe: "/opt/coder/coder", cmd: "/opt/coder/coder" },
+  ];
+  const files = { "/opt/code/code": elf(), "/opt/codex/codex": elf(), "/opt/coder/coder": elf(), "/opt/idle/idle": elf() };
+  const host = makeHost({ files, procs });
+  assert.equal(find("Code", { host }).pid, 30, "an exact name wins over prefixes");
+  const amb = find("cod", { host });
+  assert.match(amb.error, /matches 3/);
+  assert.deepEqual(amb.candidates.sort(), ["code", "coder", "codex"]);
+  assert.match(find("nonesuch", { host }).error, /no running app/);
+  assert.equal(find("/opt/codex/codex", { host }).pid, 31, "a path to a running app gives the live context");
+  const idle = find("/opt/idle/idle", { host });
+  assert.deepEqual([idle.pid, idle.pids, idle.owner, idle.kind], [null, [], null, "native"]);
+  assert.match(find("/opt/missing", { host }).error, /nothing at/);
+});
+
+test("find by bundle path on macOS when the app isn't running", () => {
   const host = makeHost({ platform: "darwin", files: macElectronBundle(), procs: [] });
-  const c = find("/Applications/Tunes.app", { host });
-  assert.equal(c.kind, "electron");
-  assert.equal(c.pid, null);
-});
-
-test("stableId prefers bundle id, else hashes the path", () => {
-  assert.equal(stableId({ bundleId: "com.x.y" }), "com.x.y");
-  assert.match(stableId({ exe: "/opt/a/b" }), /^exe:[0-9a-f]{16}$/);
+  const c = find(TUNES, { host });
+  assert.deepEqual([c.kind, c.pid, c.bundle], ["electron", null, TUNES]);
+  assert.equal(c.id, "com.example.tunes");
 });

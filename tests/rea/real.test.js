@@ -1,73 +1,93 @@
-// Real REA, end to end. Skips cleanly when REA can't be resolved/run, so CI
-// without REA stays green. When REA is present it builds a real dossier for the
-// demo Electron app and a real ELF.
-import { test } from "node:test";
+// Real REA, end to end, when rea-agents is installed (it is an optional
+// dependency). Every REA call the dossier makes is checked against the input
+// schema the live server advertises, so a renamed tool or argument fails here
+// instead of turning silently into a `limits` line.
+import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import os from "node:os";
 import path from "node:path";
-import { promises as fs, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { ensureRea } from "../../src/rea/provision.js";
+import { reaCommand, localReaScript } from "../../src/rea/provision.js";
+import { ReaClient } from "../../src/rea/client.js";
 import { buildDossier } from "../../src/rea/dossier.js";
+import { createHost, classify } from "../../src/targets/index.js";
 
-const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+const repo = fileURLToPath(new URL("../../", import.meta.url));
+const skip = !localReaScript() && "rea-agents (optional dependency) is not installed";
 
-let reaOk = null;
-async function reaReady() {
-  if (reaOk == null) { const r = await ensureRea({ timeoutMs: 60000 }); reaOk = r.available; }
-  return reaOk;
+let client, schema;
+const calls = [];
+before(async () => {
+  if (skip) return;
+  const cmd = reaCommand(["mcp"]);
+  const real = new ReaClient({ command: cmd.command, args: cmd.args });
+  await real.start();
+  schema = new Map((await real.listTools()).map(t => [t.name, t.inputSchema]));
+  client = {
+    get serverInfo() { return real.serverInfo; },
+    call: (name, args, opts) => { calls.push({ name, args }); return real.call(name, args, opts); },
+    stop: () => real.stop(),
+  };
+});
+after(() => client?.stop());
+
+function assertCallsMatchSchema() {
+  for (const { name, args } of calls) {
+    const s = schema.get(name);
+    assert.ok(s, `REA has no tool ${name}`);
+    const known = Object.keys(s.properties || {});
+    for (const k of Object.keys(args)) assert.ok(known.includes(k), `${name} has no argument ${k}`);
+    for (const k of s.required || []) assert.ok(k in args, `${name} needs ${k}`);
+  }
 }
 
-async function tmpHome() {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-real-"));
-  process.env.MORSE_HOME = dir;
-  return dir;
-}
-
-test("real REA: dossier for the demo Electron app", async (t) => {
-  if (!(await reaReady())) return t.skip("REA not available");
-  await tmpHome();
-  const appDir = path.join(repoRoot, "demo", "electron-app");
-  if (!existsSync(appDir)) return t.skip("demo/electron-app missing");
+test("real REA: the demo Electron app's IPC, bridge and entry", { skip }, async () => {
+  const appDir = path.join(repo, "demo", "electron-app");
+  assert.ok(existsSync(appDir), "demo/electron-app is part of the repo");
+  calls.length = 0;
   const target = {
     id: "demo.tunes", name: "Tunes", kind: "electron", version: "1.4.2",
-    exe: path.join(appDir, "main.js"), bundle: null, format: null, arch: null,
-    platform: "linux", runtimes: [{ type: "electron" }],
+    exe: path.join(appDir, "main.js"), bundle: null, format: null, arch: null, platform: process.platform, runtimes: [],
   };
-  const d = await buildDossier(target, { depth: 4, cache: false });
-  assert.ok(d.js, "JS section built");
-  const nodeCount = Object.values(d.js.nodeKinds || {}).reduce((a, b) => a + b, 0);
-  assert.ok(nodeCount > 0, "the JS application graph has nodes");
-  assert.ok(d.components.find(c => c.type === "js-app"));
+  const d = await buildDossier(target, { client, cache: false });
+  assertCallsMatchSchema();
+  assert.equal(d.js.inputPath, appDir);
+  assert.equal(d.js.entry, "main.js");
+  const channels = d.js.ipc.map(i => i.channel).sort();
+  assert.deepEqual(channels, ["tunes:command", "tunes:info", "tunes:like", "tunes:mini", "tunes:queue"]);
+  assert.ok(d.js.ipc.every(i => i.where.length > 0), "each channel says where it is");
+  assert.equal(d.js.bridges[0].api, "tunes");
+  assert.ok(d.js.bridges[0].members.includes("queue"));
+  assert.ok(d.js.modules.includes("preload.js"));
+  assert.ok(d.evidence.length >= 2);
+  assert.match(d.summary, /tunes:queue/);
+  assert.ok(JSON.stringify(d).length < 64 * 1024, "the quick pass stays small");
 });
 
-test("real REA: dossier for a real ELF (hardening + imports)", async (t) => {
-  if (!(await reaReady())) return t.skip("REA not available");
-  await tmpHome();
-  const ls = ["/bin/ls", "/usr/bin/ls"].find(existsSync);
-  if (!ls) return t.skip("no ls binary");
-  const target = {
-    id: "bin.ls", name: "ls", kind: "native", version: "0",
-    exe: ls, bundle: null, format: "elf", arch: "x86_64", platform: "linux",
-    runtimes: [{ type: "native-elf" }],
-  };
-  const d = await buildDossier(target, { depth: 2, cache: false });
-  assert.ok(d.native, "native section built");
-  // Hardening is built-in static analysis and is recovered whenever REA can
-  // read the file — as it is locally. The dossier is best-effort by contract:
-  // if a REA call can't recover a fact it records an honest limit rather than
-  // throwing. Accept either, but never a silent gap.
-  if (d.native.hardening) {
-    assert.ok(d.native.hardening.pie !== undefined, "hardening has real fields");
-  } else {
-    assert.ok(
-      d.limits.some(l => /inspect_binary_hardening/.test(l)),
-      "hardening missing without a recorded limit: " + JSON.stringify(d.limits),
-    );
+test("real REA: this Node binary (ELF/Mach-O/PE, larger than REA's default cap)", { skip }, async () => {
+  calls.length = 0;
+  const c = classify(process.execPath);
+  const target = { ...c, id: "node", platform: process.platform };
+  const d = await buildDossier(target, { client, cache: false, host: createHost() });
+  assertCallsMatchSchema();
+  assert.ok(d.native.hardening, `hardening read: ${JSON.stringify(d.limits)}`);
+  if (c.format === "elf") {
+    assert.ok(d.native.libraries.some(l => /^libc\.so/.test(l)), `libraries: ${d.native.libraries}`);
+    assert.ok(d.native.exports.count > 1000, "node exports V8/libuv symbols");
   }
-  // Either a provider is present (candidates) or an honest limit is recorded.
-  if (!d.native.candidates.length) {
-    assert.ok(d.limits.some(l => /decompilation provider/.test(l)));
-  }
+  assert.equal(d.native.rust, undefined, "node is not a Rust binary");
+  assert.ok(d.native.procedures || d.limits.some(l => /no decompiler is bound/.test(l)));
+});
+
+test("real REA: Electron fuses from the Electron binary the desktop shell ships", { skip: skip || (!existsSync(path.join(repo, "app/node_modules/electron/dist")) && "app/ dependencies not installed") }, async () => {
+  const dist = path.join(repo, "app/node_modules/electron/dist");
+  const exe = ["electron", "electron.exe", "Electron.app"].map(f => path.join(dist, f)).find(existsSync);
+  calls.length = 0;
+  const c = classify(exe);
+  const d = await buildDossier({ ...c, id: "electron", kind: "electron", platform: process.platform }, { client, cache: false });
+  assertCallsMatchSchema();
+  const fuses = d.components.find(x => x.type === "electron-fuses");
+  assert.ok(fuses, JSON.stringify(d.limits));
+  assert.ok(["enabled", "disabled", "removed"].includes(fuses.fuses.EnableNodeCliInspectArguments));
 });
