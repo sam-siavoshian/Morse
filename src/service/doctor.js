@@ -56,9 +56,12 @@ export async function doctor({ comp = null, settings = null, env = process.env, 
     row("rea", npx ? null : false, npx ? "will be provisioned on first use (via npx)" : "needs Node/npx to provision REA");
   }
 
-  // Native instrumentation (Frida)
-  const frida = await which("frida", env);
-  row("frida", frida ? true : null, frida ? frida : "not installed (native app changes need Frida; web and UI changes don't)");
+  // Native instrumentation (Frida) — the native adapter uses the `frida` Node
+  // module (an optional dependency), not the `frida` CLI, so probe the module.
+  let frida = false, fridaDetail = "not installed (native app changes need Frida; web and UI changes don't)";
+  try { await import("frida"); frida = true; fridaDetail = "ready (frida Node module)"; }
+  catch { /* optional dependency absent */ }
+  row("frida", frida ? true : null, fridaDetail);
 
   // Backend (Docker, else a plain Node child)
   const docker = await which("docker", env);
