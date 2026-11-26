@@ -24,7 +24,7 @@ const PRELOAD = path.join(HERE, "preload.cjs");
 const OUT = path.join(HERE, "..", "docs", "screenshots", "v2");
 const APP_URL = process.env.MORSE_SHOTS_APP || "https://excalidraw.com/";
 const W = 1200, H = 760;              // the target app's window, in CSS pixels
-const SW = 480, SH = 560;             // the Morse window (main.js opens it at this size)
+const SW = 720, SH = 600;             // the Morse window (main.js opens it at this size)
 const ONLY = process.env.MORSE_SHOTS || "";
 
 app.commandLine.appendSwitch("force-device-scale-factor", "2");
@@ -40,7 +40,7 @@ const written = [];
 // Backend, and storage. Nothing here is theming.
 
 const HOTKEY = "Ctrl+Shift+Space";
-const TARGET = { name: "Excalidraw", kind: "browser" };
+const TARGET = { name: "Excalidraw", kind: "browser" }; // .icon: the app's own icon, read from the page below as main.js reads it from the app
 const CAPS = { web: { ok: true }, native: { ok: false }, ui: { ok: true } };
 const SETTINGS = { effectiveHotkey: HOTKEY, hotkey: "", agent: "claude-code", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: true, loginSet: true, reduceMotion: false };
 const REQUEST = "Keep every board I draw and let me search old ones by what’s written on them";
@@ -62,16 +62,16 @@ const ev = (event) => ({ event });
 const WORKING = [
   { type: "progress", line: "Thinking", step: "read" },
   { type: "tool", name: "dossier", label: "Reading how Excalidraw saves a board" },
-  { type: "tool", name: "backend_deploy_feature", label: "Writing board-archive for the Morse Backend" },
-  { type: "progress", line: "Making a table for boards and the words on them", step: "storage" },
+  { type: "tool", name: "backend_deploy_feature", label: "Building the board archive server" },
+  { type: "progress", line: "Making room for your boards", step: "storage" },
 ];
 const PREVIEW = {
   type: "preview",
-  summary: "A Boards button is on the toolbar. Every board saves as you draw, and search finds old ones by their words.",
+  summary: "Every board saves as you draw. Find old ones by their words.",
   mod: { title: "Board archive", parts: [
-    { kind: "web", title: "In Excalidraw", summary: "A Boards button on the toolbar opens your archive and its search." },
-    { kind: "backend", feature: "board-archive", title: "On the Morse Backend", summary: "board-archive saves each board and searches its text." },
-    { kind: "backend", storage: true, title: "Storage", summary: "1 table and the drawings, kept on this computer." },
+    { kind: "web", title: "In Excalidraw", summary: "A Boards button on the toolbar." },
+    { kind: "backend", feature: "board-archive", title: "Server", summary: "Saves each board and searches its words." },
+    { kind: "backend", storage: true, title: "Saved data", summary: "Your boards, on this computer." },
   ] },
 };
 
@@ -83,28 +83,28 @@ const OVERLAY = [
   ["overlay-working", "Building it: the step it's on, across the app, the server and storage", async (o) => { await open(o); await type(o.win, REQUEST); await key(o.win, "Return"); await events(o, WORKING); await sleep(1200); }],
   ["overlay-question", "Morse asks a question with choices", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
   ["overlay-question-text", "Morse asks a question you answer in words", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q2", question: "What should search look at besides the text on a board?" }]); }],
-  ["overlay-permission-feature", "A Morse Backend feature asks for what it needs: storage, a host, a key", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p1", permission: { kind: "feature", feature: "Board archive", storage: "Up to 500 MB for your boards.", hosts: ["api.openai.com"], secrets: ["OpenAI API key"] } }]); }],
+  ["overlay-permission-feature", "A feature asks for what it needs: saved data, a site, a key", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p1", permission: { kind: "feature", feature: "Board archive", storage: "Up to 500 MB for your boards.", hosts: ["api.openai.com"], secrets: ["OpenAI API key"] } }]); }],
   ["overlay-permission-reopen", "Morse asks to reopen the app once", async (o) => { await open(o); await events(o, [WORKING[0], { type: "permission", id: "p2", permission: { kind: "relaunch" } }]); }],
-  ["overlay-preview", "The feature is live: Keep, Change it, Undo, and what was added where", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); }],
-  ["overlay-change", "Change it: the next request refines the live feature", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); await click(o.win, "Change it"); }],
+  ["overlay-preview", "The new feature to try: Keep, Change, Undo, and its parts", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); }],
+  ["overlay-change", "Change: the next request refines the new feature", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); await click(o.win, "Change"); }],
   ["overlay-error", "It didn't work: what went wrong and Try again", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 3), { type: "error", message: "Couldn’t wire the archive into Excalidraw", hint: "Excalidraw changed how it saves while Morse worked. Try again.", details: "web_eval: TypeError: Cannot read properties of undefined (reading 'getSceneElements')\n    at board-archive/client.js:41:18" }]); }],
   ["overlay-offline", "Morse's service isn't answering yet", async (o) => { await open(o, { sessionId: null }); }],
   ["overlay-done", "Finished with nothing to keep: a quiet word in the bar", async (o) => { await open(o); await type(o.win, "Tell me which of my boards I haven’t opened this year"); await key(o.win, "Return"); await events(o, [WORKING[0], WORKING[1], { type: "done", summary: "Done. 4 boards haven’t been opened this year: they’re listed in Excalidraw’s Open dialog" }]); }],
   ["overlay-undone", "After Undo: the app is as it was", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); await click(o.win, "Undo"); o.win.webContents.send("session.event", ev({ type: "reverted" })); await sleep(500); }],
-  ["overlay-mods", "Your mods in this app: on or off, share, remove", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Your mods in Excalidraw"); }],
-  ["overlay-mods-remove", "Removing a mod asks first", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Your mods in Excalidraw"); await click(o.win, "More for Board archive"); await sleep(300); await click(o.win, "Remove", "[role=menuitem]"); }],
-  ["overlay-mods-empty", "No mods in this app yet", async (o) => { await open(o, { mods: [] }); await click(o.win, "Your mods in Excalidraw"); }],
+  ["overlay-mods", "Features in this app: on or off, share, remove", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); }],
+  ["overlay-mods-remove", "Removing a mod asks first", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); await click(o.win, "More for Board archive"); await sleep(300); await click(o.win, "Remove", "[role=menuitem]"); }],
+  ["overlay-mods-empty", "No features in this app yet", async (o) => { await open(o, { mods: [] }); await click(o.win, "Features in Excalidraw"); }],
 ];
 
 const WINDOW = [
   ["window-welcome", "First run: how Morse works, start at login", async (w) => { await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); }],
-  ["window-backend", "The Morse Backend: running, and every feature it hosts", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); }],
+  ["window-backend", "Features: the server, running, and every feature it runs", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); }],
   ["window-backend-remove", "Removing a feature asks first", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); await click(w, "More for Scheduled messages"); await sleep(300); await click(w, "Remove", "[role=menuitem]"); }],
-  ["window-backend-off", "The Morse Backend is off: features wait", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: false }, features: FEATURES.slice(0, 2) }); }],
+  ["window-backend-off", "The server is off: features wait", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: false }, features: FEATURES.slice(0, 2) }); }],
   ["window-backend-empty", "No features yet", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true }, features: [] }); }],
-  ["window-backend-loading", "Loading the Morse Backend", async (w) => { await settingsState(w, SETTINGS); }],
+  ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
   ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
-  ["window-settings", "Settings: shortcut, agent, model, speech to text, login, motion", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-settings", "Settings: shortcut, built by, model, voice to text, server, sign in, motion", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
 ];
 
 // ---------------------------------------------------------------- driving
@@ -196,6 +196,13 @@ async function run() {
     await target.reload();
     await sleep(4500);
     const backdrop = await target.webContents.capturePage();
+    // The app's own icon, as main.js gets it from the app's bundle or executable: here, the page's.
+    TARGET.icon ||= await target.webContents.executeJavaScript(`(async () => {
+      const link = document.querySelector("link[rel~=icon][type='image/svg+xml'], link[rel~=icon]");
+      if (!link) return undefined;
+      const blob = await (await fetch(link.href)).blob();
+      return await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); });
+    })()`).catch(() => undefined);
 
     if (OVERLAY.some(([n]) => n.includes(ONLY))) {
       for (const [name, what, act] of OVERLAY) {

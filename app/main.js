@@ -127,6 +127,7 @@ async function openOverlay() {
   try {
     settings = await call("settings.get");
     const open = await call("session.open", {});
+    open.target = { ...open.target, icon: await appIcon(open.target) };
     current = { sessionId: open.sessionId, target: open.target };
     win.setBounds(overlayBoundsFor({ screen }, open.target.window?.bounds ? open.target.window : null).bounds);
     win.focus(); // so the person can type straight away
@@ -140,6 +141,18 @@ async function openOverlay() {
     win.webContents.send("morse:open", { target: { name: "This app" }, capabilities: {}, settings, sessionId: null });
     win.webContents.send("session.event", { event: { type: "error", message: e?.message || "Morse couldn't tell which app is in front.", hint: e?.data?.hint || "Click the app you want to change, then press the shortcut again." } });
   }
+}
+
+// The app's own icon, from its bundle (macOS) or executable (Windows), as a
+// data URL the overlay draws beside its name. On Linux the OS only has a
+// generic file icon for an executable, so the overlay shows a plain window.
+async function appIcon(target) {
+  const file = target?.bundle || target?.exe;
+  if (!file || process.platform === "linux") return undefined;
+  try {
+    const img = await app.getFileIcon(file, { size: "normal" });
+    return img.isEmpty() ? undefined : img.toDataURL();
+  } catch { return undefined; }
 }
 
 async function closeSession() {
@@ -296,7 +309,7 @@ async function refreshTray() { if (tray && !tray.isDestroyed()) tray.setContextM
 function openSettings() {
   if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.show(); settingsWin.focus(); return; }
   settingsWin = new BrowserWindow({
-    width: 480, height: 560, resizable: false, title: "Morse", show: false,
+    width: 720, height: 600, resizable: false, title: "Morse", show: false,
     backgroundColor: "#0b0b0c", autoHideMenuBar: true,
     webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false },
   });

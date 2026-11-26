@@ -1,24 +1,26 @@
 // The overlay: one panel at the foot of the app Morse was opened over. It is a
 // quick tool over someone else's app, so it holds only what the moment needs:
 // what you want (the composer), the feature being built, the one thing Morse
-// needs from you, the change that is live (keep, change it, undo), or what
-// went wrong. Everything is drawn from the kit; this file only composes it.
+// needs from you, the new feature to try (keep, change, undo), or what went
+// wrong. Few words, an icon on everything. Everything is drawn from the kit;
+// this file only composes it.
 
 import {
   AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
   Badge, Button, ComposerPrompt, ComposerSurface, Card, Chip, EmptyState, Field, IconButton, Input,
   ListGroup, ListRow, Menu, StatusNote, MenuItem, MenuPopup, MenuTrigger, NoticeBar, ProblemCard, Radar, SectionHeader,
-  Shimmer, ShortcutHint, Stagger, StatusLabel, StepTrail, Switch, type StepTrailStep,
+  Shimmer, Stagger, StatusLabel, StepTrail, Switch, type StepTrailStep,
 } from "@sam/design-system";
 import {
-  AppWindowIcon, ArrowLeftIcon, ArrowUpIcon, BlocksIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
-  LinkIcon, MessageCircleQuestionIcon, RefreshCwIcon, ScanSearchIcon, ServerIcon, SettingsIcon, ShieldCheckIcon,
-  SquareCheckIcon, Trash2Icon, WorkflowIcon, XIcon,
+  AppWindowIcon, ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
+  CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ScanSearchIcon, ServerIcon, SettingsIcon,
+  ShieldCheckIcon, SquareCheckIcon, SquareIcon, Trash2Icon, Undo2Icon, XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
+import { AppIcon, Brand, brandFor } from "../lib/marks";
 import { initial, reduce, stepStates, type Mod, type ModPart, type Permission, type State, type StepId } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
@@ -104,23 +106,24 @@ function Settle({ children }: { children: ReactNode[] }) {
 
 function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const status: Record<string, ReactNode> = {
-    working: <StatusLabel tone="live" variant="caption">Working</StatusLabel>,
+    working: <StatusLabel tone="live" variant="caption">Building</StatusLabel>,
     question: <StatusLabel tone="attention" variant="caption">Needs you</StatusLabel>,
     permission: <StatusLabel tone="attention" variant="caption">Needs you</StatusLabel>,
-    preview: <StatusLabel tone="success" variant="caption">Live, not kept yet</StatusLabel>,
+    preview: <StatusLabel tone="success" variant="caption">Try it</StatusLabel>,
   };
   const canShowMods = s.mods !== null && (s.screen === "bar" || s.screen === "mods");
   return (
     <header className="flex h-12 items-center gap-2 pr-2 pl-4">
+      <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={s.target.icon} /></span>
       <h1 className="min-w-0 truncate text-body font-header tracking-header text-foreground">{s.target.name || "This app"}</h1>
       {status[s.screen] ?? null}
       <div className="ml-auto flex items-center gap-1">
         {canShowMods && s.screen !== "mods" ? (
-          <IconButton label={`Your mods in ${appName(s)}`} onClick={() => dispatch({ type: "show-mods" })}>
+          <IconButton label={`Features in ${appName(s)}`} onClick={() => dispatch({ type: "show-mods" })}>
             <BlocksIcon />
           </IconButton>
         ) : null}
-        <IconButton label="Morse settings" onClick={() => morse.send("morse:settings")}>
+        <IconButton label="Settings" onClick={() => morse.send("morse:settings")}>
           <SettingsIcon />
         </IconButton>
         <IconButton label="Close" shortcut="escape" onClick={() => morse.send("morse:close")}>
@@ -134,13 +137,13 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 /** What a screen reader hears as the overlay changes. */
 function Announce({ s }: { s: State }) {
   const words: Record<string, string> = {
-    bar: s.offline ? "Can’t reach Morse right now." : `Say what you want in ${appName(s)}.`,
-    working: "Morse is working.",
+    bar: s.offline ? "Morse is starting." : `Add a feature to ${appName(s)}.`,
+    working: "Building.",
     question: "Morse has a question.",
     permission: "Morse needs your OK.",
-    preview: "Your change is live. Keep it, change it or undo it.",
+    preview: "Ready. Try it, then keep it or undo it.",
     error: "That didn’t work.",
-    mods: `Your mods in ${appName(s)}.`,
+    mods: `Features in ${appName(s)}.`,
   };
   return <p className="sr-only" aria-live="polite">{words[s.screen] ?? ""}</p>;
 }
@@ -161,14 +164,9 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     dispatch({ type: "submit", text: t });
     morse.send("morse:submit", { text: t });
   };
-  const placeholder = s.changing
-    ? "What should be different?"
-    : "Describe a feature, like “keep every board and let me search them”";
   return (
     <div className="flex flex-col gap-2">
-      {s.offline ? (
-        <NoticeBar title="Can’t reach Morse right now" doing="It’s starting in the background." ask="Try again in a moment." />
-      ) : null}
+      {s.offline ? <NoticeBar title="Morse is starting" ask="Try again in a moment." /> : null}
       {s.notice ? <StatusNote tone={s.notice.tone} className="px-1">{s.notice.text}</StatusNote> : null}
       <ComposerSurface.Shell>
         <ComposerSurface.Host>
@@ -178,8 +176,8 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
                 ref={prompt}
                 value={text}
                 disabled={s.offline}
-                aria-label={s.changing ? `What should be different about ${s.changing.title}?` : `What do you want in ${appName(s)}?`}
-                placeholder={placeholder}
+                aria-label={s.changing ? `What should change in ${s.changing.title}?` : `What do you want in ${appName(s)}?`}
+                placeholder={s.changing ? "What should change?" : `Add a feature to ${appName(s)}`}
                 className="py-3"
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
@@ -191,17 +189,11 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
               </Button>
             </div>
           </ComposerSurface.Main>
-          <ComposerSurface.ContextStrip className="pr-3 pb-2.5 pl-3.5">
-            {s.changing ? (
-              <Chip variant="soft" tone="sky" icon={<RefreshCwIcon />}>Changing {s.changing.title}</Chip>
-            ) : (
-              <span className="min-w-0 truncate text-xs text-faint">Morse builds it into {appName(s)}, with a server and storage when it needs them.</span>
-            )}
-            <span className="ml-auto flex shrink-0 items-center gap-3 text-xs">
-              <span className="inline-flex items-center gap-1.5"><ShortcutHint keys="enter" /> Send</span>
-              <span className="inline-flex items-center gap-1.5"><ShortcutHint keys="escape" /> Close</span>
-            </span>
-          </ComposerSurface.ContextStrip>
+          {s.changing ? (
+            <ComposerSurface.ContextStrip className="pr-3 pb-2.5 pl-3.5">
+              <Chip variant="soft" tone="sky" icon={<PencilIcon className="size-3" />}>{s.changing.title}</Chip>
+            </ComposerSurface.ContextStrip>
+          ) : null}
         </ComposerSurface.Host>
       </ComposerSurface.Shell>
     </div>
@@ -211,12 +203,12 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 
 // ---------------------------------------------------------------- working
 
-const STEPS: Record<StepId, { title: string; icon: ReactNode; detail: (app: string) => string }> = {
-  read: { title: "Reading how it works", icon: <ScanSearchIcon />, detail: (app) => `How ${app} stores and shows what you asked about.` },
-  backend: { title: "Writing the server part", icon: <ServerIcon />, detail: () => "Runs on the Morse Backend, on this computer." },
-  storage: { title: "Setting up storage", icon: <DatabaseIcon />, detail: () => "Where the feature keeps its data." },
-  wire: { title: "Wiring it into the app", icon: <WorkflowIcon />, detail: (app) => `What you’ll see and press in ${app}.` },
-  check: { title: "Checking it works", icon: <SquareCheckIcon />, detail: () => "Tries the feature end to end before showing you." },
+const STEPS: Record<StepId, { title: (app: string) => string; icon: ReactNode }> = {
+  read: { title: (app) => `Looking at ${app}`, icon: <ScanSearchIcon /> },
+  backend: { title: () => "Building the server part", icon: <ServerIcon /> },
+  storage: { title: () => "Setting up saved data", icon: <DatabaseIcon /> },
+  wire: { title: (app) => `Adding it to ${app}`, icon: <AppWindowIcon /> },
+  check: { title: () => "Testing it", icon: <SquareCheckIcon /> },
 };
 
 function Working({ s }: { s: State }) {
@@ -224,23 +216,22 @@ function Working({ s }: { s: State }) {
   const steps: StepTrailStep[] = (Object.keys(STEPS) as StepId[]).map((id) => ({
     id,
     icon: STEPS[id].icon,
-    title: STEPS[id].title,
+    title: STEPS[id].title(appName(s)),
     state: states[id],
-    ...(states[id] === "now" ? { detail: s.line || STEPS[id].detail(appName(s)) } : {}),
   }));
   return <Settle>{[
     <div key="now" className="flex items-center gap-2.5">
-      <Radar size="lg" tone="live" label="Working" />
+      <Radar size="lg" tone="live" label="Building" />
       <p className="min-w-0 flex-1 truncate text-sm text-foreground">
-        <Shimmer text={s.line || "Thinking"} />
+        <Shimmer text={s.line || "Starting"} />
       </p>
       <Elapsed since={s.startedAt} />
-      <Button variant="outline" size="sm" onClick={() => morse.send("morse:cancel")}>Stop</Button>
+      <Button variant="outline" size="sm" onClick={() => morse.send("morse:cancel")}><SquareIcon /> Stop</Button>
     </div>,
     s.request ? (
-      <p key="asked" className="line-clamp-2 text-xs text-muted-foreground">You asked: “{s.request}”</p>
+      <p key="asked" className="line-clamp-1 text-xs text-muted-foreground">“{s.request}”</p>
     ) : null,
-    <StepTrail key="steps" steps={steps} size="compact" arrive={false} aria-label="What Morse is building" />,
+    <StepTrail key="steps" steps={steps} size="compact" arrive={false} aria-label="Steps" />,
   ]}</Settle>;
 }
 
@@ -278,36 +269,43 @@ function Question({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     ) : (
       <form key="answer" className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); answer(text); }}>
         <Field label="Your answer" htmlFor="morse-answer" className="flex-1">
-          <Input id="morse-answer" ref={field} value={text} onChange={(e) => setText(e.target.value)} placeholder="Type your answer" />
+          <Input id="morse-answer" ref={field} value={text} onChange={(e) => setText(e.target.value)} placeholder="Type here" />
         </Field>
-        <Button type="submit" variant="primary" kbd="enter" disabled={!text.trim()}>Answer</Button>
+        <Button type="submit" variant="primary" kbd="enter" disabled={!text.trim()}><ArrowUpIcon /> Send</Button>
       </form>
     ),
   ]}</Settle>;
 }
 
-const ASK: Record<string, { title: (p: Permission, app: string) => string; why: (p: Permission, app: string) => string; allow: string }> = {
+const ASK: Record<string, { title: (p: Permission, app: string) => string; why: (p: Permission, app: string) => string; allow: string; icon: ReactNode }> = {
   feature: {
-    title: (p) => `${p.feature || "This feature"} needs your OK`,
-    why: () => "It runs on the Morse Backend, on this computer. It can only do what’s listed here.",
+    title: (p) => `Allow ${p.feature || "this feature"}?`,
+    why: () => "It runs on this computer and can only do this.",
     allow: "Allow",
+    icon: <CheckIcon />,
   },
   relaunch: {
-    title: (_p, app) => `Reopen ${app} once`,
-    why: (_p, app) => `To change ${app}, Morse closes it and opens it again. Save your work first. Nothing else changes.`,
-    allow: "Reopen it",
+    title: (_p, app) => `Restart ${app}?`,
+    why: () => "Save your work first.",
+    allow: "Restart",
+    icon: <RotateCcwIcon />,
   },
   accessibility: {
-    title: (_p, app) => `Let Morse use ${app}’s buttons and menus`,
-    why: () => "Your computer asks first. Morse reads and presses them only while it builds what you asked for.",
+    title: (_p, app) => `Let Morse click in ${app}?`,
+    why: () => "Your computer will ask you.",
     allow: "Open Settings",
+    icon: <SettingsIcon />,
   },
   native: {
-    title: (_p, app) => `Look inside ${app}`,
-    why: (_p, app) => `The first time, Morse reads how ${app} works. It changes nothing until you keep a change.`,
+    title: (_p, app) => `Let Morse look inside ${app}?`,
+    why: () => "Nothing changes until you keep it.",
     allow: "Allow",
+    icon: <CheckIcon />,
   },
 };
+
+/** A brand's mark when the name is one, else the plain icon. */
+const markOr = (name: string, icon: ReactNode) => { const b = brandFor(name); return b ? <Brand name={b} /> : icon; };
 
 function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const p = s.permission;
@@ -317,54 +315,55 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   useEffect(() => { (firstSecret.current ?? allowRef.current)?.focus(); }, []);
   if (!p) return null;
   const app = appName(s);
-  const ask = ASK[p.kind] ?? { title: () => "Morse needs your OK", why: () => p.message || "Allow this to carry on.", allow: "Allow" };
+  const ask = ASK[p.kind] ?? { title: () => "Allow this?", why: () => p.message || "", allow: "Allow", icon: <CheckIcon /> };
   const needs: { icon: ReactNode; title: string; detail?: string; secret?: string }[] = [];
-  if (p.storage) needs.push({ icon: <DatabaseIcon />, title: "Keep its data on this computer", detail: typeof p.storage === "string" ? p.storage : "In its own storage, which you can remove with it." });
-  for (const host of p.hosts || []) needs.push({ icon: <GlobeIcon />, title: `Reach ${host}`, detail: "Nothing else on the internet." });
-  for (const name of p.secrets || []) needs.push({ icon: <KeyRoundIcon />, title: `Use your ${name}`, detail: "Kept on this computer. Only this feature can read it.", secret: name });
+  if (p.storage) needs.push({ icon: <DatabaseIcon />, title: "Save data", ...(typeof p.storage === "string" ? { detail: p.storage } : {}) });
+  for (const host of p.hosts || []) needs.push({ icon: markOr(host, <GlobeIcon />), title: `Connect to ${host}` });
+  for (const name of p.secrets || []) needs.push({ icon: markOr(name, <KeyRoundIcon />), title: `Use your ${name}`, detail: "Stays on this computer.", secret: name });
   const missing = (p.secrets || []).some((n) => !secrets[n]?.trim());
   const reply = (grant: boolean) => {
     morse.send("morse:answer", { id: p.id, grant, ...(grant && p.secrets?.length ? { secrets } : {}) });
     dispatch({ type: "answered" });
   };
+  const why = ask.why(p, app);
   return <Settle>{[
-    <SectionHeader key="h" level="step" inset={false} icon={<ShieldCheckIcon />} title={ask.title(p, app)} description={ask.why(p, app)} />,
+    <SectionHeader key="h" level="step" inset={false} icon={<ShieldCheckIcon />} title={ask.title(p, app)} {...(why ? { description: why } : {})} />,
     needs.length ? (
       <ListGroup key="needs" aria-label="What it needs">
-        {needs.map((n, i) => (
-          <ListRow key={n.title} media={<span className="text-muted-foreground">{n.icon}</span>} title={n.title} description={n.detail}>
+        {needs.map((n) => (
+          <ListRow key={n.title} media={<span className="flex text-muted-foreground [&_svg]:size-4">{n.icon}</span>} title={n.title} description={n.detail}>
             {n.secret ? (
-              <Field label={n.secret} htmlFor={`secret-${i}`} className="mt-2">
-                <Input
-                  id={`secret-${i}`}
-                  ref={firstSecret.current ? undefined : firstSecret}
-                  type="password"
-                  font="mono"
-                  size="sm"
-                  autoComplete="off"
-                  value={secrets[n.secret] ?? ""}
-                  placeholder="Paste it here"
-                  onChange={(e) => setSecrets((all) => ({ ...all, [n.secret as string]: e.target.value }))}
-                />
-              </Field>
+              <Input
+                aria-label={n.secret}
+                ref={firstSecret.current ? undefined : firstSecret}
+                type="password"
+                font="mono"
+                size="sm"
+                autoComplete="off"
+                className="mt-2"
+                value={secrets[n.secret] ?? ""}
+                placeholder="Paste it here"
+                onChange={(e) => setSecrets((all) => ({ ...all, [n.secret as string]: e.target.value }))}
+              />
             ) : null}
           </ListRow>
         ))}
       </ListGroup>
     ) : null,
     <div key="actions" className="flex flex-wrap items-center gap-2">
-      <Button ref={allowRef} variant="primary" kbd="enter" disabled={missing} onClick={() => reply(true)}>{ask.allow}</Button>
-      <Button variant="outline" onClick={() => reply(false)}>Not now</Button>
+      <Button ref={allowRef} variant="primary" kbd="enter" disabled={missing} onClick={() => reply(true)}>{ask.icon} {ask.allow}</Button>
+      <Button variant="outline" onClick={() => reply(false)}><XIcon /> Not now</Button>
     </div>,
   ]}</Settle>;
 }
 
-// ---------------------------------------------------------------- the change is live
+// ---------------------------------------------------------------- the new feature, to try
 
-function partStep(part: ModPart, app: string, i: number): StepTrailStep {
-  if (part.storage) return { id: `p${i}`, icon: <DatabaseIcon />, title: part.title || "Storage", detail: part.summary || "Its data stays on this computer." };
-  if (part.kind === "backend") return { id: `p${i}`, icon: <ServerIcon />, title: part.title || "On the Morse Backend", detail: part.summary || `${part.feature || "A feature"} runs on this computer.` };
-  return { id: `p${i}`, icon: <AppWindowIcon />, title: part.title || `In ${app}`, detail: part.summary || `What you see and press in ${app}.` };
+function partStep(part: ModPart, app: string, icon: string | undefined, i: number): StepTrailStep {
+  const detail = part.summary ? { detail: part.summary } : {};
+  if (part.storage) return { id: `p${i}`, icon: <DatabaseIcon />, title: "Saved data", ...detail };
+  if (part.kind === "backend") return { id: `p${i}`, icon: <ServerIcon />, title: "Server", ...detail };
+  return { id: `p${i}`, icon: <AppIcon icon={icon} />, title: `In ${app}`, ...detail };
 }
 
 function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
@@ -374,8 +373,8 @@ function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   if (!p) return null;
   const app = appName(s);
   return <Settle>{[
-    <SectionHeader key="h" level="step" inset={false} title={p.title} description={p.summary || `It’s working in ${app} now. Try it, then keep it.`} />,
-    p.parts.length ? <StepTrail key="parts" steps={p.parts.map((part, i) => partStep(part, app, i))} size="compact" aria-label="What Morse added" /> : null,
+    <SectionHeader key="h" level="step" inset={false} title={p.title} description={p.summary || `Try it in ${app}.`} />,
+    p.parts.length ? <StepTrail key="parts" steps={p.parts.map((part, i) => partStep(part, app, s.target.icon, i))} size="compact" aria-label="What Morse added" /> : null,
     <div key="actions" className="flex flex-wrap items-center gap-2">
       <Button
         ref={keep}
@@ -384,11 +383,10 @@ function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
         loading={s.busy === "keep"}
         onClick={() => { dispatch({ type: "busy", busy: "keep" }); morse.send("morse:keep"); }}
       >
-        Keep
+        <CheckIcon /> Keep
       </Button>
-      <Button variant="outline" disabled={!!s.busy} onClick={() => dispatch({ type: "change" })}>Change it</Button>
-      <Button variant="ghost" loading={s.busy === "undo"} onClick={() => { dispatch({ type: "busy", busy: "undo" }); morse.send("morse:undo"); }}>Undo</Button>
-      <span className="ml-auto text-xs text-muted-foreground">Closing without keeping undoes it.</span>
+      <Button variant="outline" disabled={!!s.busy} onClick={() => dispatch({ type: "change" })}><PencilIcon /> Change</Button>
+      <Button variant="ghost" loading={s.busy === "undo"} onClick={() => { dispatch({ type: "busy", busy: "undo" }); morse.send("morse:undo"); }}><Undo2Icon /> Undo</Button>
     </div>,
   ]}</Settle>;
 }
@@ -402,8 +400,8 @@ function Failed({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     <div key="card" ref={ref}>
       <ProblemCard
         eyebrow="Didn’t work"
-        title={e.message || "Morse couldn’t finish that."}
-        ask={e.hint || "Say it another way, or point at the part you mean. Then try again."}
+        title={e.message || "Morse couldn’t finish."}
+        ask={e.hint || "Try saying it another way."}
         actionLabel="Try again"
         onAction={() => dispatch({ type: "retry" })}
         {...(e.details ? { details: e.details } : {})}
@@ -412,47 +410,42 @@ function Failed({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   ]}</Settle>;
 }
 
-// ---------------------------------------------------------------- this app's mods
+// ---------------------------------------------------------------- this app's features
 
 function Mods({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const app = appName(s);
   const mods = s.mods || [];
   const [removing, setRemoving] = useState<Mod | null>(null);
-  const back = (
-    <Button key="back" variant="ghost" size="sm" className="self-start" onClick={() => dispatch({ type: "back" })}>
-      <ArrowLeftIcon /> Back
-    </Button>
-  );
   if (!mods.length) {
     return <Settle>{[
       <EmptyState
         key="empty"
         size="compact"
         icon={<BlocksIcon />}
-        title={`No mods in ${app} yet`}
-        description={`Ask for a feature and keep it. It comes back each time ${app} opens.`}
-        action={<Button variant="outline" size="sm" onClick={() => dispatch({ type: "back" })}>Ask for a feature</Button>}
+        title={`No features in ${app} yet`}
+        description="Ask for one, then keep it."
+        action={<Button variant="outline" size="sm" onClick={() => dispatch({ type: "back" })}><PlusIcon /> Add a feature</Button>}
       />,
     ]}</Settle>;
   }
   return <Settle>{[
-    <SectionHeader key="h" level="step" inset={false} title={`Your mods in ${app}`} description="They come back each time it opens." />,
+    <SectionHeader key="h" level="step" inset={false} icon={<BlocksIcon />} title="Features" />,
     <ListGroup key="list">
       {mods.map((m) => {
         const on = m.active !== false;
         const server = (m.parts || []).some((p) => p.kind === "backend");
+        const data = (m.parts || []).some((p) => p.storage);
         return (
           <ListRow
             key={m.id}
             variant="item"
             title={m.title}
-            description={m.request ? `“${m.request}”` : undefined}
-            status={
+            status={server || data ? (
               <>
-                <StatusLabel tone={on ? "success" : "idle"} animate={false}>{on ? "On" : "Off"}</StatusLabel>
-                {server ? <Badge variant="outline" size="sm">Uses the Morse Backend</Badge> : null}
+                {server ? <Badge variant="outline" size="sm"><ServerIcon /> Server</Badge> : null}
+                {data ? <Badge variant="outline" size="sm"><DatabaseIcon /> Data</Badge> : null}
               </>
-            }
+            ) : undefined}
             control={
               <>
                 <Switch size="sm" checked={on} aria-label={`${m.title}: ${on ? "on" : "off"}`} onCheckedChange={() => morse.send("morse:mod", { action: "toggle", id: m.id })} />
@@ -460,7 +453,7 @@ function Mods({ s, dispatch }: { s: State; dispatch: Dispatch }) {
                   <MenuTrigger render={<IconButton label={`More for ${m.title}`} size="sm"><EllipsisIcon /></IconButton>} />
                   <MenuPopup align="end">
                     <MenuItem onClick={() => morse.send("morse:mod", { action: "share", id: m.id })}>
-                      <LinkIcon /> Copy share link
+                      <CopyIcon /> Copy to share
                     </MenuItem>
                     <MenuItem variant="destructive" onClick={() => setRemoving(m)}>
                       <Trash2Icon /> Remove
@@ -473,19 +466,19 @@ function Mods({ s, dispatch }: { s: State; dispatch: Dispatch }) {
         );
       })}
     </ListGroup>,
-    back,
+    <Button key="back" variant="ghost" size="sm" className="self-start" onClick={() => dispatch({ type: "back" })}>
+      <ArrowLeftIcon /> Back
+    </Button>,
     <AlertDialog key="confirm" open={!!removing} onOpenChange={(open) => { if (!open) setRemoving(null); }}>
       <AlertDialogPopup>
         <AlertDialogHeader>
           <AlertDialogTitle>Remove {removing?.title}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            It’s taken out of {app} now and doesn’t come back. Anything it runs on the Morse Backend stops too.
-          </AlertDialogDescription>
+          <AlertDialogDescription>It leaves {app} for good.</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
           <AlertDialogClose render={<Button variant="destructive" />} onClick={() => removing && morse.send("morse:mod", { action: "remove", id: removing.id })}>
-            Remove
+            <Trash2Icon /> Remove
           </AlertDialogClose>
         </AlertDialogFooter>
       </AlertDialogPopup>

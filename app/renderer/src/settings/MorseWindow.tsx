@@ -1,23 +1,29 @@
-// The Morse window (the tray's "Settings…"): the Morse Backend, which hosts the
-// server part of every feature you keep, and the few settings Morse has. On the
-// first open it is the welcome instead: the shortcut, and starting at login.
+// The Morse window (the tray's "Settings…"): your features and the server on
+// this computer that runs them, and the few settings Morse has. On the first
+// open it is the welcome instead: the shortcut, and starting at sign in.
+// Few words, an icon on every row.
 
 import {
   AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
-  Badge, Button, ChoiceSelect, EmptyState, IconButton, ListRow, ListSection, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
+  Badge, Button, ChoiceSelect, EmptyState, IconButton, ListGroup, ListRow, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
   ScrollArea, SectionHeader, Segmented, ShortcutHint, StatusLabel, StatusLine, StatusNote, StepTrail, Switch, type StatusLineTone,
 } from "@sam/design-system";
 import { ScreenHeader, WorkspacePageContainer } from "@sam/design-system/patterns";
-import { CloudOffIcon, EllipsisIcon, KeyboardIcon, MessageSquareTextIcon, ServerIcon, Trash2Icon, UndoIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AccessibilityIcon, AppWindowIcon, BlocksIcon, BrainIcon, CheckIcon, CloudOffIcon, CpuIcon, DatabaseIcon, EllipsisIcon, GlobeIcon,
+  HammerIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, MessageSquareTextIcon, MicIcon, MicOffIcon, PlayIcon, PowerIcon, RefreshCwIcon,
+  ServerIcon, SparklesIcon, SquareIcon, Trash2Icon,
+} from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { hotkeyKeys } from "../lib/keys";
+import { Brand, IconSelect, type IconOption } from "../lib/marks";
 import { FEATURE_STATUS, readBackend, type BackendView, type Feature, type Settings } from "./model";
 
 type Page = "backend" | "settings";
-/** How long the Backend page waits for the shell before it says it couldn't load. */
+/** How long the Features page waits for the shell before it says it couldn't load. */
 export const BACKEND_WAIT_MS = 4000;
 
 export function MorseWindow() {
@@ -55,14 +61,14 @@ export function MorseWindow() {
           <Segmented<Page>
             label="Page"
             value={page}
-            options={[{ value: "backend", label: "Backend" }, { value: "settings", label: "Settings" }]}
+            options={[{ value: "backend", label: "Features" }, { value: "settings", label: "Settings" }]}
             onChange={setPage}
           />
         }
       />
       <ScrollArea className="min-h-0 flex-1">
         <WorkspacePageContainer>
-          {page === "backend" ? <BackendPage settings={settings} save={save} /> : <SettingsPage settings={settings} save={save} />}
+          {page === "backend" ? <FeaturesPage /> : <SettingsPage settings={settings} save={save} />}
         </WorkspacePageContainer>
       </ScrollArea>
     </div>
@@ -70,6 +76,9 @@ export function MorseWindow() {
 }
 
 type Save = (patch: Partial<Settings>) => void;
+
+/** A row's icon, in the muted ink every row's icon wears. */
+const Icon = ({ children }: { children: ReactNode }) => <span className="flex text-muted-foreground [&_svg]:size-4">{children}</span>;
 
 // ---------------------------------------------------------------- first run
 
@@ -80,29 +89,24 @@ function Welcome({ settings, save }: { settings: Settings; save: Save }) {
   return (
     <ScrollArea className="h-dvh bg-background">
       <WorkspacePageContainer className="animate-settle">
-        <SectionHeader
-          level="page"
-          inset={false}
-          title="Morse is ready"
-          description="It runs in the background. Press the shortcut over any app and ask for the feature it’s missing."
-        />
+        <SectionHeader level="page" inset={false} title="Morse is ready" description="Add features to any app." />
         <StepTrail
           size="compact"
-          aria-label="How Morse works"
+          aria-label="How it works"
           steps={[
-            { id: "press", icon: <KeyboardIcon />, title: <span className="inline-flex items-center gap-2">Press <ShortcutHint keys={keys} /> over any app</span>, detail: "Morse opens at the foot of the app you’re in." },
-            { id: "ask", icon: <MessageSquareTextIcon />, title: "Ask for a feature", detail: "Like “let me schedule messages to send later” in Slack." },
-            { id: "server", icon: <ServerIcon />, title: "Morse builds every part of it", detail: "In the app, and on the Morse Backend: a server and storage on this computer." },
-            { id: "keep", icon: <UndoIcon />, title: "Keep it, change it or undo it", detail: "What you keep comes back each time the app opens." },
+            { id: "press", icon: <KeyboardIcon />, title: <span className="inline-flex items-center gap-2">Press <ShortcutHint keys={keys} /> in any app</span> },
+            { id: "ask", icon: <MessageSquareTextIcon />, title: "Say the feature you want", detail: "Like “schedule messages” in Slack." },
+            { id: "build", icon: <BlocksIcon />, title: "Morse builds it", detail: "In the app, with a server and saved data on your computer." },
+            { id: "keep", icon: <CheckIcon />, title: "Keep it or undo it" },
           ]}
         />
-        <ListSection title="On this computer">
+        <ListGroup>
           <ListRow
+            media={<Icon><PowerIcon /></Icon>}
             title="Start Morse when you sign in"
-            description="So the shortcut works from the start."
             control={<Switch checked={!!settings.startAtLogin} aria-label="Start Morse when you sign in" onCheckedChange={(on) => save({ startAtLogin: on })} />}
           />
-        </ListSection>
+        </ListGroup>
         <Button ref={done} variant="primary" size="lg" kbd="enter" className="self-start" onClick={() => save({ loginSet: true })}>
           Done
         </Button>
@@ -111,9 +115,9 @@ function Welcome({ settings, save }: { settings: Settings; save: Save }) {
   );
 }
 
-// ---------------------------------------------------------------- the Morse Backend
+// ---------------------------------------------------------------- your features, and the server that runs them
 
-function BackendPage({ settings, save }: { settings: Settings | null; save: Save }) {
+function FeaturesPage() {
   const [view, setView] = useState<BackendView | null>(null);
   const [failed, setFailed] = useState(false);
   const [removing, setRemoving] = useState<Feature | null>(null);
@@ -129,28 +133,14 @@ function BackendPage({ settings, save }: { settings: Settings | null; save: Save
 
   const act = (action: string, extra?: object) => morse.send("tray:action", { action, ...extra });
 
-  const mode = (
-    <ChoiceSelect
-      label="Where it runs"
-      value={settings?.backendMode || "auto"}
-      options={[
-        { value: "auto", label: "Automatic" },
-        { value: "docker", label: "In Docker" },
-        { value: "node", label: "As a process" },
-        { value: "off", label: "Off" },
-      ]}
-      onChange={(v) => save({ backendMode: v })}
-    />
-  );
-
-  if (!view && !failed) return <LoadingState variant="rows" count={3} label="Loading the Morse Backend" />;
+  if (!view && !failed) return <LoadingState variant="rows" count={3} label="Loading" />;
   if (!view) {
     return (
       <EmptyState
         icon={<CloudOffIcon />}
-        title="Couldn’t load the Morse Backend"
-        description="Morse didn’t say what the Morse Backend is running. Try again in a moment."
-        action={<Button variant="outline" onClick={() => { setAttempt((n) => n + 1); }}>Try again</Button>}
+        title="Couldn’t load your features"
+        description="Try again in a moment."
+        action={<Button variant="outline" onClick={() => { setAttempt((n) => n + 1); }}><RefreshCwIcon /> Try again</Button>}
       />
     );
   }
@@ -158,53 +148,42 @@ function BackendPage({ settings, save }: { settings: Settings | null; save: Save
   const { backend, features } = view;
   return (
     <>
-      <ListSection
-        title="Morse Backend"
-        description="Runs the server part of the features you keep, and their storage, on this computer only."
-        headerAction={<StatusLabel tone={backend.running ? "live" : "idle"}>{backend.running ? "Running" : "Off"}</StatusLabel>}
-      >
+      <ListGroup>
         <ListRow
-          title={backend.running ? "Running on this computer" : "Not running"}
-          description={backend.running ? "Only apps on this computer can reach it." : "Features that need it wait until it starts."}
+          media={<Icon><ServerIcon /></Icon>}
+          title="Server"
+          description={backend.running ? "Runs your features on this computer." : "Features wait until it starts."}
+          status={<StatusLabel tone={backend.running ? "live" : "idle"}>{backend.running ? "Running" : "Off"}</StatusLabel>}
           control={
             backend.running
-              ? <Button variant="outline" size="sm" onClick={() => act("backend.stop")}>Stop</Button>
-              : <Button variant="primary" size="sm" onClick={() => act("backend.start")}>Start</Button>
+              ? <Button variant="outline" size="sm" onClick={() => act("backend.stop")}><SquareIcon /> Stop</Button>
+              : <Button variant="primary" size="sm" onClick={() => act("backend.start")}><PlayIcon /> Start</Button>
           }
         />
-        <ListRow title="Where it runs" description="Docker when it’s installed, otherwise a process on this computer." control={mode} />
-      </ListSection>
+      </ListGroup>
 
-      <ListSection title="Features" description="The server part of each feature you kept.">
-        {features.length === 0 && !backend.running ? (
-          <StatusNote tone="neutral">Start the Morse Backend to see the features it hosts.</StatusNote>
-        ) : features.length === 0 ? (
-          <EmptyState
-            size="compact"
-            icon={<ServerIcon />}
-            title="No features here yet"
-            description="When you ask for something that needs a server, like synced lyrics in Spotify, Morse runs that part here."
-          />
-        ) : (
-          features.map((f) => <FeatureRow key={f.id} feature={f} backendOn={backend.running} onRemove={() => setRemoving(f)} />)
-        )}
-      </ListSection>
-      {!backend.running && features.length ? (
-        <StatusNote tone="neutral">The Morse Backend is off. These features wait until it starts.</StatusNote>
-      ) : null}
+      {features.length === 0 && !backend.running ? (
+        <StatusNote tone="neutral">Start the server to see your features.</StatusNote>
+      ) : features.length === 0 ? (
+        <EmptyState size="compact" icon={<BlocksIcon />} title="No features yet" description="Ask for one in any app, then keep it." />
+      ) : (
+        <ListGroup aria-label="Features">
+          {features.map((f) => <FeatureRow key={f.id} feature={f} serverOn={backend.running} onRemove={() => setRemoving(f)} />)}
+        </ListGroup>
+      )}
 
       <AlertDialog open={!!removing} onOpenChange={(open) => { if (!open) setRemoving(null); }}>
         <AlertDialogPopup>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {removing?.title}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its server part and the data it keeps are deleted.{removing?.app ? ` The ${removing.app} mod that uses it stops working.` : ""}
+              Its saved data is deleted.{removing?.app ? ` It stops working in ${removing.app}.` : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
             <AlertDialogClose render={<Button variant="destructive" />} onClick={() => removing && act("feature.remove", { id: removing.id })}>
-              Remove
+              <Trash2Icon /> Remove
             </AlertDialogClose>
           </AlertDialogFooter>
         </AlertDialogPopup>
@@ -213,34 +192,34 @@ function BackendPage({ settings, save }: { settings: Settings | null; save: Save
   );
 }
 
-function FeatureRow({ feature: f, backendOn, onRemove }: { feature: Feature; backendOn: boolean; onRemove: () => void }) {
+function FeatureRow({ feature: f, serverOn, onRemove }: { feature: Feature; serverOn: boolean; onRemove: () => void }) {
   const status = FEATURE_STATUS[f.state];
   const hosts = f.permissions?.hosts || [];
   const secrets = f.permissions?.secrets || [];
   return (
     <ListRow
       variant="item"
+      media={<Icon><BlocksIcon /></Icon>}
       title={f.title}
-      description={[f.app ? `For ${f.app}` : "", f.description || ""].filter(Boolean).join(". ")}
+      description={f.description}
       status={
         <>
-          <StatusLabel tone={backendOn ? status.tone : "idle"} animate={false}>{backendOn ? status.word : "Waiting"}</StatusLabel>
-          {f.stored ? <Badge variant="outline" size="sm">Keeps {f.stored}</Badge> : null}
-          {hosts.map((h) => <Badge key={h} variant="outline" size="sm">Reaches {h}</Badge>)}
-          {secrets.length ? <Badge variant="outline" size="sm">{secrets.length === 1 ? "1 key" : `${secrets.length} keys`}</Badge> : null}
+          <StatusLabel tone={serverOn ? status.tone : "idle"} animate={false}>{serverOn ? status.word : "Off"}</StatusLabel>
+          {f.app ? <Badge variant="outline" size="sm"><AppWindowIcon /> {f.app}</Badge> : null}
+          {f.stored ? <Badge variant="outline" size="sm"><DatabaseIcon /> {f.stored}</Badge> : null}
+          {hosts.map((h) => <Badge key={h} variant="outline" size="sm"><GlobeIcon /> {h}</Badge>)}
+          {secrets.length ? <Badge variant="outline" size="sm"><KeyRoundIcon /> {secrets.length === 1 ? "1 key" : `${secrets.length} keys`}</Badge> : null}
         </>
       }
       control={
-        <>
-          <Menu>
-            <MenuTrigger render={<IconButton label={`More for ${f.title}`} size="sm"><EllipsisIcon /></IconButton>} />
-            <MenuPopup align="end">
-              <MenuItem variant="destructive" onClick={onRemove}>
-                <Trash2Icon /> Remove
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-        </>
+        <Menu>
+          <MenuTrigger render={<IconButton label={`More for ${f.title}`} size="sm"><EllipsisIcon /></IconButton>} />
+          <MenuPopup align="end">
+            <MenuItem variant="destructive" onClick={onRemove}>
+              <Trash2Icon /> Remove
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
       }
     />
   );
@@ -248,55 +227,69 @@ function FeatureRow({ feature: f, backendOn, onRemove }: { feature: Feature; bac
 
 // ---------------------------------------------------------------- settings
 
-const AGENTS = [
-  { value: "auto", label: "Automatic" },
-  { value: "claude-code", label: "Claude Code" },
-  { value: "codex", label: "Codex" },
-  { value: "api", label: "An API key" },
-] as const;
+const BUILDERS: readonly IconOption<string>[] = [
+  { value: "auto", label: "Automatic", icon: <SparklesIcon /> },
+  { value: "claude-code", label: "Claude Code", icon: <Brand name="claude-code" /> },
+  { value: "codex", label: "Codex", icon: <Brand name="codex" /> },
+  { value: "api", label: "API key", icon: <KeyRoundIcon /> },
+];
 const MODELS = [
   { value: "auto", label: "Automatic" },
   { value: "opus", label: "Opus" },
   { value: "sonnet", label: "Sonnet" },
 ] as const;
-const VOICE = [
-  { value: "auto", label: "Automatic" },
-  { value: "local", label: "On this computer" },
-  { value: "openai", label: "OpenAI" },
-  { value: "off", label: "Off" },
-] as const;
+const VOICE: readonly IconOption<string>[] = [
+  { value: "auto", label: "Automatic", icon: <SparklesIcon /> },
+  { value: "local", label: "This computer", icon: <LaptopIcon /> },
+  { value: "openai", label: "OpenAI", icon: <Brand name="openai" /> },
+  { value: "off", label: "Off", icon: <MicOffIcon /> },
+];
+const RUN: readonly IconOption<string>[] = [
+  { value: "auto", label: "Automatic", icon: <SparklesIcon /> },
+  { value: "docker", label: "Docker", icon: <Brand name="docker" /> },
+  { value: "node", label: "Without Docker", icon: <CpuIcon /> },
+  { value: "off", label: "Off", icon: <PowerIcon /> },
+];
 
 function SettingsPage({ settings, save }: { settings: Settings | null; save: Save }) {
-  if (!settings) return <LoadingState variant="rows" count={4} label="Loading your settings" />;
+  if (!settings) return <LoadingState variant="rows" count={4} label="Loading" />;
   return (
     <>
-      <ListSection title="Shortcut">
+      <ListGroup>
+        <ListRow media={<Icon><KeyboardIcon /></Icon>} title="Open Morse" control={<ShortcutHint keys={hotkeyKeys(settings.effectiveHotkey)} />} />
         <ListRow
-          title="Open Morse"
-          description="Press it over any app. Morse opens at the foot of that app."
-          control={<ShortcutHint keys={hotkeyKeys(settings.effectiveHotkey)} />}
+          media={<Icon><HammerIcon /></Icon>}
+          title="Built by"
+          control={<IconSelect label="Built by" value={settings.agent || "auto"} options={BUILDERS} onChange={(v) => save({ agent: v })} />}
         />
-      </ListSection>
-      <ListSection title="Who builds it" description="Morse runs the coding agent you already have.">
-        <ListRow title="Agent" control={<ChoiceSelect label="Agent" value={settings.agent || "auto"} options={AGENTS} onChange={(v) => save({ agent: v })} />} />
-        <ListRow title="Model" description="Automatic lets the agent choose." control={<ChoiceSelect label="Model" value={settings.model || "auto"} options={MODELS} onChange={(v) => save({ model: v })} />} />
         <ListRow
-          title="Speech to text"
-          description="For features that turn audio into text, like lyrics."
-          control={<ChoiceSelect label="Speech to text" value={settings.transcription || "auto"} options={VOICE} onChange={(v) => save({ transcription: v })} />}
+          media={<Icon><BrainIcon /></Icon>}
+          title="Model"
+          control={<ChoiceSelect label="Model" value={settings.model || "auto"} options={MODELS} onChange={(v) => save({ model: v })} />}
         />
-      </ListSection>
-      <ListSection title="On this computer">
         <ListRow
+          media={<Icon><MicIcon /></Icon>}
+          title="Voice to text"
+          control={<IconSelect label="Voice to text" value={settings.transcription || "auto"} options={VOICE} onChange={(v) => save({ transcription: v })} />}
+        />
+        <ListRow
+          media={<Icon><ServerIcon /></Icon>}
+          title="Run the server with"
+          control={<IconSelect label="Run the server with" value={settings.backendMode || "auto"} options={RUN} onChange={(v) => save({ backendMode: v })} />}
+        />
+      </ListGroup>
+      <ListGroup>
+        <ListRow
+          media={<Icon><PowerIcon /></Icon>}
           title="Start Morse when you sign in"
           control={<Switch checked={!!settings.startAtLogin} aria-label="Start Morse when you sign in" onCheckedChange={(on) => save({ startAtLogin: on })} />}
         />
         <ListRow
+          media={<Icon><AccessibilityIcon /></Icon>}
           title="Reduce motion"
-          description="Things fade instead of moving. Morse also follows your computer’s setting."
           control={<Switch checked={!!settings.reduceMotion} aria-label="Reduce motion" onCheckedChange={(on) => save({ reduceMotion: on })} />}
         />
-      </ListSection>
+      </ListGroup>
     </>
   );
 }

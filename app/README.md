@@ -2,8 +2,8 @@
 
 The Electron shell (`main.js`, `shell.js`, `preload.cjs`) and Morse's two
 pages: the **overlay** that opens at the foot of whatever app is in front, and
-the **Morse window** (the tray's Settings…: the Morse Backend and Morse's few
-settings, with the first-run welcome).
+the **Morse window** (the tray's Settings…: your features and the server that
+runs them, Morse's few settings, and the first-run welcome).
 
 ```
 app/
@@ -91,25 +91,44 @@ follows) at deviceScaleFactor 2.
 **Overlay** (one card at the foot of the app, as tall as it needs; it tells the
 shell its height with `morse:size`):
 
-| State | What it is |
+| State | What it shows |
 |---|---|
-| Bar | The composer: say the feature you want. Enter sends, Shift+Enter is a new line, Esc closes. |
-| Working | The step Morse is on across the feature's parts: reading how the app works, the server part, storage, wiring it into the app, checking it. Stop. |
-| Question | Choices as buttons, or a field. |
-| Permission | A Morse Backend feature asking for what it needs (storage, hosts, keys, with a field for each key), or the app asking to reopen once. Allow / Not now. |
-| Live, not kept yet | `preview`, or `done` with a mod: what was added where, Keep (Enter), Change it, Undo. |
-| Change it | The bar again, refining the live change. |
+| Bar | The app's icon and name, and the composer ("Add a feature to …"). Enter sends, Shift+Enter is a new line, Esc closes. |
+| Building | The step it's on: Looking at the app, Building the server part, Setting up saved data, Adding it to the app, Testing it. Stop. |
+| Question | Choices as buttons, or a field and Send. |
+| Needs you | "Allow <feature>?" with what it needs (Save data, Connect to <site>, Use your <key>, with a field for each key), or "Restart <app>?". Allow or Restart / Not now. |
+| Try it | `preview`, or `done` with a saved feature: its parts (In <app>, Server, Saved data), Keep (Enter), Change, Undo. |
+| Change | The bar again, with the feature named in a chip. |
 | Didn't work | The kit's ProblemCard: what went wrong, what to do, Try again, Details. |
-| After a run | `done` without a mod, a stop, or an undo: a quiet line in the bar. |
-| Can't reach Morse | The bar, disabled, with a notice. |
-| Your mods in this app | Each mod on or off, Copy share link, Remove (asks first). Empty state. |
+| After a run | `done` with nothing to keep, a stop, or an undo: a quiet line in the bar. |
+| Morse is starting | The bar, disabled, with a notice. |
+| Features | This app's saved features: each on or off, Copy to share (copies the feature), Remove (asks first). Empty state. |
 
-**Morse window**: the first-run welcome (how Morse works, start at login,
-Done); **Backend** (running or off, start or stop, where it runs, every
-feature it hosts with its state, what it keeps, reaches and the keys it uses,
-and Remove, which asks first; loading, empty and couldn't-load states);
-**Settings** (the shortcut, the agent, the model, speech to text, start at
-login, reduce motion; each change says "Saved").
+**Morse window** (720 by 600, so each row's control sits beside its words):
+the first-run welcome (4 steps, start at sign in, Done); **Features** (the
+server, running or off, Start or Stop; every feature it runs with its state,
+app, saved data size, sites and keys, and Remove, which asks first; loading,
+empty and couldn't-load states); **Settings** (Open Morse shortcut, Built by,
+Model, Voice to text, Run the server with, Start Morse when you sign in,
+Reduce motion; each change says "Saved").
+
+## Icons and product marks
+
+Every icon is from `lucide-react`, the icon set the kit itself uses. The real
+marks of the products Morse names are stored in `renderer/src/assets/brands/`
+and inlined into the pages at build time (never fetched at runtime):
+
+| File | Mark | Source | Licence |
+|---|---|---|---|
+| `claude-code.svg` | Claude Code | [simple-icons](https://simpleicons.org) 16.38.1, `claudecode` (from code.claude.com) | CC0 1.0 (the mark is Anthropic's trademark) |
+| `docker.svg` | Docker | simple-icons 16.38.1, `docker` (from docker.com's media resources) | CC0 1.0 (the mark is Docker's trademark) |
+| `openai.svg` | OpenAI | [lobe-icons](https://github.com/lobehub/lobe-icons) `@lobehub/icons-static-svg` 1.106.0, `openai` | MIT (the mark is OpenAI's trademark) |
+| `codex.svg` | Codex | lobe-icons `@lobehub/icons-static-svg` 1.106.0, `codex` | MIT (the mark is OpenAI's trademark) |
+
+The two black marks turn white in dark mode (the kit's `LogoTile invertInDark`).
+The app Morse is over shows its own icon: `main.js` reads it from the app's
+bundle (macOS) or executable (Windows) with `app.getFileIcon` and sends it as
+`target.icon`; on Linux, and when there is none, a plain window icon is shown.
 
 ## Known issues
 

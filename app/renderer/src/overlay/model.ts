@@ -96,13 +96,13 @@ function reach(reached: StepId[], step: StepId | null): StepId[] {
 
 function previewFrom(event: AgentEvent): Preview {
   const mod = (event.mod || {}) as Partial<Mod>;
-  return { title: mod.title || event.summary || "Your change", summary: event.mod ? event.summary : undefined, parts: Array.isArray(mod.parts) ? mod.parts : [] };
+  return { title: mod.title || event.summary || "Your new feature", summary: event.mod ? event.summary : undefined, parts: Array.isArray(mod.parts) ? mod.parts : [] };
 }
 
 /** "Done" alone says nothing: say there is nothing to keep. */
 function doneWords(summary: unknown): string {
   const text = typeof summary === "string" ? summary.trim() : "";
-  if (!text || /^done\.?$/i.test(text)) return "Done. There was nothing to keep.";
+  if (!text || /^done\.?$/i.test(text)) return "Done. Nothing to keep.";
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
@@ -163,9 +163,9 @@ export function reduce(s: State, a: Action): State {
         case "error":
           return { ...s, screen: "error", busy: null, error: { message: String(e.message || ""), hint: e.hint, details: e.details } };
         case "cancelled":
-          return { ...s, screen: "bar", busy: null, preview: null, changing: null, notice: { text: "Stopped. Nothing was changed.", tone: "neutral" } };
+          return { ...s, screen: "bar", busy: null, preview: null, changing: null, notice: { text: "Stopped. Nothing changed.", tone: "neutral" } };
         case "reverted":
-          return { ...s, screen: "bar", busy: null, preview: null, changing: null, notice: { text: e.warning ? String(e.warning) : "Undone. The app is as it was.", tone: e.warning ? "neutral" : "done" } };
+          return { ...s, screen: "bar", busy: null, preview: null, changing: null, notice: { text: e.warning ? String(e.warning) : "Undone.", tone: e.warning ? "neutral" : "done" } };
         case "kept":
           return { ...s, screen: "closed", busy: null };
         default:

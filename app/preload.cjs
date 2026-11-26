@@ -4,6 +4,7 @@
 //
 // From the shell (window.morse.on):
 //   morse:open      { target, capabilities, settings, sessionId }  the overlay opened over an app
+//                                    target.icon: the app's own icon (a data: URL) when the OS has one
 //   session.event   { event }        one of: progress{line} tool{name,label} question{id,question,choices?}
 //                                    permission{id,permission} preview{mod} done{summary,mod?}
 //                                    error{message,hint?} cancelled reverted{warning?} kept{mod}

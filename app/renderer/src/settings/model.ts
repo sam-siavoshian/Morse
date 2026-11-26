@@ -43,7 +43,7 @@ export const FEATURE_STATUS: Record<FeatureState, { tone: "live" | "neutral" | "
   idle: { tone: "neutral", word: "Ready" },
   starting: { tone: "info", word: "Starting" },
   restarting: { tone: "info", word: "Restarting" },
-  disabled: { tone: "attention", word: "Stopped after a crash" },
+  disabled: { tone: "attention", word: "Crashed" },
 };
 
 /** The backend payload the shell sends, made safe to draw. */

@@ -81,7 +81,7 @@ test("the overlay's model: steps, done with and without a change, undo and stop"
   assert.equal(stepOf({ type: "tool", name: "dossier" }), "read");
   assert.equal(reduce(s, { type: "event", event: { type: "done", summary: "x", mod: { title: "Lyrics" } } }).screen, "preview");
   const nothing = reduce(s, { type: "event", event: { type: "done", summary: "Done" } });
-  assert.equal(nothing.screen, "bar"); assert.match(nothing.notice.text, /nothing to keep/);
+  assert.equal(nothing.screen, "bar"); assert.match(nothing.notice.text, /Nothing to keep/);
   assert.match(reduce(s, { type: "event", event: { type: "reverted", warning: "Reopen Spotify to finish undoing." } }).notice.text, /Reopen/);
   assert.equal(reduce(s, { type: "event", event: { type: "kept", mod: {} } }).screen, "closed");
 });
@@ -119,7 +119,7 @@ async function withPage(t, page, fn) {
   try { browser = await chromium.launch(); } catch (e) { return t.skip(`Chromium won't start: ${e.message.split("\n")[0]}`); }
   const server = await serve();
   try {
-    const p = await browser.newPage({ viewport: page === "overlay" ? { width: 760, height: 640 } : { width: 480, height: 560 } });
+    const p = await browser.newPage({ viewport: page === "overlay" ? { width: 760, height: 640 } : { width: 720, height: 600 } });
     const errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
     await p.addInitScript(bridge);
@@ -139,6 +139,9 @@ async function withPage(t, page, fn) {
     server.close();
   }
 }
+
+// Words a person shouldn't have to know: the machinery's names.
+const JARGON = /\bbackend\b|\bdeploy|\bagent\b|\bruntime\b|\bmods?\b|\bpreview\b|capabilit|instrument/i;
 
 const open = (o, extra = {}) => o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: { effectiveHotkey: "Ctrl+Shift+Space" }, sessionId: "s1", ...extra });
 
@@ -173,9 +176,9 @@ test("overlay: working, a question, a permission, the live change, an error, and
     await o.p.keyboard.press("Enter");
     await o.event({ type: "tool", name: "dossier", label: "Reading how Slack sends a message" });
     await o.event({ type: "tool", name: "backend_deploy_feature", label: "Writing the scheduler" });
-    const steps = o.p.getByRole("list", { name: "What Morse is building" });
+    const steps = o.p.getByRole("list", { name: "Steps" });
     await steps.waitFor();
-    assert.match((await steps.locator("[aria-current=step]").textContent()).replace(/\s+/g, " "), /^Now: Writing the server part/);
+    assert.match((await steps.locator("[aria-current=step]").textContent()).replace(/\s+/g, " "), /^Now: Building the server part/);
     assert.match(await o.text(), /Writing the scheduler/);
     await o.p.getByRole("button", { name: "Stop" }).click();
     assert.ok((await o.sent()).some(([c]) => c === "morse:cancel"));
@@ -194,8 +197,9 @@ test("overlay: working, a question, a permission, the live change, an error, and
     assert.deepEqual(await o.last("morse:answer"), { id: "q2", answer: "Send later" });
 
     await o.event({ type: "permission", id: "p1", permission: { kind: "feature", feature: "Scheduled messages", storage: true, hosts: ["slack.com"], secrets: ["Slack token"] } });
-    await o.p.getByText("Scheduled messages needs your OK").waitFor();
-    assert.match(await o.text(), /Reach slack\.com/);
+    await o.p.getByText("Allow Scheduled messages?").waitFor();
+    assert.match(await o.text(), /Connect to slack\.com/);
+    assert.doesNotMatch(await o.text(), JARGON);
     const allow = o.p.getByRole("button", { name: /^Allow/ });
     assert.ok(await allow.isDisabled(), "Allow waits for the key");
     await o.p.getByLabel("Slack token").fill("xoxb-1");
@@ -205,21 +209,21 @@ test("overlay: working, a question, a permission, the live change, an error, and
     await o.p.getByRole("button", { name: "Not now" }).click();
     assert.deepEqual(await o.last("morse:answer"), { id: "p2", grant: false });
 
-    // done with a mod is the live change: Keep / Change it / Undo.
+    // done with a mod is the new feature to try: Keep / Change / Undo.
     await o.event({ type: "done", summary: "Ready", mod: { title: "Scheduled messages", parts: [{ kind: "web" }, { kind: "backend", feature: "scheduled" }] } });
     const keep = o.p.getByRole("button", { name: /^Keep/ });
     await keep.waitFor();
     assert.ok(await keep.evaluate((el) => el === document.activeElement), "Keep has the focus: Enter keeps");
     assert.equal(await o.p.getByRole("list", { name: "What Morse added" }).locator("li").count(), 2);
-    await o.p.getByRole("button", { name: "Change it" }).click();
-    await o.p.getByRole("textbox", { name: "What should be different about Scheduled messages?" }).waitFor();
+    await o.p.getByRole("button", { name: "Change" }).click();
+    await o.p.getByRole("textbox", { name: "What should change in Scheduled messages?" }).waitFor();
     await o.event({ type: "preview", mod: { title: "Scheduled messages" } });
     await o.p.getByRole("button", { name: "Undo" }).click();
     assert.ok((await o.sent()).some(([c]) => c === "morse:undo"));
     await o.event({ type: "reverted" });
-    await o.p.getByText("Undone. The app is as it was.").waitFor();
+    await o.p.getByText("Undone.", { exact: true }).waitFor();
     await o.event({ type: "preview", mod: { title: "Scheduled messages" } });
-    await o.p.waitForFunction(() => /^Keep/.test(document.activeElement?.textContent || ""));
+    await o.p.waitForFunction(() => /^Keep/.test((document.activeElement?.textContent || "").trim()));
     await o.p.keyboard.press("Enter");
     assert.ok((await o.sent()).some(([c]) => c === "morse:keep"));
     await o.event({ type: "kept", mod: {} });
@@ -238,13 +242,14 @@ test("overlay: working, a question, a permission, the live change, an error, and
 test("overlay: offline, and this app's mods", async (t) => {
   await withPage(t, "overlay", async (o) => {
     await open(o, { sessionId: null });
-    assert.match(await o.text(), /Can’t reach Morse right now/);
+    assert.match(await o.text(), /Morse is starting/);
     assert.ok(await o.p.getByRole("textbox").isDisabled());
 
     await open(o);
     await o.emit("morse:mods", { mods: [{ id: "m1", title: "Synced lyrics", request: "Add synced lyrics", active: true, parts: [{ kind: "backend" }] }] });
-    await o.p.getByRole("button", { name: "Your mods in Spotify" }).click();
-    await o.p.getByText("Uses the Morse Backend").waitFor();
+    await o.p.getByRole("button", { name: "Features in Spotify" }).click();
+    await o.p.getByText("Server", { exact: true }).waitFor();
+    assert.doesNotMatch(await o.text(), JARGON);
     await o.p.getByRole("switch", { name: /Synced lyrics/ }).click();
     assert.deepEqual(await o.last("morse:mod"), { action: "toggle", id: "m1" });
     await o.p.getByRole("button", { name: "More for Synced lyrics" }).click();
@@ -254,7 +259,7 @@ test("overlay: offline, and this app's mods", async (t) => {
     await o.p.getByRole("button", { name: "Remove" }).click();
     assert.deepEqual(await o.last("morse:mod"), { action: "remove", id: "m1" });
     await o.emit("morse:mods", { mods: [] });
-    await o.p.getByText("No mods in Spotify yet").waitFor();
+    await o.p.getByText("No features in Spotify yet").waitFor();
   });
 });
 
@@ -272,14 +277,15 @@ test("the Morse window: first run, the Morse Backend and its features, settings"
     assert.deepEqual(await o.last("settings:set"), { loginSet: true });
 
     // The Backend page asks the shell, and draws what comes back.
-    await o.p.getByRole("radio", { name: "Backend" }).waitFor();
+    await o.p.getByRole("radio", { name: "Features" }).waitFor();
     assert.deepEqual(await o.last("tray:action"), { action: "backend.status" });
     await o.emit("morse:state", { backend: { running: true, mode: "docker" }, features: [
       { id: "lyrics", title: "Synced lyrics", app: "Spotify", state: "running", permissions: { hosts: [], secrets: [] } },
       { id: "scheduled", title: "Scheduled messages", app: "Slack", state: "disabled", permissions: { hosts: ["slack.com"], secrets: ["SLACK_TOKEN"] } },
     ] });
-    await o.p.getByText("Stopped after a crash").waitFor();
-    assert.match(await o.text(), /Reaches slack\.com/);
+    await o.p.getByText("Crashed").waitFor();
+    assert.match(await o.text(), /slack\.com/);
+    assert.doesNotMatch(await o.text(), JARGON);
     assert.equal(await o.p.getByRole("switch", { name: /Synced lyrics/ }).count(), 0, "no per-feature switch: the backend has none");
     await o.p.getByRole("button", { name: "Stop" }).click();
     assert.deepEqual(await o.last("tray:action"), { action: "backend.stop" });
@@ -289,7 +295,7 @@ test("the Morse window: first run, the Morse Backend and its features, settings"
     await o.p.getByRole("button", { name: "Remove" }).click();
     assert.deepEqual(await o.last("tray:action"), { action: "feature.remove", id: "scheduled" });
     await o.emit("morse:state", { backend: { running: true }, features: [] });
-    await o.p.getByText("No features here yet").waitFor();
+    await o.p.getByText("No features yet").waitFor();
 
     // Settings: a choice saves, and says so.
     await o.p.getByRole("radio", { name: "Settings" }).click();
@@ -300,10 +306,10 @@ test("the Morse window: first run, the Morse Backend and its features, settings"
   });
 });
 
-test("the Morse window says so when the shell doesn't answer about the Morse Backend", async (t) => {
+test("the Morse window says so when the shell doesn't answer about the features", async (t) => {
   await withPage(t, "settings", async (o) => {
     await o.emit("settings:state", SETTINGS);
-    await o.p.getByText("Couldn’t load the Morse Backend").waitFor({ timeout: 8000 });
+    await o.p.getByText("Couldn’t load your features").waitFor({ timeout: 8000 });
     await o.p.getByRole("button", { name: "Try again" }).click();
     assert.equal((await o.sent()).filter(([c, p]) => c === "tray:action" && p.action === "backend.status").length, 2);
   });
