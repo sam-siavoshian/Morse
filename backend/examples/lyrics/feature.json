@@ -1,0 +1,13 @@
+{
+  "id": "lyrics",
+  "title": "Synced Lyrics",
+  "description": "Adds time-synced lyrics to a track that has none. The modded client captures the audio the user is ALREADY playing and posts it here; this feature transcribes it into timestamped lines and caches them by track id. It never fetches or downloads audio from any streaming service — it only transcribes bytes handed to it (note the empty permissions.hosts).",
+  "handler": "handler.js",
+  "routes": [
+    { "method": "POST", "path": "/transcribe", "handler": "transcribe" },
+    { "method": "GET", "path": "/lyrics/:track", "handler": "getLyrics" },
+    { "method": "DELETE", "path": "/lyrics/:track", "handler": "clear" }
+  ],
+  "permissions": { "hosts": [], "secrets": [], "capabilities": ["transcribe"] },
+  "limits": { "bodyBytes": 26214400, "timeoutMs": 120000, "memoryMb": 256 }
+}
