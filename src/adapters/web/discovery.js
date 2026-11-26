@@ -29,6 +29,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { httpVersion } from "./transport.js";
+import { psArgs } from "../../shared/powershell.js";
 
 const execText = (file, args, timeout = 5000) => new Promise(resolve => {
   execFile(file, args, { encoding: "utf8", timeout, windowsHide: true, maxBuffer: 4 << 20 }, (err, out) => resolve(err ? null : out));
@@ -82,7 +83,7 @@ export async function commandLine(pid, { platform = process.platform, read = p =
     if (platform === "darwin") return ((await run("ps", ["-ww", "-o", "command=", "-p", String(pid)])) || "").trim();
     if (platform === "win32") {
       const q = `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`;
-      return ((await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", q])) || "").trim();
+      return ((await run("powershell", psArgs(q))) || "").trim();
     }
   } catch {}
   return "";

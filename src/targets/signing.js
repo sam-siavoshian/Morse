@@ -11,6 +11,7 @@
 // reads it that way. Read-only: Morse never strips or re-signs anything.
 
 import { parsePlist } from "./plist.js";
+import { psArgs } from "../shared/powershell.js";
 
 // Locations protected by System Integrity Protection.
 const SIP_RE = /^\/(System|usr(?!\/local(\/|$))|bin|sbin|Applications\/(Safari|Mail|Messages|FaceTime|Photos|Notes|Reminders|Calendar|Contacts)\.app)(\/|$)/;
@@ -64,8 +65,8 @@ export function parseCodesign(out) {
 
 function winSigning(host, exe) {
   if (!exe) return { signed: null, authenticode: null };
-  const out = host.run("powershell", ["-NoProfile", "-NonInteractive", "-Command",
-    `(Get-AuthenticodeSignature -LiteralPath '${String(exe).replace(/'/g, "''")}').Status`], { timeout: 10000 });
+  const out = host.run("powershell", psArgs(
+    `(Get-AuthenticodeSignature -LiteralPath '${String(exe).replace(/'/g, "''")}').Status`), { timeout: 10000 });
   const status = out == null ? "" : out.trim();
   if (!status) return { signed: null, authenticode: null };
   return { signed: status === "Valid", authenticode: status };

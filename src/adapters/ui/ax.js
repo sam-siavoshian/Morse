@@ -29,6 +29,7 @@ import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { psArgs } from "../../shared/powershell.js";
 
 const MAX_DEPTH = 6, MAX_KIDS = 40;            // macOS / Windows scripts (each step is slow there)
 const LINUX_LIMITS = { depth: 40, kids: 200, nodes: 5000 };   // AT-SPI is fast; browsers nest deep
@@ -38,6 +39,7 @@ export const defaultRun = (file, args, { timeout = 15000, env } = {}) => new Pro
 });
 
 const unavailable = reason => ({ ok: false, unavailable: true, reason });
+
 
 // ---- normalisers (pure) ----------------------------------------------------
 
@@ -93,6 +95,7 @@ export function parseWinUia(input) {
     value: n => n.Value,
     bounds: n => rect4(n.BoundingRectangle),
     actions: n => n.Patterns,
+    states: n => n.States,
     secret: n => n.IsPassword === true,
     children: n => n.Children,
   });
@@ -136,7 +139,7 @@ export async function readTree(target, { platform = target?.platform || process.
       : unavailable("couldn't read this app's accessibility tree; Morse needs the Accessibility permission (System Settings > Privacy & Security > Accessibility), and the app needs a window");
   }
   if (platform === "win32") {
-    const out = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", winUiaTreeScript(target.pid)]);
+    const out = await run("powershell", psArgs(winUiaTreeScript(target.pid)), { timeout: 30000 });
     const tree = out ? parseWinUia(out.replace(/^﻿/, "")) : null;
     return tree ? { ok: true, tree, source: "win-uia" } : unavailable("UI Automation couldn't read this app's main window");
   }
@@ -202,7 +205,7 @@ export async function windowBounds(target, { platform = target?.platform || proc
     return b ? { ok: true, bounds: b } : unavailable("couldn't read the window's position (Accessibility permission, or no window)");
   }
   if (platform === "win32") {
-    const b = parseWinRect(await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", winBoundsScript(target.pid)]));
+    const b = parseWinRect(await run("powershell", psArgs(winBoundsScript(target.pid))));
     return b ? { ok: true, bounds: b } : unavailable("couldn't read the window's rectangle (no main window?)");
   }
   const w = await x11Window(target, run, cache);
@@ -275,13 +278,18 @@ export async function performAction(target, action, { platform = target?.platfor
   if (!pathless && (!Array.isArray(action.path) || !action.path.every(i => Number.isInteger(i) && i >= 0))) return { ok: false, reason: "ui action needs the element's path" };
   if ((action.kind === "type" || action.kind === "key") && !String(action.value ?? "")) return { ok: false, reason: `ui ${action.kind} needs a value` };
   if (action.kind === "key" && !KEY_COMBO.test(String(action.value))) return { ok: false, reason: 'ui key takes key names joined with +, such as "ctrl+t" or "Return"' };
-  if (PATHLESS.has(action.kind) && platform !== "linux") return unavailable(`${action.kind} isn't available on this OS yet; use setValue or press`);
+  // The keystrokes, in each OS's own terms (checked here, before anything runs).
+  let keys = null;
+  if (PATHLESS.has(action.kind) && platform !== "linux") {
+    try { keys = platform === "win32" ? sendKeysFor(action.kind, action.value) : macKeysFor(action.kind, action.value); }
+    catch (e) { return { ok: false, reason: e.message }; }
+  }
   const expect = action.expect && typeof action.expect === "object" ? { role: action.expect.role ?? null, name: action.expect.name ?? null } : null;
-  const a = JSON.stringify({ kind: action.kind, path: pathless ? null : action.path, value: action.value == null ? null : String(action.value), ...(expect && { expect }) });
+  const a = JSON.stringify({ kind: action.kind, path: pathless ? null : action.path, value: action.value == null ? null : String(action.value), ...(expect && { expect }), ...(keys != null && { keys }) });
   const pid = String(target.pid);
   let out;
   if (platform === "darwin") out = helper ? await run(helper, ["act", pid, a]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_ACT, pid, a]);
-  else if (platform === "win32") out = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", winActScript(target.pid, JSON.parse(a))]);
+  else if (platform === "win32") out = await run("powershell", psArgs(winActScript(target.pid, JSON.parse(a))), { timeout: 30000 });
   else {
     const py = await atspiPython(run);
     if (!py) return unavailable("Morse can't use app controls here: no python3 with pyatspi (on Debian or Ubuntu: apt install python3-pyatspi at-spi2-core)");
@@ -290,7 +298,8 @@ export async function performAction(target, action, { platform = target?.platfor
   if (out == null) return unavailable(`the ${action.kind} action couldn't be performed through the accessibility layer here`);
   const last = String(out).trim().split(/\r?\n/).pop();
   if (last !== "ok") return { ok: false, reason: `the ${action.kind} action didn't happen: ${String(out).trim().slice(0, 200)}` };
-  if (!PATHLESS.has(action.kind)) return { ok: true };
+  // macOS and Windows sent the keystrokes from the script itself.
+  if (!PATHLESS.has(action.kind) || platform !== "linux") return { ok: true };
   // The control has focus and isn't a password field (the script checked):
   // the keystrokes go to the app's window, through the X server.
   const front = await focusWindow(target, { run, cache });
@@ -317,7 +326,7 @@ export async function captureWindow(target, { platform = target?.platform || pro
       if (!b.ok) return unavailable(`can't capture: ${b.reason}`);
       const { x, y, width, height } = b.bounds;
       if (platform === "darwin") out = await run("screencapture", ["-x", "-t", "png", `-R${x},${y},${width},${height}`, file]);
-      else if (platform === "win32") out = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", winCaptureScript(b.bounds, file)]);
+      else if (platform === "win32") out = await run("powershell", psArgs(winCaptureScript(b.bounds, file)));
     }
     if (out == null) return unavailable(platform === "darwin" ? "screencapture failed (Morse needs the Screen Recording permission)" : "the capture tool failed or isn't installed");
     const buf = await readFile(file).catch(() => null);
@@ -328,14 +337,76 @@ export async function captureWindow(target, { platform = target?.platform || pro
   }
 }
 
+// ---- keystrokes on macOS and Windows --------------------------------------
+
+// Key names as ui key takes them (the X11 names xdotool uses, and common
+// aliases), and modifier names.
+const KEY_NAMES = {
+  return: "Return", enter: "Return", kp_enter: "Return", escape: "Escape", esc: "Escape", tab: "Tab",
+  backspace: "BackSpace", delete: "Delete", del: "Delete", insert: "Insert", home: "Home", end: "End",
+  page_up: "Page_Up", prior: "Page_Up", pageup: "Page_Up", page_down: "Page_Down", next: "Page_Down", pagedown: "Page_Down",
+  up: "Up", down: "Down", left: "Left", right: "Right", space: "space",
+};
+const MODS = { ctrl: "ctrl", control: "ctrl", shift: "shift", alt: "alt", option: "alt", super: "cmd", meta: "cmd", cmd: "cmd", command: "cmd" };
+
+// "ctrl+shift+t Return" → [{ mods:["ctrl","shift"], key:"t" }, { mods:[], key:"Return" }]
+export function parseKeyCombos(value) {
+  return String(value).split(" ").map(combo => {
+    const parts = combo.split("+");
+    const key = parts.pop();
+    const mods = parts.map(m => {
+      const v = MODS[m.toLowerCase()];
+      if (!v) throw new Error(`ui key: "${m}" isn't a modifier (ctrl, shift, alt, cmd)`);
+      return v;
+    });
+    const named = KEY_NAMES[key.toLowerCase()];
+    const fn = /^F([1-9]|1[0-9]|2[0-4])$/i.exec(key);
+    if (!named && !fn && key.length !== 1) throw new Error(`ui key: "${key}" isn't a key name Morse knows`);
+    return { mods, key: named || (fn ? `F${fn[1]}` : key) };
+  });
+}
+
+// Windows: the SendKeys string. Characters SendKeys treats specially go in
+// braces; Windows has no "cmd" modifier.
+const SENDKEYS_NAMED = { Return: "{ENTER}", Escape: "{ESC}", Tab: "{TAB}", BackSpace: "{BACKSPACE}", Delete: "{DELETE}", Insert: "{INSERT}",
+  Home: "{HOME}", End: "{END}", Page_Up: "{PGUP}", Page_Down: "{PGDN}", Up: "{UP}", Down: "{DOWN}", Left: "{LEFT}", Right: "{RIGHT}", space: " " };
+const sendKeysChar = c => (/[+^%~(){}[\]]/.test(c) ? `{${c}}` : c);
+export function sendKeysFor(kind, value) {
+  if (kind === "type") return [...String(value).replace(/\r\n?/g, "\n")].map(c => (c === "\n" ? "{ENTER}" : c === "\t" ? "{TAB}" : sendKeysChar(c))).join("");
+  return parseKeyCombos(value).map(({ mods, key }) => {
+    if (mods.includes("cmd")) throw new Error("ui key: Windows has no cmd/super key Morse can send; use ctrl or alt");
+    const pre = mods.map(m => ({ ctrl: "^", shift: "+", alt: "%" }[m])).join("");
+    const k = SENDKEYS_NAMED[key] || (/^F\d+$/.test(key) ? `{${key}}` : sendKeysChar(key.length === 1 && pre ? key.toLowerCase() : key));
+    return pre ? `${pre}${k.length > 1 && !k.startsWith("{") ? `(${k})` : k}` : k;
+  }).join("");
+}
+
+// macOS: what System Events sends. type → the text; key → [{ code? | char?, using:[…] }].
+const MAC_CODES = { Return: 36, Tab: 48, space: 49, BackSpace: 51, Escape: 53, Delete: 117, Home: 115, End: 119, Page_Up: 116, Page_Down: 121,
+  Left: 123, Right: 124, Down: 125, Up: 126, Insert: 114,
+  F1: 122, F2: 120, F3: 99, F4: 118, F5: 96, F6: 97, F7: 98, F8: 100, F9: 101, F10: 109, F11: 103, F12: 111 };
+export function macKeysFor(kind, value) {
+  if (kind === "type") return String(value);
+  return parseKeyCombos(value).map(({ mods, key }) => {
+    const using = mods.map(m => ({ ctrl: "control down", shift: "shift down", alt: "option down", cmd: "command down" }[m]));
+    if (key.length === 1) return { char: key.toLowerCase(), using: key !== key.toLowerCase() && !using.includes("shift down") ? [...using, "shift down"] : using };
+    if (MAC_CODES[key] == null) throw new Error(`ui key: "${key}" can't be sent on macOS`);
+    return { code: MAC_CODES[key], using };
+  });
+}
+
 // ---- platform scripts --------------------------------------------------------
 
 const JXA_PRELUDE = `
 function safe(f) { try { return f(); } catch (e) { return null; } }
-function win(pid) {
+function proc(pid) {
   var ps = Application("System Events").applicationProcesses.whose({ unixId: pid });
-  if (!ps.length) return null;
-  var ws = ps[0].windows();
+  return ps.length ? ps[0] : null;
+}
+function win(pid) {
+  var p = proc(pid);
+  if (!p) return null;
+  var ws = p.windows();
   return ws.length ? ws[0] : null;
 }`;
 
@@ -358,14 +429,30 @@ const JXA_BOUNDS = `${JXA_PRELUDE}
 function run(argv) { var w = win(Number(argv[0])); if (!w) return ""; var p = w.position(), s = w.size(); return JSON.stringify({ x: p[0], y: p[1], w: s[0], h: s[1] }); }`;
 
 const JXA_ACT = `${JXA_PRELUDE}
+function secure(el) { return /SecureTextField/.test(String(safe(function () { return el.subrole(); }) || "")); }
 function run(argv) {
-  var a = JSON.parse(argv[1]), el = win(Number(argv[0]));
+  var a = JSON.parse(argv[1]), pid = Number(argv[0]), el = win(pid);
   if (!el) return "no window";
-  for (var i = 0; i < a.path.length; i++) { var k = el.uiElements(); if (a.path[i] >= Math.min(k.length, ${MAX_KIDS})) return "no such element"; el = k[a.path[i]]; }
-  if (a.expect && ((a.expect.name != null && String(safe(function () { return el.name(); }) || safe(function () { return el.description(); }) || "") !== a.expect.name))) return "the control changed; read the tree again";
+  var steps = a.path || [];
+  for (var i = 0; i < steps.length; i++) { var k = el.uiElements(); if (steps[i] >= Math.min(k.length, ${MAX_KIDS})) return "no such element"; el = k[steps[i]]; }
+  if (a.path && a.expect) {
+    if (a.expect.name != null && String(safe(function () { return el.name(); }) || safe(function () { return el.description(); }) || "") !== a.expect.name) return "the control changed; read the tree again";
+    if (a.expect.role != null && String(safe(function () { return el.role(); }) || "").replace(/^AX/, "").toLowerCase() !== a.expect.role) return "the control changed; read the tree again";
+  }
   if (a.kind === "press") el.actions.byName("AXPress").perform();
-  else if (a.kind === "setValue") { if (/SecureTextField/.test(String(safe(function () { return el.subrole(); }) || ""))) return "refused: a password field"; el.value = a.value; }
+  else if (a.kind === "setValue") { if (secure(el)) return "refused: a password field"; el.value = a.value; }
   else if (a.kind === "focus") el.focused = true;
+  else if (a.kind === "type" || a.kind === "key") {
+    var p = proc(pid), se = Application("System Events");
+    p.frontmost = true;
+    for (var w = 0; w < 20 && !safe(function () { return p.frontmost(); }); w++) delay(0.05);
+    if (!safe(function () { return p.frontmost(); })) return "the app's window couldn't be brought to the front; nothing was typed";
+    if (a.path) el.focused = true;
+    var f = safe(function () { return p.attributes.byName("AXFocusedUIElement").value(); });
+    if ((f && secure(f)) || (a.path && secure(el))) return "refused: Morse doesn't type into password fields";
+    if (a.kind === "type") se.keystroke(a.keys);
+    else for (var j = 0; j < a.keys.length; j++) { var c = a.keys[j]; if (c.code != null) se.keyCode(c.code, { using: c.using }); else se.keystroke(c.char, { using: c.using }); }
+  }
   return "ok";
 }`;
 
@@ -376,33 +463,106 @@ if ($p.MainWindowHandle -eq [IntPtr]::Zero) { exit 2 }
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 function Kids($e) { $out = @(); $c = $walker.GetFirstChild($e); while ($c -ne $null -and $out.Count -lt ${MAX_KIDS}) { $out += $c; $c = $walker.GetNextSibling($c) }; return ,$out }
+function Pat($e, $pat) { $o = $null; if ($e.TryGetCurrentPattern($pat, [ref]$o)) { return $o }; return $null }
+$A = [System.Windows.Automation.AutomationElement]
+$P = @{ Invoke = [System.Windows.Automation.InvokePattern]::Pattern; Value = [System.Windows.Automation.ValuePattern]::Pattern;
+  Expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern; Toggle = [System.Windows.Automation.TogglePattern]::Pattern;
+  Select = [System.Windows.Automation.SelectionItemPattern]::Pattern }
 `;
 
+// The tree. States use the Linux words (focused, focusable, showing,
+// disabled, expanded, checked, selected) so a mod reads them the same way.
 export function winUiaTreeScript(pid) {
   return `${PS_UIA_PRELUDE(pid)}
+function St($e, $c) {
+  $s = @()
+  if ($c.HasKeyboardFocus) { $s += 'focused' }; if ($c.IsKeyboardFocusable) { $s += 'focusable' }
+  if (-not $c.IsOffscreen) { $s += 'showing' }; if (-not $c.IsEnabled) { $s += 'disabled' }
+  $x = Pat $e $P.Expand; if ($x -ne $null -and [string]$x.Current.ExpandCollapseState -match '^(Expanded|PartiallyExpanded)$') { $s += 'expanded' }
+  $x = Pat $e $P.Toggle; if ($x -ne $null -and [string]$x.Current.ToggleState -eq 'On') { $s += 'checked' }
+  $x = Pat $e $P.Select; if ($x -ne $null -and $x.Current.IsSelected) { $s += 'selected' }
+  return ,$s
+}
 function N($e, $d) {
   $c = $e.Current; $r = $c.BoundingRectangle
-  $v = $null; if (-not $c.IsPassword) { try { $v = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch {} }
+  $v = $null; if (-not $c.IsPassword) { $x = Pat $e $P.Value; if ($x -ne $null) { $v = $x.Current.Value } }
   $b = $null; if (-not $r.IsEmpty) { $b = @($r.X, $r.Y, $r.Width, $r.Height) }
   $kids = @(); if ($d -lt ${MAX_DEPTH}) { foreach ($k in (Kids $e)) { $kids += ,(N $k ($d + 1)) } }
   $pats = @($e.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName -replace 'PatternIdentifiers\\.Pattern$','' })
-  [ordered]@{ ControlType = $c.ControlType.ProgrammaticName; Name = $c.Name; Value = $v; IsPassword = $c.IsPassword; BoundingRectangle = $b; Patterns = $pats; Children = $kids }
+  [ordered]@{ ControlType = $c.ControlType.ProgrammaticName; Name = $c.Name; Value = $v; IsPassword = $c.IsPassword; BoundingRectangle = $b; Patterns = $pats; States = (St $e $c); Children = $kids }
 }
 N $root 0 | ConvertTo-Json -Depth 40 -Compress`;
 }
 
+const psq = v => String(v ?? "").replace(/'/g, "''");
+
+// One action. press uses what the control offers: Invoke, else expand or
+// collapse (menus, combo boxes), else Toggle, else select. type and key bring
+// the app's window to the front, check that it IS in front and that the
+// focused control isn't a password field, then send the keys (SendKeys).
 export function winActScript(pid, action) {
   const steps = (action.path || []).map(Number).filter(Number.isInteger).join(",");
-  const value = String(action.value ?? "").replace(/'/g, "''");
   const kind = ACTION_KINDS.includes(action.kind) ? action.kind : "none";
+  const ex = action.expect || {};
   return `${PS_UIA_PRELUDE(pid)}
 $e = $root
-foreach ($i in @(${steps})) { $k = Kids $e; if ($i -ge $k.Count) { 'no such element'; exit 0 }; $e = $k[$i] }
+$hasPath = ${action.path ? "$true" : "$false"}
+foreach ($i in @(${steps})) { $k = Kids $e; if ($i -ge $k.Count) { 'no such element; read the tree again'; exit 0 }; $e = $k[$i] }
+if ($hasPath) {
+  ${ex.name != null ? `if ($e.Current.Name -cne '${psq(ex.name)}') { "the control at that path changed ($($e.Current.Name)); read the tree again"; exit 0 }` : ""}
+  ${ex.role != null ? `if (($e.Current.ControlType.ProgrammaticName -replace '^ControlType\\.','') -cne '${psq(ex.role)}') { 'the control at that path changed; read the tree again'; exit 0 }` : ""}
+}
+function Front {
+  Add-Type @"
+using System;using System.Runtime.InteropServices;
+public class MorseFg{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")]public static extern bool ShowWindow(IntPtr h,int c);
+[DllImport("user32.dll")]public static extern bool IsIconic(IntPtr h);
+[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);}
+"@
+  $h = $p.MainWindowHandle
+  if ([MorseFg]::IsIconic($h)) { [void][MorseFg]::ShowWindow($h, 9) }
+  $fp = 0
+  for ($t = 0; $t -lt 3; $t++) {
+    [void][MorseFg]::SetForegroundWindow($h)
+    if ($t -gt 0) { try { [void](New-Object -ComObject WScript.Shell).AppActivate($p.Id) } catch {} }
+    Start-Sleep -Milliseconds 150
+    [void][MorseFg]::GetWindowThreadProcessId([MorseFg]::GetForegroundWindow(), [ref]$fp)
+    if ($fp -eq $p.Id) { return $true }
+  }
+  return $false
+}
 switch ('${kind}') {
-  'press'    { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-  'setValue' { if ($e.Current.IsPassword) { 'refused: a password field'; exit 0 }; $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('${value}') }
-  'focus'    { $e.SetFocus() }
-  default    { 'unknown action'; exit 0 }
+  'press' {
+    $x = Pat $e $P.Invoke
+    if ($x -ne $null) { $x.Invoke() }
+    else {
+      $x = Pat $e $P.Expand
+      if ($x -ne $null) { if ([string]$x.Current.ExpandCollapseState -eq 'Expanded') { $x.Collapse() } else { $x.Expand() } }
+      else {
+        $x = Pat $e $P.Toggle
+        if ($x -ne $null) { $x.Toggle() }
+        else { $x = Pat $e $P.Select; if ($x -ne $null) { $x.Select() } else { 'not pressable: the control offers no invoke, expand, toggle or select'; exit 0 } }
+      }
+    }
+  }
+  'setValue' {
+    if ($e.Current.IsPassword) { 'refused: Morse does not fill password fields'; exit 0 }
+    $x = Pat $e $P.Value; if ($x -eq $null) { 'this control has no value to set'; exit 0 }
+    $x.SetValue('${psq(action.value)}')
+  }
+  'focus' { $e.SetFocus() }
+  { $_ -eq 'type' -or $_ -eq 'key' } {
+    if (-not (Front)) { 'the app window could not be brought to the front; nothing was typed'; exit 0 }
+    if ($hasPath) { if ($e.Current.IsPassword) { 'refused: Morse does not type into password fields'; exit 0 }; try { $e.SetFocus() } catch {} }
+    $f = $A::FocusedElement
+    if ($f -ne $null -and $f.Current.IsPassword) { 'refused: Morse does not type into password fields'; exit 0 }
+    if ($f -ne $null -and $f.Current.ProcessId -ne $p.Id) { 'the focus is in another app; nothing was typed'; exit 0 }
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.SendKeys]::SendWait('${psq(action.keys)}')
+  }
+  default { 'unknown action'; exit 0 }
 }
 'ok'`;
 }

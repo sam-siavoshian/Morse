@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { classify } from "../../src/targets/index.js";
+import { psScript } from "../../src/shared/powershell.js";
 import { computeCapabilities } from "../../src/targets/capabilities.js";
 import {
   makeHost, plistXml, elf, pe, asar,
@@ -84,7 +85,7 @@ test("Windows: native PE, managed PE (.NET Framework, no runtimeconfig), Electro
 });
 
 test("Windows signing: Authenticode status", () => {
-  const host = makeHost({ platform: "win32", files: winNativeApp(), run: (f, a) => (f === "powershell" && /Get-AuthenticodeSignature/.test(a.at(-1)) ? "Valid\r\n" : null) });
+  const host = makeHost({ platform: "win32", files: winNativeApp(), run: (f, a) => (f === "powershell" && /Get-AuthenticodeSignature/.test(psScript(a)) ? "Valid\r\n" : null) });
   assert.deepEqual(classify("C:\\Program Files\\Widget\\Widget.exe", { host }).signing, { signed: true, authenticode: "Valid" });
 });
 

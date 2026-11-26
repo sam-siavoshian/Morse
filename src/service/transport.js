@@ -12,13 +12,24 @@
 import net from "node:net";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { windowsPipe } from "../shared/paths.js";
 
 const WIN = process.platform === "win32";
+
+// What net listens on and connects to. On Windows a socket is a named pipe
+// (\\.\pipe\…); a file path given there (a config, a test's temp folder)
+// names the pipe for that path instead of failing, so the same socketPath
+// works on every OS.
+export function endpoint(socketPath, { win = WIN } = {}) {
+  const p = String(socketPath);
+  if (!win || /^\\\\[.?]\\pipe\\/i.test(p)) return p;
+  return windowsPipe(p, "morse-sock");
+}
 
 // Does something accept connections at socketPath?
 export function probe(socketPath, { timeout = 800 } = {}) {
   return new Promise((resolve) => {
-    const sock = net.connect(socketPath);
+    const sock = net.connect(endpoint(socketPath));
     let done = false;
     const finish = (alive) => { if (done) return; done = true; try { sock.destroy(); } catch {} resolve(alive); };
     sock.once("connect", () => finish(true));
@@ -84,7 +95,7 @@ export async function listen(socketPath, onConnection, { lockPath = WIN ? null :
     const server = net.createServer({ allowHalfOpen: false }, onConnection);
     await new Promise((resolve, reject) => {
       server.once("error", (e) => reject(e.code === "EADDRINUSE" ? running() : e));
-      server.listen(socketPath, () => { server.removeAllListeners("error"); resolve(); });
+      server.listen(endpoint(socketPath), () => { server.removeAllListeners("error"); resolve(); });
     });
     server.on("error", (e) => log("socket", e?.message || e));
     if (!WIN) await fs.chmod(socketPath, 0o600);
@@ -105,5 +116,5 @@ export async function listen(socketPath, onConnection, { lockPath = WIN ? null :
 }
 
 export function connect(socketPath) {
-  return net.connect(socketPath);
+  return net.connect(endpoint(socketPath));
 }

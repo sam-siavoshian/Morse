@@ -20,6 +20,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { psArgs } from "../shared/powershell.js";
 
 export const READ_MAX = 8 * 1024 * 1024;
 
@@ -109,9 +110,9 @@ function realProc(platform, run, env) {
     // listing doesn't need them.
     listProcesses({ owners = false } = {}) {
       if (platform === "win32") {
-        const q = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | " +
+        const q = "Get-CimInstance Win32_Process | " +
           "Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
-        const rows = parseWinProcesses(run("powershell", ["-NoProfile", "-NonInteractive", "-Command", q], { timeout: 20000 }) || "");
+        const rows = parseWinProcesses(run("powershell", psArgs(q), { timeout: 20000 }) || "");
         if (owners) {
           const users = parseTasklist(run("tasklist", ["/v", "/fo", "csv", "/nh"], { timeout: 20000 }) || "");
           for (const r of rows) r.uid = users.get(r.pid) ?? null;
@@ -155,7 +156,7 @@ function realProc(platform, run, env) {
           "'@", "Add-Type $s",
           "$p=0;[void][W]::GetWindowThreadProcessId([W]::GetForegroundWindow(),[ref]$p);$p",
         ].join("\n");
-        const n = Number((run("powershell", ["-NoProfile", "-NonInteractive", "-Command", ps], { timeout: 10000 }) || "").trim());
+        const n = Number((run("powershell", psArgs(ps), { timeout: 10000 }) || "").trim());
         return Number.isInteger(n) && n > 0 ? { pid: n, window: null } : null;
       }
       if (noX()) return null; // pure Wayland exposes no other app's window

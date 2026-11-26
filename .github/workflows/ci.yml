@@ -91,9 +91,28 @@ jobs:
           npm install -g "playwright@${PLAYWRIGHT_VERSION}"
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
           playwright install chromium
+      - name: What this runner allows (for the live platform tests)
+        shell: bash
+        continue-on-error: true
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            sw_vers; uname -m; csrutil status || true; DevToolsSecurity -status || true
+            ls -d /System/Applications/TextEdit.app /System/Applications/Calculator.app /Applications/Safari.app || true
+            echo "System Events (Accessibility / Automation):"
+            osascript -e 'tell application "System Events" to get name of first process' 2>&1 || true
+          else
+            powershell -NoProfile -Command "Get-ComputerInfo -Property OsName,OsVersion,WindowsBuildLabEx | Format-List; Get-Command notepad.exe, msedge.exe -ErrorAction SilentlyContinue | Format-Table Source"
+          fi
       - name: npm test
         shell: bash
         run: npm test 2>&1 | tee test.log; exit ${PIPESTATUS[0]}
+      - name: Summary (failures and skips from test.log)
+        if: always()
+        shell: bash
+        run: |
+          grep -E "^# (tests|pass|fail|skipped|cancelled)" test.log || true
+          awk '/^ *not ok /{p=1} /^ *ok [0-9]+ /{p=0} /^# Subtest/{p=0} p' test.log | cut -c1-400 | head -2500
+          echo "---- skips ----"; grep -E "# SKIP" test.log | cut -c1-300 | head -100
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@v4
