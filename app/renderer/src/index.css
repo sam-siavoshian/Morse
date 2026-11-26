@@ -1,0 +1,14 @@
+/* Morse's one stylesheet: the kit (every token, light and dark, the motion
+   primitives) and Tailwind scanning Morse's own files. Nothing else is
+   declared here: a look Morse needs that the kit lacks is a kit variant. */
+@import "@sam/design-system/styles.css";
+@source "./";
+
+/* The overlay is a transparent window drawn over another app: its page has no
+   ground of its own (the kit's page ground and grain are for app windows).
+   This is the one rule Morse adds; the kit lacks a "no page ground" switch
+   (app/README.md, "Kit variants Morse would add"). */
+html:has(> body[data-page="overlay"]),
+body[data-page="overlay"] {
+  background: none;
+}

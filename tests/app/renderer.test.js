@@ -1,0 +1,310 @@
+// The renderer: the overlay and the Morse window, as built into app/ui from
+// app/renderer (React + the owner's design system). Each page runs in a real
+// Chromium with a stand-in for the preload bridge (window.morse), and the test
+// drives it the way the shell and a person do: the shell's messages in, keys
+// and presses, and checks what is drawn and which IPC calls come out.
+// Skips cleanly when playwright/Chromium aren't available.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import http from "node:http";
+import path from "node:path";
+import { promises as fs, readFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
+const UI = path.join(APP, "ui");
+const SRC = path.join(APP, "renderer", "src");
+const SERVED = ["overlay.html", "overlay.js", "overlay.css", "settings.html", "settings.js", "settings.css"];
+
+function loadChromium() {
+  for (const spec of ["playwright", "playwright-core", "/opt/node-tools/node_modules/playwright/index.js"]) {
+    try { return require(spec).chromium; } catch {}
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- the build and the source
+
+test("app/ui holds exactly the six files the shell serves, built from app/renderer", async () => {
+  assert.deepEqual((await fs.readdir(UI)).sort(), [...SERVED].sort());
+  for (const page of ["overlay", "settings"]) {
+    const html = readFileSync(path.join(UI, `${page}.html`), "utf8");
+    // One script and one stylesheet, from the page's own origin (the CSP allows only 'self').
+    assert.match(html, new RegExp(`<script type="module"[^>]*src="/${page}.js"`));
+    assert.match(html, new RegExp(`<link rel="stylesheet"[^>]*href="/${page}.css"`));
+    assert.doesNotMatch(html, /<script>(?!<\/script>)|<style>/, "no inline script or style");
+    const js = readFileSync(path.join(UI, `${page}.js`), "utf8");
+    assert.doesNotMatch(js, /import\(|from"\.\/|from "\.\//, "no chunks to fetch");
+  }
+  // The kit's tokens and its reduced motion come with the stylesheet.
+  const css = readFileSync(path.join(UI, "overlay.css"), "utf8");
+  assert.match(css, /data-theme/);
+  assert.match(css, /--motion-enter/);
+  assert.match(css, /prefers-reduced-motion/);
+  // Electron 33 crashes on a keyframe whose scale is a calc(); the build rewrites them.
+  for (const block of css.match(/@keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g) || []) assert.doesNotMatch(block, /(^|[;{])scale:calc\(/, block);
+});
+
+test("the renderer's source passes the design system's check, and speaks plain words", async () => {
+  const files = [];
+  const walk = async (dir) => { for (const e of await fs.readdir(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory()) await walk(p); else files.push(p); } };
+  await walk(SRC);
+  const check = path.join(APP, "renderer", "node_modules", "@sam", "design-system", "check", "kit-check.mjs");
+  if (existsSync(check)) {
+    const { scan } = await import(check);
+    if (typeof scan === "function") {
+      const found = scan({ roots: ["src"], cwd: path.join(APP, "renderer") });
+      const list = found.offences || [];
+      assert.equal(list.length, 0, JSON.stringify(list.slice(0, 5)));
+    }
+  }
+  const text = files.filter((f) => /\.tsx?$/.test(f)).map((f) => readFileSync(f, "utf8")).join("\n");
+  // What the person reads: no mechanism words, no hand-made controls, the voice's rules.
+  const strings = [...text.matchAll(/"([^"\n]{3,})"|`([^`\n]{3,})`|>([^<>{}\n]{3,})</g)].map((m) => m[1] || m[2] || m[3]).join("\n");
+  for (const word of [/\bCDP\b/, /\binject/i, /\bhook\b/i, /\bsorry\b/i, /\bplease\b/i, /\bsuccessfully\b/i, /!\s*$/m]) assert.ok(!word.test(strings), `copy avoids ${word}`);
+  assert.doesNotMatch(text, /<button\b|<input\b|<textarea\b/, "controls come from the kit");
+});
+
+test("the overlay's model: steps, done with and without a change, undo and stop", async () => {
+  const { initial, reduce, stepOf, stepStates } = await import(path.join(SRC, "overlay", "model.ts"));
+  let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1", settings: {} });
+  assert.equal(s.screen, "bar"); assert.equal(s.offline, false);
+  assert.equal(reduce(initial, { type: "open", sessionId: null }).offline, true);
+  s = reduce(s, { type: "submit", text: "Add synced lyrics", now: 0 });
+  assert.equal(s.screen, "working");
+  s = reduce(s, { type: "event", event: { type: "tool", name: "backend_deploy_feature", label: "Writing lyrics" } });
+  assert.deepEqual(stepStates(s.reached), { read: "done", backend: "now", storage: "next", wire: "next", check: "next" });
+  assert.equal(stepOf({ type: "progress", line: "Making a table for lyrics" }), "storage");
+  assert.equal(stepOf({ type: "tool", name: "dossier" }), "read");
+  assert.equal(reduce(s, { type: "event", event: { type: "done", summary: "x", mod: { title: "Lyrics" } } }).screen, "preview");
+  const nothing = reduce(s, { type: "event", event: { type: "done", summary: "Done" } });
+  assert.equal(nothing.screen, "bar"); assert.match(nothing.notice.text, /nothing to keep/);
+  assert.match(reduce(s, { type: "event", event: { type: "reverted", warning: "Reopen Spotify to finish undoing." } }).notice.text, /Reopen/);
+  assert.equal(reduce(s, { type: "event", event: { type: "kept", mod: {} } }).screen, "closed");
+});
+
+// ---------------------------------------------------------------- in Chromium
+
+function serve() {
+  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+  const server = http.createServer((req, res) => {
+    const name = new URL(req.url, "http://x").pathname.replace(/^\//, "");
+    if (!SERVED.includes(name)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { "content-type": types[path.extname(name)], "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" });
+    res.end(readFileSync(path.join(UI, name)));
+  });
+  return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server)));
+}
+
+// window.morse as preload.cjs exposes it: on, send, invoke, platform. It records what the page sends.
+function bridge() {
+  const ls = {};
+  window.__sent = [];
+  window.morse = {
+    platform: "linux",
+    on(c, f) { (ls[c] ||= []).push(f); return () => { ls[c] = ls[c].filter((x) => x !== f); }; },
+    send(c, p) { window.__sent.push([c, p ?? null]); },
+    invoke(c, p) { window.__sent.push([c, p ?? null]); return Promise.resolve({ ...(window.__settings || {}), ...p }); },
+  };
+  window.__emit = (c, p) => (ls[c] || []).forEach((f) => f(p));
+}
+
+async function withPage(t, page, fn) {
+  const chromium = loadChromium();
+  if (!chromium) return t.skip("playwright/Chromium not available");
+  let browser;
+  try { browser = await chromium.launch(); } catch (e) { return t.skip(`Chromium won't start: ${e.message.split("\n")[0]}`); }
+  const server = await serve();
+  try {
+    const p = await browser.newPage({ viewport: page === "overlay" ? { width: 760, height: 640 } : { width: 480, height: 560 } });
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.addInitScript(bridge);
+    await p.goto(`http://127.0.0.1:${server.address().port}/${page}.html?theme=light`);
+    const api = {
+      p,
+      emit: (c, x) => p.evaluate(([c, x]) => window.__emit(c, x), [c, x]),
+      event: (e) => p.evaluate((e) => window.__emit("session.event", { event: e }), e),
+      sent: () => p.evaluate(() => window.__sent),
+      last: async (c) => (await p.evaluate(() => window.__sent)).filter(([x]) => x === c).at(-1)?.[1],
+      text: () => p.evaluate(() => document.body.innerText),
+    };
+    await fn(api);
+    assert.deepEqual(errors, [], "no errors on the page");
+  } finally {
+    await browser.close();
+    server.close();
+  }
+}
+
+const open = (o, extra = {}) => o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: { effectiveHotkey: "Ctrl+Shift+Space" }, sessionId: "s1", ...extra });
+
+test("overlay: the bar, typed with the keyboard, sends the request", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    assert.ok((await o.sent()).some(([c]) => c === "morse:ready"));
+    assert.equal(await o.p.locator("[role=dialog]").count(), 0, "nothing drawn until the shell opens it");
+    await open(o);
+    await o.emit("morse:mods", { mods: [] });
+    const dialog = o.p.getByRole("dialog", { name: "Morse in Spotify" });
+    await dialog.waitFor();
+    const prompt = o.p.getByRole("textbox", { name: "What do you want in Spotify?" });
+    assert.ok(await prompt.evaluate((el) => el === document.activeElement), "the prompt has the focus");
+    assert.ok(await o.p.getByRole("button", { name: "Send" }).isDisabled());
+    await o.p.keyboard.type("Add synced lyrics to songs that don’t have any");
+    await o.p.keyboard.press("Shift+Enter");
+    assert.equal(await o.last("morse:submit"), undefined, "Shift+Enter is a new line");
+    await o.p.keyboard.press("Enter");
+    assert.deepEqual(await o.last("morse:submit"), { text: "Add synced lyrics to songs that don’t have any" });
+    // The window follows the card's height.
+    const size = await o.last("morse:size");
+    assert.ok(size && size.height > 100 && size.height <= 640, JSON.stringify(size));
+    await o.p.keyboard.press("Escape");
+    assert.ok((await o.sent()).some(([c]) => c === "morse:close"), "Esc closes");
+  });
+});
+
+test("overlay: working, a question, a permission, the live change, an error, and stop", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o);
+    await o.p.keyboard.type("Let me schedule messages to send later");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "tool", name: "dossier", label: "Reading how Slack sends a message" });
+    await o.event({ type: "tool", name: "backend_deploy_feature", label: "Writing the scheduler" });
+    const steps = o.p.getByRole("list", { name: "What Morse is building" });
+    await steps.waitFor();
+    assert.match((await steps.locator("[aria-current=step]").textContent()).replace(/\s+/g, " "), /^Now: Writing the server part/);
+    assert.match(await o.text(), /Writing the scheduler/);
+    await o.p.getByRole("button", { name: "Stop" }).click();
+    assert.ok((await o.sent()).some(([c]) => c === "morse:cancel"));
+
+    await o.event({ type: "question", id: "q1", question: "Which time zone?", choices: ["Mine", "The recipient’s"] });
+    const first = o.p.getByRole("button", { name: "Mine" });
+    await first.waitFor();
+    assert.ok(await first.evaluate((el) => el === document.activeElement), "the first answer has the focus");
+    await o.p.keyboard.press("Tab");
+    await o.p.keyboard.press("Enter");
+    assert.deepEqual(await o.last("morse:answer"), { id: "q1", answer: "The recipient’s" });
+
+    await o.event({ type: "question", id: "q2", question: "What should it be called?" });
+    await o.p.getByRole("textbox", { name: "Your answer" }).fill("Send later");
+    await o.p.keyboard.press("Enter");
+    assert.deepEqual(await o.last("morse:answer"), { id: "q2", answer: "Send later" });
+
+    await o.event({ type: "permission", id: "p1", permission: { kind: "feature", feature: "Scheduled messages", storage: true, hosts: ["slack.com"], secrets: ["Slack token"] } });
+    await o.p.getByText("Scheduled messages needs your OK").waitFor();
+    assert.match(await o.text(), /Reach slack\.com/);
+    const allow = o.p.getByRole("button", { name: /^Allow/ });
+    assert.ok(await allow.isDisabled(), "Allow waits for the key");
+    await o.p.getByLabel("Slack token").fill("xoxb-1");
+    await allow.click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "p1", grant: true, secrets: { "Slack token": "xoxb-1" } });
+    await o.event({ type: "permission", id: "p2", permission: { kind: "relaunch" } });
+    await o.p.getByRole("button", { name: "Not now" }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "p2", grant: false });
+
+    // done with a mod is the live change: Keep / Change it / Undo.
+    await o.event({ type: "done", summary: "Ready", mod: { title: "Scheduled messages", parts: [{ kind: "web" }, { kind: "backend", feature: "scheduled" }] } });
+    const keep = o.p.getByRole("button", { name: /^Keep/ });
+    await keep.waitFor();
+    assert.ok(await keep.evaluate((el) => el === document.activeElement), "Keep has the focus: Enter keeps");
+    assert.equal(await o.p.getByRole("list", { name: "What Morse added" }).locator("li").count(), 2);
+    await o.p.getByRole("button", { name: "Change it" }).click();
+    await o.p.getByRole("textbox", { name: "What should be different about Scheduled messages?" }).waitFor();
+    await o.event({ type: "preview", mod: { title: "Scheduled messages" } });
+    await o.p.getByRole("button", { name: "Undo" }).click();
+    assert.ok((await o.sent()).some(([c]) => c === "morse:undo"));
+    await o.event({ type: "reverted" });
+    await o.p.getByText("Undone. The app is as it was.").waitFor();
+    await o.event({ type: "preview", mod: { title: "Scheduled messages" } });
+    await o.p.waitForFunction(() => /^Keep/.test(document.activeElement?.textContent || ""));
+    await o.p.keyboard.press("Enter");
+    assert.ok((await o.sent()).some(([c]) => c === "morse:keep"));
+    await o.event({ type: "kept", mod: {} });
+    await o.p.locator("[role=dialog]").waitFor({ state: "detached", timeout: 3000 }); // kept: the overlay goes
+
+    await open(o);
+    await o.event({ type: "error", message: "Couldn’t find where Slack sends a message", hint: "Open a conversation, then try again." });
+    const alert = o.p.getByRole("alert");
+    await alert.waitFor();
+    assert.match(await alert.innerText(), /Couldn’t find where Slack sends a message/);
+    await o.p.getByRole("button", { name: "Try again" }).click();
+    await o.p.getByRole("textbox", { name: "What do you want in Spotify?" }).waitFor();
+  });
+});
+
+test("overlay: offline, and this app's mods", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { sessionId: null });
+    assert.match(await o.text(), /Can’t reach Morse right now/);
+    assert.ok(await o.p.getByRole("textbox").isDisabled());
+
+    await open(o);
+    await o.emit("morse:mods", { mods: [{ id: "m1", title: "Synced lyrics", request: "Add synced lyrics", active: true, parts: [{ kind: "backend" }] }] });
+    await o.p.getByRole("button", { name: "Your mods in Spotify" }).click();
+    await o.p.getByText("Uses the Morse Backend").waitFor();
+    await o.p.getByRole("switch", { name: /Synced lyrics/ }).click();
+    assert.deepEqual(await o.last("morse:mod"), { action: "toggle", id: "m1" });
+    await o.p.getByRole("button", { name: "More for Synced lyrics" }).click();
+    await o.p.getByRole("menuitem", { name: "Remove" }).click();
+    await o.p.getByRole("alertdialog").waitFor();
+    assert.equal((await o.last("morse:size")).height, 640, "the window takes its full height for the dialog");
+    await o.p.getByRole("button", { name: "Remove" }).click();
+    assert.deepEqual(await o.last("morse:mod"), { action: "remove", id: "m1" });
+    await o.emit("morse:mods", { mods: [] });
+    await o.p.getByText("No mods in Spotify yet").waitFor();
+  });
+});
+
+const SETTINGS = { effectiveHotkey: "Ctrl+Shift+Space", agent: "auto", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: false, loginSet: true, reduceMotion: false };
+
+test("the Morse window: first run, the Morse Backend and its features, settings", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    assert.ok((await o.sent()).some(([c]) => c === "settings:ready"));
+    await o.emit("settings:state", { ...SETTINGS, loginSet: false });
+    await o.p.getByText("Morse is ready").waitFor();
+    await o.p.getByRole("switch", { name: "Start Morse when you sign in" }).click();
+    assert.deepEqual(await o.last("settings:set"), { startAtLogin: true });
+    await o.p.keyboard.press("Tab");
+    await o.p.getByRole("button", { name: /^Done/ }).click();
+    assert.deepEqual(await o.last("settings:set"), { loginSet: true });
+
+    // The Backend page asks the shell, and draws what comes back.
+    await o.p.getByRole("radio", { name: "Backend" }).waitFor();
+    assert.deepEqual(await o.last("tray:action"), { action: "backend.status" });
+    await o.emit("morse:state", { backend: { running: true, mode: "docker" }, features: [
+      { id: "lyrics", title: "Synced lyrics", app: "Spotify", state: "running", permissions: { hosts: [], secrets: [] } },
+      { id: "scheduled", title: "Scheduled messages", app: "Slack", state: "disabled", permissions: { hosts: ["slack.com"], secrets: ["SLACK_TOKEN"] } },
+    ] });
+    await o.p.getByText("Stopped after a crash").waitFor();
+    assert.match(await o.text(), /Reaches slack\.com/);
+    assert.equal(await o.p.getByRole("switch", { name: /Synced lyrics/ }).count(), 0, "no per-feature switch: the backend has none");
+    await o.p.getByRole("button", { name: "Stop" }).click();
+    assert.deepEqual(await o.last("tray:action"), { action: "backend.stop" });
+    await o.p.getByRole("button", { name: "More for Scheduled messages" }).click();
+    await o.p.getByRole("menuitem", { name: "Remove" }).click();
+    await o.p.getByRole("alertdialog", { name: "Remove Scheduled messages?" }).waitFor();
+    await o.p.getByRole("button", { name: "Remove" }).click();
+    assert.deepEqual(await o.last("tray:action"), { action: "feature.remove", id: "scheduled" });
+    await o.emit("morse:state", { backend: { running: true }, features: [] });
+    await o.p.getByText("No features here yet").waitFor();
+
+    // Settings: a choice saves, and says so.
+    await o.p.getByRole("radio", { name: "Settings" }).click();
+    await o.p.getByRole("switch", { name: "Reduce motion" }).click();
+    assert.deepEqual(await o.last("settings:set"), { reduceMotion: true });
+    await o.p.getByText("Saved").waitFor();
+    assert.equal(await o.p.evaluate(() => document.documentElement.dataset.motion), "reduce", "the motion setting applies at once");
+  });
+});
+
+test("the Morse window says so when the shell doesn't answer about the Morse Backend", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await o.p.getByText("Couldn’t load the Morse Backend").waitFor({ timeout: 8000 });
+    await o.p.getByRole("button", { name: "Try again" }).click();
+    assert.equal((await o.sent()).filter(([c, p]) => c === "tray:action" && p.action === "backend.status").length, 2);
+  });
+});

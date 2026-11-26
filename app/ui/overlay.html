@@ -1,26 +1,14 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Morse</title>
-  <link rel="stylesheet" href="morse-app://ui/tokens.css" />
-  <link rel="stylesheet" href="morse-app://ui/overlay.css" />
-</head>
-<body>
-  <!-- A faux desktop behind the bar, shown only for screenshots (?shot=1), so
-       the overlay reads the way it does over a real app. Never shown in use. -->
-  <div id="stage" class="stage" aria-hidden="true"></div>
-
-  <!-- A click-through layer where the ui adapter draws declarative overlay
-       parts over the target window. Pointer events are off except on parts. -->
-  <div id="parts" class="parts" aria-hidden="true"></div>
-
-  <!-- The Morse bar: Morse's own window, drawn over the frontmost app. -->
-  <main id="bar" class="bar" role="dialog" aria-label="Morse" aria-live="polite" hidden>
-    <div class="card" id="card"></div>
-  </main>
-
-  <script type="module" src="morse-app://ui/overlay.js"></script>
-</body>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Morse</title>
+    <script type="module" crossorigin src="/overlay.js"></script>
+    <link rel="stylesheet" crossorigin href="/overlay.css">
+  </head>
+  <body data-page="overlay">
+    <div id="root"></div>
+  </body>
 </html>

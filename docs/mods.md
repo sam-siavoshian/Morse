@@ -41,7 +41,7 @@ Mods are stored as one JSON file each under `~/.morse/mods/`.
 In the overlay, open the mods panel to see the mods for the app you're on.
 Turn one on or off, or remove it.
 
-![The mods panel in the overlay](screenshots/v2/07-mods.png)
+![The mods panel in the overlay](screenshots/v2/overlay-mods-light.png)
 
 ## From the terminal
 

@@ -13,7 +13,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/v2/01-bar.png" alt="The Morse bar over an app: the app's name, what Morse can change in it, and a field that says Tell Morse what to change" width="900" />
+  <img src="docs/screenshots/v2/overlay-working-light.png" alt="The Morse overlay over Excalidraw, building a feature step by step: reading how the app works, writing the server part, setting up storage, wiring it into the app, checking it" width="900" />
 </p>
 
 ---
@@ -71,16 +71,21 @@ Morse needs a coding agent to do the work. Install one and sign in:
 
 ## What it looks like
 
-The overlay is Morse's own window, drawn over whatever app is in front. These
-are real captures of the overlay in each state, taken over a stand-in window.
+The overlay is Morse's own window, a single card at the foot of whatever app
+is in front — here, Excalidraw. These are real captures, in light and dark
+(every state is in [`docs/screenshots/v2/`](docs/screenshots/v2/)).
 
-| Working | Preview ready |
+| Describe a feature | Morse builds it, part by part |
 | --- | --- |
-| ![Morse working: the step it is on in plain words, elapsed time, and a progress log](docs/screenshots/v2/02-working.png) | ![A live change with Keep, Change it and Undo](docs/screenshots/v2/05-preview.png) |
+| ![The Morse bar over Excalidraw, with a feature typed in](docs/screenshots/v2/overlay-bar-typed-light.png) | ![Working: reading the app, writing the server part, setting up storage, wiring it in, checking it](docs/screenshots/v2/overlay-working-light.png) |
 
-| A question | A permission | Your mods for this app |
-| --- | --- | --- |
-| ![Morse asking the person a question with choices](docs/screenshots/v2/03-question.png) | ![Morse asking to reopen the app once, with what will happen](docs/screenshots/v2/04-permission.png) | ![The list of saved mods for this app with toggles](docs/screenshots/v2/07-mods.png) |
+| The feature asks for what it needs | It's live — keep it, change it, or undo it |
+| --- | --- |
+| ![A Morse Backend feature asking for storage, an outbound host and an API key](docs/screenshots/v2/overlay-permission-feature-light.png) | ![The live feature, listing what was added in the app, on the Morse Backend and in storage, with Keep, Change it and Undo](docs/screenshots/v2/overlay-preview-light.png) |
+
+| Your Morse Backend: every feature you host | Your mods in this app |
+| --- | --- |
+| ![The Morse Backend window: running, with the features it hosts, their state, data kept, hosts and keys](docs/screenshots/v2/window-backend-light.png) | ![This app's mods with on/off switches, share and remove](docs/screenshots/v2/overlay-mods-light.png) |
 
 ## How Morse works
 

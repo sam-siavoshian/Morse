@@ -9,7 +9,10 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "shots": "node shots.js"
+    "shots": "electron shots.js",
+    "kit": "npm --prefix renderer run kit",
+    "build:ui": "npm --prefix renderer run kit && npm --prefix renderer ci && npm --prefix renderer run build",
+    "check:ui": "npm --prefix renderer run check && npm --prefix renderer run typecheck"
   },
   "devDependencies": {
     "electron": "33.2.1"

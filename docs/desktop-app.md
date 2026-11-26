@@ -25,11 +25,11 @@ hotkey, and pre-creates the overlay window hidden so it paints in well under
 Press the shortcut — **⌥Space** on macOS, **Ctrl+Shift+Space** elsewhere — over
 any app. The overlay is Morse's own window: frameless, transparent,
 always-on-top, and click-through except over the bar itself. It appears over
-the frontmost app, shows the app's name and what Morse can do with it, and is
-where you type or say a request and watch the change preview.
+the frontmost app, shows the app's name, and is where you describe a feature
+and watch it being built.
 
-![The overlay bar](screenshots/v2/01-bar.png)
-![The overlay working on a request](screenshots/v2/02-working.png)
+![The overlay bar](screenshots/v2/overlay-bar-light.png)
+![The overlay working on a request](screenshots/v2/overlay-working-light.png)
 
 While the agent works, the overlay shows its progress, asks a question when it
 needs one, asks permission before a sensitive step, and shows the preview to
@@ -37,12 +37,20 @@ keep or undo.
 
 | | |
 |---|---|
-| ![A question from the agent](screenshots/v2/03-question.png) | ![A permission prompt](screenshots/v2/04-permission.png) |
-| ![A live preview](screenshots/v2/05-preview.png) | ![An error](screenshots/v2/06-error.png) |
+| ![A question from the agent](screenshots/v2/overlay-question-light.png) | ![A permission prompt](screenshots/v2/overlay-permission-feature-light.png) |
+| ![A live preview](screenshots/v2/overlay-preview-light.png) | ![An error](screenshots/v2/overlay-error-light.png) |
 
 The overlay follows your system's light and dark setting.
 
-![The overlay in light mode](screenshots/v2/08-bar-light.png)
+The Morse window has three pages: a first-run page, your Morse Backend (every
+feature it hosts, its state, the data it keeps, the hosts and keys it uses),
+and Settings.
+
+| | | |
+|---|---|---|
+| ![First run](screenshots/v2/window-welcome-light.png) | ![The Morse Backend](screenshots/v2/window-backend-light.png) | ![Settings](screenshots/v2/window-settings-light.png) |
+
+![The overlay in dark mode](screenshots/v2/overlay-bar-dark.png)
 
 ## Settings
 

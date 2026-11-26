@@ -48,7 +48,7 @@ Morse can do with it. Type or say what you want. Morse opens a session, studies
 the app, and the agent gets to work. The change previews live; keep it (it's
 saved as a mod), ask for a change, or undo it.
 
-![The Morse overlay over an app](screenshots/v2/01-bar.png)
+![The Morse overlay over an app](screenshots/v2/overlay-bar-light.png)
 
 You can also run a request from the terminal:
 

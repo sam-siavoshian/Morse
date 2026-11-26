@@ -1,0 +1,33 @@
+// The renderer's only way to the shell: the `window.morse` bridge that
+// app/preload.cjs exposes (contextIsolation and the sandbox are on). These are
+// the channels it allows (the list and each payload are in preload.cjs's header).
+
+export type FromMain =
+  | "morse:open" | "session.event" | "morse:mods" | "morse:show-mods" | "morse:hide" | "morse:parts"
+  | "morse:render" | "morse:state" | "tray:state" | "settings:state";
+export type ToMain =
+  | "morse:submit" | "morse:cancel" | "morse:answer" | "morse:keep" | "morse:undo"
+  | "morse:close" | "morse:settings" | "morse:interactive" | "morse:mod" | "morse:ready" | "morse:size"
+  | "tray:action" | "settings:set" | "settings:ready";
+
+export interface MorseBridge {
+  platform: string;
+  on(channel: FromMain, fn: (payload: any) => void): () => void;
+  send(channel: ToMain, payload?: unknown): void;
+  invoke(channel: ToMain, payload?: unknown): Promise<any>;
+}
+
+declare global {
+  interface Window { morse?: MorseBridge }
+}
+
+/** Outside the shell (a plain browser) the page still draws, and nothing is sent. */
+const absent: MorseBridge = {
+  platform: "linux",
+  on: () => () => {},
+  send: () => {},
+  invoke: () => Promise.reject(new Error("Morse isn't running")),
+};
+
+export const morse: MorseBridge = window.morse ?? absent;
+export const isMac = morse.platform === "darwin";
