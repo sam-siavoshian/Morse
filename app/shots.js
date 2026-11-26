@@ -36,6 +36,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const written = [];
 
 // ---------------------------------------------------------------- sample data
+// Morse's models, exactly as the service lists them.
+const { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } = await import("../src/agent/models.js");
+const CATALOG = { models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD };
 // Every example is a full feature: a part in the app, a part on the Morse
 // Backend, and storage. Nothing here is theming.
 
@@ -105,6 +108,8 @@ const WINDOW = [
   ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
   ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
   ["window-settings", "Settings: shortcut, built by, model, voice to text, server, sign in, motion", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-settings-models", "Settings with Morse's models on: credits, the top and fast models with their maker's mark, GLM not yet", async (w) => { await settingsState(w, { ...SETTINGS, agent: "openai", model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } }); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-settings-models-list", "Morse's models, scrolled to the list: top models, GLM crossed out, fast models", async (w) => { await settingsState(w, { ...SETTINGS, agent: "openai", model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } }); await click(w, "Settings", "[role=radio],[role=tab],button"); await sleep(300); await w.webContents.executeJavaScript("for (const el of document.querySelectorAll('*')) if (el.scrollHeight > el.clientHeight + 4 && getComputedStyle(el).overflowY !== 'visible') el.scrollTop = el.scrollHeight; true"); await sleep(400); }],
 ];
 
 // ---------------------------------------------------------------- driving

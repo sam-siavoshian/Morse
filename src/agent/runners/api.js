@@ -27,7 +27,7 @@ export async function detect({ apiKey = process.env.ANTHROPIC_API_KEY } = {}) {
   return { name, installed: true, signedIn: ok, reason: ok ? null : "Set ANTHROPIC_API_KEY to use the API fallback." };
 }
 
-const FILE_TOOLS = [
+export const FILE_TOOLS = [
   {
     name: "workspace_list",
     description: "List files under a folder of your workspace (default: its root).",
@@ -45,7 +45,7 @@ const FILE_TOOLS = [
   },
 ];
 
-function fileHandlers(workspace) {
+export function fileHandlers(workspace) {
   return {
     async workspace_list({ dir = "." } = {}) {
       const root = inWorkspace(workspace, dir);

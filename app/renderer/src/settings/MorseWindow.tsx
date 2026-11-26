@@ -12,7 +12,7 @@ import { ScreenHeader, WorkspacePageContainer } from "@sam/design-system/pattern
 import {
   AccessibilityIcon, AppWindowIcon, BlocksIcon, BrainIcon, CheckIcon, CloudOffIcon, CpuIcon, DatabaseIcon, EllipsisIcon, GlobeIcon,
   HammerIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, MessageSquareTextIcon, MicIcon, MicOffIcon, PlayIcon, PowerIcon, RefreshCwIcon,
-  ServerIcon, SparklesIcon, SquareIcon, Trash2Icon,
+  ServerIcon, SparklesIcon, SquareIcon, Trash2Icon, CoinsIcon, ZapIcon, CrownIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
@@ -20,7 +20,7 @@ import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { hotkeyKeys } from "../lib/keys";
 import { Brand, IconSelect, type IconOption } from "../lib/marks";
-import { FEATURE_STATUS, readBackend, type BackendView, type Feature, type Settings } from "./model";
+import { FEATURE_STATUS, costWord, readBackend, type BackendView, type Feature, type ModelInfo, type Settings } from "./model";
 
 type Page = "backend" | "settings";
 /** How long the Features page waits for the shell before it says it couldn't load. */
@@ -253,20 +253,44 @@ const RUN: readonly IconOption<string>[] = [
 
 function SettingsPage({ settings, save }: { settings: Settings | null; save: Save }) {
   if (!settings) return <LoadingState variant="rows" count={4} label="Loading" />;
+  const own = settings.agent === "openai";
   return (
     <>
       <ListGroup>
         <ListRow media={<Icon><KeyboardIcon /></Icon>} title="Open Morse" control={<ShortcutHint keys={hotkeyKeys(settings.effectiveHotkey)} />} />
         <ListRow
-          media={<Icon><HammerIcon /></Icon>}
-          title="Built by"
-          control={<IconSelect label="Built by" value={settings.agent || "auto"} options={BUILDERS} onChange={(v) => save({ agent: v })} />}
+          media={<Icon><SparklesIcon /></Icon>}
+          title="Use Morse’s models"
+          description={own ? "Pay with credits. Nothing else to set up." : "Off: Morse uses your own coding agent."}
+          control={
+            <Switch
+              checked={own}
+              aria-label="Use Morse’s models"
+              onCheckedChange={(on) => save(on ? { agent: "openai", model: settings.catalog?.defaultModel || "gpt-6.2-sol" } : { agent: "auto", model: "auto" })}
+            />
+          }
         />
-        <ListRow
-          media={<Icon><BrainIcon /></Icon>}
-          title="Model"
-          control={<ChoiceSelect label="Model" value={settings.model || "auto"} options={MODELS} onChange={(v) => save({ model: v })} />}
-        />
+        {own ? (
+          <ListRow
+            media={<Icon><CoinsIcon /></Icon>}
+            title="Credits"
+            description="Buying more comes with Morse accounts."
+            control={<Badge variant="secondary" size="lg">{settings.credits ? `${formatCredits(settings.credits.balance)} left` : "…"}</Badge>}
+          />
+        ) : (
+          <>
+            <ListRow
+              media={<Icon><HammerIcon /></Icon>}
+              title="Built by"
+              control={<IconSelect label="Built by" value={settings.agent || "auto"} options={BUILDERS} onChange={(v) => save({ agent: v })} />}
+            />
+            <ListRow
+              media={<Icon><BrainIcon /></Icon>}
+              title="Model"
+              control={<ChoiceSelect label="Model" value={settings.model || "auto"} options={MODELS} onChange={(v) => save({ model: v })} />}
+            />
+          </>
+        )}
         <ListRow
           media={<Icon><MicIcon /></Icon>}
           title="Voice to text"
@@ -278,6 +302,7 @@ function SettingsPage({ settings, save }: { settings: Settings | null; save: Sav
           control={<IconSelect label="Run the server with" value={settings.backendMode || "auto"} options={RUN} onChange={(v) => save({ backendMode: v })} />}
         />
       </ListGroup>
+      {own && settings.catalog ? <ModelPicker models={settings.catalog.models} value={settings.model} fallback={settings.catalog.defaultModel} onPick={(id) => save({ model: id })} /> : null}
       <ListGroup>
         <ListRow
           media={<Icon><PowerIcon /></Icon>}
@@ -290,6 +315,45 @@ function SettingsPage({ settings, save }: { settings: Settings | null; save: Sav
           control={<Switch checked={!!settings.reduceMotion} aria-label="Reduce motion" onCheckedChange={(on) => save({ reduceMotion: on })} />}
         />
       </ListGroup>
+    </>
+  );
+}
+
+const formatCredits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 2 : 0 }).format(n)} credits`;
+
+/** The mark of the company that makes a model. */
+function ProviderMark({ provider }: { provider: string }) {
+  return provider === "openai" ? <Brand name="openai" /> : <Icon><BrainIcon /></Icon>;
+}
+
+/** Morse's models, the top ones and the fast ones, each with its maker's mark. One is in use. */
+function ModelPicker({ models, value, fallback, onPick }: { models: readonly ModelInfo[]; value?: string; fallback: string; onPick: (id: string) => void }) {
+  const current = models.some((m) => m.id === value && m.available) ? value : fallback;
+  const section = (tier: ModelInfo["tier"], title: string, icon: ReactNode) => (
+    <>
+      <SectionHeader title={title} icon={icon} />
+      <ListGroup>
+        {models.filter((m) => m.tier === tier).map((m) => (
+          <ListRow
+            key={m.id}
+            variant="item"
+            media={<ProviderMark provider={m.provider} />}
+            title={m.available ? m.label : <span className="line-through">{m.label}</span>}
+            description={m.available ? `${m.providerName} · ${m.note} · ${costWord(m, models)}` : `${m.providerName} · Not available yet`}
+            control={
+              !m.available ? <Badge variant="outline">Soon</Badge>
+                : m.id === current ? <StatusLabel tone="live">In use</StatusLabel>
+                : <Button variant="outline" size="sm" onClick={() => onPick(m.id)}>Use</Button>
+            }
+          />
+        ))}
+      </ListGroup>
+    </>
+  );
+  return (
+    <>
+      {section("top", "Top models", <CrownIcon />)}
+      {section("fast", "Fast models", <ZapIcon />)}
     </>
   );
 }

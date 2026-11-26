@@ -327,7 +327,9 @@ function openSettings() {
 }
 async function refreshSettings(next) {
   if (!settingsWin || settingsWin.isDestroyed()) return;
-  settingsWin.webContents.send("settings:state", next || await quiet("settings.get") || {});
+  // Morse's models and the person's credits ride along with the settings.
+  const [settings, models, credits] = await Promise.all([next || quiet("settings.get"), quiet("models.list"), quiet("credits.get")]);
+  settingsWin.webContents.send("settings:state", { ...(settings || {}), ...(models ? { catalog: models } : {}), ...(credits ? { credits } : {}) });
 }
 
 // ---- lifecycle -------------------------------------------------------------

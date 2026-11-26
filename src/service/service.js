@@ -12,6 +12,8 @@ import { listen } from "./transport.js";
 import { createPeer } from "./jsonrpc.js";
 import { realComposition } from "./compose.js";
 import { createSettings } from "./settings.js";
+import { createCredits } from "../billing/credits.js";
+import { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } from "../agent/models.js";
 import { createSessionManager } from "./sessions.js";
 import { createWatcher } from "./watcher.js";
 import { createAttachments } from "./attach.js";
@@ -40,6 +42,7 @@ export async function createService({
   socketPath = paths.socket,
   workRoot = paths.work,
   settings = createSettings(),
+  credits = createCredits(),
   log = () => {},
   watchInterval = 4000,
   sweepInterval = 60_000,
@@ -63,7 +66,7 @@ export async function createService({
   });
   const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
   const sessions = createSessionManager({
-    comp, settings, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
+    comp, settings, credits, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
     notify: broadcast,
   });
@@ -84,6 +87,10 @@ export async function createService({
         memoryMb: Math.round(process.memoryUsage().rss / 1e6),
       };
     },
+
+    // Morse's models and the person's credits.
+    "models.list": () => ({ models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD }),
+    "credits.get": () => credits.get(),
 
     "targets.frontmost": () => comp.targets.frontmost(),
     "targets.list": () => comp.targets.list(),

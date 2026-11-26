@@ -6,7 +6,35 @@
 //                 tray:action { action: "backend.status" | "backend.start" |
 //                 "backend.stop" | "feature.remove", id? }.
 
+/** One of Morse's models, as the service lists it (src/agent/models.js modelList). */
+export interface ModelInfo {
+  id: string;
+  provider: string;
+  providerName: string;
+  label: string;
+  tier: "top" | "fast";
+  note?: string;
+  available: boolean;
+  /** Credits per million tokens, in and out; null while it isn't available. */
+  credits: { input: number; output: number } | null;
+}
+
+export interface Catalog { models: ModelInfo[]; defaultModel: string; margin: number; creditUsd: number }
+
+export interface Credits { balance: number; spent: number }
+
+/** The model's cost against the others, in a word: what the list shows instead of prices per token. */
+export function costWord(m: ModelInfo, all: readonly ModelInfo[]): string {
+  if (!m.credits) return "";
+  const prices = all.filter((x) => x.credits).map((x) => x.credits!.output).sort((a, b) => a - b);
+  const at = prices.indexOf(m.credits.output) / Math.max(1, prices.length - 1);
+  return at >= 0.99 ? "Costs the most" : at >= 0.5 ? "Costs more" : at > 0 ? "Costs less" : "Costs the least";
+}
+
 export interface Settings {
+  /** Morse's models (sent with the settings by the shell). */
+  catalog?: Catalog;
+  credits?: Credits;
   effectiveHotkey?: string;
   hotkey?: string;
   agent?: string;

@@ -38,6 +38,7 @@ import { runCli } from "./runners/cli.js";
 import claudeCode from "./runners/claude-code.js";
 import codex from "./runners/codex.js";
 import api from "./runners/api.js";
+import openai from "./runners/openai.js";
 
 export { buildBriefing } from "./briefing.js";
 export { createToolHandlers, startBridgeServer } from "./bridge.js";
@@ -45,14 +46,15 @@ export { TOOL_DEFS, TOOL_NAMES } from "./tools.js";
 
 const MCP_SERVER = fileURLToPath(new URL("./mcp-server.js", import.meta.url));
 const BACKEND_DIR = fileURLToPath(new URL("../../backend/", import.meta.url));
-const RUNNERS = { "claude-code": claudeCode, codex, api };
+const RUNNERS = { "claude-code": claudeCode, codex, api, openai };
 
 export async function detectAgents(opts = {}) {
-  const [c, x, a] = await Promise.all([claudeCode.detect(opts.claudeCode), codex.detect(opts.codex), api.detect(opts.api)]);
-  return { "claude-code": c, codex: x, api: a };
+  const [c, x, a, o] = await Promise.all([claudeCode.detect(opts.claudeCode), codex.detect(opts.codex), api.detect(opts.api), openai.detect(opts.openai)]);
+  return { "claude-code": c, codex: x, api: a, openai: o };
 }
 
-// The person's choice wins. Otherwise Claude Code, then the API key. Codex is
+// The person's choice wins ("openai" is Morse's own models, on credits: the
+// app's "Use Morse's models" switch). Otherwise Claude Code, then the API key. Codex is
 // never picked on its own: it always has a shell (see runners/codex.js).
 async function chooseRunner(preferred, opts = {}) {
   const usable = (d) => d.installed && d.signedIn;
@@ -136,6 +138,18 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
   const toolEvent = (e) => (e.type === "tool" ? toolLabel(e) : e);
   const out = (e) => { const x = toolEvent(e); if (x) emit(x); };
   const saveState = (extra) => writeJson(stateFile, { ...state, ...extra, runner: chosen.name, history: [...state.history, request].slice(-20) });
+
+  if (chosen.name === "openai") {
+    emit({ type: "ready", runner: "openai", model: model || openai.DEFAULT_MODEL });
+    const { input, summary, usage } = await openai.runOpenAI({
+      handlers, workspace, briefing, request, images, history: state.runner === "openai" ? state.input || [] : [],
+      model, signal, emit: out, credits: deps.credits, apiKey: deps.openaiKey, baseUrl: deps.modelsUrl, fetch: deps.fetch,
+    });
+    await saveState({ input });
+    emit({ type: "done", summary, usage });
+    emit({ type: "exit", code: 0, reason: null });
+    return null;
+  }
 
   if (chosen.name === "api") {
     emit({ type: "ready", runner: "api", model: model || api.DEFAULT_MODEL });

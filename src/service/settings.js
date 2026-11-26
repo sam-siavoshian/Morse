@@ -31,7 +31,7 @@ export function validHotkey(s) {
 }
 const RULES = {
   hotkey: (v) => validHotkey(v),
-  agent: (v) => ["auto", "claude-code", "codex", "api"].includes(v),
+  agent: (v) => ["auto", "openai", "claude-code", "codex", "api"].includes(v),
   model: (v) => typeof v === "string" && /^[A-Za-z0-9._:\-\[\]]{1,80}$/.test(v),
   backendMode: (v) => ["auto", "docker", "node", "off"].includes(v),
   transcription: (v) => ["auto", "local", "openai", "off"].includes(v),

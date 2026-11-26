@@ -22,5 +22,6 @@ export const paths = {
   backend: path.join(HOME, "backend"),
   backendFeatures: path.join(HOME, "backend", "features"),
   settings: path.join(HOME, "settings.json"),
+  credits: path.join(HOME, "credits.json"),
   logs: path.join(HOME, "logs"),
 };

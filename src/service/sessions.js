@@ -24,7 +24,7 @@ import { paths } from "../shared/paths.js";
 import { RpcError, RPC } from "./errors.js";
 
 const ADAPTER_FOR = { web: "web", native: "native", ui: "ui" };
-const RUNNER = { auto: undefined, "claude-code": "claude-code", codex: "codex", api: "api" };
+const RUNNER = { auto: undefined, openai: "openai", "claude-code": "claude-code", codex: "codex", api: "api" };
 const MAX_REQUEST = 4000;
 
 // Plain words for the overlay, by tool. null: the tool shows itself another way
@@ -78,7 +78,7 @@ let counter = 0;
 const newId = () => `s${Date.now().toString(36)}${(counter++).toString(36)}`;
 
 export function createSessionManager({
-  comp, settings, emit, notify = () => {}, log = () => {}, workRoot = paths.work, watcher = null, attachments,
+  comp, settings, credits = null, emit, notify = () => {}, log = () => {}, workRoot = paths.work, watcher = null, attachments,
   idleMs = 30 * 60_000, dossierWaitMs = 20_000,
 }) {
   const sessions = new Map();
@@ -86,7 +86,7 @@ export function createSessionManager({
   async function open({ pid } = {}) {
     if (pid != null && (!Number.isInteger(pid) || pid <= 0)) throw new RpcError("pid must be a positive integer", RPC.invalidParams);
     const target = pid != null ? await comp.targets.fromPid(pid) : await comp.targets.frontmost();
-    const session = new Session({ target, comp, settings, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs });
+    const session = new Session({ target, comp, settings, credits, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs });
     sessions.set(session.id, session);
     session.beginDossier();
     const mods = await comp.mods.forTarget(target).catch(() => []);
@@ -128,12 +128,13 @@ export function createSessionManager({
 }
 
 class Session {
-  constructor({ target, comp, settings, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs }) {
+  constructor({ target, comp, settings, credits = null, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs }) {
     this.attachments = attachments;
     this.id = newId();
     this.target = target;
     this.comp = comp;
     this.settings = settings;
+    this.credits = credits;          // Morse's models charge their runs here
     this._emit = (event) => emit(this.id, event);
     this.notify = notify;
     this.log = log;
@@ -311,6 +312,7 @@ class Session {
     return {
       sessionId: this.id,
       workspace: this.workspace,
+      credits: this.credits,
       target: this.target,
       currentTarget: () => this.target,   // after a reopen the app is a new process
       dossier: this.dossier,

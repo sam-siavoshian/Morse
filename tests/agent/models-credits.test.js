@@ -1,0 +1,143 @@
+// Morse's models on credits: the price list, the 60% margin, the ledger, and
+// the OpenAI runner's tool loop against a stand-in for the Responses API.
+import test from "node:test";
+import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
+import { promises as fs } from "node:fs";
+import { MODELS, MARGIN, CREDIT_USD, costUsd, creditsFor, creditPrice, modelList, modelById, DEFAULT_MODEL } from "../../src/agent/models.js";
+import { createCredits } from "../../src/billing/credits.js";
+import { runOpenAI, detect } from "../../src/agent/runners/openai.js";
+
+const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), "morse-credits-"));
+
+test("the list: OpenAI's top and fast models, GLM listed but not available", () => {
+  const ids = MODELS.map((m) => m.id);
+  assert.deepEqual(ids, ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "glm-5.3"]);
+  assert.equal(modelById(DEFAULT_MODEL).available, undefined);
+  const glm = modelList().find((m) => m.id === "glm-5.3");
+  assert.equal(glm.available, false);
+  assert.equal(glm.credits, null);
+  for (const m of modelList().filter((x) => x.available)) {
+    assert.ok(["top", "fast"].includes(m.tier));
+    assert.equal(m.providerName, "OpenAI");
+    assert.ok(m.credits.input > 0 && m.credits.output > m.credits.input);
+  }
+});
+
+test("a 60% margin: the person pays 2.5x our cost and we keep 60% of it", () => {
+  assert.equal(MARGIN, 0.6);
+  const usage = { inputTokens: 1_000_000, outputTokens: 1_000_000 };
+  const cost = costUsd("gpt-6.2-sol", usage);                 // $2 + $10
+  assert.equal(cost, 12);
+  const credits = creditsFor("gpt-6.2-sol", usage);
+  const paid = credits * CREDIT_USD;
+  assert.equal(paid, 30);                                      // 12 / 0.4
+  assert.ok(Math.abs((paid - cost) / paid - 0.6) < 1e-9);
+  assert.deepEqual(creditPrice("gpt-6.2-astra"), { input: 2500, output: 12500 });
+});
+
+test("cached input is charged at the cached price, and rounding is up", () => {
+  const a = costUsd("gpt-6.2-astra", { inputTokens: 1000, cachedTokens: 1000, outputTokens: 0 });
+  assert.equal(a, 0.001);
+  assert.equal(creditsFor("gpt-6-luna", { inputTokens: 1, outputTokens: 0 }), 0.01);   // never charges zero for real use
+  assert.equal(creditsFor("gpt-6-luna", { inputTokens: 0, outputTokens: 0 }), 0);
+});
+
+test("the ledger: starter credits, a charge, a grant, kept across restarts", async () => {
+  const dir = await tmp();
+  const file = path.join(dir, "credits.json");
+  const c = createCredits({ file, starter: 100 });
+  assert.equal((await c.get()).balance, 100);
+  const { charged, balance } = await c.charge({ model: "gpt-6.2-sol", usage: { inputTokens: 100_000, outputTokens: 10_000 } });
+  assert.equal(charged, 75);                                  // ($0.20 + $0.10) / 0.4 = $0.75
+  assert.equal(balance, 25);
+  await c.grant(500, "Bought 500 credits");
+  const again = createCredits({ file, starter: 100 });
+  const s = await again.get();
+  assert.equal(s.balance, 525);
+  assert.equal(s.spent, 75);
+  assert.equal(s.history.at(-1).note, "Bought 500 credits");
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  await assert.rejects(c.charge({ model: "nope", usage: {} }), /Unknown model/);
+});
+
+// A stand-in for POST /v1/responses: first a tool call, then a final message.
+function fakeResponses(steps) {
+  const seen = [];
+  const f = async (url, init) => {
+    const body = JSON.parse(init.body);
+    seen.push({ url, body, auth: init.headers.authorization });
+    const out = steps[seen.length - 1];
+    return { ok: true, status: 200, text: async () => JSON.stringify(out) };
+  };
+  return { f, seen };
+}
+
+test("runOpenAI: calls a tool, sends the result back, charges each step, returns the summary", async () => {
+  const dir = await tmp();
+  const credits = createCredits({ file: path.join(dir, "c.json"), starter: 100 });
+  const { f, seen } = fakeResponses([
+    { status: "completed", usage: { input_tokens: 1000, output_tokens: 100 }, output: [{ type: "function_call", call_id: "c1", name: "report", arguments: JSON.stringify({ line: "Looking" }) }] },
+    { status: "completed", usage: { input_tokens: 2000, input_tokens_details: { cached_tokens: 1000 }, output_tokens: 50 }, output: [{ type: "message", content: [{ type: "output_text", text: "Done. Added the button." }] }] },
+  ]);
+  const events = [];
+  const calls = [];
+  const res = await runOpenAI({
+    handlers: { report: async (a) => { calls.push(a); return { ok: true }; } },
+    workspace: dir, briefing: "BRIEF", request: "Add a button", model: "gpt-6.2-sol",
+    emit: (e) => events.push(e), credits, fetch: f, apiKey: "k", baseUrl: "https://models.example/v1",
+  });
+  assert.equal(res.summary, "Done. Added the button.");
+  assert.deepEqual(calls, [{ line: "Looking" }]);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].url, "https://models.example/v1/responses");
+  assert.equal(seen[0].body.model, "gpt-6.2-sol");
+  assert.match(seen[0].body.instructions, /^BRIEF/);
+  assert.equal(seen[0].body.store, false);
+  assert.ok(seen[0].body.tools.some((t) => t.type === "function" && t.name === "workspace_write"));
+  const back = seen[1].body.input.find((i) => i.type === "function_call_output");
+  assert.equal(back.call_id, "c1");
+  assert.equal(res.usage.inputTokens, 3000);
+  assert.equal(res.usage.cachedTokens, 1000);
+  assert.equal(res.usage.outputTokens, 150);
+  const bal = (await credits.get()).balance;
+  assert.equal(Math.round((100 - bal) * 100) / 100, res.usage.credits);
+  assert.ok(res.usage.credits > 0);
+  assert.ok(events.some((e) => e.type === "tool" && e.name === "report"));
+});
+
+test("runOpenAI: out of credits stops before calling the model; GLM is refused", async () => {
+  const dir = await tmp();
+  const credits = createCredits({ file: path.join(dir, "c.json"), starter: 0 });
+  const { f, seen } = fakeResponses([]);
+  await assert.rejects(
+    runOpenAI({ handlers: {}, workspace: dir, briefing: "", request: "x", emit() {}, credits, fetch: f, apiKey: "k" }),
+    /out of credits/,
+  );
+  assert.equal(seen.length, 0);
+  await assert.rejects(
+    runOpenAI({ handlers: {}, workspace: dir, briefing: "", request: "x", model: "glm-5.3", emit() {}, fetch: f, apiKey: "k" }),
+    /isn't available yet/,
+  );
+});
+
+test("runOpenAI: a provider error is reported in plain words", async () => {
+  const dir = await tmp();
+  const f = async () => ({ ok: false, status: 401, text: async () => JSON.stringify({ error: { message: "Invalid key" } }) });
+  await assert.rejects(
+    runOpenAI({ handlers: {}, workspace: dir, briefing: "", request: "x", emit() {}, fetch: f, apiKey: "k" }),
+    /answered 401: Invalid key/,
+  );
+});
+
+test("detect: usable with a key or a Morse models server, not otherwise", async () => {
+  const saved = { k: process.env.OPENAI_API_KEY, u: process.env.MORSE_MODELS_URL, m: process.env.MORSE_MODELS_KEY };
+  delete process.env.OPENAI_API_KEY; delete process.env.MORSE_MODELS_URL; delete process.env.MORSE_MODELS_KEY;
+  try {
+    assert.equal((await detect()).signedIn, false);
+    assert.equal((await detect({ apiKey: "k" })).signedIn, true);
+  } finally {
+    for (const [k, v] of [["OPENAI_API_KEY", saved.k], ["MORSE_MODELS_URL", saved.u], ["MORSE_MODELS_KEY", saved.m]]) if (v !== undefined) process.env[k] = v;
+  }
+});
