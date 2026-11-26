@@ -23,10 +23,18 @@
 // Inputs are injectable (platform, uid, a `run` for shelling out, a `read`) so
 // every platform's logic is testable on any machine.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const defaultRun = (file, args) => {
+// { all: true } returns stdout and stderr together whatever the exit code:
+// codesign writes its report to stderr, and exits 1 for an unsigned file.
+const defaultRun = (file, args, { all = false } = {}) => {
+  if (all) {
+    const r = spawnSync(file, args, { encoding: "utf8", timeout: 4000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    if (r.error) return null;
+    const out = `${r.stdout || ""}${r.stderr || ""}`;
+    return out.trim() ? out : null;
+  }
   try { return execFileSync(file, args, { encoding: "utf8", timeout: 4000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }); }
   catch { return null; }
 };
@@ -156,7 +164,7 @@ function probeMac(target, run) {
   let hardened = sig?.hardened;
   let getTaskAllow = sig?.entitlements?.["com.apple.security.get-task-allow"] === true;
   if (hardened == null) {
-    const info = exe ? run("codesign", ["--display", "--verbose=2", "--entitlements", "-", exe]) : null;
+    const info = exe ? run("codesign", ["--display", "--verbose=2", "--entitlements", "-", exe], { all: true }) : null;
     if (info == null) {
       return [{ id: "signing-unknown", blocking: false,
         detail: "Couldn't read the code signature (codesign unavailable or the app isn't signed).",

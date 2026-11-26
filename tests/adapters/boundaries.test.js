@@ -88,3 +88,15 @@ test("assess: combines gate + screen + restrictions", () => {
   assert.equal(assess(t, { ...noLive, platform: "linux", read: () => "0\n", part: { intent: "drm" } }).attachable, false);
   assert.equal(assess({ pid: 10, owner: { isCurrentUser: false } }, noLive).attachable, false);
 });
+
+test("probeRestrictions reads codesign's report from stderr (hardened + get-task-allow is not blocked)", { skip: process.platform === "win32" && "needs a POSIX shell" }, () => {
+  const bin = new URL("./helpers/bin/", import.meta.url).pathname;
+  const old = process.env.PATH;
+  process.env.PATH = `${bin}:${old}`;
+  try {
+    const target = { platform: "darwin", exe: "/Applications/Debuggable.app/Contents/MacOS/Debuggable" };
+    const r = probeRestrictions(target);
+    assert.deepEqual(r.filter((x) => x.blocking).map((x) => x.id), [], JSON.stringify(r));
+    assert.ok(!r.some((x) => x.id === "signing-unknown"), "the report was read");
+  } finally { process.env.PATH = old; }
+});

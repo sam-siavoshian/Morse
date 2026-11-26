@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand-in for macOS codesign: like the real one, the report goes to stderr
+# and the entitlements plist to stdout.
+echo "Executable=$5" >&2
+echo "CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+1 location=embedded" >&2
+printf '%s\n' '<?xml version="1.0"?><plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>'
