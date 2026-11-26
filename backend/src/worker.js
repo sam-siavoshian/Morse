@@ -1,102 +1,159 @@
-// One feature, isolated in its own worker thread. It loads the feature's
-// handler module once, then serves requests the parent forwards. Everything
-// shared (kv/blob/fetch/secrets/transcribe) is an RPC back to the parent; this
-// side only runs the feature's own code. A crash, an unhandled rejection, or a
-// runaway loop is contained here: the parent sees the worker die (or kills it
-// on timeout) and restarts it without touching any other feature.
+// One feature in its own worker thread. It opens the feature's database and
+// applies its migrations, loads the handler module, then serves the requests
+// and jobs the parent forwards. Everything shared is an RPC to the parent.
+// If this thread throws, rejects unhandled or exits, the parent sees it die
+// and restarts it; if it hangs, the parent terminates it.
 
 import { parentPort, workerData } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
+import { promises as fs, mkdirSync } from "node:fs";
 import path from "node:path";
-import { buildReq, buildRes, buildCtx } from "./handler-api.js";
+import crypto from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { buildReq, buildRes, buildCtx, toAb } from "./handler-api.js";
 import { compileRoutes } from "./manifest.js";
 
-const { id, dir, manifest } = workerData;
+const { id, dir, manifest, dbFile } = workerData;
 const routes = compileRoutes(manifest.routes);
 let mod = null;
-// Jobs live for the life of the worker (the feature), not a single request.
-const jobs = new Map();
+let db = null;
 
-// Pending RPCs to the parent, keyed by correlation id.
-const pending = new Map();
+const pending = new Map(); // cid -> { resolve, reject }
 let cidSeq = 0;
 function call(op, args, transfer = []) {
-  const cid = `${id}:${cidSeq++}`;
+  const cid = cidSeq++;
   return new Promise((resolve, reject) => {
     pending.set(cid, { resolve, reject });
     parentPort.postMessage({ type: "host-call", cid, op, args }, transfer);
   });
 }
+const emit = (m, transfer = []) => parentPort.postMessage(m, transfer);
 function emitLog(level, args) {
-  const text = args.map((a) => (typeof a === "string" ? a : safeStr(a))).join(" ");
-  parentPort.postMessage({ type: "log", level, text });
+  emit({ type: "log", level, text: args.map((a) => (typeof a === "string" ? a : safeStr(a))).join(" ") });
 }
+const controllers = new Map(); // rid -> AbortController, aborted on cancel
 
-// A buggy feature must not take the whole server down: turn thrown errors and
-// unhandled rejections into a clean exit the parent can restart from.
 process.on("unhandledRejection", (e) => fatal("unhandledRejection", e));
 process.on("uncaughtException", (e) => fatal("uncaughtException", e));
 function fatal(kind, e) {
-  try { parentPort.postMessage({ type: "fatal", kind, error: String(e?.stack || e?.message || e) }); } catch {}
+  try { emit({ type: "fatal", kind, error: errStr(e) }); } catch {}
   process.exit(1);
+}
+
+// Apply <migrations>/*.sql in name order, each once, each in a transaction.
+// An applied migration must not change: add a new file instead.
+async function migrate() {
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+  db.exec("CREATE TABLE IF NOT EXISTS _morse_migrations (name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, applied_at INTEGER NOT NULL)");
+  if (!manifest.database.migrations) return;
+  const mdir = path.join(dir, manifest.database.migrations);
+  let names;
+  try { names = (await fs.readdir(mdir)).filter((n) => n.endsWith(".sql")).sort(); }
+  catch { throw new Error(`database.migrations folder "${manifest.database.migrations}" not found`); }
+  const applied = new Map(db.prepare("SELECT name, sha256 FROM _morse_migrations").all().map((r) => [r.name, r.sha256]));
+  for (const name of names) {
+    const sql = await fs.readFile(path.join(mdir, name), "utf8");
+    const sum = crypto.createHash("sha256").update(sql).digest("hex");
+    if (applied.has(name)) {
+      if (applied.get(name) !== sum) throw new Error(`migration ${name} changed after it was applied; add a new migration instead`);
+      continue;
+    }
+    db.exec("BEGIN");
+    try {
+      db.exec(sql);
+      db.prepare("INSERT INTO _morse_migrations (name, sha256, applied_at) VALUES (?,?,?)").run(name, sum, Date.now());
+      db.exec("COMMIT");
+    } catch (e) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw new Error(`migration ${name} failed: ${e.message}`);
+    }
+  }
 }
 
 async function load() {
   try {
-    const file = path.join(dir, manifest.handler);
-    mod = await import(pathToFileURL(file).href + `?v=${Date.now()}`);
-    parentPort.postMessage({ type: "ready" });
+    // Code first, then migrations: a deploy whose module does not load never
+    // touches the database, so rolling the code back leaves the schema matching.
+    mod = await import(pathToFileURL(path.join(dir, manifest.handler)).href + `?v=${Date.now()}`);
+    const missing = [...manifest.routes.map((r) => r.handler), ...manifest.jobs].filter((n) => typeof mod[n] !== "function");
+    if (missing.length) throw new Error(`handler module does not export: ${[...new Set(missing)].join(", ")}`);
+    if (manifest.database) {
+      mkdirSync(path.dirname(dbFile), { recursive: true });
+      db = new DatabaseSync(dbFile);
+      await migrate();
+    }
+    emit({ type: "ready" });
   } catch (e) {
-    parentPort.postMessage({ type: "load-error", error: String(e?.stack || e?.message || e) });
+    emit({ type: "load-error", error: errStr(e) });
     process.exit(1);
   }
 }
 
 parentPort.on("message", (msg) => {
+  if (!msg || typeof msg !== "object") return;
   if (msg.type === "host-reply") {
     const p = pending.get(msg.cid);
     if (!p) return;
     pending.delete(msg.cid);
-    if (msg.ok) p.resolve(msg.value);
-    else p.reject(new Error(msg.error || "host call failed"));
-    return;
+    if (msg.ok) p.resolve(msg.value); else p.reject(new Error(msg.error || "host call failed"));
+  } else if (msg.type === "cancel") {
+    controllers.get(msg.rid)?.abort(new Error("cancelled"));
+  } else if (msg.type === "request") {
+    handleRequest(msg).catch((e) => fatal("handler", e));
+  } else if (msg.type === "job") {
+    runJob(msg).catch((e) => fatal("job", e));
   }
-  if (msg.type === "request") handleRequest(msg).catch((e) => fatal("handler", e));
 });
 
-async function handleRequest({ rid, req }) {
-  const emit = (m, transfer = []) => parentPort.postMessage(m, transfer);
-  // Route match within this feature's own subpath.
-  let match = null, params = null;
-  for (const r of routes) {
-    if (r.method !== "ALL" && r.method !== req.method) continue;
-    const p = r.test(req.path);
-    if (p) { match = r; params = p; break; }
-  }
-  if (!match) { emit({ type: "res-full", rid, status: 404, headers: { "content-type": "application/json" }, body: toAb(JSON.stringify({ error: "no route in feature", path: req.path })) }); return; }
-
-  const fn = mod[match.handler] || (match.handler === "default" ? mod.default : null);
-  if (typeof fn !== "function") { emit({ type: "res-full", rid, status: 500, headers: { "content-type": "application/json" }, body: toAb(JSON.stringify({ error: `handler export "${match.handler}" is not a function` })) }); return; }
-
+function ctxFor(rid) {
   const ac = new AbortController();
-  const reqObj = buildReq({ ...req, params });
-  const resObj = buildRes(rid, emit);
-  const ctx = buildCtx({ id, limits: manifest.limits, call, emitLog, signal: ac.signal, jobs });
+  controllers.set(rid, ac);
+  return buildCtx({ id, limits: manifest.limits, call, emitLog, signal: ac.signal, db });
+}
 
+async function handleRequest({ rid, req }) {
+  const fail = (status, error) => emit({ type: "res-full", rid, status, headers: { "content-type": "application/json; charset=utf-8" }, body: toAb(JSON.stringify({ error })) });
+  let match = null, params = null;
   try {
-    const ret = await fn(reqObj, resObj, ctx);
-    // A streaming/SSE handler returns before it closes its stream; leave it be.
-    if (resObj._started) { /* stream owns the response lifecycle */ }
-    // Convenience: a handler may just return a JSON-able value.
-    else if (ret !== undefined) resObj.json(ret);
-    else resObj.empty(204);
+    for (const r of routes) {
+      if (r.method !== "ALL" && r.method !== req.method && !(r.method === "GET" && req.method === "HEAD")) continue;
+      const p = r.test(req.path);
+      if (p) { match = r; params = p; break; }
+    }
+  } catch { return fail(400, "malformed percent-encoding in path"); }
+  if (!match) return fail(404, `no route ${req.method} ${req.path} in feature "${id}"`);
+
+  const fn = mod[match.handler];
+  const ctx = ctxFor(rid);
+  const res = buildRes(rid, emit);
+  try {
+    const ret = await fn(buildReq({ ...req, params }), res, ctx);
+    if (res.started) { /* the handler answered, or a stream owns the response */ }
+    else if (ret !== undefined) res.json(ret);
+    else res.empty(204);
   } catch (e) {
-    if (!resObj._done) emit({ type: "res-full", rid, status: 500, headers: { "content-type": "application/json" }, body: toAb(JSON.stringify({ error: String(e?.message || e) })) });
+    if (!res.started) fail(500, String(e?.message || e));
     else emit({ type: "res-error", rid, error: String(e?.message || e) });
+  } finally {
+    controllers.delete(rid);
   }
 }
 
-function toAb(s) { const b = Buffer.from(s); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
+async function runJob({ rid, job }) {
+  const ctx = ctxFor(rid);
+  try {
+    const result = await mod[job.job](job, ctx);
+    let safe = null;
+    try { safe = result === undefined ? null : JSON.parse(JSON.stringify(result)); } catch {}
+    emit({ type: "job-done", rid, ok: true, result: safe });
+  } catch (e) {
+    emit({ type: "job-done", rid, ok: false, error: String(e?.message || e) });
+  } finally {
+    controllers.delete(rid);
+  }
+}
+
+function errStr(e) { return String(e?.stack || e?.message || e); }
 function safeStr(a) { try { return JSON.stringify(a); } catch { return String(a); } }
 
 load();

@@ -1,177 +1,263 @@
-// The Morse Backend server: auth + loopback guard, management API, feature
-// routing, isolation of a crashing and a looping feature, resource limits,
-// kv/blob scoping, the fetch allowlist, secrets, SSE and binary. Everything
-// runs in-process with a fake transcribe provider — no Docker, no network.
+// The Morse Backend server: who can reach it, what a feature can and cannot
+// touch, and what happens when a feature misbehaves. In-process, no Docker.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import net from "node:net";
 import http from "node:http";
-import path from "node:path";
-import { startServer, bundle, EXAMPLES } from "./helpers.js";
-import { fakeTranscriber } from "../../backend/src/transcribe.js";
+import { startServer, bundle, route, raw, sleep, until } from "./helpers.js";
 
 let S;
-before(async () => { S = await startServer({ transcribeCfg: { provider: "fake", fake: fakeTranscriber(["line one", "line two"]) }, secrets: { my_key: "s3cr3t" } }); });
+before(async () => { S = await startServer({ secrets: { my_key: "s3cr3t" } }); });
 after(async () => { await S.app.close(); });
 
-// Raw HTTP so we control the Host/Origin headers fetch would otherwise set.
-function raw(port, headers) {
-  return new Promise((resolve) => {
-    const s = net.connect(port, "127.0.0.1", () => s.write(`GET /features HTTP/1.1\r\n${headers}\r\nConnection: close\r\n\r\n`));
-    let b = ""; s.on("data", (d) => (b += d)); s.on("end", () => resolve(Number(b.split(" ")[1])));
-  });
-}
+const GET = (path, ...h) => [`GET ${path} HTTP/1.1`, ...h];
 
-test("auth: token required, loopback Host required, loopback Origin required", async () => {
-  assert.equal(await raw(S.port, `Host: 127.0.0.1:${S.port}\r\nAuthorization: Bearer ${S.token}`), 200);
-  assert.equal(await raw(S.port, `Host: 127.0.0.1:${S.port}`), 401, "no token");
-  assert.equal(await raw(S.port, `Host: evil.com\r\nAuthorization: Bearer ${S.token}`), 403, "DNS-rebinding Host");
-  assert.equal(await raw(S.port, `Host: 127.0.0.1:${S.port}\r\nOrigin: http://evil.com\r\nAuthorization: Bearer ${S.token}`), 403, "cross-site Origin");
+test("reachability: loopback Host, loopback Origin and the token are all required", async () => {
+  const auth = `Authorization: Bearer ${S.token}`;
+  const host = `Host: 127.0.0.1:${S.port}`;
+  assert.equal((await raw(S.port, GET("/features", host, auth))).status, 200);
+  assert.equal((await raw(S.port, GET("/features", `Host: localhost:${S.port}`, auth))).status, 200);
+  assert.equal((await raw(S.port, GET("/features", `Host: [::1]:${S.port}`, auth))).status, 200);
+  assert.equal((await raw(S.port, GET("/features", host))).status, 401, "no token");
+  assert.equal((await raw(S.port, GET("/features", host, "Authorization: Bearer wrong"))).status, 401, "wrong token");
+  assert.equal((await raw(S.port, GET("/features", host, `Authorization: Bearer ${S.token}x`))).status, 401, "token prefix is not enough");
+  assert.equal((await raw(S.port, GET("/features", "Host: evil.example", auth))).status, 403, "DNS rebinding: foreign Host");
+  assert.equal((await raw(S.port, GET("/features", "Host: 127.0.0.1.evil.example", auth))).status, 403);
+  assert.equal((await raw(S.port, GET("/features", auth))).status, 400, "HTTP/1.1 without Host is rejected by Node itself");
+  assert.equal((await raw(S.port, GET("/features", host, "Origin: https://evil.example", auth))).status, 403, "cross-site Origin, even with the token");
+  assert.equal((await raw(S.port, GET("/features", host, "Origin: null", auth))).status, 403, "opaque origin");
+  assert.equal((await raw(S.port, GET("/features", host, "Origin: http://localhost:5173", auth))).status, 200, "a loopback page that holds the token");
 });
 
-test("CORS preflight answered on loopback; real responses carry CORS only with a token", async () => {
-  const pre = await S.call("/features", { method: "OPTIONS", headers: { origin: "http://127.0.0.1:1234" } });
-  assert.equal(pre.status, 204);
-  assert.equal(pre.headers.get("access-control-allow-origin"), "http://127.0.0.1:1234");
-  const noTok = await fetch(`${S.base}/features`);
-  assert.equal(noTok.status, 401);
-  assert.equal(noTok.headers.get("access-control-allow-origin"), "*"); // still answered, but body is 401
+test("no CORS: preflights need the token and no response carries Access-Control headers", async () => {
+  const pre = await raw(S.port, [`OPTIONS /features HTTP/1.1`, `Host: 127.0.0.1:${S.port}`, "Origin: http://localhost:3000", "Access-Control-Request-Method: GET", "Access-Control-Request-Headers: authorization"]);
+  assert.equal(pre.status, 401);
+  assert.equal(pre.headers["access-control-allow-origin"], undefined);
+  const ok = await raw(S.port, GET("/health", `Host: 127.0.0.1:${S.port}`, `Authorization: Bearer ${S.token}`, "Origin: http://localhost:3000"));
+  assert.equal(ok.status, 200);
+  assert.equal(Object.keys(ok.headers).some((k) => k.startsWith("access-control-")), false);
 });
 
-test("health reports version, features and transcribe status", async () => {
-  const h = await (await S.call("/health")).json();
+test("health reports version, pid, features and transcribe status", async () => {
+  const h = await S.json("/health");
   assert.equal(h.ok, true);
-  assert.ok(h.version);
-  assert.equal(h.transcribe.providers.includes("fake"), true);
+  assert.equal(h.pid, process.pid);
+  assert.deepEqual(h.transcribe.providers, ["fake"]);
 });
 
-test("deploy, list, reload and remove a feature without restarting", async () => {
-  const dep = await (await S.call("/features/hello", { method: "PUT", body: JSON.stringify(bundle("hello", { routes: [{ method: "GET", path: "/v", handler: "v" }] }, "export const v=(q,r)=>r.json({v:1})")) })).json();
-  assert.equal(dep.ok, true);
-  assert.deepEqual(dep.permissions.hosts, []);
-  assert.equal((await (await S.call("/features")).json()).features.find((f) => f.id === "hello").state, "running");
-  assert.equal((await (await S.call("/f/hello/v")).json()).v, 1);
-  // reload with new code, same id, no restart
-  await S.call("/features/hello", { method: "PUT", body: JSON.stringify(bundle("hello", { routes: [{ method: "GET", path: "/v", handler: "v" }] }, "export const v=(q,r)=>r.json({v:2})")) });
-  assert.equal((await (await S.call("/f/hello/v")).json()).v, 2);
-  assert.equal((await (await S.call("/features/hello", { method: "DELETE" })).json()).ok, true);
+test("deploy, redeploy in place, and remove", async () => {
+  const v = (n) => bundle("hello", { routes: [route("GET", "/v", "v")] }, `export const v=(q,r)=>r.json({v:${n}})`);
+  const dep = await S.deploy("hello", v(1));
+  assert.equal(dep.ok, true, JSON.stringify(dep));
+  assert.equal(dep.feature.state, "running");
+  assert.equal((await S.json("/f/hello/v")).v, 1);
+  assert.equal((await S.deploy("hello", v(2))).ok, true);
+  assert.equal((await S.json("/f/hello/v")).v, 2);
+  assert.equal((await S.json("/features/hello", { method: "DELETE" })).ok, true);
   assert.equal((await S.call("/f/hello/v")).status, 404);
 });
 
-test("dryRun returns the permission requests without activating", async () => {
-  const body = JSON.stringify(bundle("prev", { routes: [{ method: "GET", path: "/x", handler: "x" }], permissions: { hosts: ["api.example.com"], secrets: ["my_key"], capabilities: ["transcribe"] } }, "export const x=(q,r)=>r.json({})"));
-  const dry = await (await S.call("/features/prev?dryRun=1", { method: "PUT", body })).json();
-  assert.equal(dry.ok, true);
-  assert.deepEqual(dry.permissions.hosts, ["api.example.com"]);
-  assert.match(dry.permissions.summary, /api\.example\.com/);
-  assert.equal((await S.call("/f/prev/x")).status, 404, "not activated");
+test("a deploy whose module does not load fails, and the previous version keeps serving", async () => {
+  const good = bundle("keep", { routes: [route("GET", "/v", "v")] }, "export const v=(q,r)=>r.json({v:'good'})");
+  assert.equal((await S.deploy("keep", good)).ok, true);
+  const syntax = await S.deploy("keep", bundle("keep", { routes: [route("GET", "/v", "v")] }, "export const v = ("));
+  assert.equal(syntax.ok, false);
+  assert.equal(syntax.rolledBack, true);
+  assert.match(syntax.errors.join(), /SyntaxError|Unexpected/);
+  const missing = await S.deploy("keep", bundle("keep", { routes: [route("GET", "/v", "nope")] }, "export const v=()=>1"));
+  assert.match(missing.errors.join(), /does not export: nope/);
+  assert.equal((await S.json("/f/keep/v")).v, "good", "old code still running");
+  // A brand-new feature that fails to load is simply absent.
+  assert.equal((await S.deploy("never", bundle("never", { routes: [route("GET", "/x", "x")] }, "throw new Error('top-level boom')"))).ok, false);
+  assert.equal((await S.call("/f/never/x")).status, 404);
 });
 
-test("invalid manifest is rejected with errors, not loaded", async () => {
-  const out = await S.call("/features/Bad_ID!", { method: "PUT", body: JSON.stringify({ files: { "feature.json": JSON.stringify({ id: "Bad_ID!", routes: [] }), "handler.js": "" } }) });
-  assert.equal(out.status, 422);
-  const j = await out.json();
-  assert.equal(j.ok, false);
-  assert.ok(j.errors.length);
+test("concurrent deploys of one feature are applied one after another", async () => {
+  const v = (n) => bundle("race", { routes: [route("GET", "/v", "v")] }, `export const v=(q,r)=>r.json({v:${n}})`);
+  const outs = await Promise.all([1, 2, 3, 4].map((n) => S.deploy("race", v(n))));
+  assert.deepEqual(outs.map((o) => o.ok), [true, true, true, true]);
+  assert.equal((await S.json("/f/race/v")).v, 4, "the last one wins");
 });
 
-test("a crashing route returns 500 and never takes the feature down", async () => {
-  await S.call("/features/crash", { method: "PUT", body: JSON.stringify(bundle("crash", { routes: [{ method: "GET", path: "/boom", handler: "boom" }, { method: "GET", path: "/ok", handler: "ok" }] }, "export function boom(){throw new Error('x')} export const ok=(q,r)=>r.json({ok:1})")) });
+test("deploy rejects bundles that would write outside the feature folder", async () => {
+  for (const bad of ["../escape.js", "/etc/x.js", "a/../../x.js", "..\\x.js", "C:/x.js"]) {
+    const out = await S.deploy("trav", bundle("trav", { routes: [route("GET", "/x", "x")] }, "export const x=()=>1", { [bad]: "pwned" }));
+    assert.equal(out.ok, false, bad);
+    assert.match(out.errors.join(), /inside the feature folder/, bad);
+  }
+  assert.equal((await S.deploy("trav", bundle("trav", { routes: [route("GET", "/x", "x")], handler: "../x.js" }, ""))).ok, false);
+  assert.equal((await S.deploy("other", bundle("trav", { routes: [route("GET", "/x", "x")] }, ""))).ok, false, "id must match the path");
+  const ent = await S.call("/features/..%2F..%2Fetc", { method: "PUT", body: JSON.stringify(bundle("x", {}, "")) });
+  assert.equal(ent.status, 422);
+});
+
+test("the server's token is not forwarded to the feature, and its process.env is empty", async () => {
+  process.env.MORSE_TEST_SERVICE_SECRET = "do-not-leak";
+  try {
+    await S.deploy("peek", bundle("peek", { routes: [route("GET", "/p", "p")] }, "export function p(q,r){ r.json({ auth: q.headers.authorization ?? null, env: Object.keys(process.env) }); }"));
+    const out = await S.json("/f/peek/p");
+    assert.equal(out.auth, null);
+    assert.equal(out.env.includes("MORSE_TEST_SERVICE_SECRET"), false);
+    assert.equal(out.env.includes("PATH"), false);
+  } finally { delete process.env.MORSE_TEST_SERVICE_SECRET; }
+});
+
+test("request bodies: per-feature limit enforced, from Content-Length and while streaming", async () => {
+  await S.deploy("up", bundle("up", { routes: [route("POST", "/u", "up")], limits: { bodyBytes: 1024 } }, "export function up(q,r){ const b=q.bytes(); r.json({ len:b.length, first:b[0], last:b[b.length-1] }); }"));
+  const payload = Buffer.alloc(512); payload[0] = 42; payload[511] = 7;
+  assert.deepEqual(await S.json("/f/up/u", { method: "POST", body: payload }), { len: 512, first: 42, last: 7 });
+  assert.equal((await S.call("/f/up/u", { method: "POST", body: Buffer.alloc(4096) })).status, 413);
+  // chunked, no Content-Length
+  const chunked = await new Promise((resolve) => {
+    const req = http.request({ port: S.port, method: "POST", path: "/f/up/u", headers: { authorization: `Bearer ${S.token}` } }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on("error", () => resolve("reset"));
+    for (let i = 0; i < 8; i++) req.write(Buffer.alloc(512));
+    req.end();
+  });
+  assert.ok(chunked === 413 || chunked === "reset", String(chunked));
+});
+
+test("a throwing handler is a 500 and the feature keeps serving", async () => {
+  await S.deploy("crash", bundle("crash", { routes: [route("GET", "/boom", "boom"), route("GET", "/ok", "ok")] }, "export function boom(){throw new Error('x')} export const ok=(q,r)=>r.json({ok:1})"));
   assert.equal((await S.call("/f/crash/boom")).status, 500);
-  assert.equal((await S.call("/f/crash/ok")).status, 200, "feature still serving after a thrown handler");
+  assert.equal((await S.call("/f/crash/ok")).status, 200);
+  assert.equal((await S.json("/features")).features.find((f) => f.id === "crash").restarts, 0, "a thrown error is not a crash");
 });
 
-test("an infinite loop is killed by the timeout and the feature restarts", async () => {
-  await S.call("/features/loop", { method: "PUT", body: JSON.stringify(bundle("loop", { routes: [{ method: "GET", path: "/spin", handler: "spin" }, { method: "GET", path: "/ok", handler: "ok" }], limits: { timeoutMs: 600 } }, "export function spin(){while(true){}} export const ok=(q,r)=>r.json({ok:1})")) });
+test("a hang is killed at timeoutMs; concurrent requests fail once, and the new worker is not killed by stale timers", async () => {
+  await S.deploy("loop", bundle("loop", { routes: [route("GET", "/spin", "spin"), route("GET", "/ok", "ok")], limits: { timeoutMs: 400 } }, "export function spin(){ while(true){} } export const ok=(q,r)=>r.json({ok:1})"));
   const t0 = Date.now();
-  const r = await S.call("/f/loop/spin");
-  assert.equal(r.status, 504);
-  assert.ok(Date.now() - t0 < 2500, "timed out promptly");
-  // worker was terminated; it comes back and serves again
-  await new Promise((res) => setTimeout(res, 400));
+  const [a, b] = await Promise.all([S.call("/f/loop/spin"), S.call("/f/loop/ok")]);
+  assert.equal(a.status, 504);
+  assert.ok([200, 503].includes(b.status), String(b.status)); // ok either won the race or died with the worker
+  assert.ok(Date.now() - t0 < 2000);
+  await until(async () => (await S.call("/f/loop/ok")).status === 200);
+  await sleep(600); // past any timer from the first worker
   assert.equal((await S.call("/f/loop/ok")).status, 200);
-  assert.ok((await (await S.call("/features")).json()).features.find((f) => f.id === "loop").restarts >= 1);
+  const info = (await S.json("/features")).features.find((f) => f.id === "loop");
+  assert.equal(info.restarts, 1, "one hang = one fault");
+  assert.equal(info.state, "running");
 });
 
-test("one feature's crash does not disturb another", async () => {
-  await S.call("/features/steady", { method: "PUT", body: JSON.stringify(bundle("steady", { routes: [{ method: "GET", path: "/ping", handler: "p" }] }, "export const p=(q,r)=>r.json({ok:1})")) });
-  await S.call("/features/flaky", { method: "PUT", body: JSON.stringify(bundle("flaky", { routes: [{ method: "GET", path: "/boom", handler: "b" }] }, "export function b(){process.exit(1)}")) });
-  await S.call("/f/flaky/boom").catch(() => {}); // worker exits
-  assert.equal((await S.call("/f/steady/ping")).status, 200);
+test("a feature over its JS heap limit is stopped, restarted, and the server survives", async () => {
+  await S.deploy("hog", bundle("hog", { routes: [route("GET", "/eat", "eat"), route("GET", "/ok", "ok")], limits: { memoryMb: 32, timeoutMs: 20000 } }, "export function eat(){ const a=[]; for(;;) a.push(new Array(1e5).fill(Math.random())); } export const ok=(q,r)=>r.json({ok:1})"));
+  const r = await S.call("/f/hog/eat");
+  assert.equal(r.status, 503);
+  assert.match((await r.json()).error, /crashed/);
+  await until(async () => (await S.call("/f/hog/ok")).status === 200, { timeoutMs: 8000 });
+  assert.equal((await S.json("/health")).ok, true);
 });
 
-test("kv and blob are scoped per feature and survive a reload", async () => {
-  const src = "export async function set(q,r,c){ await c.kv.set('k', q.query.v); await c.blob.put('b', Buffer.from(q.query.v)); r.json({ok:1}); } export async function get(q,r,c){ r.json({ kv: await c.kv.get('k'), blob: (await c.blob.get('b'))?.toString()||null }); }";
-  const mk = (id) => S.call(`/features/${id}`, { method: "PUT", body: JSON.stringify(bundle(id, { routes: [{ method: "GET", path: "/set", handler: "set" }, { method: "GET", path: "/get", handler: "get" }] }, src)) });
+test("one feature's crash does not disturb another; repeated crashes disable it", async () => {
+  await S.deploy("steady", bundle("steady", { routes: [route("GET", "/ping", "p")] }, "export const p=(q,r)=>r.json({ok:1})"));
+  await S.deploy("flaky", bundle("flaky", { routes: [route("GET", "/boom", "b")] }, "export function b(){ process.exit(1) }"));
+  for (let i = 0; i < 5; i++) {
+    await until(async () => (await S.json("/features")).features.find((f) => f.id === "flaky").state !== "backoff", { timeoutMs: 10000 });
+    await S.call("/f/flaky/boom");
+    assert.equal((await S.call("/f/steady/ping")).status, 200);
+  }
+  const flaky = (await S.json("/features")).features.find((f) => f.id === "flaky");
+  assert.equal(flaky.state, "disabled");
+  assert.match(flaky.lastError, /disabled after 5 faults/);
+  assert.equal((await S.call("/f/flaky/boom")).status, 503);
+});
+
+test("hostile worker messages and bad response headers do not take the server down", async () => {
+  const src = `import { parentPort } from "node:worker_threads";
+    export function junk(q,r){ parentPort.postMessage(null); parentPort.postMessage({ type: "res-head", rid: 999, headers: null }); parentPort.postMessage({ type: "host-call", cid: 1, op: "kv.get", args: null }); r.json({ ok: 1 }); }
+    export function hdr(q,r){ r.json({ ok: 1 }, 200, { "x-bad": "a\\r\\nset-cookie: x=1" }); }
+    export function status(q,r){ r.json({ ok: 1 }, 99); }`;
+  await S.deploy("hostile", bundle("hostile", { routes: [route("GET", "/junk", "junk"), route("GET", "/hdr", "hdr"), route("GET", "/status", "status")] }, src));
+  assert.equal((await S.call("/f/hostile/junk")).status, 200);
+  assert.equal((await S.call("/f/hostile/hdr")).status, 500);
+  assert.equal((await S.call("/f/hostile/status")).status, 500);
+  assert.equal((await S.json("/health")).ok, true);
+});
+
+test("a malformed percent-escape is a 400, not a crash", async () => {
+  await S.deploy("pct", bundle("pct", { routes: [route("GET", "/x/:name", "x")] }, "export const x=(q,r)=>r.json(q.params)"));
+  assert.equal((await S.call("/f/pct/x/%E0%A4%A")).status, 400);
+  assert.deepEqual(await S.json("/f/pct/x/a%20b"), { name: "a b" });
+  assert.equal((await S.json("/features")).features.find((f) => f.id === "pct").restarts, 0);
+});
+
+test("a client that disconnects aborts ctx.signal", async () => {
+  const src = "let aborted = 0; export async function slow(q,r,c){ await new Promise((res)=>c.signal.addEventListener('abort', res)); aborted++; } export const seen=(q,r)=>r.json({aborted})";
+  await S.deploy("cancel", bundle("cancel", { routes: [route("GET", "/slow", "slow"), route("GET", "/seen", "seen")], limits: { timeoutMs: 10000 } }, src));
+  const ac = new AbortController();
+  const p = S.call("/f/cancel/slow", { signal: ac.signal }).catch(() => null);
+  await sleep(150); ac.abort(); await p;
+  await until(async () => (await S.json("/f/cancel/seen")).aborted === 1);
+});
+
+test("kv and blob are scoped per feature, survive a redeploy, and DELETE removes them", async () => {
+  const src = "export async function set(q,r,c){ await c.kv.set('k', q.query.v); await c.blob.put('b', Buffer.from(q.query.v)); r.json({ok:1}); } export async function get(q,r,c){ r.json({ kv: await c.kv.get('k'), blob: (await c.blob.get('b'))?.toString() ?? null, keys: await c.kv.list(''), blobs: await c.blob.list('') }); }";
+  const mk = (id) => S.deploy(id, bundle(id, { routes: [route("GET", "/set", "set"), route("GET", "/get", "get")] }, src));
   await mk("a"); await mk("b");
   await S.call("/f/a/set?v=alpha"); await S.call("/f/b/set?v=beta");
-  assert.deepEqual(await (await S.call("/f/a/get")).json(), { kv: "alpha", blob: "alpha" });
-  assert.deepEqual(await (await S.call("/f/b/get")).json(), { kv: "beta", blob: "beta" }, "b cannot see a's data");
-  await mk("a"); // reload a
-  assert.equal((await (await S.call("/f/a/get")).json()).kv, "alpha", "kv persists across reload");
+  assert.deepEqual(await S.json("/f/a/get"), { kv: "alpha", blob: "alpha", keys: ["k"], blobs: ["b"] });
+  assert.deepEqual(await S.json("/f/b/get"), { kv: "beta", blob: "beta", keys: ["k"], blobs: ["b"] });
+  await mk("a");
+  assert.equal((await S.json("/f/a/get")).kv, "alpha", "kept across redeploy");
+  await S.call("/features/a", { method: "DELETE" });
+  await mk("a");
+  assert.deepEqual(await S.json("/f/a/get"), { kv: null, blob: null, keys: [], blobs: [] }, "data went with the feature");
 });
 
-test("fetch is limited to declared hosts", async () => {
-  // a local server stands in for an allowed host
-  const up = http.createServer((q, r) => r.end("UPSTREAM")); await new Promise((res) => up.listen(0, "127.0.0.1", res));
-  const upPort = up.address().port;
-  const src = `export async function go(q,r,c){ try{ const x = await c.fetch(q.query.u); r.json({ ok:true, body: await x.text() }); }catch(e){ r.json({ ok:false, err:e.message }); } }`;
-  await S.call("/features/net", { method: "PUT", body: JSON.stringify(bundle("net", { routes: [{ method: "GET", path: "/go", handler: "go" }], permissions: { hosts: [`127.0.0.1:${upPort}`] } }, src)) });
-  const allowed = await (await S.call(`/f/net/go?u=${encodeURIComponent(`http://127.0.0.1:${upPort}/`)}`)).json();
-  assert.deepEqual(allowed, { ok: true, body: "UPSTREAM" });
-  const blocked = await (await S.call(`/f/net/go?u=${encodeURIComponent("http://127.0.0.1:1/")}`)).json();
-  assert.equal(blocked.ok, false);
-  assert.match(blocked.err, /not in this feature's permissions\.hosts/);
-  up.close();
+test("fetch reaches only declared hosts, including across redirects", async () => {
+  const up = http.createServer((q, r) => {
+    if (q.url === "/hop") { r.writeHead(302, { location: "http://localhost:1/stolen" }); return r.end(); }
+    if (q.url === "/same") { r.writeHead(302, { location: "/final" }); return r.end(); }
+    r.end(`UPSTREAM ${q.url}`);
+  });
+  await new Promise((res) => up.listen(0, "127.0.0.1", res));
+  const host = `127.0.0.1:${up.address().port}`;
+  try {
+    const src = "export async function go(q,r,c){ try{ const x = await c.fetch(q.query.u); r.json({ ok:true, status:x.status, body: await x.text() }); }catch(e){ r.json({ ok:false, err:e.message }); } }";
+    await S.deploy("net", bundle("net", { routes: [route("GET", "/go", "go")], permissions: { hosts: [host] } }, src));
+    const go = (u) => S.json(`/f/net/go?u=${encodeURIComponent(u)}`);
+    assert.deepEqual(await go(`http://${host}/x`), { ok: true, status: 200, body: "UPSTREAM /x" });
+    assert.deepEqual(await go(`http://${host}/same`), { ok: true, status: 200, body: "UPSTREAM /final" });
+    assert.match((await go(`http://${host}/hop`)).err, /not in this feature's permissions\.hosts/);
+    assert.match((await go("http://127.0.0.1:1/")).err, /not in this feature's permissions\.hosts/);
+    assert.match((await go("file:///etc/passwd")).err, /blocked protocol/);
+  } finally { up.close(); }
 });
 
-test("secrets: only declared, configured names resolve", async () => {
+test("secrets: only declared and configured names resolve", async () => {
   const src = "export async function g(q,r,c){ try{ r.json({ v: await c.secrets.get(q.query.n) }); }catch(e){ r.json({ err: e.message }); } }";
-  await S.call("/features/sec", { method: "PUT", body: JSON.stringify(bundle("sec", { routes: [{ method: "GET", path: "/g", handler: "g" }], permissions: { secrets: ["my_key"] } }, src)) });
-  assert.deepEqual(await (await S.call("/f/sec/g?n=my_key")).json(), { v: "s3cr3t" });
-  assert.match((await (await S.call("/f/sec/g?n=other")).json()).err, /not declared/);
+  await S.deploy("sec", bundle("sec", { routes: [route("GET", "/g", "g")], permissions: { secrets: ["MY_KEY", "unset"] } }, src));
+  assert.deepEqual(await S.json("/f/sec/g?n=my_key"), { v: "s3cr3t" });
+  assert.deepEqual(await S.json("/f/sec/g?n=MY_KEY"), { v: "s3cr3t" });
+  assert.match((await S.json("/f/sec/g?n=other")).err, /not declared/);
+  assert.match((await S.json("/f/sec/g?n=unset")).err, /MORSE_SECRET_UNSET/);
 });
 
-test("transcribe capability: gated by the manifest, returns timestamped segments", async () => {
-  const src = "export async function t(q,r,c){ r.json(await c.capabilities.transcribe(Buffer.from('abc'), {})); }";
-  await S.call("/features/tx", { method: "PUT", body: JSON.stringify(bundle("tx", { routes: [{ method: "GET", path: "/t", handler: "t" }], permissions: { capabilities: ["transcribe"] } }, src)) });
-  const out = await (await S.call("/f/tx/t")).json();
-  assert.equal(out.provider, "fake");
-  assert.equal(out.segments.length, 2);
-  assert.equal(out.segments[0].text, "line one");
-  assert.ok(typeof out.segments[0].start === "number" && typeof out.segments[0].end === "number");
-  // undeclared → refused
-  const src2 = "export async function t(q,r,c){ try{ await c.capabilities.transcribe(Buffer.from('a')); r.json({ok:1}); }catch(e){ r.json({err:e.message}); } }";
-  await S.call("/features/notx", { method: "PUT", body: JSON.stringify(bundle("notx", { routes: [{ method: "GET", path: "/t", handler: "t" }] }, src2)) });
-  assert.match((await (await S.call("/f/notx/t")).json()).err, /did not declare/);
+test("transcribe is gated by the manifest and the feature cannot pick the provider", async () => {
+  const src = "export async function t(q,r,c){ try { r.json(await c.capabilities.transcribe(q.bytes(), { mime: 'audio/wav', provider: 'openai' })); } catch(e) { r.json({ err: e.message }); } }";
+  await S.deploy("tx", bundle("tx", { routes: [route("POST", "/t", "t")], permissions: { capabilities: ["transcribe"] } }, src));
+  const out = await S.json("/f/tx/t", { method: "POST", body: "line one|line two" });
+  assert.equal(out.provider, "fake", "the user's provider, not the one the feature asked for");
+  assert.deepEqual(out.segments.map((s) => [s.start, s.end, s.text]), [[0, 1, "line one"], [1, 2, "line two"]]);
+  await S.deploy("notx", bundle("notx", { routes: [route("POST", "/t", "t")] }, src));
+  assert.match((await S.json("/f/notx/t", { method: "POST", body: "a" })).err, /did not declare/);
 });
 
-test("SSE streaming and binary responses", async () => {
-  const src = "export function sse(q,r){ const w=r.sse(); let n=0; const i=setInterval(()=>{ w.send({n:n++}); if(n>=3){clearInterval(i);w.close();} },5); } export function bin(q,r){ r.binary(Buffer.from([9,8,7]), 'application/octet-stream'); }";
-  await S.call("/features/str", { method: "PUT", body: JSON.stringify(bundle("str", { routes: [{ method: "GET", path: "/sse", handler: "sse" }, { method: "GET", path: "/bin", handler: "bin" }] }, src)) });
+test("response kinds: SSE on one request, binary, HEAD, and a returned value", async () => {
+  const src = "export function sse(q,r){ const w=r.sse(); let n=0; const i=setInterval(()=>{ w.send({n:n++},{event:'tick',id:n}); if(n>=3){clearInterval(i);w.close();} },5); } export function bin(q,r){ r.binary(Buffer.from([9,8,7])); } export const ret=()=>({ returned: true });";
+  await S.deploy("str", bundle("str", { routes: [route("GET", "/sse", "sse"), route("GET", "/bin", "bin"), route("GET", "/ret", "ret")] }, src));
   const sse = await S.call("/f/str/sse");
   assert.equal(sse.headers.get("content-type"), "text/event-stream");
   const text = await sse.text();
-  assert.equal((text.match(/data:/g) || []).length, 3);
-  const bin = await S.call("/f/str/bin");
-  assert.deepEqual([...Buffer.from(await bin.arrayBuffer())], [9, 8, 7]);
+  assert.equal((text.match(/^event: tick$/gm) || []).length, 3);
+  assert.deepEqual([...Buffer.from(await (await S.call("/f/str/bin")).arrayBuffer())], [9, 8, 7]);
+  const head = await S.call("/f/str/ret", { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.deepEqual(await S.json("/f/str/ret"), { returned: true });
 });
 
-test("binary upload reaches the handler intact; oversize is rejected", async () => {
-  const src = "export function up(q,r){ const b=q.bytes(); r.json({ len:b.length, first:b[0], last:b[b.length-1] }); }";
-  await S.call("/features/up", { method: "PUT", body: JSON.stringify(bundle("up", { routes: [{ method: "POST", path: "/u", handler: "up" }], limits: { bodyBytes: 1024 } }, src)) });
-  const payload = Buffer.alloc(512); payload[0] = 42; payload[511] = 7;
-  assert.deepEqual(await (await S.call("/f/up/u", { method: "POST", body: payload })).json(), { len: 512, first: 42, last: 7 });
-  const big = await S.call("/f/up/u", { method: "POST", body: Buffer.alloc(4096) });
-  assert.equal(big.status, 413);
-});
-
-test("background jobs run and report status", async () => {
-  const src = "export function start(q,r,c){ const id=c.jobs.start(async()=>{ await new Promise(x=>setTimeout(x,20)); return 99; }); r.json({id}); } export function stat(q,r,c){ r.json(c.jobs.status(q.query.id)||{none:1}); }";
-  await S.call("/features/job", { method: "PUT", body: JSON.stringify(bundle("job", { routes: [{ method: "GET", path: "/start", handler: "start" }, { method: "GET", path: "/stat", handler: "stat" }] }, src)) });
-  const { id } = await (await S.call("/f/job/start")).json();
-  await new Promise((r) => setTimeout(r, 60));
-  const st = await (await S.call(`/f/job/stat?id=${id}`)).json();
-  assert.equal(st.state, "done");
-  assert.equal(st.result, 99);
+test("manifest validation reports every problem and loads nothing", async () => {
+  const out = await S.deploy("bad", bundle("bad", { routes: [{ method: "FETCH", path: "x" }, route("GET", "/_morse/x", "x")], permissions: { hosts: ["*.evil.com"], capabilities: ["shell"] }, schedules: [{ job: "nope", every: "1s" }] }, ""));
+  assert.equal(out.ok, false);
+  for (const re of [/method/, /reserved/, /hostname/, /capability/, /schedules\[0\]/]) assert.match(out.errors.join("\n"), re);
+  assert.equal((await S.call("/f/bad/x")).status, 404);
 });

@@ -1,90 +1,122 @@
-// feature.json schema + validation. A manifest is untrusted-ish: it is written
-// by an agent on the user's behalf, so every field is checked and clamped
-// before anything is loaded or spawned. validateManifest never throws; it
-// returns { ok, manifest, errors, permissions } so the caller (and the UI) can
-// show exactly what a feature is asking for before it takes effect.
+// feature.json: schema, validation and route matching. A manifest is written by
+// an agent on the user's behalf, so every field is checked and clamped before
+// anything is loaded. validateManifest never throws; it returns
+// { ok, manifest, errors, permissions } so a caller can show what a feature
+// asks for before it takes effect.
 
-const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const SECRET_RE = /^[A-Za-z0-9_.-]{1,128}$/;
-const HOST_RE = /^[a-z0-9.-]+(:\d+)?$/; // hostname or hostname:port, lowercased
+export const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const SECRET_RE = /^[a-z0-9_.-]{1,128}$/; // compared lowercased
+const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
+const EXPORT_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
 const METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "ALL"]);
+const CAPABILITIES = new Set(["transcribe"]);
+// Paths under /f/<id>/_morse/ belong to the server (the event feed), not the feature.
+export const RESERVED_SEGMENT = "_morse";
 
 // Hard ceilings. A feature may ask for less; it may not exceed these.
-export const MAX_LIMITS = {
-  bodyBytes: 64 * 1024 * 1024, // 64 MiB
-  timeoutMs: 5 * 60 * 1000, // 5 min
-  memoryMb: 1024,
-};
-export const DEFAULT_LIMITS = {
-  bodyBytes: 8 * 1024 * 1024, // 8 MiB
-  timeoutMs: 30 * 1000,
-  memoryMb: 256,
-};
+export const MAX_LIMITS = { bodyBytes: 64 * 1024 * 1024, timeoutMs: 5 * 60 * 1000, memoryMb: 1024 };
+export const DEFAULT_LIMITS = { bodyBytes: 8 * 1024 * 1024, timeoutMs: 30 * 1000, memoryMb: 256 };
+export const MIN_SCHEDULE_MS = 10 * 1000;
 
 function clampInt(v, def, min, max) {
   const n = Number(v);
-  if (!Number.isFinite(n)) return def;
+  if (v == null || !Number.isFinite(n)) return def;
   return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
-// Normalize a route path to "/a/:b/c". Returns null if invalid.
+// "30s" | "5m" | "2h" | "1d" | a number of milliseconds -> ms, or null.
+export function parseDuration(v) {
+  if (typeof v === "number") return Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
+  const m = /^(\d+)\s*(ms|s|m|h|d)$/.exec(String(v ?? "").trim());
+  if (!m) return null;
+  return Number(m[1]) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2]];
+}
+
+// Normalize a route path to "/a/:b/c" (optionally ending in "/*"). null if invalid.
 function normPath(p) {
   if (typeof p !== "string" || !p.startsWith("/")) return null;
-  // collapse // and strip trailing slash (except root)
-  const clean = ("/" + p.split("/").filter(Boolean).join("/")) || "/";
-  for (const seg of clean.split("/").slice(1)) {
-    if (seg === "*") continue; // wildcard tail
-    if (seg.startsWith(":")) {
-      if (!/^:[a-zA-Z_][a-zA-Z0-9_]*$/.test(seg)) return null;
-    } else if (!/^[a-zA-Z0-9_.~-]+$/.test(seg)) return null;
+  const segs = p.split("/").filter(Boolean);
+  for (const [i, seg] of segs.entries()) {
+    if (seg === "*") { if (i !== segs.length - 1) return null; continue; }
+    if (seg.startsWith(":")) { if (!/^:[a-zA-Z_][a-zA-Z0-9_]*$/.test(seg)) return null; continue; }
+    if (!/^[a-zA-Z0-9_.~-]+$/.test(seg) || seg === "." || seg === "..") return null;
   }
-  return clean;
+  if (segs[0] === RESERVED_SEGMENT) return null;
+  return "/" + segs.join("/");
+}
+
+// A relative file path inside the feature folder: no "..", not absolute.
+function relFile(p) {
+  if (typeof p !== "string" || !p || p.includes("\0") || p.includes("\\")) return null;
+  if (p.startsWith("/") || /^[a-zA-Z]:/.test(p)) return null;
+  const segs = p.split("/").filter((s) => s && s !== ".");
+  if (!segs.length || segs.includes("..")) return null;
+  return segs.join("/");
 }
 
 export function validateManifest(raw) {
   const errors = [];
-  const m = raw && typeof raw === "object" ? raw : {};
+  const m = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
 
   const id = typeof m.id === "string" ? m.id.trim() : "";
   if (!ID_RE.test(id)) errors.push("id must match [a-z0-9][a-z0-9_-]{0,63}");
-
-  const title = typeof m.title === "string" && m.title.trim() ? m.title.trim() : id;
+  const title = typeof m.title === "string" && m.title.trim() ? m.title.trim().slice(0, 200) : id;
   const description = typeof m.description === "string" ? m.description.slice(0, 2000) : "";
-  const handler = typeof m.handler === "string" && m.handler ? m.handler : "handler.js";
-  if (handler.includes("..") || handler.startsWith("/") || handler.includes("\0"))
-    errors.push("handler must be a relative file name inside the feature folder");
+  const handler = relFile(m.handler == null ? "handler.js" : m.handler);
+  if (!handler) errors.push("handler must be a relative file path inside the feature folder");
 
   const routes = [];
-  if (!Array.isArray(m.routes) || m.routes.length === 0) {
-    errors.push("routes must be a non-empty array");
-  } else {
-    for (const [i, r] of m.routes.entries()) {
-      const method = typeof r?.method === "string" ? r.method.toUpperCase() : "";
-      if (!METHODS.has(method)) { errors.push(`routes[${i}].method invalid`); continue; }
-      const path = normPath(r?.path);
-      if (!path) { errors.push(`routes[${i}].path invalid`); continue; }
-      const fn = typeof r?.handler === "string" && r.handler ? r.handler : "default";
-      if (!/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(fn)) { errors.push(`routes[${i}].handler must be an export name`); continue; }
-      routes.push({ method, path, handler: fn });
-    }
+  if (m.routes != null && !Array.isArray(m.routes)) errors.push("routes must be an array");
+  for (const [i, r] of (Array.isArray(m.routes) ? m.routes : []).entries()) {
+    const method = typeof r?.method === "string" ? r.method.toUpperCase() : "";
+    if (!METHODS.has(method)) { errors.push(`routes[${i}].method is not an HTTP method`); continue; }
+    const path = normPath(r?.path);
+    if (!path) { errors.push(`routes[${i}].path is invalid (or uses the reserved /${RESERVED_SEGMENT} prefix)`); continue; }
+    const fn = typeof r?.handler === "string" && r.handler ? r.handler : "default";
+    if (!EXPORT_RE.test(fn)) { errors.push(`routes[${i}].handler must be an export name`); continue; }
+    routes.push({ method, path, handler: fn });
   }
 
+  const jobs = [];
+  for (const [i, j] of (Array.isArray(m.jobs) ? m.jobs : []).entries()) {
+    if (typeof j === "string" && EXPORT_RE.test(j)) jobs.push(j);
+    else errors.push(`jobs[${i}] must be an export name`);
+  }
+  if (m.jobs != null && !Array.isArray(m.jobs)) errors.push("jobs must be an array of export names");
+
+  const schedules = [];
+  for (const [i, s] of (Array.isArray(m.schedules) ? m.schedules : []).entries()) {
+    const job = s?.job;
+    const every = parseDuration(s?.every);
+    if (!jobs.includes(job)) { errors.push(`schedules[${i}].job must be one of jobs`); continue; }
+    if (!every || every < MIN_SCHEDULE_MS) { errors.push(`schedules[${i}].every must be a duration of at least 10s ("30s", "5m", "1h", "1d")`); continue; }
+    schedules.push({ job, everyMs: every });
+  }
+  if (m.schedules != null && !Array.isArray(m.schedules)) errors.push("schedules must be an array");
+
+  if (!routes.length && !jobs.length) errors.push("a feature needs at least one route or job");
+
+  // database: true (an empty database) or { migrations: "<folder>" }.
+  let database = null;
+  if (m.database === true) database = { migrations: null };
+  else if (m.database && typeof m.database === "object") {
+    const dir = m.database.migrations == null ? null : relFile(m.database.migrations);
+    if (m.database.migrations != null && !dir) errors.push("database.migrations must be a relative folder inside the feature");
+    database = { migrations: dir };
+  } else if (m.database != null && m.database !== false) errors.push("database must be true or { migrations: \"<folder>\" }");
+
   const perm = m.permissions && typeof m.permissions === "object" ? m.permissions : {};
-  const hosts = [];
+  const hosts = [], secrets = [], capabilities = [];
   for (const h of Array.isArray(perm.hosts) ? perm.hosts : []) {
     const host = typeof h === "string" ? h.trim().toLowerCase() : "";
-    if (HOST_RE.test(host)) hosts.push(host);
-    else errors.push(`permissions.hosts: "${h}" is not a bare hostname`);
+    if (HOST_RE.test(host)) hosts.push(host); else errors.push(`permissions.hosts: "${h}" is not a bare hostname`);
   }
-  const secrets = [];
   for (const s of Array.isArray(perm.secrets) ? perm.secrets : []) {
-    if (typeof s === "string" && SECRET_RE.test(s)) secrets.push(s);
-    else errors.push(`permissions.secrets: "${s}" is not a valid secret name`);
+    const name = typeof s === "string" ? s.toLowerCase() : "";
+    if (SECRET_RE.test(name)) secrets.push(name); else errors.push(`permissions.secrets: "${s}" is not a valid secret name`);
   }
-  const capabilities = [];
   for (const c of Array.isArray(perm.capabilities) ? perm.capabilities : []) {
-    if (c === "transcribe") capabilities.push(c);
-    else errors.push(`permissions.capabilities: "${c}" is not a known capability`);
+    if (CAPABILITIES.has(c)) capabilities.push(c); else errors.push(`permissions.capabilities: "${c}" is not a known capability`);
   }
 
   const lim = m.limits && typeof m.limits === "object" ? m.limits : {};
@@ -94,34 +126,26 @@ export function validateManifest(raw) {
     memoryMb: clampInt(lim.memoryMb, DEFAULT_LIMITS.memoryMb, 32, MAX_LIMITS.memoryMb),
   };
 
-  const manifest = { id, title, description, handler, routes, permissions: { hosts, secrets, capabilities }, limits };
-  // The exact set of grants the UI should show the person before this takes effect.
-  const permissionsRequested = {
-    hosts, secrets, capabilities,
-    limits,
-    summary:
-      [hosts.length ? `reach ${hosts.join(", ")}` : null,
-       secrets.length ? `use secrets: ${secrets.join(", ")}` : null,
-       capabilities.length ? `capabilities: ${capabilities.join(", ")}` : null,
-      ].filter(Boolean).join("; ") || "no outbound access",
-  };
-
-  return { ok: errors.length === 0, manifest, errors, permissions: permissionsRequested };
+  const manifest = { id, title, description, handler, routes, jobs, schedules, database, permissions: { hosts, secrets, capabilities }, limits };
+  const summary = [
+    hosts.length ? `reach ${hosts.join(", ")}` : null,
+    secrets.length ? `use secrets: ${secrets.join(", ")}` : null,
+    capabilities.length ? `capabilities: ${capabilities.join(", ")}` : null,
+  ].filter(Boolean).join("; ") || "no outbound access";
+  return { ok: errors.length === 0, manifest, errors, permissions: { hosts, secrets, capabilities, limits, summary } };
 }
 
-// Compile a feature's routes into matchers once. Returns an array of
-// { method, handler, test(path) -> params|null }.
+// Compile routes into matchers. test(path) -> params | null; throws a
+// URIError on a malformed percent-escape (the caller answers 400).
 export function compileRoutes(routes) {
   return routes.map((r) => {
-    const segs = r.path.split("/").slice(1); // drop leading ""
+    const segs = r.path.split("/").filter(Boolean);
     const wildcard = segs[segs.length - 1] === "*";
     const fixed = wildcard ? segs.slice(0, -1) : segs;
     return {
-      method: r.method,
-      handler: r.handler,
-      path: r.path,
+      method: r.method, handler: r.handler, path: r.path,
       test(path) {
-        const parts = path.split("/").slice(1);
+        const parts = path.split("/").filter(Boolean);
         if (wildcard ? parts.length < fixed.length : parts.length !== fixed.length) return null;
         const params = {};
         for (let i = 0; i < fixed.length; i++) {

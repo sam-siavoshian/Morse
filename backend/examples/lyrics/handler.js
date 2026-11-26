@@ -1,43 +1,50 @@
 // Synced lyrics for a track that has none.
 //
-// IMPORTANT (project boundary): this feature transcribes ONLY the audio bytes
-// the client posts to it — audio the user is already playing, captured on the
-// client side. It must not, and cannot, reach out to a streaming service: its
-// manifest declares no outbound hosts, so ctx.fetch would refuse every host.
+// The client part captures the audio the user is already playing, in chunks
+// as playback goes, and posts each chunk with its position in the track. This
+// feature transcribes ONLY those posted bytes (its manifest declares no
+// outbound hosts, so ctx.fetch refuses every host) and keeps the timed lines.
 //
-// POST /f/lyrics/transcribe?track=<id>   body: raw audio (audio/* content-type)
-//     -> { trackId, provider, lines: [{ start, end, text, words? }] }, cached.
-// GET  /f/lyrics/lyrics/:track           -> cached lines, or 404.
-// DELETE /f/lyrics/lyrics/:track         -> forget a track's lyrics.
+// POST   /f/lyrics/transcribe?track=<id>&offset=<seconds>&lang=<xx>   body: audio (Content-Type audio/*)
+//        -> { trackId, provider, language, lines:[{ start, end, text, words? }] }   (times in track seconds)
+// GET    /f/lyrics/lyrics/:track   -> the lines so far, or 404
+// DELETE /f/lyrics/lyrics/:track   -> forget them
+
+const key = (track) => `track:${track}`;
+const round = (n) => Math.round(Number(n) * 1000) / 1000;
 
 export async function transcribe(req, res, ctx) {
-  const trackId = (req.query.track || "").trim();
-  if (!trackId) return res.json({ error: "track query param required" }, 400);
+  const trackId = String(req.query.track || "").trim();
+  if (!trackId || trackId.length > 200) return res.json({ error: "track query param required (at most 200 characters)" }, 400);
   const audio = req.bytes();
   if (!audio.length) return res.json({ error: "empty audio body" }, 400);
+  const offset = Math.max(0, Number(req.query.offset) || 0);
 
-  ctx.log(`transcribing ${audio.length} bytes for track ${trackId}`);
-  const mime = req.headers["content-type"] || "audio/wav";
-  const result = await ctx.capabilities.transcribe(audio, { mime, language: req.query.lang });
+  ctx.log(`transcribing ${audio.length} bytes of track ${trackId} at ${offset}s`);
+  const result = await ctx.capabilities.transcribe(audio, { mime: req.headers["content-type"] || "audio/wav", language: req.query.lang });
+  const fresh = (result.segments || []).filter((s) => s.text).map((s) => ({
+    start: round(offset + s.start), end: round(offset + s.end), text: s.text,
+    ...(s.words ? { words: s.words.map((w) => ({ word: w.word, start: round(offset + w.start), end: round(offset + w.end) })) } : {}),
+  }));
 
-  const lines = (result.segments || [])
-    .map((s) => ({ start: round(s.start), end: round(s.end), text: s.text, ...(s.words ? { words: s.words.map((w) => ({ word: w.word, start: round(w.start), end: round(w.end) })) } : {}) }))
-    .filter((l) => l.text);
+  // Merge: this chunk replaces whatever an earlier post had for the same span.
+  const span = fresh.length ? [fresh[0].start, fresh[fresh.length - 1].end] : null;
+  const prev = (await ctx.kv.get(key(trackId)))?.lines || [];
+  const kept = span ? prev.filter((l) => l.end <= span[0] || l.start >= span[1]) : prev;
+  const lines = [...kept, ...fresh].sort((a, b) => a.start - b.start);
 
   const record = { trackId, provider: result.provider, language: result.language || null, lines, updatedAt: Date.now() };
-  await ctx.kv.set(`track:${trackId}`, record);
+  await ctx.kv.set(key(trackId), record);
   res.json(record);
 }
 
 export async function getLyrics(req, res, ctx) {
-  const rec = await ctx.kv.get(`track:${req.params.track}`);
-  if (!rec) return res.json({ error: "no lyrics cached for this track", trackId: req.params.track }, 404);
+  const rec = await ctx.kv.get(key(req.params.track));
+  if (!rec) return res.json({ error: "no lyrics for this track yet", trackId: req.params.track }, 404);
   res.json(rec);
 }
 
 export async function clear(req, res, ctx) {
-  await ctx.kv.delete(`track:${req.params.track}`);
+  await ctx.kv.delete(key(req.params.track));
   res.json({ ok: true, trackId: req.params.track });
 }
-
-const round = (n) => Math.round(Number(n) * 1000) / 1000;

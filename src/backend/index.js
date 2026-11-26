@@ -1,55 +1,71 @@
 // Manager + client for the Morse Backend, used by the service and by the
-// agent's `backend_*` tools. It starts the backend (Docker when available and
-// enabled, else a plain child process — same server, same API), stores the
-// token 0600, waits for health, and offers deploy / remove / list / call /
-// logs against it.
+// agent's backend_* tools. It starts the backend (Docker when available, else
+// a child process running the same server), keeps the token 0600, waits for
+// health, and deploys, removes, lists, calls and reads logs of features.
 //
-// Exports (all async unless noted):
-//   ensureRunning(opts?) -> { url, token, port, mode, pid }
-//   status()             -> { running, mode, url, port, pid, health }
-//   stop()               -> { stopped }
-//   deployFeature(dirOrBundle, opts?) -> { ok, feature?, permissions, errors? }
-//   removeFeature(id)    -> { ok }
-//   listFeatures()       -> [ feature, ... ]
-//   call(featureId, path, init?) -> Response (fetch)
-//   logs(featureId)      -> [ { t, level, text }, ... ]
-//   url()   (sync)       -> string | null
-//   token() (sync)       -> string | null
+// Exports (async unless noted):
+//   ensureRunning(opts?)  -> { url, token, port, mode, pid }
+//       opts.mode "docker" | "process" (default: settings.backendMode, then auto)
+//   status()              -> { running, mode, url, port, pid, health }
+//   stop()                -> { stopped }
+//   deployFeature(x, opts?) -> { ok:true, id, feature, permissions }   throws on failure
+//       x: a feature folder path | a deployed feature id | { files, id? }; opts.dryRun validates only
+//   removeFeature(id)     -> { ok, id }
+//   listFeatures()        -> [feature]
+//   call(feature, path, init?) | call({ feature, path, method, body, headers })
+//                         -> { ok, status, headers, body }  (body: JSON value or text, bounded)
+//   logs(feature | { feature, limit }) -> [{ t, level, text }] | null
+//   url(), token()        (sync) the running instance's, or null
+//   dockerAvailable(), containerUser(info) (exported for tests)
+//
+// Settings read from ~/.morse/settings.json: backendMode ("auto" | "docker" |
+// "node" | "off") and transcription ("auto" | "local" | "openai" | "off").
+// Keys come from the service's environment: MORSE_OPENAI_API_KEY (or
+// OPENAI_API_KEY), MORSE_OPENAI_BASE_URL, MORSE_WHISPER_BIN/MODEL, and
+// MORSE_SECRET_<NAME> for feature secrets.
 
 import { spawn, execFile } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { promises as fs, openSync, closeSync, readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { paths } from "../shared/paths.js";
 
-const PKG_ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const SERVER_ENTRY = path.join(PKG_ROOT, "backend", "server.js");
-const DOCKERFILE = path.join(PKG_ROOT, "backend", "Dockerfile");
-const CONTAINER = "morse-backend";
+const BACKEND_DIR = fileURLToPath(new URL("../../backend/", import.meta.url));
+const SERVER_ENTRY = path.join(BACKEND_DIR, "server.js");
+const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const CALL_BODY_LIMIT = 64 * 1024;
+const dataDir = () => path.join(paths.backend, "data");
+const stateFile = () => path.join(paths.backend, "manager.json");
+// One container per Morse home, so a test home never touches the real one.
+const containerName = () => `morse-backend-${crypto.createHash("sha256").update(path.resolve(paths.backend)).digest("hex").slice(0, 10)}`;
 
-// Resolved at call time, not import time, so a caller (or a test) that sets
-// MORSE_BACKEND_IMAGE after this module loads is still honoured.
-function imageName() { return process.env.MORSE_BACKEND_IMAGE || "morse-backend:local"; }
-
-// Build the image if it isn't present. The Dockerfile copies both `backend/`
-// and `src/shared/`, so the build context is the package root, not backend/.
-// Skipped when the caller pinned a prebuilt image via MORSE_BACKEND_IMAGE.
-async function ensureImage() {
-  if (process.env.MORSE_BACKEND_IMAGE) return;
-  const image = imageName();
-  const have = await execP("docker", ["image", "inspect", image]).then(() => true, () => false);
-  if (have) return;
-  await execP("docker", ["build", "-f", DOCKERFILE, "-t", image, PKG_ROOT]);
-}
-
-let state = null; // { mode, url, port, token, pid, container? }
+let state = null; // { mode, url, port, token, pid, container?, _child? }
+let starting = null;
 
 export function url() { return state?.url || null; }
 export function token() { return state?.token || null; }
 
-// ---- token ----------------------------------------------------------------
+// ---- settings and environment ----------------------------------------------
+
+async function settings() {
+  try { return JSON.parse(await fs.readFile(paths.settings, "utf8")) || {}; } catch { return {}; }
+}
+
+// What the server needs, by variable name. Values never go on a command line.
+function serverEnv(tok, s) {
+  const e = process.env;
+  const out = {
+    MORSE_BACKEND_TOKEN: tok,
+    MORSE_TRANSCRIBE_PROVIDER: e.MORSE_TRANSCRIBE_PROVIDER || s.transcription || "auto",
+  };
+  const key = e.MORSE_OPENAI_API_KEY || e.OPENAI_API_KEY;
+  if (key) out.MORSE_OPENAI_API_KEY = key;
+  for (const k of ["MORSE_OPENAI_BASE_URL", "MORSE_OPENAI_TRANSCRIBE_MODEL", "MORSE_WHISPER_BIN", "MORSE_WHISPER_MODEL"]) if (e[k]) out[k] = e[k];
+  for (const [k, v] of Object.entries(e)) if (/^MORSE_SECRET_/.test(k) && v) out[k] = v;
+  return out;
+}
 
 async function ensureToken() {
   const file = path.join(paths.backend, "token");
@@ -61,15 +77,305 @@ async function ensureToken() {
   return t;
 }
 
-// ---- docker probe ---------------------------------------------------------
+// ---- docker -----------------------------------------------------------------
 
 export function dockerAvailable() {
   return new Promise((resolve) => {
-    const p = execFile("docker", ["info"], { timeout: 4000 }, (err) => resolve(!err));
+    const p = execFile("docker", ["info", "--format", "{{json .SecurityOptions}}"], { timeout: 5000 }, (err) => resolve(!err));
     p.on("error", () => resolve(false));
   });
 }
 
+// Which user the container runs as, so it can write the bind-mounted folders.
+//  - Linux, rootful engine: the bind mount keeps host ownership, so run as the
+//    host user (uid:gid); the image's `node` (uid 1000) would get EACCES.
+//  - Linux, rootless engine: container uid 0 IS the host user (user namespace);
+//    the host uid would map to a subordinate uid that owns nothing.
+//  - macOS / Windows (Docker Desktop, OrbStack, Colima): the folder is shared
+//    into a VM that does the file access as the host user whatever the
+//    container uid is, so keep the image's unprivileged `node` user.
+export function containerUser({ platform = process.platform, rootless = false, uid = process.getuid?.(), gid = process.getgid?.() } = {}) {
+  if (platform !== "linux" || uid == null) return [];
+  if (rootless) return ["--user", "0:0"];
+  return ["--user", `${uid}:${gid}`];
+}
+
+async function dockerRootless() {
+  const out = await execP("docker", ["info", "--format", "{{json .SecurityOptions}}"]).catch(() => "");
+  return /rootless/.test(out);
+}
+
+// The image tag follows the server's source, so an upgraded Morse never runs an old image.
+function imageTag() {
+  if (process.env.MORSE_BACKEND_IMAGE) return process.env.MORSE_BACKEND_IMAGE;
+  const h = crypto.createHash("sha256");
+  const walk = (dir, rel = "") => {
+    for (const e of readdirSync(path.join(dir, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const r = path.posix.join(rel, e.name);
+      if (e.isDirectory()) walk(dir, r);
+      else { h.update(r); h.update(readFileSync(path.join(dir, r))); }
+    }
+  };
+  for (const f of ["Dockerfile", "server.js", "package.json"]) { h.update(f); h.update(readFileSync(path.join(BACKEND_DIR, f))); }
+  walk(path.join(BACKEND_DIR, "src"));
+  return `morse-backend:${h.digest("hex").slice(0, 12)}`;
+}
+
+async function ensureImage(tag) {
+  if (await execP("docker", ["image", "inspect", tag]).then(() => true, () => false)) return;
+  if (process.env.MORSE_BACKEND_IMAGE) throw new Error(`MORSE_BACKEND_IMAGE ${tag} is not present`);
+  await execP("docker", ["build", "-t", tag, "--label", "morse.backend=1", BACKEND_DIR], { timeout: 10 * 60_000 });
+}
+
+async function startDocker(tok, s) {
+  const tag = imageTag();
+  await ensureImage(tag);
+  const port = await freePort();
+  const name = containerName();
+  const env = serverEnv(tok, s);
+  await execP("docker", ["rm", "-f", name]).catch(() => {});
+  await execP("docker", [
+    "run", "-d", "--name", name,
+    ...containerUser({ rootless: await dockerRootless() }),
+    "--read-only", "--tmpfs", "/tmp:rw,size=512m",
+    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    "--memory", "2g", "--pids-limit", "256",
+    "-p", `127.0.0.1:${port}:8787`,
+    "-v", `${paths.backendFeatures}:/data/features`,
+    "-v", `${dataDir()}:/data/state`,
+    ...Object.keys(env).flatMap((k) => ["-e", k]), // values come from this env, not argv
+    "--label", "morse.backend=1",
+    tag,
+  ], { env: { ...process.env, ...env } });
+  return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: name, pid: null };
+}
+
+// ---- child process ------------------------------------------------------------
+
+async function startProcess(tok, s) {
+  const e = process.env;
+  // Only what the server needs: the service's own environment (agent keys,
+  // cloud credentials...) is not handed to feature code.
+  const env = {
+    ...pick(e, ["PATH", "Path", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "SystemRoot", "LANG", "TZ",
+      "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY"]),
+    ...serverEnv(tok, s),
+    MORSE_BACKEND_HOST: "127.0.0.1",
+    MORSE_BACKEND_PORT: "0",
+    MORSE_BACKEND_FEATURES: paths.backendFeatures,
+    MORSE_BACKEND_DATA: dataDir(),
+  };
+  if (!env.NODE_USE_ENV_PROXY && (e.HTTPS_PROXY || e.https_proxy)) env.NODE_USE_ENV_PROXY = "1";
+  // Logs go to a file, not a pipe: the backend keeps running if the service restarts.
+  await fs.mkdir(paths.logs, { recursive: true });
+  const logFd = openSync(path.join(paths.logs, "backend.log"), "a");
+  let child;
+  try {
+    child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SERVER_ENTRY], { env, stdio: ["ignore", "pipe", logFd], windowsHide: true });
+  } finally { closeSync(logFd); }
+  const announce = await readAnnounce(child);
+  child.stdout.resume();
+  return { mode: "process", url: `http://127.0.0.1:${announce.port}`, port: announce.port, token: tok, pid: child.pid, _child: child };
+}
+
+// ---- lifecycle ----------------------------------------------------------------
+
+export function ensureRunning(opts = {}) {
+  if (!starting) starting = doEnsure(opts).finally(() => { starting = null; });
+  return starting;
+}
+
+async function doEnsure(opts) {
+  if (state && (await health(state))) return publicState();
+  const saved = await readState();
+  if (saved && (await health(saved))) { state = saved; return publicState(); }
+
+  const s = await settings();
+  let mode = opts.mode || (opts.docker === false ? "process" : null) || { node: "process", docker: "docker", off: "off" }[s.backendMode] || "auto";
+  if (mode === "off") throw new Error("The Morse Backend is turned off in Morse settings (backendMode: off).");
+  if (mode === "auto") mode = (await dockerAvailable()) ? "docker" : "process";
+
+  const tok = await ensureToken();
+  await fs.mkdir(paths.backendFeatures, { recursive: true });
+  await fs.mkdir(dataDir(), { recursive: true });
+  state = mode === "docker" ? await startDocker(tok, s) : await startProcess(tok, s);
+  await writeState(state);
+  try { await waitHealthy(state, opts.timeoutMs || 20_000); }
+  catch (e) {
+    const detail = state.mode === "docker" ? await execP("docker", ["logs", "--tail", "20", state.container]).catch(() => "") : "";
+    await stop().catch(() => {});
+    throw new Error(`${e.message}${detail ? `\n${detail}` : ""}`);
+  }
+  return publicState();
+}
+
+export async function status() {
+  const s = state || (await readState());
+  if (!s) return { running: false, mode: null, url: null, port: null, pid: null, health: null };
+  const h = await health(s);
+  return { running: !!h, mode: s.mode, url: s.url, port: s.port, pid: s.pid || null, health: h };
+}
+
+export async function stop() {
+  const s = state || (await readState());
+  if (!s) return { stopped: false };
+  if (s.mode === "docker") await execP("docker", ["rm", "-f", s.container]).catch(() => {});
+  else if (s._child) await killAndWait(s._child);
+  else if (s.pid) {
+    // A pid from disk may have been reused: signal it only if our backend answers as that pid.
+    const h = await health(s);
+    if (h && h.pid === s.pid) { try { process.kill(s.pid, "SIGTERM"); } catch {} }
+  }
+  await fs.unlink(stateFile()).catch(() => {});
+  state = null;
+  return { stopped: true };
+}
+
+// ---- features -----------------------------------------------------------------
+
+export async function deployFeature(x, opts = {}) {
+  await ensureRunning();
+  let id, files;
+  if (typeof x === "string" && ID_RE.test(x) && !(await isDir(x))) {
+    // A bare id: "make sure this feature is deployed" (what a saved mod's backend part asks).
+    const f = (await listFeatures()).find((f) => f.id === x);
+    if (!f) throw new Error(`Morse Backend feature "${x}" is not deployed`);
+    if (f.state === "failed" || f.state === "disabled") throw new Error(`Morse Backend feature "${x}" is ${f.state}: ${f.lastError}`);
+    return { ok: true, id: x, feature: f, permissions: null };
+  }
+  if (typeof x === "string") {
+    files = await readFeatureDir(x);
+    id = manifestId(files);
+  } else if (x && typeof x === "object" && x.files) {
+    files = x.files;
+    id = x.id || manifestId(files);
+  } else throw new Error("deployFeature expects a feature folder, a feature id, or { files }");
+  if (!ID_RE.test(String(id))) throw new Error(`feature.json needs an id matching [a-z0-9][a-z0-9_-]{0,63} (got ${JSON.stringify(id)})`);
+
+  const res = await api(`/features/${id}${opts.dryRun ? "?dryRun=1" : ""}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ files }) });
+  const out = await res.json().catch(() => ({}));
+  if (!out.ok) {
+    const err = new Error(`Deploying feature "${id}" failed: ${(out.errors || [`HTTP ${res.status}`]).join("; ")}`);
+    Object.assign(err, { errors: out.errors || [], permissions: out.permissions || null });
+    throw err;
+  }
+  if (opts.dryRun) return { ok: true, id, permissions: out.permissions, applied: false };
+  return { ok: true, id, feature: out.feature, permissions: out.permissions };
+}
+
+export async function removeFeature(id) {
+  await ensureRunning();
+  const res = await api(`/features/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return { ok: res.ok, id };
+}
+
+export async function listFeatures() {
+  await ensureRunning();
+  const out = await (await api("/features")).json().catch(() => ({}));
+  return out.features || [];
+}
+
+export async function logs(arg) {
+  const feature = typeof arg === "string" ? arg : arg?.feature;
+  const limit = typeof arg === "object" && arg?.limit ? Number(arg.limit) : 50;
+  await ensureRunning();
+  const res = await api(`/features/${encodeURIComponent(feature)}/logs?limit=${limit}`);
+  if (res.status === 404) return null;
+  return (await res.json().catch(() => ({}))).logs || [];
+}
+
+export async function call(feature, path_ = "/", init = {}) {
+  if (feature && typeof feature === "object") ({ feature, path: path_ = "/", ...init } = feature);
+  await ensureRunning();
+  const headers = { ...(init.headers || {}) };
+  let body = init.body;
+  if (body != null && typeof body !== "string" && !(body instanceof Uint8Array) && !(body instanceof ArrayBuffer)) {
+    body = JSON.stringify(body);
+    if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) headers["content-type"] = "application/json";
+  }
+  const p = String(path_ || "/");
+  const res = await api(`/f/${encodeURIComponent(feature)}${p.startsWith("/") ? p : "/" + p}`, { method: init.method || (body != null ? "POST" : "GET"), headers, body });
+  const buf = Buffer.from(await res.arrayBuffer());
+  const type = res.headers.get("content-type") || "";
+  let out;
+  if (/json/.test(type)) { try { out = JSON.parse(buf.toString("utf8")); } catch { out = buf.toString("utf8"); } }
+  else if (/^text\/|event-stream/.test(type) || !type) out = buf.toString("utf8");
+  else out = { binary: true, bytes: buf.length, contentType: type };
+  if (typeof out === "string" && out.length > CALL_BODY_LIMIT) out = out.slice(0, CALL_BODY_LIMIT) + `… (${buf.length} bytes)`;
+  return { ok: res.ok, status: res.status, headers: Object.fromEntries(res.headers), body: out };
+}
+
+// ---- internals ------------------------------------------------------------------
+
+function api(p, init = {}) {
+  if (!state) throw new Error("the Morse Backend is not running");
+  return fetch(`${state.url}${p}`, { ...init, headers: { ...(init.headers || {}), authorization: `Bearer ${state.token}` } });
+}
+async function health(s) {
+  try {
+    const r = await fetch(`${s.url}/health`, { headers: { authorization: `Bearer ${s.token}` }, signal: AbortSignal.timeout(2000) });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+async function waitHealthy(s, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  while (!(await health(s))) {
+    if (s._child && s._child.exitCode != null) throw new Error(`the Morse Backend exited (code ${s._child.exitCode}); see ${path.join(paths.logs, "backend.log")}`);
+    if (Date.now() > end) throw new Error("the Morse Backend did not become healthy in time");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+function readAnnounce(child) {
+  return new Promise((resolve, reject) => {
+    let buf = "";
+    const to = setTimeout(() => { child.kill(); reject(new Error("the Morse Backend did not announce its port")); }, 15_000);
+    const onData = (d) => {
+      buf += d;
+      const nl = buf.indexOf("\n");
+      if (nl < 0) return;
+      clearTimeout(to);
+      child.stdout.off("data", onData);
+      try { const j = JSON.parse(buf.slice(0, nl)); if (j.morseBackend) return resolve(j); } catch {}
+      reject(new Error(`unexpected first line from the Morse Backend: ${buf.slice(0, nl)}`));
+    };
+    child.stdout.on("data", onData);
+    child.once("exit", (c) => { clearTimeout(to); reject(new Error(`the Morse Backend exited before announcing (code ${c}); see ${path.join(paths.logs, "backend.log")}`)); });
+  });
+}
+function killAndWait(child) {
+  if (child.exitCode != null || child.signalCode) return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 10_000);
+    child.once("exit", () => { clearTimeout(t); resolve(); });
+    try { child.kill("SIGTERM"); } catch { resolve(); }
+  });
+}
+
+// A feature folder as a deploy bundle: text as UTF-8 strings, the rest { base64 }.
+async function readFeatureDir(dir) {
+  try { await fs.access(path.join(dir, "feature.json")); }
+  catch { throw new Error(`${dir} is not a feature folder (no feature.json)`); }
+  const out = {};
+  let total = 0;
+  const walk = async (rel) => {
+    for (const e of await fs.readdir(path.join(dir, rel), { withFileTypes: true })) {
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { await walk(r); continue; }
+      if (!e.isFile()) continue;
+      const buf = await fs.readFile(path.join(dir, r));
+      if ((total += buf.length) > 30 * 1024 * 1024) throw new Error("feature folder is larger than 30 MiB");
+      out[r] = /\.(json|js|mjs|cjs|sql|txt|md|css|html|svg)$/i.test(r) ? buf.toString("utf8") : { base64: buf.toString("base64") };
+    }
+  };
+  await walk("");
+  return out;
+}
+function manifestId(files) {
+  try { return JSON.parse(typeof files["feature.json"] === "string" ? files["feature.json"] : "").id; }
+  catch { throw new Error("feature.json is missing or not valid JSON"); }
+}
+async function isDir(p) { try { return (await fs.stat(p)).isDirectory(); } catch { return false; } }
 async function freePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -77,212 +383,14 @@ async function freePort() {
     srv.listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => resolve(p)); });
   });
 }
-
-// ---- lifecycle ------------------------------------------------------------
-
-export async function ensureRunning(opts = {}) {
-  // Reuse a healthy instance (idempotent) — this manager's, or one recorded on disk.
-  if (state && (await ping(state))) return publicState();
-  const saved = await readState();
-  if (saved && (await ping(saved))) { state = saved; return publicState(); }
-
-  const tok = await ensureToken();
-  await fs.mkdir(paths.backendFeatures, { recursive: true });
-  const dataDir = path.join(paths.backend, "data");
-  await fs.mkdir(dataDir, { recursive: true });
-
-  const useDocker = opts.docker !== false && opts.mode !== "process" && (opts.mode === "docker" || (await dockerAvailable()));
-  state = useDocker
-    ? await startDocker(tok, dataDir, opts)
-    : await startProcess(tok, dataDir, opts);
-  await writeState(state);
-  await waitHealthy(state, opts.timeoutMs || 15000);
-  return publicState();
-}
-
-async function startProcess(tok, dataDir, opts) {
-  const env = {
-    ...process.env,
-    MORSE_BACKEND_TOKEN: tok,
-    MORSE_BACKEND_HOST: "127.0.0.1",
-    MORSE_BACKEND_PORT: String(opts.port || 0), // 0 → OS picks; we read the announced port
-    MORSE_BACKEND_FEATURES: paths.backendFeatures,
-    MORSE_BACKEND_DATA: dataDir,
-    // Let the server's ctx.fetch honour a dev proxy if one is configured.
-    NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY || (process.env.HTTPS_PROXY ? "1" : "0"),
-  };
-  const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["ignore", "pipe", "pipe"], detached: !!opts.detached });
-  const announce = await readAnnounce(child);
-  if (opts.detached) child.unref();
-  child.stderr.on("data", () => {}); // drain
-  return { mode: "process", url: `http://127.0.0.1:${announce.port}`, port: announce.port, token: tok, pid: child.pid, _child: opts.detached ? null : child };
-}
-
-async function startDocker(tok, dataDir, opts) {
-  const port = opts.port || (await freePort());
-  await ensureImage();
-  // The bind-mounted /data is owned by the host user, so the container must run
-  // as that user to create features/ and state/ inside it (the image's `node`
-  // user, uid 1000, would hit EACCES on a read-only rootfs with this mount).
-  // Pre-create the subdirs host-side so a first run has them.
-  await fs.mkdir(path.join(paths.backend, "features"), { recursive: true });
-  await fs.mkdir(path.join(paths.backend, "state"), { recursive: true });
-  const asUser = process.platform !== "win32" && typeof process.getuid === "function"
-    ? ["--user", `${process.getuid()}:${process.getgid()}`] : [];
-  // Remove any stale container, then run detached with the volume mounted.
-  await execP("docker", ["rm", "-f", CONTAINER]).catch(() => {});
-  await execP("docker", [
-    "run", "-d", "--name", CONTAINER,
-    ...asUser,
-    "--read-only", "--tmpfs", "/tmp",
-    "-p", `127.0.0.1:${port}:8787`,
-    "-e", `MORSE_BACKEND_TOKEN=${tok}`,
-    "-e", "MORSE_BACKEND_HOST=0.0.0.0",
-    "-e", "MORSE_BACKEND_PORT=8787",
-    "-e", "MORSE_BACKEND_FEATURES=/data/features",
-    "-e", "MORSE_BACKEND_DATA=/data/state",
-    "-v", `${paths.backend}:/data`,
-    imageName(),
-  ]);
-  return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: CONTAINER, pid: null };
-}
-
-export async function status() {
-  const s = state || (await readState());
-  if (!s) return { running: false, mode: null, url: null, port: null, pid: null, health: null };
-  const health = await getHealth(s);
-  return { running: !!health, mode: s.mode, url: s.url, port: s.port, pid: s.pid || null, health };
-}
-
-export async function stop() {
-  const s = state || (await readState());
-  if (!s) return { stopped: false };
-  if (s.mode === "docker") await execP("docker", ["rm", "-f", s.container || CONTAINER]).catch(() => {});
-  else if (s._child) { try { s._child.kill("SIGTERM"); } catch {} }
-  else if (s.pid) { try { process.kill(s.pid, "SIGTERM"); } catch {} }
-  await clearState();
-  state = null;
-  return { stopped: true };
-}
-
-// ---- features -------------------------------------------------------------
-
-export async function deployFeature(dirOrBundle, opts = {}) {
-  await ensureRunning(opts);
-  const { id, bundle } = await toBundle(dirOrBundle);
-  // Validate + collect the permission requests (for the UI) first.
-  const pre = await api(`/features/${id}?dryRun=1`, { method: "PUT", body: JSON.stringify(bundle) });
-  const preJson = await pre.json().catch(() => ({}));
-  if (!preJson.ok) return { ok: false, id, errors: preJson.errors || ["invalid manifest"], permissions: preJson.permissions || null };
-  if (opts.dryRun) return { ok: true, id, permissions: preJson.permissions, applied: false };
-
-  const res = await api(`/features/${id}`, { method: "PUT", body: JSON.stringify(bundle) });
-  const out = await res.json().catch(() => ({}));
-  return { ok: !!out.ok, id, feature: out.feature || null, permissions: out.permissions || preJson.permissions, errors: out.errors || null };
-}
-
-export async function removeFeature(id) {
-  await ensureRunning();
-  const res = await api(`/features/${encodeURIComponent(id)}`, { method: "DELETE" });
-  const out = await res.json().catch(() => ({}));
-  return { ok: !!out.ok, id };
-}
-
-export async function listFeatures() {
-  await ensureRunning();
-  const res = await api("/features");
-  const out = await res.json().catch(() => ({ features: [] }));
-  return out.features || [];
-}
-
-export async function logs(featureId) {
-  await ensureRunning();
-  const res = await api(`/features/${encodeURIComponent(featureId)}/logs`);
-  if (res.status === 404) return null;
-  const out = await res.json().catch(() => ({ logs: [] }));
-  return out.logs || [];
-}
-
-// Call a feature's handler. `path` is the feature-relative path, e.g. "/transcribe?track=x".
-export async function call(featureId, path_ = "/", init = {}) {
-  await ensureRunning();
-  const p = path_.startsWith("/") ? path_ : "/" + path_;
-  return api(`/f/${encodeURIComponent(featureId)}${p}`, init);
-}
-
-// ---- internals ------------------------------------------------------------
-
-function api(p, init = {}) {
-  return fetch(`${state.url}${p}`, { ...init, headers: { authorization: `Bearer ${state.token}`, ...(init.headers || {}) } });
-}
-async function getHealth(s) {
-  try {
-    const r = await fetch(`${s.url}/health`, { headers: { authorization: `Bearer ${s.token}` }, signal: AbortSignal.timeout(2000) });
-    return r.ok ? await r.json() : null;
-  } catch { return null; }
-}
-const ping = async (s) => !!(await getHealth(s));
-async function waitHealthy(s, timeoutMs) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    if (await ping(s)) return;
-    if (Date.now() > end) throw new Error("Morse Backend did not become healthy in time");
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
-function readAnnounce(child) {
-  return new Promise((resolve, reject) => {
-    let buf = "";
-    const to = setTimeout(() => reject(new Error("backend did not announce its port")), 10000);
-    child.stdout.on("data", (d) => {
-      buf += d;
-      const nl = buf.indexOf("\n");
-      if (nl < 0) return;
-      try { const j = JSON.parse(buf.slice(0, nl)); if (j.morseBackend) { clearTimeout(to); resolve(j); } }
-      catch { clearTimeout(to); reject(new Error("bad announce line: " + buf.slice(0, nl))); }
-    });
-    child.once("exit", (c) => { clearTimeout(to); reject(new Error(`backend exited before announcing (code ${c})`)); });
-  });
-}
-
-// Accept a directory path, or a bundle { id, files } / { files }, or { id, path }.
-async function toBundle(dirOrBundle) {
-  if (typeof dirOrBundle === "string") {
-    const dir = dirOrBundle;
-    const manifest = JSON.parse(await fs.readFile(path.join(dir, "feature.json"), "utf8"));
-    const files = await readDirFiles(dir);
-    return { id: manifest.id, bundle: { files } };
-  }
-  if (dirOrBundle && dirOrBundle.files) {
-    const manifest = JSON.parse(dirOrBundle.files["feature.json"]);
-    return { id: dirOrBundle.id || manifest.id, bundle: { files: dirOrBundle.files } };
-  }
-  if (dirOrBundle && dirOrBundle.path) return { id: dirOrBundle.id, bundle: { path: dirOrBundle.path } };
-  throw new Error("deployFeature expects a directory path, { files }, or { path }");
-}
-async function readDirFiles(dir, rel = "", out = {}) {
-  for (const e of await fs.readdir(path.join(dir, rel), { withFileTypes: true })) {
-    const r = rel ? path.join(rel, e.name) : e.name;
-    if (e.isDirectory()) await readDirFiles(dir, r, out);
-    else {
-      const buf = await fs.readFile(path.join(dir, r));
-      // Text files inline as-is; anything else base64 (prefixed) so the server can tell.
-      out[r.split(path.sep).join("/")] = isTextFile(r) ? buf.toString("utf8") : "base64:" + buf.toString("base64");
-    }
-  }
-  return out;
-}
-function isTextFile(name) { return /\.(json|js|mjs|cjs|txt|md|css|html|svg)$/i.test(name); }
-
-// Persisted so a fresh manager can reconnect to a running backend.
-const STATE_FILE = () => path.join(paths.backend, "manager.json");
 async function writeState(s) {
   const { _child, ...persist } = s;
   await fs.mkdir(paths.backend, { recursive: true });
-  await fs.writeFile(STATE_FILE(), JSON.stringify(persist), { mode: 0o600 });
+  await fs.writeFile(stateFile(), JSON.stringify(persist), { mode: 0o600 });
 }
-async function readState() { try { return JSON.parse(await fs.readFile(STATE_FILE(), "utf8")); } catch { return null; } }
-async function clearState() { try { await fs.unlink(STATE_FILE()); } catch {} }
+async function readState() { try { return JSON.parse(await fs.readFile(stateFile(), "utf8")); } catch { return null; } }
 function publicState() { return { url: state.url, token: state.token, port: state.port, mode: state.mode, pid: state.pid || null }; }
-function execP(cmd, args) { return new Promise((resolve, reject) => execFile(cmd, args, (err, so) => (err ? reject(err) : resolve(so)))); }
+function pick(o, keys) { const r = {}; for (const k of keys) if (o[k] != null) r[k] = o[k]; return r; }
+function execP(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => execFile(cmd, args, { maxBuffer: 16 * 1024 * 1024, ...opts }, (err, so, se) => (err ? reject(Object.assign(err, { stderr: se })) : resolve(so))));
+}

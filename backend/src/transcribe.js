@@ -1,178 +1,204 @@
 // The `transcribe` capability: timestamped segments (and words when the
-// provider gives them) from an audio buffer, behind ONE interface. The
-// provider is chosen by settings:
-//   - "whisper": a local whisper.cpp / openai-whisper / faster-whisper binary,
-//     used only when one is already on PATH (we never auto-download a model);
-//   - "openai": any OpenAI-compatible POST /v1/audio/transcriptions endpoint,
-//     base URL + key from Morse settings;
-//   - "auto" (default): openai if a key is configured, else local whisper;
-//   - "fake": an injected function, for tests.
-// Shape returned: { provider, language?, duration?, text, segments:[{start,end,text,words?}] }.
+// provider gives them) from audio bytes, behind one interface. The USER picks
+// the provider (Morse settings -> MORSE_TRANSCRIBE_PROVIDER); a feature cannot:
+//   - "local":  a whisper.cpp (whisper-cli) or openai-whisper-compatible CLI
+//               (whisper, whisper-ctranslate2) already installed. Morse never
+//               downloads a model.
+//   - "openai": any OpenAI-compatible POST <base>/audio/transcriptions.
+//   - "auto":   openai when a key is configured, else local.
+//   - "off":    refuse.
+// In-process tests may pass cfg.provider "fake" with cfg.fake = async (buf, opts) => result.
+// Result: { provider, language?, duration?, text, segments:[{ start, end, text, words?:[{ word, start, end }] }] } (seconds).
 
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import crypto from "node:crypto";
 
-const WHISPER_BINS = ["whisper-cli", "whisper-cpp", "main", "whisper", "faster-whisper", "whisperx"];
+const CLI_BINS = ["whisper-cli", "whisper-cpp", "whisper", "whisper-ctranslate2"];
+const OPENAI_TIMEOUT_MS = 10 * 60 * 1000;
+const LOCAL_TIMEOUT_MS = 30 * 60 * 1000;
 
-async function onPath(name, env = process.env) {
-  const dirs = (env.PATH || "").split(path.delimiter).filter(Boolean);
-  for (const d of dirs) {
-    const p = path.join(d, name);
-    try { await fs.access(p, fs.constants.X_OK); return p; } catch {}
+// Mime type -> a file extension both ffmpeg and the OpenAI API recognise.
+const EXT = {
+  "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/vnd.wave": "wav",
+  "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a", "audio/aac": "m4a",
+  "audio/webm": "webm", "video/webm": "webm", "audio/ogg": "ogg", "audio/opus": "ogg", "audio/flac": "flac", "audio/x-flac": "flac",
+};
+export function extFor(mime) { return EXT[String(mime || "").split(";")[0].trim().toLowerCase()] || "wav"; }
+
+async function onPath(name, env) {
+  for (const d of (env.PATH || "").split(path.delimiter).filter(Boolean)) {
+    for (const n of process.platform === "win32" ? [`${name}.exe`, name] : [name]) {
+      const p = path.join(d, n);
+      try { await fs.access(p, fs.constants.X_OK); return p; } catch {}
+    }
   }
   return null;
 }
 
 export async function detectWhisper(env = process.env) {
   if (env.MORSE_WHISPER_BIN) return { bin: env.MORSE_WHISPER_BIN, model: env.MORSE_WHISPER_MODEL || null };
-  for (const name of WHISPER_BINS) {
+  for (const name of CLI_BINS) {
     const bin = await onPath(name, env);
     if (bin) return { bin, model: env.MORSE_WHISPER_MODEL || null };
   }
   return null;
 }
+const isCpp = (bin) => /whisper-(cli|cpp)(\.exe)?$/i.test(path.basename(bin)) || /^main(\.exe)?$/i.test(path.basename(bin));
 
-// What provider would be used, and why not the others — for GET /health and settings UIs.
+function provider(cfg) { return ({ whisper: "local", node: "local" })[cfg.provider] || cfg.provider || "auto"; }
+
+// What would be used, and why not, for GET /health.
 export async function transcribeStatus(cfg = {}, env = process.env) {
-  const hasOpenAI = !!(cfg.openai && cfg.openai.apiKey);
-  const whisper = await detectWhisper(env);
+  const want = provider(cfg);
+  const hasKey = !!cfg.openai?.apiKey;
+  const w = want === "off" || want === "openai" || want === "fake" ? null : await detectWhisper(env);
+  const usable = w && (!isCpp(w.bin) || w.model);
   const providers = [];
-  if (cfg.provider === "fake") providers.push("fake");
-  if ((cfg.provider === "auto" || cfg.provider === "openai" || !cfg.provider) && hasOpenAI) providers.push("openai");
-  if ((cfg.provider === "auto" || cfg.provider === "whisper" || !cfg.provider) && whisper) providers.push("whisper");
+  if (want === "fake") providers.push("fake");
+  if ((want === "auto" || want === "openai") && hasKey) providers.push("openai");
+  if ((want === "auto" || want === "local") && usable) providers.push("local");
   return {
-    available: providers.length > 0,
-    providers,
-    whisper: whisper ? { bin: whisper.bin, model: whisper.model, hasModel: !!whisper.model } : null,
-    openai: hasOpenAI ? { baseUrl: cfg.openai.baseUrl || "https://api.openai.com/v1", model: cfg.openai.model || "whisper-1" } : null,
-    hint: providers.length ? null : "Set backend.transcribe.openai.apiKey in Morse settings, or install whisper.cpp / openai-whisper and set MORSE_WHISPER_MODEL.",
+    setting: want, available: providers.length > 0, providers,
+    local: w ? { bin: w.bin, model: w.model } : null,
+    openai: hasKey ? { baseUrl: cfg.openai.baseUrl, model: cfg.openai.model } : null,
+    hint: providers.length ? null
+      : want === "off" ? "Transcription is turned off in Morse settings."
+      : w && !usable ? "whisper.cpp was found but needs a model: set MORSE_WHISPER_MODEL to a ggml model file."
+      : "Set MORSE_OPENAI_API_KEY (or OPENAI_API_KEY) for the service, or install whisper.cpp / openai-whisper.",
   };
 }
 
-// audio: Buffer. opts: { mime, language, provider }.
+// audio: Buffer. opts (from the feature): { mime, language, prompt }.
 export async function transcribe(audio, opts = {}, cfg = {}, env = process.env) {
-  const buf = Buffer.isBuffer(audio) ? audio : Buffer.from(audio);
+  const buf = Buffer.from(audio);
   if (!buf.length) throw new Error("transcribe: empty audio");
-  const want = opts.provider || cfg.provider || "auto";
-
-  if (want === "fake") {
-    if (typeof cfg.fake !== "function") throw new Error("transcribe: fake provider has no function");
-    return normalize(await cfg.fake(buf, opts), "fake");
-  }
-  if ((want === "openai" || want === "auto") && cfg.openai && cfg.openai.apiKey) {
-    try { return await transcribeOpenAI(buf, opts, cfg.openai); }
-    catch (e) { if (want === "openai") throw e; /* auto: fall through to whisper */ }
-  }
-  if (want === "whisper" || want === "auto") {
-    const w = await detectWhisper(env);
-    if (w) return await transcribeWhisper(buf, opts, w, env);
-    if (want === "whisper") throw new Error("transcribe: no local whisper binary found on PATH");
-  }
-  throw new Error("transcribe: no provider configured (set an OpenAI key or install local whisper)");
+  const o = { mime: typeof opts.mime === "string" ? opts.mime : "audio/wav", language: typeof opts.language === "string" && /^[a-z]{2,3}$/i.test(opts.language) ? opts.language.toLowerCase() : null, prompt: typeof opts.prompt === "string" ? opts.prompt.slice(0, 1000) : null };
+  const want = provider(cfg);
+  if (want === "off") throw new Error("transcribe: transcription is turned off in Morse settings");
+  if (want === "fake") return normalize(await cfg.fake(buf, o), "fake");
+  let openaiError = null;
+  if ((want === "openai" || want === "auto") && cfg.openai?.apiKey) {
+    try { return await transcribeOpenAI(buf, o, cfg.openai); }
+    catch (e) { if (want === "openai") throw e; openaiError = e; }
+  } else if (want === "openai") throw new Error("transcribe: OpenAI is selected but no API key is configured (MORSE_OPENAI_API_KEY)");
+  const w = await detectWhisper(env);
+  if (w) return transcribeLocal(buf, o, w, env);
+  if (openaiError) throw openaiError; // the real reason, not "nothing configured"
+  throw new Error(want === "local" ? "transcribe: no local whisper found (install whisper.cpp or openai-whisper, or set MORSE_WHISPER_BIN)"
+    : "transcribe: no provider configured (set MORSE_OPENAI_API_KEY or install a local whisper)");
 }
 
-// OpenAI-compatible multipart upload. whisper-1 returns verbose_json with
-// segments and (with the granularity hint) words.
+// OpenAI-compatible multipart upload; verbose_json gives segments and words.
 export async function transcribeOpenAI(buf, opts, cfg) {
   const baseUrl = (cfg.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
-  const model = cfg.model || "whisper-1";
-  const mime = opts.mime || "audio/wav";
-  const ext = (mime.split(";")[0].split("/")[1] || "wav").replace(/[^a-z0-9]/gi, "") || "wav";
+  const mime = String(opts.mime || "audio/wav").split(";")[0];
   const form = new FormData();
-  form.append("file", new Blob([buf], { type: mime.split(";")[0] }), `audio.${ext}`);
-  form.append("model", model);
+  form.append("file", new Blob([buf], { type: mime }), `audio.${extFor(mime)}`);
+  form.append("model", cfg.model || "whisper-1");
   form.append("response_format", "verbose_json");
-  // Word timestamps are only offered by the whisper-1 family; harmless elsewhere.
   form.append("timestamp_granularities[]", "segment");
   form.append("timestamp_granularities[]", "word");
   if (opts.language) form.append("language", opts.language);
-
+  if (opts.prompt) form.append("prompt", opts.prompt);
   const res = await fetch(`${baseUrl}/audio/transcriptions`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${cfg.apiKey}` },
-    body: form,
+    method: "POST", headers: { authorization: `Bearer ${cfg.apiKey}` }, body: form, signal: AbortSignal.timeout(OPENAI_TIMEOUT_MS),
   });
-  if (res.status === 401 || res.status === 403) throw new Error("transcribe: OpenAI key was rejected");
+  if (res.status === 401 || res.status === 403) throw new Error("transcribe: the OpenAI key was rejected");
   if (!res.ok) throw new Error(`transcribe: OpenAI returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const j = await res.json();
-  return normalize(j, "openai");
+  return normalize(await res.json(), "openai");
 }
 
-// Local whisper. Writes a temp input file, runs the binary asking for JSON,
-// reads timestamped segments back. Supports whisper.cpp (-oj) and
-// openai-whisper (--output_format json) shapes.
-export async function transcribeWhisper(buf, opts, w, env = process.env) {
+// One local transcription at a time: whisper uses every core it can get.
+let localQueue = Promise.resolve();
+export function transcribeLocal(buf, opts, w, env = process.env) {
+  const run = localQueue.then(() => runLocal(buf, opts, w, env));
+  localQueue = run.catch(() => {});
+  return run;
+}
+
+async function runLocal(buf, opts, w, env) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-tx-"));
-  const inFile = path.join(dir, "audio." + ((opts.mime || "audio/wav").split("/")[1] || "wav").split(";")[0]);
+  const inFile = path.join(dir, `audio.${extFor(opts.mime)}`);
   try {
     await fs.writeFile(inFile, buf);
-    const base = path.basename(w.bin);
     let args, outJson;
-    if (/whisper-cli|whisper-cpp|^main$/.test(base)) {
-      if (!w.model) throw new Error("transcribe: whisper.cpp needs a model (set MORSE_WHISPER_MODEL)");
-      outJson = inFile + ".json";
-      args = ["-m", w.model, "-f", inFile, "-oj", "-of", inFile, "-ml", "1"];
+    if (isCpp(w.bin)) {
+      // whisper.cpp reads 16 kHz WAV (other formats only in ffmpeg-enabled builds).
+      if (!w.model) throw new Error("transcribe: whisper.cpp needs a model (set MORSE_WHISPER_MODEL to a ggml model file)");
+      args = ["-m", w.model, "-f", inFile, "-ojf", "-of", path.join(dir, "out"), "-np"];
+      if (opts.language) args.push("-l", opts.language);
+      if (opts.prompt) args.push("--prompt", opts.prompt);
+      outJson = path.join(dir, "out.json");
     } else {
-      // openai-whisper / whisperx / faster-whisper CLI
-      args = [inFile, "--output_dir", dir, "--output_format", "json", "--word_timestamps", "True"];
+      // openai-whisper and whisper-ctranslate2 share this command line.
+      args = [inFile, "--output_dir", dir, "--output_format", "json", "--word_timestamps", "True", "--verbose", "False"];
       if (w.model) args.push("--model", w.model);
       if (opts.language) args.push("--language", opts.language);
-      outJson = path.join(dir, path.basename(inFile).replace(/\.[^.]+$/, ".json"));
+      if (opts.prompt) args.push("--initial_prompt", opts.prompt);
+      outJson = path.join(dir, "audio.json");
     }
-    await run(w.bin, args, env);
-    const j = JSON.parse(await fs.readFile(outJson, "utf8"));
-    return normalize(j, "whisper");
+    await exec(w.bin, args, env);
+    return normalize(JSON.parse(await fs.readFile(outJson, "utf8")), "local");
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
 
-function run(bin, args, env) {
+function exec(bin, args, env) {
   return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const p = spawn(bin, args, { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     let err = "";
-    p.stderr.on("data", (d) => (err += d));
-    p.on("error", reject);
-    p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(bin)} exited ${code}: ${err.slice(0, 300)}`))));
+    const timer = setTimeout(() => { p.kill("SIGKILL"); reject(new Error(`${path.basename(bin)} took longer than ${LOCAL_TIMEOUT_MS / 60000} minutes`)); }, LOCAL_TIMEOUT_MS);
+    p.stderr.on("data", (d) => { err = (err + d).slice(-4000); });
+    p.on("error", (e) => { clearTimeout(timer); reject(e); });
+    p.on("close", (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`${path.basename(bin)} exited ${code}: ${err.slice(-300)}`)); });
   });
 }
 
-// Fold every provider's shape into { provider, text, segments:[{start,end,text,words?}], ... }.
-function normalize(j, provider) {
-  if (!j || typeof j !== "object") return { provider, text: String(j ?? ""), segments: [] };
-  const out = { provider, text: (j.text || "").trim(), segments: [] };
+// Every provider's shape -> { provider, text, segments:[{start,end,text,words?}], language?, duration? }.
+export function normalize(j, provider) {
+  if (!j || typeof j !== "object") return { provider, text: String(j ?? "").trim(), segments: [] };
+  if (Array.isArray(j.transcription)) return fromWhisperCpp(j, provider);
+  const out = { provider, text: String(j.text || "").trim(), segments: [] };
   if (j.language) out.language = j.language;
-  if (j.duration != null) out.duration = j.duration;
-
-  const allWords = Array.isArray(j.words)
-    ? j.words.map((w) => ({ word: (w.word ?? w.text ?? "").trim(), start: num(w.start), end: num(w.end) }))
-    : null;
-
+  if (j.duration != null) out.duration = num(j.duration);
+  const word = (w) => ({ word: String(w.word ?? w.text ?? "").trim(), start: num(w.start), end: num(w.end) });
+  const allWords = Array.isArray(j.words) ? j.words.map(word) : null;
   if (Array.isArray(j.segments) && j.segments.length) {
     for (const s of j.segments) {
-      const seg = { start: num(s.start), end: num(s.end), text: (s.text || "").trim() };
-      const words = Array.isArray(s.words) ? s.words : (allWords ? allWords.filter((w) => w.start >= seg.start - 0.001 && w.end <= seg.end + 0.001) : null);
-      if (words && words.length) seg.words = words.map((w) => ({ word: (w.word ?? w.text ?? "").trim(), start: num(w.start), end: num(w.end) }));
+      const seg = { start: num(s.start), end: num(s.end), text: String(s.text || "").trim() };
+      const words = Array.isArray(s.words) ? s.words.map(word) : allWords?.filter((w) => w.start >= seg.start - 0.001 && w.end <= seg.end + 0.001);
+      if (words?.length) seg.words = words;
       out.segments.push(seg);
     }
   } else if (out.text) {
-    // No timestamps from this provider: one segment spanning the clip.
-    out.segments.push({ start: 0, end: num(j.duration) || 0, text: out.text, ...(allWords ? { words: allWords } : {}) });
+    out.segments.push({ start: 0, end: num(j.duration), text: out.text, ...(allWords?.length ? { words: allWords } : {}) });
   }
-  if (!out.text && out.segments.length) out.text = out.segments.map((s) => s.text).join(" ").trim();
+  if (!out.text) out.text = out.segments.map((s) => s.text).join(" ").trim();
   return out;
 }
-const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
-// A deterministic fake for tests: splits audio length into fake timed lines.
-export function fakeTranscriber(lines) {
-  return async (buf) => {
-    const words = (lines || ["hello world", "this is a test"]);
-    const per = Math.max(1, Math.round((buf.length % 97) / 10) + 1);
-    const segments = words.map((text, i) => ({ start: i * per, end: (i + 1) * per, text }));
-    return { text: words.join(" "), segments, language: "en", duration: words.length * per, _hash: crypto.createHash("sha1").update(buf).digest("hex").slice(0, 8) };
-  };
+// whisper.cpp -ojf: { result:{language}, transcription:[{ offsets:{from,to} (ms), text, tokens:[{ text, offsets }] }] }.
+function fromWhisperCpp(j, provider) {
+  const segments = j.transcription.map((s) => {
+    const seg = { start: num(s.offsets?.from) / 1000, end: num(s.offsets?.to) / 1000, text: String(s.text || "").trim() };
+    const words = [];
+    for (const t of Array.isArray(s.tokens) ? s.tokens : []) {
+      const text = String(t.text || "");
+      if (!text.trim() || /^\[_.*\]$|^<\|.*\|>$/.test(text.trim())) continue; // special tokens: [_BEG_], [_TT_n], <|endoftext|>
+      const tok = { word: text.trim(), start: num(t.offsets?.from) / 1000, end: num(t.offsets?.to) / 1000 };
+      if (/^\s/.test(text) || !words.length) words.push(tok);
+      else { const last = words[words.length - 1]; last.word += text.trim(); last.end = tok.end; }
+    }
+    if (words.length) seg.words = words;
+    return seg;
+  }).filter((s) => s.text);
+  const out = { provider, text: segments.map((s) => s.text).join(" ").trim(), segments };
+  if (j.result?.language) out.language = j.result.language;
+  if (segments.length) out.duration = segments[segments.length - 1].end;
+  return out;
 }
+
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);

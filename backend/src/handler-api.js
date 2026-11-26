@@ -1,102 +1,83 @@
-// The API a feature handler is given: (req, res, ctx). This runs INSIDE the
-// feature's worker. Anything that touches shared resources (kv, blob, the
-// network, secrets, the transcribe capability) is an RPC to the parent, which
-// is the trusted side that enforces scoping and the manifest's allowlists —
-// so a feature cannot name another feature's data or reach an undeclared host
-// even if it tries. Jobs run locally in the worker.
+// What a feature's code is given. This runs INSIDE the feature's worker.
+// Everything shared (kv, blob, jobs, push, the network, secrets, transcribe)
+// is an RPC to the parent, which scopes it to this feature and enforces the
+// manifest. ctx.db is the feature's own SQLite database, opened in the worker.
 
-import crypto from "node:crypto";
-
-// Build the request object handed to a handler.
+// The request handed to a route handler.
 export function buildReq({ method, path, query, headers, params, body }) {
   const buf = body ? Buffer.from(body) : Buffer.alloc(0);
   return {
-    method, path, params: params || {},
-    query: query || {},
-    headers: headers || {},
+    method, path, params: params || {}, query: query || {}, headers: headers || {},
     get length() { return buf.length; },
     bytes() { return buf; },
     text() { return buf.toString("utf8"); },
     json() { return buf.length ? JSON.parse(buf.toString("utf8")) : null; },
-    // The body was buffered (to the feature's bodyBytes limit) before the
-    // handler ran; stream() replays it as an async iterator.
-    async *stream(chunk = 64 * 1024) { for (let i = 0; i < buf.length; i += chunk) yield buf.subarray(i, i + chunk); },
   };
 }
 
-// Build the response helper. `emit` posts a message to the parent; `transfer`
-// lists ArrayBuffers to move.
+// The response helper. `emit(msg, transfer)` posts to the parent.
 export function buildRes(rid, emit) {
   let statusCode = 200;
-  const extraHeaders = {};
-  let sentHead = false;
-  let done = false;
+  const extra = {};
+  let started = false, done = false;
 
   function head(status, headers) {
-    if (sentHead) throw new Error("response already started");
-    sentHead = true;
-    emit({ type: "res-head", rid, status: status ?? statusCode, headers: { ...extraHeaders, ...headers } });
+    if (started || done) throw new Error("response already started");
+    started = true;
+    emit({ type: "res-head", rid, status: status ?? statusCode, headers: { ...extra, ...lower(headers) } });
   }
   function finish(status, headers, body, contentType) {
-    if (done) throw new Error("response already sent");
+    if (started || done) throw new Error("response already sent");
     done = true;
-    const h = { ...extraHeaders, ...headers };
-    if (contentType && !hasHeader(h, "content-type")) h["content-type"] = contentType;
-    const ab = body ? toArrayBuffer(body) : null;
+    const h = { ...extra, ...lower(headers) };
+    if (contentType && !h["content-type"]) h["content-type"] = contentType;
+    const ab = body ? toAb(body) : null;
     emit({ type: "res-full", rid, status: status ?? statusCode, headers: h, body: ab }, ab ? [ab] : []);
   }
+  const chunk = (c) => { if (done) return; const ab = toAb(c); emit({ type: "res-chunk", rid, chunk: ab }, [ab]); };
+  const end = () => { if (!done) { done = true; emit({ type: "res-end", rid }); } };
 
   const res = {
     status(code) { statusCode = code; return res; },
-    header(k, v) { extraHeaders[String(k).toLowerCase()] = String(v); return res; },
-    json(obj, status, headers) { finish(status, headers, Buffer.from(JSON.stringify(obj ?? null)), "application/json; charset=utf-8"); },
-    text(str, status, headers) { finish(status, headers, Buffer.from(String(str)), "text/plain; charset=utf-8"); },
-    binary(buf, contentType = "application/octet-stream", status, headers) { finish(status, headers, Buffer.isBuffer(buf) ? buf : Buffer.from(buf), contentType); },
+    header(k, v) { extra[String(k).toLowerCase()] = String(v); return res; },
+    json(obj, status, headers) { finish(status, headers, JSON.stringify(obj ?? null), "application/json; charset=utf-8"); },
+    text(str, status, headers) { finish(status, headers, String(str), "text/plain; charset=utf-8"); },
+    binary(buf, contentType = "application/octet-stream", status, headers) { finish(status, headers, buf, contentType); },
     empty(status = 204, headers) { finish(status, headers, null); },
-    // Server-sent events. Returns a writer; call close() when finished.
+    // Server-sent events on this one response. For pushes that outlive a
+    // request, use ctx.push and the /_morse/events feed instead.
     sse(headers) {
-      head(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", ...headers });
+      head(200, { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers });
       return {
-        send(data, { event, id, retry } = {}) {
-          if (done) return;
+        send(data, { event, id } = {}) {
           let s = "";
           if (id != null) s += `id: ${id}\n`;
           if (event) s += `event: ${event}\n`;
-          if (retry != null) s += `retry: ${retry}\n`;
-          const payload = typeof data === "string" ? data : JSON.stringify(data);
-          for (const line of payload.split("\n")) s += `data: ${line}\n`;
-          s += "\n";
-          const ab = toArrayBuffer(Buffer.from(s));
-          emit({ type: "res-chunk", rid, chunk: ab }, [ab]);
+          for (const line of (typeof data === "string" ? data : JSON.stringify(data)).split("\n")) s += `data: ${line}\n`;
+          chunk(s + "\n");
         },
-        comment(text) { const ab = toArrayBuffer(Buffer.from(`: ${text}\n\n`)); emit({ type: "res-chunk", rid, chunk: ab }, [ab]); },
-        close() { if (!done) { done = true; emit({ type: "res-end", rid }); } },
+        comment(text) { chunk(`: ${text}\n\n`); },
+        close: end,
       };
     },
-    // A raw binary/text stream. Returns { write, end }.
     stream(contentType = "application/octet-stream", headers) {
       head(200, { "content-type": contentType, ...headers });
-      return {
-        write(chunk) { if (done) return; const ab = toArrayBuffer(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); emit({ type: "res-chunk", rid, chunk: ab }, [ab]); },
-        end() { if (!done) { done = true; emit({ type: "res-end", rid }); } },
-      };
+      return { write: chunk, end };
     },
-    get _done() { return done; },
-    get _started() { return sentHead || done; },
+    get started() { return started || done; },
   };
   return res;
 }
 
-// Build ctx. `call(op, args, transfer?)` is the RPC to the parent; `emitLog`
-// ships a log line; `limits`/`id` describe the feature.
-export function buildCtx({ id, limits, call, emitLog, signal, jobs }) {
-  jobs = jobs || new Map();
-
+// ctx. `call(op, args, transfer?)` is the RPC to the parent.
+export function buildCtx({ id, limits, call, emitLog, signal, db }) {
   return {
-    id,
-    limits,
-    signal,
+    id, limits, signal,
     log: (...args) => emitLog("info", args),
+    get db() {
+      if (!db) throw new Error(`feature "${id}" has no database: add "database": { "migrations": "migrations" } (or true) to feature.json`);
+      return db;
+    },
     kv: {
       get: (k) => call("kv.get", { k }),
       set: (k, v) => call("kv.set", { k, v }),
@@ -104,56 +85,43 @@ export function buildCtx({ id, limits, call, emitLog, signal, jobs }) {
       list: (prefix) => call("kv.list", { prefix }),
     },
     blob: {
-      put: (k, buf) => { const ab = toArrayBuffer(Buffer.isBuffer(buf) ? buf : Buffer.from(buf)); return call("blob.put", { k, buf: ab }, [ab]); },
+      put: (k, buf) => { const ab = toAb(buf); return call("blob.put", { k, buf: ab }, [ab]); },
       get: async (k) => { const r = await call("blob.get", { k }); return r ? Buffer.from(r) : null; },
       delete: (k) => call("blob.delete", { k }),
       list: (prefix) => call("blob.list", { prefix }),
     },
-    secrets: {
-      get: (name) => call("secrets.get", { name }),
+    jobs: {
+      // Run a declared job later (or now). opts: { at (Date | ms epoch | ISO), delayMs, key, attempts }.
+      schedule: (job, payload, opts = {}) => call("jobs.schedule", { job, payload, opts: { ...opts, at: opts.at instanceof Date ? opts.at.getTime() : opts.at } }),
+      cancel: (idOrKey) => call("jobs.cancel", { id: idOrKey }),
+      get: (idOrKey) => call("jobs.get", { id: idOrKey }),
+      list: (filter) => call("jobs.list", { filter: filter || {} }),
     },
+    // Deliver an event to this feature's clients (GET /f/<id>/_morse/events).
+    push: (channel, data) => call("push", { channel, data }),
+    secrets: { get: (name) => call("secrets.get", { name }) },
     async fetch(url, init = {}) {
-      let bodyAb = null;
-      const transfer = [];
-      if (init.body != null) {
-        const b = Buffer.isBuffer(init.body) ? init.body : Buffer.from(typeof init.body === "string" ? init.body : JSON.stringify(init.body));
-        bodyAb = toArrayBuffer(b); transfer.push(bodyAb);
-      }
-      const r = await call("fetch", { url, method: init.method || "GET", headers: init.headers || {}, body: bodyAb }, transfer);
-      const body = r.body ? Buffer.from(r.body) : Buffer.alloc(0);
+      let body = null;
+      if (init.body != null) body = toAb(typeof init.body === "string" || Buffer.isBuffer(init.body) || init.body instanceof Uint8Array || init.body instanceof ArrayBuffer ? init.body : JSON.stringify(init.body));
+      const r = await call("fetch", { url: String(url), method: init.method || "GET", headers: init.headers || {}, body }, body ? [body] : []);
+      const buf = r.body ? Buffer.from(r.body) : Buffer.alloc(0);
       return {
         status: r.status, ok: r.ok, headers: r.headers,
-        arrayBuffer: async () => toArrayBuffer(body),
-        bytes: async () => body,
-        text: async () => body.toString("utf8"),
-        json: async () => JSON.parse(body.toString("utf8")),
+        arrayBuffer: async () => toAb(buf), bytes: async () => buf,
+        text: async () => buf.toString("utf8"), json: async () => JSON.parse(buf.toString("utf8")),
       };
     },
     capabilities: {
-      transcribe: async (audio, opts = {}) => {
-        const b = Buffer.isBuffer(audio) ? audio : Buffer.from(audio);
-        const ab = toArrayBuffer(b);
-        return call("transcribe", { audio: ab, opts }, [ab]);
-      },
-    },
-    jobs: {
-      start(fn, meta) {
-        const jobId = crypto.randomUUID();
-        const job = { id: jobId, state: "running", startedAt: Date.now(), meta: meta || null, result: null, error: null, endedAt: null };
-        jobs.set(jobId, job);
-        Promise.resolve().then(() => fn({ id: jobId, signal }))
-          .then((result) => { job.state = "done"; job.result = result ?? null; job.endedAt = Date.now(); })
-          .catch((e) => { job.state = "error"; job.error = String(e?.message || e); job.endedAt = Date.now(); });
-        return jobId;
-      },
-      status(jobId) { const j = jobs.get(jobId); return j ? { ...j } : null; },
-      list() { return [...jobs.values()].map((j) => ({ ...j })); },
+      transcribe: (audio, opts = {}) => { const ab = toAb(audio); return call("transcribe", { audio: ab, opts }, [ab]); },
     },
   };
 }
 
-function hasHeader(h, name) { return Object.keys(h).some((k) => k.toLowerCase() === name); }
-function toArrayBuffer(buf) {
-  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+function lower(h) { const o = {}; for (const [k, v] of Object.entries(h && typeof h === "object" ? h : {})) o[String(k).toLowerCase()] = String(v); return o; }
+// A fresh ArrayBuffer holding exactly these bytes (safe to transfer).
+export function toAb(x) {
+  const b = typeof x === "string" ? Buffer.from(x) : x instanceof ArrayBuffer ? Buffer.from(new Uint8Array(x)) : Buffer.from(x.buffer ? new Uint8Array(x.buffer, x.byteOffset, x.byteLength) : x);
+  const ab = new ArrayBuffer(b.length);
+  new Uint8Array(ab).set(b);
+  return ab;
 }

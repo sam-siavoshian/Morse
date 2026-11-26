@@ -1,49 +1,72 @@
-// Docker mode. The daemon may not be available on this box (CI, sandboxes), so
-// the real container run is skipped cleanly when `docker info` fails. The
-// Dockerfile is still checked for the invariants the architecture requires.
-import { tempDir } from "../helpers/home.js";
-import { test, before } from "node:test";
+// Docker mode, end to end through the manager: build, run, deploy a feature
+// with a database and a job, check what the container can and cannot touch,
+// and that state survives a container replacement. Skipped (with the reason)
+// when no Docker daemon answers.
+import { home } from "../helpers/home.js";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { promises as fs } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
+import path from "node:path";
+import { EXAMPLES, until } from "./helpers.js";
 
-const ROOT = path.resolve(fileURLToPath(new URL("../../", import.meta.url)));
-const dockerOk = () => new Promise((r) => { const p = execFile("docker", ["info"], { timeout: 4000 }, (e) => r(!e)); p.on("error", () => r(false)); });
+const mgr = await import("../../src/backend/index.js");
+const docker = (...args) => new Promise((res, rej) => execFile("docker", args, (e, so, se) => (e ? rej(new Error(se || e.message)) : res(so.trim()))));
+const available = await mgr.dockerAvailable();
+after(async () => { await mgr.stop().catch(() => {}); });
 
-let mgr;
-before(async () => { mgr = await import("../../src/backend/index.js"); });
+const PROBE = {
+  "feature.json": JSON.stringify({ id: "probe", routes: [{ method: "GET", path: "/try", handler: "t" }] }),
+  "handler.js": `import fs from "node:fs";
+    const attempt = (fn) => { try { fn(); return "allowed"; } catch (e) { return e.code; } };
+    export const t = (q, r) => r.json({
+      writeApp: attempt(() => fs.writeFileSync("/app/x", "x")),
+      writeRoot: attempt(() => fs.writeFileSync("/x", "x")),
+      readToken: attempt(() => fs.readFileSync("/data/token")),
+      writeTmp: attempt(() => fs.writeFileSync("/tmp/x", "x")),
+      uid: process.getuid(),
+    });`,
+};
 
-test("Dockerfile exists and is non-root, read-only-friendly, volume-mounted", async () => {
-  const df = await fs.readFile(path.join(ROOT, "backend", "Dockerfile"), "utf8");
-  assert.match(df, /USER\s+(?!root)\w/, "runs as a non-root user");
-  assert.match(df, /VOLUME|\/data/, "features + data live on a mounted volume");
-  assert.match(df, /127\.0\.0\.1|0\.0\.0\.0/, "binds a host for the published loopback mapping");
-  assert.match(df, /server\.js/, "entrypoint runs the same server.js");
-});
-
-test("manager.dockerAvailable reflects the environment", async () => {
-  const ours = await mgr.dockerAvailable();
-  const ref = await dockerOk();
-  assert.equal(ours, ref);
-});
-
-test("with docker:false the manager uses process mode", async () => {
-  const a = await mgr.ensureRunning({ docker: false });
-  assert.equal(a.mode, "process");
-  await mgr.stop();
-});
-
-test("docker run end-to-end", { skip: !(await dockerOk()) ? "docker daemon not available" : false }, async () => {
-  // Build and run through the manager in docker mode, then hit /health.
-  // The Dockerfile copies both backend/ and src/shared/, so the build context
-  // is the repo root with -f pointing at the Dockerfile — not backend/.
-  await new Promise((res, rej) => execFile("docker", ["build", "-f", path.join(ROOT, "backend", "Dockerfile"), "-t", "morse-backend:test", ROOT], { timeout: 180000 }, (e) => e ? rej(e) : res()));
-  process.env.MORSE_BACKEND_IMAGE = "morse-backend:test";
-  const a = await mgr.ensureRunning({ mode: "docker" });
+test("docker mode: build, run, deploy, persist", { skip: available ? false : "no Docker daemon answers `docker info`", timeout: 600_000 }, async () => {
+  const a = await mgr.ensureRunning({ mode: "docker", timeoutMs: 60_000 });
   assert.equal(a.mode, "docker");
   const st = await mgr.status();
   assert.equal(st.running, true);
+  assert.equal(st.health.pid, 1, "the server is PID 1 in the container");
+
+  const name = (await docker("ps", "--filter", "label=morse.backend=1", "--format", "{{.Names}}")).split("\n").find((n) => n.startsWith("morse-backend-"));
+  const info = JSON.parse(await docker("inspect", name))[0];
+  assert.equal(info.HostConfig.ReadonlyRootfs, true);
+  assert.deepEqual(info.HostConfig.CapDrop, ["ALL"]);
+  assert.deepEqual(info.HostConfig.PortBindings["8787/tcp"].map((b) => b.HostIp), ["127.0.0.1"], "published on loopback only");
+  assert.equal(info.Config.User, process.platform === "linux" ? `${process.getuid()}:${process.getgid()}` : "node");
+  assert.equal([...info.Args, ...info.Config.Cmd].some((x) => x.includes(a.token)), false, "token not on a command line");
+  assert.deepEqual(info.Mounts.filter((m) => m.Type === "bind").map((m) => m.Destination).sort(), ["/data/features", "/data/state"], "only features and data are mounted from the host, not the token");
+
+  // A full-stack feature works in the container: database, job, push.
+  assert.equal((await mgr.deployFeature(path.join(EXAMPLES, "send-later"))).ok, true);
+  const q = await mgr.call("send-later", "/messages", { method: "POST", body: { conversation: "c", text: "from docker", sendAt: Date.now() + 300 } });
+  assert.equal(q.status, 201, JSON.stringify(q.body));
+  await until(async () => (await mgr.call("send-later", "/due")).body.messages.length === 1, { timeoutMs: 10_000 });
+  const ev = await mgr.call("send-later", "/_morse/events?since=0&channel=due");
+  assert.equal(ev.body.events[0].data.text, "from docker");
+  const dbFile = path.join(home, "backend", "data", "db", "send-later.sqlite");
+  assert.equal(statSync(dbFile).uid, process.getuid(), "written on the host as the host user");
+
+  // What feature code can touch inside the container.
+  await mgr.deployFeature({ files: PROBE });
+  const p = (await mgr.call("probe", "/try")).body;
+  assert.equal(p.writeApp, "EROFS");
+  assert.equal(p.writeRoot, "EROFS");
+  assert.equal(p.readToken, "ENOENT");
+  assert.equal(p.writeTmp, "allowed");
+
+  // Replace the container: features and data are still there.
   await mgr.stop();
+  assert.equal((await docker("ps", "-a", "--filter", `name=^${name}$`, "--format", "{{.Names}}")), "", "container removed");
+  await mgr.ensureRunning({ mode: "docker", timeoutMs: 60_000 });
+  const list = await mgr.call("send-later", "/messages");
+  assert.equal(list.body.messages[0].text, "from docker");
+  assert.equal(list.body.messages[0].status, "due");
 });

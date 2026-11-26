@@ -1,21 +1,16 @@
-# The Morse Backend as a small, non-root, read-only-rootfs-friendly image.
-# Zero npm dependencies, so there is nothing to install — just copy the source.
-# Features and their data live on a mounted volume at /data, not in the image.
+# The Morse Backend image. Build context: this folder (backend/).
+#   docker build -t morse-backend backend
+# Zero npm dependencies, so nothing is installed: the image is node + this
+# source. Features and their data are bind-mounted at /data/features and
+# /data/state by the manager (src/backend), never baked in.
 #
-# The server is the SAME code as `node backend/server.js` on the host; only the
-# port binding differs (0.0.0.0 inside the container, published to 127.0.0.1 on
-# the host by the manager: `-p 127.0.0.1:<port>:8787`).
+# The server is the same code as `node backend/server.js`; only the bind host
+# differs (0.0.0.0 inside the container, published on the host's 127.0.0.1).
 FROM node:22-alpine
 
-# Non-root. node:alpine already ships an unprivileged `node` user (uid 1000).
 WORKDIR /app
-
-# Only the backend tree plus the one shared module it imports. A top-level
-# package.json marks the whole tree as ES modules (there is no repo-root
-# package.json inside the image), so src/shared/paths.js parses as ESM.
-COPY --chown=node:node backend/ ./backend/
-COPY --chown=node:node src/shared/ ./src/shared/
-RUN echo '{"type":"module"}' > /app/package.json && chown node:node /app/package.json
+COPY server.js package.json ./
+COPY src/ ./src/
 
 ENV NODE_ENV=production \
     MORSE_BACKEND_HOST=0.0.0.0 \
@@ -23,13 +18,11 @@ ENV NODE_ENV=production \
     MORSE_BACKEND_FEATURES=/data/features \
     MORSE_BACKEND_DATA=/data/state
 
-# Features + per-feature kv/blob state persist here, outside the (read-only) rootfs.
-VOLUME ["/data"]
-RUN mkdir -p /data && chown -R node:node /data
-
+# Mount points, writable by the image's unprivileged `node` user for when the
+# manager runs the container as that user (Docker Desktop on macOS/Windows).
+RUN mkdir -p /data/features /data/state && chown -R node:node /data
 USER node
 EXPOSE 8787
 
-# The container only ever listens on loopback as published by the host; the
-# bearer token is injected as MORSE_BACKEND_TOKEN at `docker run`.
-CMD ["node", "backend/server.js"]
+# node:sqlite prints an ExperimentalWarning on Node 22; it is expected.
+CMD ["node", "--disable-warning=ExperimentalWarning", "server.js"]

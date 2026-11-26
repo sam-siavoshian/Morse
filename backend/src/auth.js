@@ -1,72 +1,49 @@
-// Why a random web page in the user's browser can't drive this server:
+// Who may talk to the Morse Backend: a client on this machine that holds the
+// per-install bearer token. Three checks, all on every request:
 //
-//  1. It binds 127.0.0.1 only (see server.js) — not reachable off-box.
-//  2. The Host header must be a loopback name. An attacker who points
-//     evil.example.com at 127.0.0.1 (DNS rebinding) still sends
-//     "Host: evil.example.com", which we reject. So only real loopback
-//     clients get through.
-//  3. Every data path requires the per-install bearer token, which is a
-//     secret a foreign web page cannot read. This is the real gate.
-//  4. CORS response headers are added only once that token has been verified,
-//     so even if a page could reach the port it could not read a response.
-//
-// Preflight (OPTIONS) carries no Authorization header by design, so it is
-// answered on the loopback-Host check alone; the actual request it clears
-// still needs the token.
+//  1. Host must be a loopback name. The server binds 127.0.0.1 (the container
+//     publishes only on the host's 127.0.0.1), and a page that points its own
+//     domain at 127.0.0.1 (DNS rebinding) still sends its own Host, so it is
+//     refused here.
+//  2. Origin, when a browser sends one, must be loopback too. Nothing in Morse
+//     calls this server from a browser page (the web adapter calls it from
+//     Node, see src/adapters/web/backend-bridge.js), so the server sends no
+//     CORS headers at all: a page on any origin cannot read a response, and a
+//     cross-origin request with an Authorization header fails its preflight.
+//  3. Authorization: Bearer <token>, compared in constant time. This is the
+//     real gate; 1 and 2 stop a browser from being used to reach it.
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+import crypto from "node:crypto";
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 export function hostOk(req) {
-  const host = (req.headers.host || "").toLowerCase();
-  if (!host) return false;
+  const host = String(req.headers.host || "").toLowerCase();
   const name = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];
-  return LOOPBACK_HOSTS.has(name);
+  return LOOPBACK.has(name);
 }
 
-// Origin, when present, must also be loopback. (Non-browser clients send none.)
 export function originOk(req) {
   const origin = req.headers.origin;
-  if (!origin) return true;
+  if (origin == null) return true;
   try {
     const u = new URL(origin);
-    const name = u.hostname;
-    return LOOPBACK_HOSTS.has(name) || LOOPBACK_HOSTS.has(`[${name}]`);
+    return (u.protocol === "http:" || u.protocol === "https:") && LOOPBACK.has(u.hostname);
   } catch { return false; }
 }
 
 export function tokenOk(req, token) {
-  const h = req.headers.authorization || "";
-  const m = /^Bearer\s+(.+)$/i.exec(h);
-  if (!m) return false;
-  return timingSafeEqual(m[1], token);
+  const m = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(String(req.headers.authorization || ""));
+  if (!m || !token) return false;
+  const a = crypto.createHash("sha256").update(m[1]).digest();
+  const b = crypto.createHash("sha256").update(String(token)).digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
-export function corsHeaders(req) {
-  const origin = req.headers.origin;
-  const h = {
-    "access-control-allow-origin": origin || "*",
-    "access-control-allow-methods": "GET,POST,PUT,DELETE,PATCH,OPTIONS",
-    "access-control-allow-headers": "authorization,content-type,x-morse-feature",
-    "access-control-max-age": "600",
-    vary: "Origin",
-  };
-  return h;
-}
-
-// Returns null when the request may proceed, else { status, body } to send.
+// null when the request may proceed, else { status, error }.
 export function guard(req, token) {
-  if (!hostOk(req)) return { status: 403, body: { error: "forbidden: non-loopback Host (possible DNS rebinding)" } };
-  if (!originOk(req)) return { status: 403, body: { error: "forbidden: non-loopback Origin" } };
-  if (req.method === "OPTIONS") return null; // handled as preflight by the server
-  if (!tokenOk(req, token)) return { status: 401, body: { error: "unauthorized: missing or bad bearer token" } };
+  if (!hostOk(req)) return { status: 403, error: "forbidden: Host is not a loopback name" };
+  if (!originOk(req)) return { status: 403, error: "forbidden: Origin is not loopback" };
+  if (!tokenOk(req, token)) return { status: 401, error: "unauthorized: missing or wrong bearer token" };
   return null;
-}
-
-function timingSafeEqual(a, b) {
-  const ba = Buffer.from(String(a)), bb = Buffer.from(String(b));
-  if (ba.length !== bb.length) { // still compare to avoid early-out leak
-    let x = 0; for (let i = 0; i < Math.max(ba.length, bb.length); i++) x |= (ba[i] || 0) ^ (bb[i] || 0); return false;
-  }
-  let x = 0; for (let i = 0; i < ba.length; i++) x |= ba[i] ^ bb[i];
-  return x === 0;
 }

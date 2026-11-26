@@ -1,40 +1,44 @@
-// Resolve the server's runtime config from Morse settings + environment. The
-// manager normally sets the env (token, port, dirs); everything has a sane
-// default so `node backend/server.js` also runs standalone.
+// The server's runtime config, from its environment only. The manager
+// (src/backend) reads Morse's settings on the host and passes what the server
+// needs as these variables, the same way in a child process and in Docker.
+//
+//   MORSE_BACKEND_TOKEN       bearer token (a random one is made and announced if unset)
+//   MORSE_BACKEND_HOST/PORT   bind address (127.0.0.1 / 0 = OS picks)
+//   MORSE_BACKEND_FEATURES    feature folders
+//   MORSE_BACKEND_DATA        server.sqlite, feature databases, blobs
+//   MORSE_TRANSCRIBE_PROVIDER auto | local | openai | off
+//   MORSE_OPENAI_API_KEY, MORSE_OPENAI_BASE_URL, MORSE_OPENAI_TRANSCRIBE_MODEL
+//   MORSE_WHISPER_BIN, MORSE_WHISPER_MODEL
+//   MORSE_SECRET_<NAME>       a secret features may request as "<name>" (lowercased)
 
-import { promises as fs } from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
-import { paths } from "../../src/shared/paths.js";
+import os from "node:os";
+import path from "node:path";
 
-export async function loadConfig(env = process.env) {
-  let settings = {};
-  try { settings = JSON.parse(await fs.readFile(paths.settings, "utf8")); } catch {}
-  const b = (settings && settings.backend) || {};
-  const t = b.transcribe || settings.transcribe || {};
-
-  const token = env.MORSE_BACKEND_TOKEN || b.token || crypto.randomBytes(32).toString("hex");
-  const host = env.MORSE_BACKEND_HOST || "127.0.0.1";
-  const port = env.MORSE_BACKEND_PORT != null ? Number(env.MORSE_BACKEND_PORT) : (b.port != null ? Number(b.port) : 0);
-  const featuresDir = env.MORSE_BACKEND_FEATURES || paths.backendFeatures;
-  const dataDir = env.MORSE_BACKEND_DATA || path.join(paths.backend, "data");
-
-  // Secrets a feature may request by declared name: Morse settings, plus any
-  // MORSE_SECRET_<NAME> in the environment (the manager injects configured ones).
-  const secrets = { ...(b.secrets || {}) };
+export function loadConfig(env = process.env) {
+  const home = path.join(env.MORSE_HOME || path.join(os.homedir(), ".morse"), "backend");
+  const generated = !env.MORSE_BACKEND_TOKEN;
+  const secrets = {};
   for (const [k, v] of Object.entries(env)) {
     const m = /^MORSE_SECRET_(.+)$/.exec(k);
-    if (m) secrets[m[1].toLowerCase()] = v;
+    if (m && v) secrets[m[1].toLowerCase()] = v;
   }
-
-  const transcribeCfg = {
-    provider: env.MORSE_TRANSCRIBE_PROVIDER || t.provider || "auto",
-    openai: {
-      baseUrl: env.MORSE_OPENAI_BASE_URL || t.openai?.baseUrl || "https://api.openai.com/v1",
-      apiKey: env.MORSE_OPENAI_API_KEY || t.openai?.apiKey || null,
-      model: env.MORSE_OPENAI_TRANSCRIBE_MODEL || t.openai?.model || "whisper-1",
+  return {
+    token: env.MORSE_BACKEND_TOKEN || crypto.randomBytes(32).toString("hex"),
+    tokenGenerated: generated,
+    host: env.MORSE_BACKEND_HOST || "127.0.0.1",
+    port: Number(env.MORSE_BACKEND_PORT || 0),
+    featuresDir: env.MORSE_BACKEND_FEATURES || path.join(home, "features"),
+    dataDir: env.MORSE_BACKEND_DATA || path.join(home, "data"),
+    secrets,
+    transcribeCfg: {
+      provider: env.MORSE_TRANSCRIBE_PROVIDER || "auto",
+      openai: {
+        baseUrl: env.MORSE_OPENAI_BASE_URL || "https://api.openai.com/v1",
+        apiKey: env.MORSE_OPENAI_API_KEY || null,
+        model: env.MORSE_OPENAI_TRANSCRIBE_MODEL || "whisper-1",
+      },
     },
+    env,
   };
-
-  return { token, host, port, featuresDir, dataDir, secrets, transcribeCfg, env };
 }

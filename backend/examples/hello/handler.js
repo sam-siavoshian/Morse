@@ -1,11 +1,7 @@
-// The smallest real feature. Each export is a route handler named by
-// feature.json. Signature: (req, res, ctx).
-//   req  — { method, path, params, query, headers, length,
-//            bytes(), text(), json(), stream() }
-//   res  — json(obj,status?) · text() · binary(buf,type?) · empty(status?)
-//          · sse() -> { send, comment, close } · stream(type) -> { write, end }
-//          · status(n)/header(k,v) chainable. (Returning a value also sends JSON.)
-//   ctx  — id, limits, log, kv, blob, fetch, secrets, capabilities, jobs, signal
+// The smallest real feature, and a template. Each export named in
+// feature.json is a route handler: (req, res, ctx). See backend/README.md for
+// the whole contract (req, res, ctx.db, ctx.kv, ctx.blob, ctx.jobs, ctx.push,
+// ctx.fetch, ctx.secrets, ctx.capabilities).
 
 export function ping(req, res) {
   res.json({ ok: true, feature: "hello", at: Date.now() });

@@ -1,151 +1,229 @@
 # Morse Backend
 
-A small local server that hosts the **supplementary features** a mod needs —
-the third box in Morse's picture. A normal app is a client plus its vendor's
-backend (which Morse never touches). When a feature the user asked for needs
-server-side code, that code runs *here*, on a backend Morse spins up on the
-user's own machine, and the modded client talks to both.
+A small server Morse runs on the user's own machine to host the **new
+features** the user adds to apps they don't control. An app is a client plus
+its vendor's backend, which Morse never touches and which keeps doing
+everything it already did. When a feature needs server-side code, a database,
+background work or pushes, that part lives here, and the modded client talks to
+both backends.
 
-Motivating example (`examples/lyrics/`): add time-synced lyrics to a song that
-has none. The client captures the audio the user is **already playing**, posts
-it here, and this backend transcribes it into timestamped lines.
+Each feature is a folder: a `feature.json`, a handler module, and optionally SQL
+migrations. Features get their own SQLite database, a key-value store, blobs,
+persisted jobs (one-off and recurring), a push channel to their client part,
+and, only if declared, outbound hosts, secrets and the `transcribe` capability.
 
-Zero runtime dependencies (`node:http` and friends), so it starts in well under
-a second and the Docker image is tiny.
+Zero npm dependencies (`node:http`, `node:sqlite`, `node:worker_threads`).
+Needs Node ≥ 22.13 (for `node:sqlite` without a flag). Cold start is ~150 ms.
+
+Examples:
+
+- [`examples/send-later/`](examples/send-later/): scheduled send for a chat app.
+  The client part queues a message; the feature stores it in its database and
+  schedules a job; at the time, it pushes the message back to the client part,
+  which sends it through the app itself and confirms. A recurring job re-pushes
+  anything unconfirmed. [`client.js`](examples/send-later/client.js) is the
+  client half.
+- [`examples/lyrics/`](examples/lyrics/): synced lyrics for a song that has
+  none. The client part posts the audio the user is already playing, in chunks;
+  the feature transcribes exactly those bytes into timed lines.
+- [`examples/hello/`](examples/hello/): the smallest feature; a template.
 
 ## Running
 
-```sh
-# plain process (what the manager does when Docker is absent)
-MORSE_BACKEND_TOKEN=$(openssl rand -hex 32) node backend/server.js
-# → {"morseBackend":true,"version":"2.0.0","host":"127.0.0.1","port":NNNNN,...}
+The manager in `src/backend` starts it (`ensureRunning()`): in Docker when a
+daemon answers, else as a child process; `backendMode` in Morse settings
+(`auto` · `docker` · `node` · `off`) overrides that. By hand:
 
-# Docker (what the manager does when Docker is present)
-docker build -t morse-backend:local backend
-docker run -d --name morse-backend --read-only --tmpfs /tmp \
-  -p 127.0.0.1:8787:8787 -e MORSE_BACKEND_TOKEN=... -v ~/.morse/backend:/data \
-  morse-backend:local
+```sh
+node backend/server.js                      # prints {"morseBackend":true,...,"port":N,"token":"..."}
+docker build -t morse-backend backend       # build context is backend/
 ```
 
-Normally you don't run it by hand — the manager in `src/backend` does
-(`ensureRunning()`), picking Docker or a child process, generating the token,
-and waiting for health.
+The manager runs the container like this (token and keys go in as `-e NAME`,
+values from its environment, never on the command line):
 
-### Environment
+```
+docker run -d --name morse-backend-<hash of ~/.morse> --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges --memory 2g --pids-limit 256 \
+  -p 127.0.0.1:<port>:8787 \
+  -v ~/.morse/backend/features:/data/features -v ~/.morse/backend/data:/data/state \
+  --user <see below> -e MORSE_BACKEND_TOKEN ... morse-backend:<hash of the source>
+```
 
-| var | default | meaning |
-|---|---|---|
-| `MORSE_BACKEND_TOKEN` | random | the bearer token every request must present |
-| `MORSE_BACKEND_HOST` | `127.0.0.1` | bind host (the container uses `0.0.0.0`, published to loopback) |
-| `MORSE_BACKEND_PORT` | `0` | `0` lets the OS pick; the chosen port is printed on stdout |
-| `MORSE_BACKEND_FEATURES` | `~/.morse/backend/features` | where feature folders live |
-| `MORSE_BACKEND_DATA` | `~/.morse/backend/data` | per-feature kv/blob state |
-| `MORSE_OPENAI_API_KEY`, `MORSE_OPENAI_BASE_URL` | – | transcribe via an OpenAI-compatible API |
-| `MORSE_TRANSCRIBE_PROVIDER` | `auto` | `auto` \| `openai` \| `whisper` |
-| `MORSE_WHISPER_BIN`, `MORSE_WHISPER_MODEL` | – | force a local whisper binary/model |
+The image tag is a hash of the server source, so a Morse upgrade builds a new
+image instead of running a stale one. Container user: on Linux with a rootful
+engine, the host uid:gid (the bind mounts keep host ownership); on rootless
+Docker, `0:0` (which is the host user inside the user namespace); on macOS and
+Windows (Docker Desktop and similar), the image's unprivileged `node` user, since
+the VM's file sharing writes as the host user whatever the container uid is.
+
+### Environment (set by the manager)
+
+| variable | meaning |
+|---|---|
+| `MORSE_BACKEND_TOKEN` | the bearer token (a random one is made and announced if unset) |
+| `MORSE_BACKEND_HOST`, `MORSE_BACKEND_PORT` | bind address; default `127.0.0.1`, `0` (OS picks, announced on stdout) |
+| `MORSE_BACKEND_FEATURES` | feature folders (`~/.morse/backend/features`) |
+| `MORSE_BACKEND_DATA` | `server.sqlite`, `db/<id>.sqlite`, `blob/<id>/` (`~/.morse/backend/data`) |
+| `MORSE_TRANSCRIBE_PROVIDER` | `auto` · `local` · `openai` · `off`, from the `transcription` setting |
+| `MORSE_OPENAI_API_KEY` (the manager also accepts `OPENAI_API_KEY`), `MORSE_OPENAI_BASE_URL`, `MORSE_OPENAI_TRANSCRIBE_MODEL` | an OpenAI-compatible transcription API |
+| `MORSE_WHISPER_BIN`, `MORSE_WHISPER_MODEL` | a local whisper binary / model (process mode; the image has none) |
+| `MORSE_SECRET_<NAME>` | a secret a feature may request as `<name>` (lowercased) |
 
 ## HTTP API
 
-All endpoints require `Authorization: Bearer <token>` and a loopback `Host`.
+Every request needs `Authorization: Bearer <token>`, a loopback `Host`, and, if
+a browser sends one, a loopback `Origin`.
 
 | method · path | does |
 |---|---|
-| `GET /health` | `{ ok, version, uptimeMs, features:[{id,state}], transcribe }` |
-| `GET /features` | every feature with state, routes, permissions, limits, `lastError` |
-| `PUT /features/:id` | deploy from a JSON bundle (`?dryRun=1` validates and returns the permission requests only) |
-| `DELETE /features/:id` | unload and delete a feature |
-| `GET /features/:id/logs` | recent log/stderr lines from the feature |
-| `ALL /f/:id/*` | routed to the feature's handler (JSON, binary, SSE/stream) |
+| `GET /health` | `{ ok, version, pid, uptimeMs, features:[{id,state}], transcribe }` |
+| `GET /features` | every feature: state, routes, jobs, schedules, permissions, limits, restarts, `lastError` |
+| `PUT /features/:id` | deploy `{ files }`; `?dryRun=1` validates only. 200 `{ ok, feature, permissions }` or 422 `{ ok:false, errors, rolledBack? }` |
+| `DELETE /features/:id` | unload it and delete its code **and all its data** |
+| `GET /features/:id/logs?limit=` | recent log lines `{ t, level, text }` |
+| `GET /features/:id/jobs?state=&limit=` | its jobs |
+| `GET /f/:id/_morse/events` | the feature's pushes (below) |
+| `ANY /f/:id/<path>` | the feature's own routes |
+
+A deploy bundle is `{ "files": { "<relative path>": "<utf-8 text>" | { "base64": "..." } } }`.
+It is written to a staging folder, swapped in, and started; if the new version
+does not load (syntax error, missing export, failed migration) the previous
+version is put back and keeps serving.
 
 ## Feature contract
-
-A feature is a folder with a `feature.json` and a handler module.
 
 ```jsonc
 // feature.json
 {
-  "id": "lyrics",                 // [a-z0-9][a-z0-9_-]{0,63}; must equal the folder name
-  "title": "Synced Lyrics",
+  "id": "send-later",            // [a-z0-9][a-z0-9_-]{0,63}; the folder name
+  "title": "Send Later",
   "description": "…",
-  "handler": "handler.js",        // relative module path
-  "routes": [
-    { "method": "POST", "path": "/transcribe", "handler": "transcribe" },
-    { "method": "GET",  "path": "/lyrics/:track", "handler": "getLyrics" }
+  "handler": "handler.js",       // module path inside the folder
+  "routes": [                    // served at /f/<id><path>; ":name" params, trailing "/*"
+    { "method": "POST", "path": "/messages", "handler": "create" }
   ],
+  "jobs": ["deliver", "sweep"],  // exports that may run as jobs
+  "schedules": [{ "job": "sweep", "every": "5m" }],   // recurring; "30s" … "1d", at least 10s
+  "database": { "migrations": "migrations" },        // or true for an empty database
   "permissions": {
-    "hosts": [],                  // outbound hostnames ctx.fetch may reach; [] = none
-    "secrets": [],                // secret names ctx.secrets may read
-    "capabilities": ["transcribe"]// built-in capabilities granted
+    "hosts": [],                 // hostnames (optionally :port) ctx.fetch may reach
+    "secrets": [],               // names ctx.secrets.get may read
+    "capabilities": []           // "transcribe"
   },
-  "limits": { "bodyBytes": 26214400, "timeoutMs": 120000, "memoryMb": 256 }
+  "limits": { "bodyBytes": 65536, "timeoutMs": 10000, "memoryMb": 64 }
 }
 ```
 
-```js
-// handler.js — one export per route (named in feature.json; "default" allowed)
-export async function transcribe(req, res, ctx) {
-  const audio = req.bytes();                           // Buffer
-  const r = await ctx.capabilities.transcribe(audio, { mime: req.headers["content-type"] });
-  await ctx.kv.set(`track:${req.query.track}`, r);
-  res.json(r);
-}
-```
+A feature needs at least one route or job. Limits default to 8 MiB / 30 s /
+256 MB and are capped at 64 MiB / 5 min / 1024 MB. `timeoutMs` applies to each
+request and each job run.
 
-**`req`** — `method`, `path`, `params`, `query`, `headers`, `length`,
-`bytes()`, `text()`, `json()`, `stream()` (async iterator over the buffered body).
+**Migrations.** `<migrations>/*.sql`, applied in file-name order
+(`001_init.sql`, `002_….sql`), each once and in its own transaction, recorded in
+`_morse_migrations`. A failing migration fails the deploy and changes nothing.
+Never edit an applied file (the deploy is refused): add a new one.
 
-**`res`** — `json(obj,status?,headers?)` · `text()` · `binary(buf,type?)` ·
-`empty(status?)` · `sse()` → `{ send(data,{event,id}?), comment(), close() }` ·
-`stream(type)` → `{ write(chunk), end() }` · `status(n)`/`header(k,v)` chainable.
-Returning a value from a handler also sends it as JSON.
+### Route handlers: `export async function name(req, res, ctx)`
 
-**`ctx`** — `id`, `limits`, `log(...)`, `signal`,
-`kv` `{get,set,delete,list}`, `blob` `{put,get,delete,list}` (both scoped to
-this feature), `fetch(url,init)` (only hosts in `permissions.hosts`),
-`secrets.get(name)` (only names in `permissions.secrets`),
-`capabilities.transcribe(audio,opts)` (if granted), and
-`jobs` `{start(fn)->id, status(id), list()}` for long work.
+- **`req`**: `method`, `path` (inside the feature), `params`, `query`,
+  `headers` (without the server's `authorization`), `length`, `bytes()`,
+  `text()`, `json()`. The body is read in full, up to `limits.bodyBytes`.
+- **`res`**: `json(value, status?, headers?)`, `text(…)`, `binary(buf, type?, …)`,
+  `empty(status?)`, `status(n)` and `header(k, v)` (chainable);
+  `sse()` → `{ send(data, { event, id }?), comment(text), close() }` and
+  `stream(type)` → `{ write(chunk), end() }` for a streamed answer to this
+  request. Returning a value sends it as JSON; returning nothing sends 204.
+
+### Job handlers: `export async function name(job, ctx)`
+
+`job` is `{ id, job, payload, key, attempt, scheduledAt }`. The return value is
+kept as the job's `result`. A throw is retried with backoff (5 s, 10 s, 20 s, …)
+until `attempts` run out, then the job is `failed`. Jobs are stored in
+`server.sqlite`: they survive restarts, and one that was running when the
+server stopped runs again, so make job handlers safe to repeat. Up to 4 jobs of
+one feature run at once.
+
+### `ctx`
+
+| | |
+|---|---|
+| `ctx.db` | the feature's own SQLite database ([`node:sqlite` `DatabaseSync`](https://nodejs.org/api/sqlite.html)): `prepare(sql).run/get/all(...)`, `exec(sql)`. Synchronous. Only with `database` in feature.json |
+| `ctx.kv` | `get(k)`, `set(k, jsonValue)`, `delete(k)`, `list(prefix)`. 1 MiB per value, 64 MiB per feature |
+| `ctx.blob` | `put(k, bytes)`, `get(k)` → Buffer or null, `delete(k)`, `list(prefix)`. 64 MiB per blob |
+| `ctx.jobs` | `schedule(job, payload, { at, delayMs, key, attempts })` → id; `at` is a Date, epoch ms or ISO string; scheduling with a `key` replaces that key's pending job. `cancel(idOrKey)`, `get(idOrKey)`, `list({ state, job })` |
+| `ctx.push(channel, data)` | deliver an event to the feature's clients → `seq`. Channel: `[a-zA-Z0-9_.:-]{1,64}`; 256 KiB per event; the newest 1000 per feature are kept for 7 days |
+| `ctx.fetch(url, init)` | only `permissions.hosts`, every redirect re-checked; response capped at 64 MiB; `{ status, ok, headers, text(), json(), bytes(), arrayBuffer() }` |
+| `ctx.secrets.get(name)` | only names in `permissions.secrets`, values from `MORSE_SECRET_<NAME>` |
+| `ctx.capabilities.transcribe(audio, { mime, language, prompt })` | only with `"transcribe"`; see below |
+| `ctx.log(...)` | a line in `GET /features/:id/logs` (so are `console.*` output) |
+| `ctx.signal` | aborted when the client disconnects or the request is cancelled |
+| `ctx.id`, `ctx.limits` | |
+
+All of these except `ctx.db` are async.
+
+### Pushes: `GET /f/:id/_morse/events`
+
+The client part receives `ctx.push` events here, in one of two forms:
+
+- **Long-poll JSON** (default): `?since=<seq>&wait=<ms ≤ 30000>&channel=a,b` →
+  `{ events: [{ seq, channel, data, at }], next }`. Answers at once if there are
+  events after `since`, else when one arrives or `wait` runs out. Pass `next` as
+  the following `since`. `since=latest` returns just the current cursor;
+  `since=0` replays everything retained. This is plain request/response, so it
+  works through the web adapter's `morse.backend(id).get(...)`.
+- **SSE**, with `Accept: text/event-stream`: `id: <seq>`, `event: <channel>`,
+  `data: <the event as JSON>`, resuming from `Last-Event-ID` or `since`.
+
+Pushes are at-least-once: a client part should confirm what it acted on (as
+send-later does) rather than rely on seeing each event exactly once.
 
 ### `transcribe`
 
-Returns `{ provider, language?, duration?, text, segments:[{start,end,text,words?}] }`.
-The provider is chosen by settings: a local Whisper binary when one is already
-installed (whisper.cpp / openai-whisper / faster-whisper — Morse never
-auto-downloads a multi-gigabyte model), otherwise any OpenAI-compatible
-`/v1/audio/transcriptions` endpoint configured in Morse settings.
+Returns `{ provider, language?, duration?, text, segments:[{ start, end, text, words?:[{ word, start, end }] }] }`
+in seconds. The **user** picks the provider (`transcription` setting); a feature
+cannot override it. `local` runs an already-installed `whisper-cli`/`whisper-cpp`
+(needs `MORSE_WHISPER_MODEL`, a ggml model; reads 16 kHz WAV unless built with
+ffmpeg) or an openai-whisper-compatible CLI (`whisper`, `whisper-ctranslate2`),
+one transcription at a time; Morse never downloads a model. `openai` posts to
+`<base>/audio/transcriptions` (whisper-1, verbose_json). `auto` uses OpenAI when
+a key is set, else local. The Docker image contains no local whisper, so in
+Docker mode only `openai` works.
 
-## Security note (please read)
+## What the isolation does and does not do (please read)
 
-Feature code is written by an agent **on the user's behalf** and runs on the
-user's own machine. Be honest about what the isolation does and does not buy:
+Feature code is written by an agent on the user's behalf and runs on the user's
+machine. This is what it buys, and what it does not:
 
-- **Reachability.** The server binds `127.0.0.1` only, demands a per-install
-  bearer token, and rejects any request whose `Host`/`Origin` is not loopback.
-  A web page in the user's browser cannot read the token and cannot forge a
-  loopback `Host`, so it cannot drive the server (DNS-rebinding / CSRF safe).
-- **Fault isolation (both modes).** Each feature runs in its own worker thread
-  with a memory cap and a per-request timeout. A feature that throws, crashes,
-  or loops forever is contained: the parent kills and restarts its worker with
-  backoff, disables it after repeated faults (keeping the error for
-  `GET /features`), and **never** lets it take down the server or another
-  feature.
-- **Mediated resources.** `ctx.kv`/`ctx.blob` are scoped per feature; a feature
-  cannot name another feature's data. `ctx.fetch`, `ctx.secrets` and
-  `ctx.capabilities` are brokered by the trusted parent, which enforces the
-  manifest's host allowlist and declared secret names — and holds the secrets,
-  so they never sit in a feature's address space until requested.
-- **What a worker thread does _not_ guarantee.** A worker thread shares the
-  Node process. It is a robust fault boundary, not a hostile-code sandbox:
-  worker code can still call Node globals (including raw sockets and the
-  filesystem) outside the brokered `ctx`. In **plain-process mode** the only
-  thing between a deliberately malicious feature and the user's machine is that
-  the agent wrote the feature in the first place.
-- **What the container adds.** In **Docker mode** the whole server runs as a
-  non-root user with a read-only root filesystem and only `/data` (the feature
-  + state volume) and `/tmp` writable, published on loopback only. That bounds
-  what *any* feature can touch at the OS level regardless of what its code
-  tries. Prefer Docker mode when it is available.
-
-For stronger per-feature isolation (separate OS process, seccomp, network
-namespaces) the worker boundary here is the seam to build on; see
-`src/supervisor.js`.
+- **Who can reach it.** Loopback only (127.0.0.1; in Docker, published on the
+  host's 127.0.0.1), every request needs the per-install token, `Host` must be a
+  loopback name (stops DNS rebinding), a browser `Origin` must be loopback, and
+  there are no CORS headers, so a web page cannot read any response. The token
+  is a file (`~/.morse/backend/token`, 0600) readable by the user's own
+  processes: any program the user runs can use the backend.
+- **Faults are contained.** Each feature runs in its own worker thread. A throw
+  is a 500. A crash, an unhandled rejection, a hang past `timeoutMs` (the worker
+  is terminated) or exceeding `memoryMb` fails that feature's in-flight
+  requests, restarts it with backoff, and after 5 faults in a minute disables it
+  until it is deployed again. Other features and the server keep running.
+  `memoryMb` caps the JavaScript heap only: Buffers, ArrayBuffers and SQLite
+  memory are outside it, so in process mode a feature can still exhaust the
+  machine's memory; the container's `--memory 2g` bounds the whole server.
+- **Mediated resources are scoped.** `ctx.kv`, `ctx.blob`, `ctx.jobs`,
+  `ctx.push` and `ctx.db` are per feature; a feature cannot name another's.
+  `ctx.fetch`, `ctx.secrets` and `transcribe` are brokered by the parent, which
+  enforces the manifest. A feature's `process.env` is empty, and the server's
+  token is not forwarded in `req.headers`.
+- **It is not a sandbox against hostile code.** A worker thread shares the
+  server's process and user. Code that ignores `ctx` can use Node's own `fs`,
+  `net`, `child_process`, and can read other features' data files and the
+  server's memory (`/proc/self/mem`), so the manifest's hosts and secrets bind
+  honest code only. In **process mode** feature code can do anything the user
+  can. The protection there is that the agent wrote the feature for this user.
+- **What Docker adds.** In Docker mode that same code is confined to the
+  container: read-only root filesystem, no capabilities, `no-new-privileges`, a
+  process limit, and only `/data/features`, `/data/state` and a `/tmp` tmpfs
+  writable. It cannot see the user's files, the token file or settings. It
+  **can** still reach the network (the internet, the LAN, and on Docker Desktop
+  the host via `host.docker.internal`), and features in the container can read
+  each other's data. Prefer Docker mode when it is available.

@@ -1,167 +1,250 @@
-// The set of loaded features. Scans the features dir, validates each
-// feature.json, and gives each feature a Supervisor plus the *scoped,
-// allowlisted* resources it may use. Deploy / reload / remove happen without
-// restarting the server or disturbing other features.
+// The loaded features. Scans the features folder, validates each feature.json,
+// and gives each feature a Supervisor plus the host operations it may use,
+// every one scoped to that feature and checked against its manifest.
+// Deploy swaps a feature in place (staged, rolled back if the new version does
+// not load); remove unloads it and deletes its code and data.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { Supervisor } from "./supervisor.js";
-import { KvStore, BlobStore } from "./store.js";
-import { validateManifest } from "./manifest.js";
+import { validateManifest, ID_RE } from "./manifest.js";
 import { transcribe as runTranscribe } from "./transcribe.js";
 
 const MAX_FETCH_BYTES = 64 * 1024 * 1024;
-// Headers a feature may not set on an outbound fetch.
-const BLOCKED_REQ_HEADERS = new Set(["host", "content-length", "connection", "proxy-authorization"]);
+const MAX_REDIRECTS = 5;
+const BLOCKED_REQ_HEADERS = new Set(["host", "content-length", "connection", "transfer-encoding", "proxy-authorization"]);
 
 export class Registry {
-  constructor(opts) {
-    this.featuresDir = opts.featuresDir;
-    this.dataDir = opts.dataDir;
-    this.secrets = opts.secrets || {}; // { name: value } from Morse settings
-    this.transcribeCfg = opts.transcribeCfg || {};
-    this.env = opts.env || process.env;
-    this.log = opts.log || (() => {});
+  constructor({ featuresDir, dataDir, db, secrets, transcribeCfg, env, log, onPush, onJobsChanged }) {
+    this.featuresDir = featuresDir;
+    this.dataDir = dataDir;
+    this.db = db; // ServerDb
+    this.secrets = secrets || {};
+    this.transcribeCfg = transcribeCfg || {};
+    this.env = env || process.env;
+    this.log = log || (() => {});
+    this.onPush = onPush || (() => {});
+    this.onJobsChanged = onJobsChanged || (() => {});
     this.features = new Map(); // id -> Supervisor
+    this.locks = new Map(); // id -> tail of that feature's deploy/remove chain
+  }
+
+  // Deploys and removes of one feature run one after another.
+  #locked(id, fn) {
+    const run = (this.locks.get(id) || Promise.resolve()).then(fn);
+    const tail = run.catch(() => {});
+    this.locks.set(id, tail);
+    tail.then(() => { if (this.locks.get(id) === tail) this.locks.delete(id); });
+    return run;
   }
 
   list() { return [...this.features.values()].map((s) => s.info()); }
   get(id) { return this.features.get(id) || null; }
-  logs(id) { const s = this.features.get(id); return s ? s.logs : null; }
 
   async loadAll() {
     let entries = [];
     try { entries = await fs.readdir(this.featuresDir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       if (!e.isDirectory()) continue;
-      try { await this.#loadFrom(path.join(this.featuresDir, e.name), e.name); }
-      catch (err) { this.log(`feature ${e.name} failed to load: ${err.message}`); }
+      const dir = path.join(this.featuresDir, e.name);
+      if (e.name.startsWith(".")) { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); continue; } // a deploy that never finished
+      try {
+        const manifest = await readManifest(dir, e.name);
+        const sup = this.#supervisor(manifest, dir);
+        this.features.set(manifest.id, sup);
+        this.db.syncSchedules(manifest.id, manifest.schedules);
+        await sup.start().catch((err) => this.log(`feature ${manifest.id} failed to start: ${err.message}`));
+      } catch (err) { this.log(`feature ${e.name} not loaded: ${err.message}`); }
     }
+    this.onJobsChanged();
   }
 
-  // Load (or reload) a feature already sitting in a directory. Returns its info.
-  async #loadFrom(dir, dirName) {
-    const raw = JSON.parse(await fs.readFile(path.join(dir, "feature.json"), "utf8"));
-    const { ok, manifest, errors, permissions } = validateManifest(raw);
-    if (!ok) throw new Error(`invalid feature.json: ${errors.join("; ")}`);
-    if (dirName && manifest.id !== dirName) throw new Error(`feature id "${manifest.id}" must match folder "${dirName}"`);
-    await this.#swap(manifest, dir);
-    return { ...this.features.get(manifest.id).info(), permissions };
+  // Check a bundle without touching anything. -> { ok, manifest, errors, permissions }
+  validate(id, bundle) {
+    const files = bundle && typeof bundle.files === "object" && bundle.files ? bundle.files : null;
+    if (!files) return { ok: false, errors: ['a deploy body is { "files": { "feature.json": "...", "handler.js": "...", ... } }'], permissions: null };
+    let raw;
+    try { raw = JSON.parse(fileText(files["feature.json"])); } catch { return { ok: false, errors: ["feature.json is missing or not valid JSON"], permissions: null }; }
+    const v = validateManifest(raw);
+    const errors = [...v.errors];
+    if (!ID_RE.test(id)) errors.push(`"${id}" is not a valid feature id`);
+    else if (v.manifest.id && v.manifest.id !== id) errors.push(`feature.json id "${v.manifest.id}" does not match the deploy path "${id}"`);
+    for (const rel of Object.keys(files)) if (!safeRel(rel)) errors.push(`file path "${rel}" must be relative and stay inside the feature folder`);
+    if (v.manifest.handler && !(v.manifest.handler in files)) errors.push(`handler file "${v.manifest.handler}" is not in the bundle`);
+    return { ok: errors.length === 0, manifest: v.manifest, errors, permissions: v.permissions };
   }
 
-  async #swap(manifest, dir) {
-    const old = this.features.get(manifest.id);
-    if (old) await old.stop();
-    const sup = new Supervisor(manifest, dir, this.#deps(manifest));
-    this.features.set(manifest.id, sup);
-    await sup.start().catch((e) => this.log(`feature ${manifest.id}: ${e.message}`));
+  deploy(id, bundle) {
+    const v = this.validate(id, bundle);
+    if (!v.ok) return Promise.resolve({ ok: false, errors: v.errors, permissions: v.permissions });
+    return this.#locked(id, () => this.#deploy(id, bundle, v));
   }
 
-  // Validate a manifest without loading (for the UI permission prompt).
-  previewManifest(raw) { return validateManifest(raw); }
-
-  // Deploy from a bundle: { files: { "feature.json": string, "handler.js": string, ... } }
-  // or from a directory already under the features dir: { path }.
-  async deploy(id, bundle) {
-    let dir;
-    if (bundle && bundle.files) {
-      const pre = validateManifest(safeJson(bundle.files["feature.json"]));
-      if (!pre.ok) return { ok: false, errors: pre.errors, permissions: pre.permissions };
-      if (pre.manifest.id !== id) return { ok: false, errors: [`bundle id "${pre.manifest.id}" != "${id}"`], permissions: pre.permissions };
-      dir = path.join(this.featuresDir, id);
-      await fs.rm(dir, { recursive: true, force: true });
-      await fs.mkdir(dir, { recursive: true });
-      for (const [rel, content] of Object.entries(bundle.files)) {
-        const dest = path.join(dir, rel);
-        if (!dest.startsWith(dir + path.sep) && dest !== path.join(dir, rel)) throw new Error("bundle path escapes feature dir");
-        const norm = path.normalize(dest);
-        if (!norm.startsWith(dir + path.sep)) throw new Error("bundle path escapes feature dir");
-        await fs.mkdir(path.dirname(norm), { recursive: true });
-        await fs.writeFile(norm, Buffer.isBuffer(content) ? content : (typeof content === "string" && /^base64:/.test(content) ? Buffer.from(content.slice(7), "base64") : String(content)));
-      }
-    } else if (bundle && bundle.path) {
-      const src = path.isAbsolute(bundle.path) ? bundle.path : path.join(this.featuresDir, bundle.path);
-      dir = path.join(this.featuresDir, id);
-      if (path.resolve(src) !== path.resolve(dir)) { await fs.rm(dir, { recursive: true, force: true }); await copyDir(src, dir); }
-    } else {
-      return { ok: false, errors: ["deploy needs { files } or { path }"], permissions: null };
-    }
+  async #deploy(id, bundle, v) {
+    const finalDir = path.join(this.featuresDir, id);
+    const rand = crypto.randomBytes(4).toString("hex");
+    const staging = path.join(this.featuresDir, `.staging-${id}-${rand}`);
+    const backup = path.join(this.featuresDir, `.previous-${id}-${rand}`);
+    await fs.mkdir(this.featuresDir, { recursive: true });
     try {
-      const info = await this.#loadFrom(dir, id);
-      return { ok: true, feature: info, permissions: info.permissions };
+      for (const [rel, content] of Object.entries(bundle.files)) {
+        const dest = path.join(staging, ...safeRel(rel).split("/"));
+        await fs.mkdir(path.dirname(dest), { recursive: true });
+        await fs.writeFile(dest, fileBytes(content));
+      }
     } catch (e) {
-      return { ok: false, errors: [e.message], permissions: null };
+      await fs.rm(staging, { recursive: true, force: true });
+      return { ok: false, errors: [`could not write the bundle: ${e.message}`], permissions: v.permissions };
     }
+
+    const old = this.features.get(id);
+    if (old) await old.stop();
+    const hadDir = await exists(finalDir);
+    if (hadDir) await fs.rename(finalDir, backup);
+    await fs.rename(staging, finalDir);
+    const sup = this.#supervisor(v.manifest, finalDir);
+    this.features.set(id, sup);
+    try {
+      await sup.start();
+    } catch (e) {
+      // Put the previous version back exactly as it was.
+      await sup.stop();
+      await fs.rm(finalDir, { recursive: true, force: true });
+      if (hadDir) await fs.rename(backup, finalDir);
+      if (old) {
+        const back = this.#supervisor(old.manifest, finalDir);
+        this.features.set(id, back);
+        await back.start().catch(() => {});
+      } else this.features.delete(id);
+      return { ok: false, errors: [e.message], permissions: v.permissions, rolledBack: !!old };
+    }
+    if (hadDir) await fs.rm(backup, { recursive: true, force: true });
+    this.db.syncSchedules(id, v.manifest.schedules);
+    this.onJobsChanged();
+    return { ok: true, feature: sup.info(), permissions: v.permissions };
   }
 
-  async remove(id) {
+  // Unload, and delete the feature's code, database, kv, blobs, jobs and events.
+  remove(id) { return this.#locked(id, () => this.#remove(id)); }
+
+  async #remove(id) {
     const s = this.features.get(id);
     if (!s) return false;
     await s.stop();
     this.features.delete(id);
-    await fs.rm(path.join(this.featuresDir, id), { recursive: true, force: true }).catch(() => {});
+    await fs.rm(path.join(this.featuresDir, id), { recursive: true, force: true });
+    for (const suffix of ["", "-wal", "-shm"]) await fs.rm(this.#dbFile(id) + suffix, { force: true });
+    await this.db.dropFeature(id);
     return true;
   }
 
-  async stopAll() { for (const s of this.features.values()) await s.stop(); }
+  async stopAll() { await Promise.all([...this.features.values()].map((s) => s.stop())); }
 
-  // The scoped, allowlisted resources a given feature's workers may reach.
-  #deps(manifest) {
-    const id = manifest.id;
-    const allowedHosts = new Set(manifest.permissions.hosts);
-    const allowedSecrets = new Set(manifest.permissions.secrets);
-    const canTranscribe = manifest.permissions.capabilities.includes("transcribe");
-    return {
-      kv: new KvStore(this.dataDir, id),
-      blob: new BlobStore(this.dataDir, id),
+  #dbFile(id) { return path.join(this.dataDir, "db", `${id}.sqlite`); }
+
+  #supervisor(manifest, dir) {
+    return new Supervisor(manifest, dir, {
+      dbFile: this.#dbFile(manifest.id),
+      // A feature's process.env: nothing of the server's (no token, no keys).
+      workerEnv: { NODE_ENV: "production", ...(this.env.TZ ? { TZ: this.env.TZ } : {}) },
       log: (line) => this.log(line),
-      secrets: (name) => {
-        if (!allowedSecrets.has(name)) throw new Error(`secret "${name}" is not declared in permissions.secrets`);
-        const v = this.secrets[name];
-        if (v == null) throw new Error(`secret "${name}" is not configured in Morse settings`);
-        return v;
-      },
-      transcribe: (audio, opts) => {
-        if (!canTranscribe) throw new Error(`feature "${id}" did not declare the "transcribe" capability`);
-        return runTranscribe(audio, opts, this.transcribeCfg, this.env);
-      },
-      fetch: async ({ url, method, headers, body }) => {
-        let u;
-        try { u = new URL(url); } catch { throw new Error(`invalid URL: ${url}`); }
-        if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`blocked protocol ${u.protocol}`);
-        const hostKey = u.port ? `${u.hostname}:${u.port}` : u.hostname;
-        if (!allowedHosts.has(u.hostname) && !allowedHosts.has(hostKey)) throw new Error(`host "${u.hostname}" is not in this feature's permissions.hosts`);
-        const outHeaders = {};
-        for (const [k, v] of Object.entries(headers || {})) if (!BLOCKED_REQ_HEADERS.has(k.toLowerCase())) outHeaders[k] = v;
-        const res = await fetch(u, { method: method || "GET", headers: outHeaders, body: body ? Buffer.from(body) : undefined });
-        const buf = Buffer.from(await readCapped(res, MAX_FETCH_BYTES));
-        const hdrs = {}; res.headers.forEach((v, k) => (hdrs[k] = v));
-        const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-        return { status: res.status, ok: res.ok, headers: hdrs, body: ab };
-      },
-    };
+      hostOp: (op, args) => this.#hostOp(manifest, op, args),
+    });
+  }
+
+  async #hostOp(manifest, op, a) {
+    const id = manifest.id, db = this.db;
+    switch (op) {
+      case "kv.get": return db.kvGet(id, a.k);
+      case "kv.set": return db.kvSet(id, a.k, a.v);
+      case "kv.delete": return db.kvDelete(id, a.k);
+      case "kv.list": return db.kvList(id, a.prefix || "");
+      case "blob.put": return db.blobPut(id, a.k, Buffer.from(a.buf instanceof ArrayBuffer ? a.buf : new ArrayBuffer(0)));
+      case "blob.get": { const b = await db.blobGet(id, a.k); return b ? b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) : null; }
+      case "blob.delete": return db.blobDelete(id, a.k);
+      case "blob.list": return db.blobList(id, a.prefix || "");
+      case "jobs.schedule": {
+        if (!manifest.jobs.includes(a.job)) throw new Error(`"${a.job}" is not in this feature's jobs (feature.json "jobs")`);
+        const o = a.opts && typeof a.opts === "object" ? a.opts : {};
+        const at = o.at != null ? (typeof o.at === "number" ? o.at : Date.parse(o.at)) : Date.now() + (Number(o.delayMs) || 0);
+        if (!Number.isFinite(at)) throw new Error("jobs.schedule: `at` must be a Date, an epoch ms number or an ISO date string");
+        const jid = db.scheduleJob(id, { job: a.job, payload: a.payload, runAt: at, key: o.key == null ? null : String(o.key), maxAttempts: Math.max(1, Math.min(10, Math.floor(Number(o.attempts) || 3))) });
+        this.onJobsChanged();
+        return jid;
+      }
+      case "jobs.cancel": return db.cancelJob(id, String(a.id));
+      case "jobs.get": return db.getJob(id, String(a.id));
+      case "jobs.list": return db.listJobs(id, a.filter || {});
+      case "push": { const ev = db.pushEvent(id, a.channel, a.data); this.onPush(id, ev); return ev.seq; }
+      case "secrets.get": {
+        const name = String(a.name).toLowerCase();
+        if (!manifest.permissions.secrets.includes(name)) throw new Error(`secret "${a.name}" is not declared in permissions.secrets`);
+        if (this.secrets[name] == null) throw new Error(`secret "${a.name}" is not configured (set MORSE_SECRET_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")} for the Morse service)`);
+        return this.secrets[name];
+      }
+      case "transcribe": {
+        if (!manifest.permissions.capabilities.includes("transcribe")) throw new Error(`feature "${id}" did not declare the "transcribe" capability`);
+        return runTranscribe(Buffer.from(a.audio instanceof ArrayBuffer ? a.audio : new ArrayBuffer(0)), a.opts || {}, this.transcribeCfg, this.env);
+      }
+      case "fetch": return this.#fetch(manifest, a);
+      default: throw new Error(`unknown host op ${op}`);
+    }
+  }
+
+  // ctx.fetch: only declared hosts, every redirect hop re-checked, bounded.
+  async #fetch(manifest, { url, method, headers, body }) {
+    const allowed = new Set(manifest.permissions.hosts);
+    const outHeaders = {};
+    for (const [k, v] of Object.entries(headers && typeof headers === "object" ? headers : {})) if (!BLOCKED_REQ_HEADERS.has(k.toLowerCase())) outHeaders[k] = String(v);
+    let u, res, m = String(method || "GET").toUpperCase(), b = body instanceof ArrayBuffer ? Buffer.from(body) : undefined;
+    const signal = AbortSignal.timeout(manifest.limits.timeoutMs);
+    for (let hop = 0; ; hop++) {
+      try { u = new URL(u ? res.headers.get("location") : url, u); } catch { throw new Error(`invalid URL: ${url}`); }
+      if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`blocked protocol ${u.protocol}`);
+      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts`);
+      res = await fetch(u, { method: m, headers: outHeaders, body: b, redirect: "manual", signal });
+      if (![301, 302, 303, 307, 308].includes(res.status) || !res.headers.get("location")) break;
+      if (hop >= MAX_REDIRECTS) throw new Error("too many redirects");
+      await res.body?.cancel();
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && m === "POST")) { m = "GET"; b = undefined; }
+    }
+    const buf = await readCapped(res, MAX_FETCH_BYTES);
+    const hdrs = {}; res.headers.forEach((v, k) => (hdrs[k] = v));
+    return { status: res.status, ok: res.ok, headers: hdrs, body: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
   }
 }
 
+async function readManifest(dir, dirName) {
+  const raw = JSON.parse(await fs.readFile(path.join(dir, "feature.json"), "utf8"));
+  const { ok, manifest, errors } = validateManifest(raw);
+  if (!ok) throw new Error(`invalid feature.json: ${errors.join("; ")}`);
+  if (manifest.id !== dirName) throw new Error(`feature id "${manifest.id}" must match its folder "${dirName}"`);
+  return manifest;
+}
+
+// "a/b.js" -> "a/b.js"; anything absolute, with "..", backslashes or a leading dot-folder -> null.
+function safeRel(rel) {
+  if (typeof rel !== "string" || !rel || rel.includes("\0") || rel.includes("\\") || rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)) return null;
+  const segs = rel.split("/").filter((s) => s && s !== ".");
+  if (!segs.length || segs.some((s) => s === "..")) return null;
+  return segs.join("/");
+}
+// A bundle file is a UTF-8 string, or { base64: "..." } for binary content.
+function fileBytes(c) {
+  if (typeof c === "string") return Buffer.from(c, "utf8");
+  if (c && typeof c === "object" && typeof c.base64 === "string") return Buffer.from(c.base64, "base64");
+  throw new Error("each bundle file must be a string or { base64 }");
+}
+function fileText(c) { return fileBytes(c).toString("utf8"); }
+async function exists(p) { try { await fs.access(p); return true; } catch { return false; } }
 async function readCapped(res, max) {
-  const reader = res.body?.getReader?.();
-  if (!reader) return new Uint8Array(await res.arrayBuffer());
   const chunks = []; let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  if (!res.body) return Buffer.alloc(0);
+  for await (const value of res.body) {
     total += value.length;
-    if (total > max) { try { await reader.cancel(); } catch {} throw new Error(`fetch response exceeded ${max} bytes`); }
-    chunks.push(value);
+    if (total > max) throw new Error(`fetch response exceeded ${max} bytes`);
+    chunks.push(Buffer.from(value));
   }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
+  return Buffer.concat(chunks);
 }
-async function copyDir(src, dst) {
-  await fs.mkdir(dst, { recursive: true });
-  for (const e of await fs.readdir(src, { withFileTypes: true })) {
-    const s = path.join(src, e.name), d = path.join(dst, e.name);
-    if (e.isDirectory()) await copyDir(s, d);
-    else await fs.copyFile(s, d);
-  }
-}
-function safeJson(s) { try { return typeof s === "string" ? JSON.parse(s) : s; } catch { return {}; } }

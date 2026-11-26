@@ -1,27 +1,30 @@
 #!/usr/bin/env node
-// Entry point for the Morse Backend. Same file whether it runs as a plain
-// child process (the manager spawns `node backend/server.js`) or as PID 1 in
-// the Docker image. It binds 127.0.0.1, prints one JSON line announcing the
-// address so the parent can learn the chosen port, and shuts features down
-// cleanly on SIGTERM/SIGINT.
+// Entry point for the Morse Backend, as a child process of the Morse service
+// or as PID 1 in the Docker image. Prints one JSON line on stdout announcing
+// the address (the manager reads the port from it), logs to stderr, and stops
+// features cleanly on SIGTERM/SIGINT.
 
 import { loadConfig } from "./src/config.js";
 import { createServer, VERSION } from "./src/server.js";
 
-const config = await loadConfig(process.env);
+const config = loadConfig(process.env);
 config.log = (line) => process.stderr.write(`[morse-backend] ${line}\n`);
 
 const app = await createServer(config);
 const addr = await app.listen();
-
-// The manager reads this line from stdout to discover the actual port.
-process.stdout.write(JSON.stringify({ morseBackend: true, version: VERSION, host: addr.address, port: addr.port, pid: process.pid }) + "\n");
+process.stdout.write(JSON.stringify({
+  morseBackend: true, version: VERSION, host: addr.address, port: addr.port, pid: process.pid,
+  ...(config.tokenGenerated ? { token: config.token } : {}), // only when run by hand without MORSE_BACKEND_TOKEN
+}) + "\n");
 
 let closing = false;
 async function shutdown(sig) {
-  if (closing) return; closing = true;
+  if (closing) return;
+  closing = true;
   config.log(`shutting down (${sig})`);
-  try { await app.close(); } catch {}
+  const force = setTimeout(() => process.exit(0), 10_000);
+  force.unref();
+  try { await app.close(); } catch (e) { config.log(`close: ${e.message}`); }
   process.exit(0);
 }
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => shutdown(sig));
