@@ -8,6 +8,29 @@ under the new version number with the date
 
 ## Unreleased
 
+- **A new architecture: a universal shortcut for any app.** Morse no longer
+  connects to apps one at a time over the browser's debugging protocol, and you
+  no longer open apps "through" Morse. It runs in the background and the shortcut
+  works over whatever app is in front of you — websites, Electron apps, and
+  native apps alike. See [ARCHITECTURE.md](ARCHITECTURE.md).
+- **Reverse engineer anything.** Morse uses
+  [REA](https://github.com/morluto/rea) to understand how any app works
+  (Electron/JS, native binaries, .NET and more) and changes it through one of
+  three adapters: the app's web layer, the native process, or the accessibility
+  layer with an overlay on top.
+- **An agent inside Morse.** Your coding agent (Claude Code, Codex, or an API
+  key) now works as an agent within Morse, with a briefing and a fixed set of
+  tools — REA and Morse's own — rather than being handed a single prompt.
+- **The Morse Backend.** For features that need server-side work, Morse runs a
+  small supplementary backend locally (Docker or a plain process), beside the
+  app's client and the vendor's own untouched backend. Example: synced lyrics
+  for a song that has none, transcribed from the audio you're already playing.
+- **Removed:** the v1 CDP-only subsystem (`daemon/`, `core/`, `runtime/`,
+  `native-dbi/`, `desktop-app/`), its website and build scripts. The project is
+  now `src/`, `backend/` and `app/`.
+
+### Earlier (v1)
+
 - **Download update installs Morse.** When a newer version is published, Download update downloads it, checks it against the release, replaces this copy and opens Morse again. If the download or the install can't finish, Morse says so and keeps this version.
 
 ## 0.3.4 (2026-10-27)

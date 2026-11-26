@@ -1,148 +1,160 @@
 <div align="center">
 
-# Morse: Change Any App
+# Morse: a universal shortcut for your apps
 
-### Your apps have cheat codes. You write them.
+### Press it over any app. Say what you want. Morse changes the app to match.
 
-**Reverse engineer closed apps. Rip out the parts you hate. Build the features they won’t give you.**
+**Reverse engineer the software you run. Remove what you don't want, add what's missing — client-side, or with a fast local backend Morse runs for you.**
 
-[![Preview build](https://img.shields.io/badge/preview-newest_main-5c4ee5?style=flat-square)](https://github.com/sam-siavoshian/Morse/releases/tag/preview)
-**[Website](https://getmorse.vercel.app/) · [Docs](docs/README.md) · [Showcase](docs/showcase/README.md)**
+**[Website](https://getmorse.vercel.app/) · [Architecture](ARCHITECTURE.md) · [Developer guide](docs/dev/README.md)**
 
-[Quick start](#quick-start) · [How Morse works](#how-morse-works) · [What you can change](#what-you-can-change) · [Real runs](#real-runs) · [FAQ](#faq) · [Documentation](#documentation)
-
-[Download Morse](https://github.com/sam-siavoshian/Morse/releases/tag/preview)
-
-<br /><br />
-
-<img src="https://raw.githubusercontent.com/sam-siavoshian/Morse/main/docs/launch/readme-hero.webp" alt="Change any app. Add anything. Delete anything. Closed source doesn't stop you anymore. Free for Mac, Windows and Linux, on a blue sky with clouds." width="1200" />
+[Quick start](#quick-start) · [How Morse works](#how-morse-works) · [What you can change](#what-you-can-change) · [The Morse Backend](#the-morse-backend) · [Boundaries](#boundaries) · [FAQ](#faq)
 
 </div>
 
 ---
 
-The company shipped its version. You don’t have to keep it. Morse inspects the running app and writes code to change it. Delete the feed. Build the missing export. Take a feature from another app and make it work here. Save your version as a mod you can read, edit and turn off.
+Your apps shipped the vendor's version. Morse lets you keep your own. Press the
+Morse shortcut over **any** app — a website, an Electron app like Slack or
+Spotify, or a native app like Notes or Photoshop — say what you want in plain
+words, and an agent studies how that app works and changes it to match. Save
+your change as a **mod** you can read, turn off, and share.
 
-Morse has no server and no account. It uses the AI you already have: Claude Code, Codex, or an API key.
+Morse has no server and no account of its own. It drives the coding agent you
+already have — Claude Code, Codex, or an API key — and it runs entirely on your
+machine.
 
-## Hack your version
-
-These are **example requests to try**, not claims of recorded results. The real recording is under [Real runs](#real-runs).
-
-| The app | Tell Morse |
-| --- | --- |
-| **YouTube** | “Rip out Shorts and recommendations. Make the home page subscriptions-only.” |
-| **Spotify** | “Give me my data. Add a CSV export for the playlist tracks already loaded: names, artists and albums.” |
-| **Gmail** | “Give this inbox VS Code’s command palette. Search the actions on this page and run them from the keyboard.” |
-| **GitLab** | “Add an approval tripwire. Flag changes made to this merge request after the last approval.” |
-| **An article behind an overlay** | “Delete the paywall overlay and signup popup. Let me scroll.” The article must already be loaded. |
-
-The point is control over the app on your computer. Morse can change the interface and behavior it can reach; it doesn’t unlock a service’s private backend or turn paid access into free access.
+**What's new in this version:** Morse is no longer limited to apps it can reach
+over the browser's debugging protocol, and you no longer open apps "through"
+Morse. It runs quietly in the background; the shortcut works over whatever app
+is in front of you. Under the hood it uses
+[REA (Reverse Engineer Anything)](https://github.com/morluto/rea) to understand
+any app — Electron, native binaries, .NET, and more — and it can stand up a
+small local backend so a change can involve server-side work, not just the
+screen.
 
 ## Quick start
 
-### Install
+```bash
+npm install -g morse-cli      # or: npm install -g github:sam-siavoshian/RRAA
+morse start                   # run the background service
+morse install-login-item      # (optional) start it at login
+```
 
-**Mac:** [Apple silicon](https://github.com/sam-siavoshian/Morse/releases/download/preview/Morse-mac-arm64.dmg) · [Intel](https://github.com/sam-siavoshian/Morse/releases/download/preview/Morse-mac-x64.dmg). Open the disk image and drag Morse to Applications.
+Then press the shortcut — **⌥Space** on macOS, **Ctrl+Shift+Space** elsewhere —
+over any app and type what you want. From the terminal you can also run a
+request directly:
 
-**Windows:** [Morse-Setup.exe](https://github.com/sam-siavoshian/Morse/releases/download/preview/Morse-Setup.exe). **Linux:** [the AppImage](https://github.com/sam-siavoshian/Morse/releases/download/preview/Morse-linux-x86_64.AppImage).
+```bash
+morse do "add a CSV export for the tracks on this playlist" --app Spotify
+morse doctor                  # what works on this machine, and why not
+```
 
-Morse updates itself after that. [First-time setup](docs/desktop-app.md#get-it).
-
-### Open an app
-
-Morse finds your AI and lists your apps. Click **Open with Morse** next to one. In the app, press **Ctrl+Alt+Space** (shown as **⌃⌥Space** on a Mac).
-
-Point at the part you mean, or target the whole app. Tell Morse what to rip out or build in. Press **Enter**, watch the change, then **Save** to keep your version.
+Morse needs a coding agent to do the work. Install one and sign in:
+[Claude Code](https://claude.com/claude-code) (`claude`) or Codex (`codex`).
+`morse doctor` tells you what it found.
 
 ## How Morse works
 
-The Morse app opens your app with one extra setting, so it can connect. When you ask for a change, Morse sends your words, the part you pointed at, and a picture of what you see to your AI. The change shows up while the AI writes it.
+```
+   shortcut ─► overlay (Morse's own window, over any app)
+                 │  what you asked
+                 ▼
+         Morse service (runs in the background)
+                 │
+     ┌───────────┼─────────────────────────────┐
+     ▼           ▼                              ▼
+  understand   change it                   host new features
+  the app      through an adapter          on the Morse Backend
+  with REA     (web · native · ui)         (a local supplementary server)
+```
 
-A change you save is a **mod**. Morse puts your mods back every time the app opens, even when you open it from the Dock or the Start menu.
+- **Understand, then change.** REA reads how the app works — its modules,
+  messages, functions, symbols — and returns evidence, never changing anything.
+  Morse then makes the change through whichever **adapter** fits: the app's web
+  layer, the native process, or the accessibility layer with an overlay drawn
+  on top.
+- **An agent does the work, inside Morse.** Your coding agent runs with exactly
+  two sets of tools — REA, and Morse's own — and a briefing that explains the
+  app and the goal. It investigates, previews the change live, and you keep it,
+  tweak it, or undo it.
+- **Live and reversible.** Every change is applied to the running app and can be
+  turned off completely. Close the app and nothing is left behind. Morse never
+  patches app files or signatures.
+- **Mods are yours.** A mod is a small document (what you asked, where it
+  applies, and the change). Share links carry it in the URL; no server sees it.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design.
 
 ## What you can change
 
-| Where | What works | Notes |
-| --- | --- | --- |
-| **Desktop apps** | VS Code, Cursor, Slack, Discord, Spotify, Obsidian, Notion, Figma, Linear, Signal, Claude, and other apps built on web technology | [Which apps work, and why some can't](docs/desktop.md) |
-| **Websites** | Any site, in Chrome, Edge, Brave, Arc or Vivaldi | Morse opens the browser for you, still signed in to everything |
-| **Not yet** | Safari, Firefox, and native apps like Finder or Notes | They give Morse no way in |
+These are **examples to try**, not recorded claims:
 
-| | |
+| The app | Tell Morse |
 | --- | --- |
-| **Bring a feature** | **Take this** in the app that has it. **Bring here** in the one that does not. [Bring a feature](docs/bring-a-feature.md) |
-| **Inject code** | Read the style and the script, and change them. [Mods](docs/mods.md) |
-| **Your own feature** | A button, a shortcut, a panel. It stays when the app opens again. [Changing things](docs/changing-things.md) |
-| **A paywall** | Point at the box on a page that already loaded. Morse does not sign you in, and it does not fetch a story the site never sent. |
+| **YouTube** | "Remove Shorts and recommendations. Make the home page subscriptions-only." |
+| **Spotify** | "Add a CSV export for the tracks on this playlist: name, artist, album." |
+| **Slack** | "Give me a keyboard command palette for the actions on this screen." |
+| **A native app** | "Add a button that announces the current item for a screen reader." |
+| **An article behind an overlay** | "Remove the overlay and let me scroll." The article must already be loaded. |
 
-## Real runs
+Simple apps (Slack, Discord, VS Code) work out of the box. More complex ones —
+Claude Desktop, ChatGPT Desktop, Microsoft Teams, Photoshop — are reached
+through the native and accessibility adapters; what's possible depends on the
+app and your platform, and `morse doctor` is honest about it.
 
-Actual recordings from installed apps and live sites. The requests above are ideas; this section shows what ran.
+## The Morse Backend
 
-### A timer Obsidian did not ship
+Some features need server-side work. You can't change a vendor's backend — but
+Morse can add a **third box**: a small backend it runs locally, beside the app's
+client and the vendor's own backend (which stays untouched and keeps doing
+everything it already did). New features that need a server live there.
 
-Obsidian ships no focus timer. The note was open with none. Morse is open at the bottom with the ask: a panel with this note's reading time and a 25 minute countdown. The panel was not there. Then it is.
+For example: *"add synced lyrics to a song that has none."* The client part of
+the mod sends the audio you're already playing to a Morse Backend feature, which
+transcribes it with timestamps and hands back lines the client displays. The
+agent writes that feature and Morse hosts it — as a Docker container when Docker
+is available, otherwise a plain local process. It listens only on your machine.
 
-<img src="https://raw.githubusercontent.com/sam-siavoshian/Morse/main/docs/launch/readme-obsidian-ask.gif" alt="The Obsidian note has no focus timer. Morse is open at the bottom with the ask for a focus panel. The panel was not on the note, then it appears on the right." width="1000" />
+## Boundaries
+
+Morse customizes software **you run on your own machine** — the same space as a
+browser extension or a userscript, for accessibility, interoperability and
+personalization. It is built to stay there:
+
+- It operates only on your own processes.
+- It changes the app you run — **not** a vendor's servers, and not paid access
+  into free access.
+- It does **not** help with DRM, license, entitlement or subscription checks, or
+  anti-cheat / anti-tamper, and it never disables operating-system protections.
+  When a protection blocks something, Morse reports it and stops.
+
+See [DISCLAIMER](https://github.com/morluto/rea/blob/main/DISCLAIMER.md)-style
+responsible-use guidance in the [developer docs](docs/dev/README.md).
 
 ## FAQ
 
-<details>
-<summary><strong>Which AI does Morse use?</strong></summary>
+**Do I have to open apps through Morse?** No. Morse runs in the background and
+the shortcut works over whatever app is in front of you.
 
-The one you have: Claude Code or Codex signed in with your plan, or an Anthropic or OpenAI API key. The Morse app finds it by itself. With Claude Code or an Anthropic key, every change uses Opus: it thinks briefly for small changes and longer for new features. [Models](docs/models.md)
+**Does Morse send my app or my data anywhere?** No. REA analyzes locally, the
+Morse Backend runs locally, and mods stay on your machine. Your coding agent's
+model provider has its own data policy.
 
-</details>
+**Which agents can it use?** Claude Code, Codex, or an API key. `morse doctor`
+shows what's installed and signed in.
 
-<details>
-<summary><strong>Does Morse change the app's files?</strong></summary>
-
-No. Morse opens the app with one extra setting so it can connect, and adds your changes while it runs. Turn every mod off with one shortcut, or quit Morse, and the app is exactly as it was.
-
-</details>
-
-<details>
-<summary><strong>Why does my Mac warn about Morse?</strong></summary>
-
-Morse isn't notarized by Apple yet; that takes a paid Apple Developer ID. After installing the .dmg, open Morse, then System Settings, Privacy & Security, **Open Anyway**.
-
-</details>
-
-<details>
-<summary><strong>Do I have to sign in to my sites again?</strong></summary>
-
-No. Since Chrome 136, browsers don't let any program control your everyday profile, for good reason, so Morse opens your browser on a copy of it in Morse's folder. The first time, the copy takes everything: sign-ins, saved passwords, tabs, extensions, bookmarks (on a Mac it's a clone, instant and free of extra space). Every time after, sign-ins you made in your everyday browser since are brought in too. Morse only reads your everyday profile; it never writes to it. [How it works](daemon/browser-profile.js)
-
-</details>
-
-<details>
-<summary><strong>What leaves my computer?</strong></summary>
-
-What you ask, the part you pointed at, and a picture of it, sent to the AI you chose when you press Enter. Nothing else, and there is no Morse server. Your mods stay on your computer. [Privacy and safety](docs/privacy-and-safety.md)
-
-</details>
-
-<details>
-<summary><strong>A change didn't work. What now?</strong></summary>
-
-Point at the exact part you mean and say it another way. Morse already checks whether a change did anything and tries again once; if nothing changed, it says so instead of saying it's done. Still stuck? See [Troubleshooting](docs/troubleshooting.md), or [open an issue](https://github.com/sam-siavoshian/Morse/issues) with the app, what you asked, and what happened.
-
-</details>
+**Do I need reverse-engineering tools installed?** For deep native analysis, REA
+can use Ghidra, Hopper, IDA or Kuna if you have them; a lot works without any of
+them. `morse doctor` lists what's available.
 
 ## Documentation
 
-- [Getting started](docs/getting-started.md): install, the first change, and every way in.
-- [The Morse app](docs/desktop-app.md): your apps, Always open with Morse, and updates.
-- [Desktop apps](docs/desktop.md): which apps work, and why some can't.
-- [Models](docs/models.md): Claude Code, Codex, API keys, and how Morse picks.
-- [Mods](docs/mods.md) and [Your controls](docs/your-controls.md): on, off, undo, share, and safe start.
-- [For developers](docs/dev/README.md): the `morse` command, and building and testing Morse.
-
-## Contributing
-
-Bugs and ideas: [open an issue](https://github.com/sam-siavoshian/Morse/issues). Code and docs: [send a pull request](https://github.com/sam-siavoshian/Morse/pulls). [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and checks, and [How Morse works](docs/dev/architecture.md) maps the code.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — the full v2 design.
+- [docs/dev/](docs/dev/README.md) — developer guide.
+- [REA](https://github.com/morluto/rea) — the reverse-engineering toolkit Morse
+  builds on.
 
 ## License
 
-[MIT](LICENSE). The first run's dots and sound come from [Zephium](https://github.com/zephium-browser/zephium), under the Mozilla Public License 2.0 ([notice](desktop-app/ui/sounds/NOTICE.md)).
+[MIT](LICENSE).
