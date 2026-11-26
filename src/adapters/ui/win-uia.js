@@ -159,6 +159,11 @@ public static class MorseWin {
   }
 
   public static string Act(int pid, int[] path, string kind, string value, string expectRole, string expectName, int maxKids) {
+    try { return ActOn(pid, path, kind, value, expectRole, expectName, maxKids); }
+    catch (Exception ex) { var e = ex.InnerException ?? ex; return "the app refused the " + kind + " action: " + e.GetType().Name + ": " + e.Message; }
+  }
+
+  static string ActOn(int pid, int[] path, string kind, string value, string expectRole, string expectName, int maxKids) {
     IntPtr hwnd;
     var n = At(pid, path, maxKids, out hwnd);
     if (n == null) return "no such element; read the tree again";
@@ -214,7 +219,13 @@ public class UiaNode : MorseNode {
   }
   public override string SetValue(string v) {
     var p = Pat(ValuePattern.Pattern) as ValuePattern; if (p == null) return "this control has no value to set";
-    p.SetValue(v); return "ok";
+    try { p.SetValue(v); return "ok"; }
+    catch (Exception) {
+      // A classic edit box whose UIA value is read-only to other processes: set its text the Win32 way.
+      var h = new IntPtr(e.Current.NativeWindowHandle);
+      if (h != IntPtr.Zero && MorseWin.ClassOf(h).IndexOf("edit", StringComparison.OrdinalIgnoreCase) >= 0 && !MorseWin.PasswordEdit(h)) { MorseWin.SetText(h, v); return "ok"; }
+      throw;
+    }
   }
   public override string Focus() { e.SetFocus(); return "ok"; }
 }
