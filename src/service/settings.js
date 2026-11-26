@@ -8,7 +8,7 @@ import os from "node:os";
 import { paths } from "../shared/paths.js";
 
 export const DEFAULTS = {
-  hotkey: "",                 // "" = this platform's default (Ctrl+Alt+Space / ⌥Space on mac)
+  hotkey: "",                 // "" = this platform's default (Ctrl+Shift+Space / ⌥Space on mac)
   agent: "auto",              // "auto" | "claude-code" | "codex" | "anthropic" | "openai"
   model: "auto",              // "auto" or a specific model id
   backendMode: "auto",        // "auto" | "docker" | "node" | "off"

@@ -2,9 +2,8 @@
 
 Morse's version lives in `package.json`; `morse --version` prints it.
 
-Add what people will notice under "Unreleased". `npm run release` moves it
-under the new version number with the date
-([Releasing](docs/dev/releasing.md)).
+Add what people will notice under "Unreleased", then move it under a new
+version number with the date when you cut a release.
 
 ## Unreleased
 
@@ -245,14 +244,14 @@ Version 0.2.0, the first version for other people to install.
 - `npm run store` makes the zip for the Chrome Web Store and prints its
   SHA-256. This store build leaves out the address only tests use.
   `npm run store:smoke` tries that zip in a fresh browser.
-  [docs/store/SUBMIT.md](docs/store/SUBMIT.md) goes through the submission.
+  the store submission doc goes through the submission.
 - The welcome page asks one question: websites, desktop apps or both. Then
   you connect in one click. With Morse open, click **Use Claude
   Code**, and Morse asks you to Allow. No code to type, no terminal.
   Or paste an Anthropic API key. A practice page guides your first change.
   Then a site you choose opens with Morse ready. “Allow User Scripts” comes up
   only when a change needs it, with a picture of the switch.
-  [docs/dev/onboarding.md](docs/dev/onboarding.md) has the before and after.
+  the onboarding notes has the before and after.
 - The Morse icon sits on a dark tile, so it shows on light backgrounds too.
 - Needs Chrome 138 or later, the first with the "Allow User Scripts" switch.
 - A privacy policy that says exactly what leaves your computer:
@@ -265,7 +264,7 @@ Version 0.2.0, the first version for other people to install.
 
 - On a page that keeps adding and removing content (a chat, a live feed), a
   mod that watches it can hold on to the items the page dropped, so memory
-  grows over a long session. Reloading the page frees it. [Details](docs/perf/soak.md).
+  grows over a long session. Reloading the page frees it..
 - The macOS and Windows apps are not signed yet. The first time, open Morse,
   then System Settings, Privacy & Security, Open Anyway (Mac), or More info,
   Run anyway (Windows).
