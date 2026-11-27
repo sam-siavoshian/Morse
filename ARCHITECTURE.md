@@ -137,7 +137,14 @@ One interface, three implementations. An adapter is a *write path*.
   offers a one-time relaunch.
 - **native** — Frida: hook, observe and replace functions in a process the
   person owns; signature scanning for stripped builds. Every hook is
-  try/caught and revertible.
+  try/caught and revertible. Injected bodies get a kit (`morse.fn`/`call` a
+  function by export name, `cstr`, `str`, `main` to run on the app's main
+  thread, `state`, `backend`, and `overlay.set(id, text)` for live text in the
+  same mod's ui overlay part). Each hook counts its hits and errors, which
+  `native_events` and `mod_preview` report; when the app dies after a native
+  change the tool result says so, and the session follows the app once it is
+  reopened (same executable, new process). The agent's recipe for native code
+  is the `morse-native` skill (`src/agent/skills/morse-native.md`).
 - **ui** — the OS accessibility tree (read and drive any app's UI) and overlay
   parts Morse draws over the target window. Works on everything; the fallback
   when neither of the others can attach.

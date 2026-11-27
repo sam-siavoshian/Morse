@@ -355,6 +355,11 @@ async function reverify() {
   await client.open();
   await client.call("subscribe");
   listenMods(client);
+  // With the desktop shell, the kept mod's ui overlay part is drawn too (for screenshots).
+  if (SHELL && existsSync(path.join(ROOT, "app", "node_modules", ".bin", "electron"))) {
+    start(path.join(ROOT, "app", "node_modules", ".bin", "electron"), [...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--force-device-scale-factor=2", path.join(ROOT, "app")], { out: path.join(OUT, "reverify-shell.out") });
+    await until("the shell's shortcut", () => (existsSync(path.join(OUT, "reverify-shell.out")) && /shortcut .* registered/.test(readFileSync(path.join(OUT, "reverify-shell.out"), "utf8"))) || null, 40000).catch(() => log("the shell didn't start"));
+  }
   const kept = (await client.call("mods.list")).filter((m) => m.active !== false);
   const feature = kept.flatMap((m) => m.parts || []).find((p) => p.kind === "backend")?.feature;
   check("a kept mod with a backend part is there", kept.length && feature, JSON.stringify(kept.map((m) => m.id)));
