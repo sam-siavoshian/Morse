@@ -271,7 +271,9 @@ class Session {
     let next = null;
     try {
       const running = typeof this.comp.targets.list === "function" ? await this.comp.targets.list() : [];
-      const same = (running || []).find((t) => t && t.pid !== old.pid && ((old.exe && t.exe === old.exe) || (old.id && t.id === old.id)));
+      // The same app, in this desktop session (not one showing on another display).
+      const here = (pid) => typeof this.comp.targets.sameSession !== "function" || this.comp.targets.sameSession(pid) !== false;
+      const same = (running || []).find((t) => t && t.pid !== old.pid && ((old.exe && t.exe === old.exe) || (old.id && t.id === old.id)) && here(t.pid));
       if (same) next = typeof this.comp.targets.fromPid === "function" ? await this.comp.targets.fromPid(same.pid).catch(() => same) : same;
     } catch {}
     if (!next || !Number.isInteger(next.pid) || !alive(next.pid)) {

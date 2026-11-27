@@ -51,6 +51,19 @@ test("a session whose app exited follows the reopened app on the next adapter us
   await sessions.closeAll();
 });
 
+test("a reopened app on another desktop session is not followed", async () => {
+  const { app, comp, running, sessions } = setup();
+  const { sessionId } = await sessions.open({ pid: 700 });
+  const s = sessions.get(sessionId);
+  running.delete(700);
+  comp.targets._list[0] = { ...app, pid: 950, pids: [950] };
+  running.add(950);
+  comp.targets.sameSession = (pid) => pid !== 950;
+  await assert.rejects(s.adapter("native"), /not running any more/);
+  assert.equal(s.target.pid, 700);
+  await sessions.closeAll();
+});
+
 test("an app that is still running is left alone; without a liveness check nothing changes", async () => {
   const { comp, sessions } = setup();
   const { sessionId } = await sessions.open({ pid: 700 });

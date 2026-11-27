@@ -91,10 +91,24 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     return out;
   }
 
+  // What a kept mod's native code reports as errors (a body that throws), in
+  // the service log: a kept mod that stopped working after a restart is
+  // otherwise silent. A few lines per mod and instance, not a flood.
+  function logNativeErrors(native, modId, tx) {
+    if (typeof native?.on !== "function") return null;
+    const ids = new Set((tx?.parts || []).filter((p) => p.adapter === "native").map((p) => p.handle?.id));
+    let n = 0;
+    return native.on("mod", (e) => {
+      if (e?.level !== "error" || (e.id && !ids.has(e.id)) || ++n > 20) return;
+      log("watcher:", modId, "native error:", String(e.message || "").slice(0, 300));
+    });
+  }
+
   async function revertOne(entry, modId) {
     const rec = entry.applied.get(modId);
     entry.applied.delete(modId);
     if (!rec) return;
+    try { rec.off?.(); } catch {}
     const r = await comp.mods.revert(rec.tx, rec.sessions).catch((e) => ({ ok: false, failures: [e?.message] }));
     if (!r.ok) log("watcher: revert", modId, JSON.stringify(r.failures));
     emit({ type: "mod.reverted", modId, targetId: entry.target.id });
@@ -128,7 +142,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
       entry.unreachable.delete(mod.id);
       try {
         const tx = await comp.mods.apply(mod, sessions, comp.backend.forMods);
-        entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now() });
+        entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now(), off: logNativeErrors(sessions.native, mod.id, tx) });
         emit({ type: "mod.applied", modId: mod.id, targetId: target.id });
       } catch (e) {
         log("watcher: apply", mod.id, e?.message || e);
