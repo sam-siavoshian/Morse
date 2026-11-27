@@ -90,15 +90,17 @@ export function fakeAccounts({ balance = 100, suspended = false, createdAt = Dat
   };
 }
 
-export function setup({ limits = {}, answers, accounts = {}, store, now = clock() } = {}) {
+// abliteration: answers for Abliteration's responder (or null for a server without its key).
+export function setup({ limits = {}, answers, abliteration = null, accounts = {}, store, now = clock() } = {}) {
   const L = loadLimits(limits);
   const s = store || createMemoryStore({ now });
   const acc = accounts.state ? accounts : fakeAccounts(accounts);
   const respond = typeof answers === "function" && answers.bodies ? answers : fakeOpenAI(answers);
   const logs = [];
   const log = Object.assign((f) => logs.push(f), { metric: (m) => logs.push({ metric: m }) });
-  const handle = createHandler({ limits: L, store: s, verify: createVerifier({ secret: SECRET, now }), accounts: acc, respond, now, log });
-  return { handle, store: s, accounts: acc, respond, now, limits: L, logs };
+  const ablit = abliteration ? fakeOpenAI(abliteration) : null;
+  const handle = createHandler({ limits: L, store: s, verify: createVerifier({ secret: SECRET, now }), accounts: acc, respond, responders: ablit ? { abliteration: ablit } : {}, now, log });
+  return { handle, store: s, accounts: acc, respond, abliteration: ablit, now, limits: L, logs };
 }
 
 let ids = 0;

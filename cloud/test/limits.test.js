@@ -148,7 +148,7 @@ test("a suspended account, an account with no credits, a missing account, and ac
 test("the model must be on Morse's list, available, and allowed here", async () => {
   const s = setup({ limits: { model: { allowed: ["gpt-6-luna", "gpt-6.2-sol"] } } });
   refusedWith(await s.handle(event({ body: stepBody({ model: "gpt-4o" }) })), 400, "model", /Pick one of Morse's models/);
-  refusedWith(await s.handle(event({ body: stepBody({ model: "glm-5.3" }) })), 400, "model", /GLM 5.3 isn't available/);
+  refusedWith(await s.handle(event({ body: stepBody({ model: "abliterated-model-large-flash" }) })), 400, "model", /Abliterated Large Flash isn't available/);
   refusedWith(await s.handle(event({ body: stepBody({ model: "gpt-6.2-astra" }) })), 400, "model", /GPT-6.2 Astra isn't available/);
   assert.equal((await s.handle(event({ body: stepBody({ model: "gpt-6.2-sol" }) }))).statusCode, 200);
   assert.equal(s.respond.bodies.length, 1);

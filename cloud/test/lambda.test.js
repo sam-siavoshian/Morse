@@ -13,7 +13,7 @@ const env = {
 
 function fakes({ missing = [] } = {}) {
   const ssmCalls = [];
-  const values = { "/morse/openai-api-key": "sk-server", "/morse/supabase-service-key": "sb_secret_x", "/morse/supabase-jwt-secret": SECRET };
+  const values = { "/morse/openai-api-key": "sk-server", "/morse/supabase-service-key": "sb_secret_x", "/morse/supabase-jwt-secret": SECRET, "/morse/abliteration-api-key": "ak-server" };
   const ssm = async (input) => {
     ssmCalls.push(input);
     return { Parameters: input.Names.filter((n) => !missing.includes(n)).map((Name) => ({ Name, Value: values[Name] })) };
@@ -25,6 +25,7 @@ function fakes({ missing = [] } = {}) {
     if (url.endsWith("/rpc/cloud_account_state")) return ok({ exists: true, balance: 50, suspended: false, created_at: "2026-01-01T00:00:00Z", paid: true });
     if (url.endsWith("/rpc/charge_credits")) return ok({ balance: 49.9, charged: 0.04, duplicate: false });
     if (url === "https://api.openai.com/v1/responses") return ok(finalAnswer("Hi."));
+    if (url === "https://api.abliteration.ai/v1/responses") return ok(finalAnswer("Hi from Abliteration."));
     throw new Error(`unexpected ${url}`);
   };
   return { ssm, ssmCalls, fetch, seen, dynamo: fakeDynamo(), values, missing };
@@ -39,7 +40,7 @@ test("one Parameter Store read per instance, then steps run against Supabase and
   const b = await handler(event({ body: stepBody({ runId: "run-lambda-2" }) }));
   assert.equal(b.statusCode, 200);
   assert.equal(f.ssmCalls.length, 1);
-  assert.deepEqual(f.ssmCalls[0], { Names: ["/morse/openai-api-key", "/morse/supabase-service-key", "/morse/supabase-jwt-secret"], WithDecryption: true });
+  assert.deepEqual(f.ssmCalls[0], { Names: ["/morse/openai-api-key", "/morse/supabase-service-key", "/morse/supabase-jwt-secret", "/morse/abliteration-api-key"], WithDecryption: true });
   const openai = f.seen.find((s) => s.url.includes("openai"));
   assert.equal(openai.headers.authorization, "Bearer sk-server");
   const charge = f.seen.find((s) => s.url.endsWith("charge_credits"));
@@ -63,4 +64,24 @@ test("a missing parameter: the server says it isn't ready, and tries again on th
   assert.equal(again.statusCode, 200);
   assert.equal(f.ssmCalls.length, 2);
   await assert.rejects(readSecrets({ prefix: "/m/", names: ["a"], send: async () => ({ Parameters: [] }) }), /Missing parameters: \/m\/a/);
+});
+
+test("Abliteration's key is optional: with it, its models go to api.abliteration.ai; without it, they are refused and OpenAI's still work", async () => {
+  const quiet = Object.assign(() => {}, { metric() {} });
+  const f = fakes();
+  const handler = createLambdaHandler(env, { ssm: f.ssm, dynamo: f.dynamo.send, fetch: f.fetch, log: quiet });
+  const a = await handler(event({ body: stepBody({ runId: "run-ablit-01", model: "abliterated-model-large-v2" }) }));
+  assert.equal(a.statusCode, 200, a.body);
+  const sent = f.seen.find((s) => s.url === "https://api.abliteration.ai/v1/responses");
+  assert.equal(sent.headers.authorization, "Bearer ak-server");
+  assert.equal(sent.body.model, "abliterated-model-large-v2");
+
+  const g = fakes({ missing: ["/morse/abliteration-api-key"] });
+  const without = createLambdaHandler(env, { ssm: g.ssm, dynamo: g.dynamo.send, fetch: g.fetch, log: quiet });
+  const b = await without(event({ body: stepBody({ runId: "run-ablit-02", model: "abliterated-model-large-v2" }) }));
+  assert.equal(b.statusCode, 400);
+  assert.match(parse(b).error.message, /GLM 5.3 \(abliterated\) isn't available/);
+  assert.ok(!g.seen.some((s) => s.url.endsWith("charge_credits")));
+  const c = await without(event({ body: stepBody({ runId: "run-ablit-03" }) }));
+  assert.equal(c.statusCode, 200, c.body);
 });

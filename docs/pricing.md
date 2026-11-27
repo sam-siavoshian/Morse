@@ -95,6 +95,17 @@ A real feature takes many more steps than the test: Morse looks at the app, trie
 
 These only hold while the cache works. If nothing were cached, a typical feature would cost about five times as much (293 credits on Sol), and a big one about eight times as much. Morse should watch the share of input that comes from the cache once real people use it.
 
+## Abliteration's models
+
+The same estimate on Abliteration's prices ($3.00 input, $0.30 cached, $5.00 output for GLM 5.3 (abliterated); $1.00, $0.10 and $2.00 for Abliterated Large Flash; cache writes at the input price):
+
+| Model | Typical feature | Big feature | Typical, nothing cached |
+|---|---|---|---|
+| GLM 5.3 (abliterated) | 79 credits ($0.32 to Morse) | 339 credits ($1.36) | 417 credits ($1.67) |
+| Abliterated Large Flash | 27 credits ($0.11) | 115 credits ($0.46) | 140 credits ($0.56) |
+
+These are estimates, not measured on Abliteration. Its docs say cache hits are best-effort and not guaranteed. Without the cache, a typical feature on GLM 5.3 (abliterated) passes the 300-credit limit for one request and stops part way. Morse should watch the share of input Abliteration reports as cached once real people use it.
+
 ## Plans and packs
 
 The owner's prices, in `src/billing/plans.js`: Starter $10 a month for 1,000 credits, Pro $30 a month for 3,300, and packs of $10 for 1,000 and $25 for 2,600. Starter and the small pack are $0.01 a credit, the rate the per-request charge assumes, so they keep the 60% margin on what is used. Pro and the big pack carry a small bonus: about 56% and 58%.

@@ -9,12 +9,14 @@ import type { ReactNode } from "react";
 
 import docker from "../assets/brands/docker.svg?inline";
 import openai from "../assets/brands/openai.svg?inline";
+import zai from "../assets/brands/zai.svg?inline";
 
-export type BrandName = "openai" | "docker";
+export type BrandName = "openai" | "docker" | "zai";
 
 const MARKS: Record<BrandName, { src: string; invertInDark: boolean }> = {
   openai: { src: openai, invertInDark: true },
   docker: { src: docker, invertInDark: false },
+  zai: { src: zai, invertInDark: false },
 };
 
 /** A product's own mark, at an icon's size. */
@@ -28,6 +30,7 @@ export function brandFor(text: string | undefined | null): BrandName | null {
   const t = String(text || "").toLowerCase();
   if (/openai/.test(t)) return "openai";
   if (/docker/.test(t)) return "docker";
+  if (/z\.ai|\bglm\b|abliterat/.test(t)) return "zai";
   return null;
 }
 

@@ -15,7 +15,10 @@ The menu is the only place to choose the model.
 | GPT-6.2 Sol | OpenAI | Top | Great results, lower cost (the default) | about 60 credits |
 | GPT-6.1 Terra | OpenAI | Fast | Fast | about 30 credits |
 | GPT-6 Luna | OpenAI | Fast | Fastest, cheapest | about 4 credits |
-| GLM 5.3 | Z.ai | Top | Not available yet | |
+| GLM 5.3 (abliterated) | Abliteration | Top | Strong, lower cost. GLM-5.3, reads text only | about 80 credits |
+| Abliterated Large Flash | Abliteration | Fast | Fast, low cost. DeepSeek V4.1 Flash, sees pictures | about 27 credits |
+
+![GLM 5.3 (abliterated) chosen](screenshots/v2/overlay-models-abliteration-dark.png)
 
 A typical feature here is about 20 steps. A small change (hide a button, change a color) costs about a sixth of that. These are estimates; [Pricing](pricing.md) shows how they were worked out.
 
@@ -32,7 +35,25 @@ A typical feature here is about 20 steps. A small change (hide a button, change 
 
 - Parts of a request that repeat from the last step are cached by OpenAI and cost a tenth of the input price or less, so long requests cost much less than their size suggests.
 
-The list and the prices are in `src/agent/models.js`. The prices are OpenAI's own, from its pricing page, checked on 2026-11-27. [Pricing](pricing.md) has the price table, measured token counts, and plan and pack sizes.
+The list and the prices are in `src/agent/models.js`. The prices are each maker's own, from OpenAI's and Abliteration's pricing pages, checked on 2026-11-27. [Pricing](pricing.md) has the price table, measured token counts, and plan and pack sizes.
+
+## Abliteration's models
+
+[Abliteration](https://abliteration.ai/) runs both of its models behind its copy of OpenAI's Responses API, at `https://api.abliteration.ai/v1` ([docs](https://docs.abliteration.ai/api/openai-compatibility)). The menu shows the Z.ai logo for them: GLM 5.3 (abliterated) is Abliteration's "Abliterated Large v2", which is GLM-5.3, and Z.ai makes GLM.
+
+| Model | Id | Input | Cached input | Output | Credits per million (in / cached / out) |
+|---|---|---|---|---|---|
+| GLM 5.3 (abliterated) | `abliterated-model-large-v2` | $3.00 | $0.30 | $5.00 | 750 / 75 / 1,250 |
+| Abliterated Large Flash | `abliterated-model-large-flash` | $1.00 | $0.10 | $2.00 | 250 / 25 / 500 |
+
+US dollars per million tokens, from [abliteration.ai/pricing](https://abliteration.ai/pricing), checked 2026-11-27.
+
+- **The same credits.** Abliteration reports the same usage fields as OpenAI, so each step is charged the same way, with the same 60% margin. Cache writes are billed as plain input, and cached input at a tenth of input. There is no long-context price.
+- **Its own key.** Morse's server reads `abliteration-api-key` from Parameter Store ([cloud/README.md](../cloud/README.md)). Without it, these two models are refused before anything is charged, and OpenAI's still work. On your own computer, the development runner uses `ABLITERATION_API_KEY`.
+- **What is sent.** Only the fields Abliteration documents: the model, Morse's instructions (as `instructions`), the conversation and the tools. Earlier reasoning is left out.
+- **Pictures.** GLM 5.3 (abliterated) reads text only, and Abliteration refuses a request with a picture in it. Morse sends it a line of text in place of each picture: yours, and screenshots its tools take. Abliterated Large Flash sees pictures.
+- **Not counted:** Abliteration's monthly-plan discounts (2.5% to 10% off) and its web search, which Morse doesn't use.
+- **The cache matters more here.** Abliteration's docs say cache hits are not guaranteed. With nothing cached, a typical feature on GLM 5.3 (abliterated) would cost about 417 credits and stop at the 300-credit limit for one request. [Pricing](pricing.md#abliterations-models) has the numbers.
 
 ## Accounts and buying credits
 
@@ -53,7 +74,7 @@ Signed out, Morse works as before: the credits live in `~/.morse/credits.json` o
 ### How it is built
 
 - **Supabase** holds the accounts (email code sign-in), the credit ledger and three small functions. **Stripe** takes the payments. Setup steps: [supabase/README.md](../supabase/README.md).
-- **Morse's server** (`cloud/`, on AWS Lambda) runs Morse's models for signed-in people. With `MORSE_CLOUD_URL` set, the app sends each step there (`src/agent/runners/cloud.js`); the server adds Morse's instructions, calls OpenAI with its own key, and takes the step's credits from the account once, even if the step is sent again. The tools still run on your computer, because they work on your own apps. Its code, limits and how to put it online: [cloud/README.md](../cloud/README.md).
+- **Morse's server** (`cloud/`, on AWS Lambda) runs Morse's models for signed-in people. With `MORSE_CLOUD_URL` set, the app sends each step there (`src/agent/runners/cloud.js`); the server adds Morse's instructions, calls the model's maker (OpenAI or Abliteration) with its own key, and takes the step's credits from the account once, even if the step is sent again. The tools still run on your computer, because they work on your own apps. Its code, limits and how to put it online: [cloud/README.md](../cloud/README.md).
 - **Plans and packs** are in one file, `src/billing/plans.js`, with the owner's prices. Each names the secret that holds its Stripe price id. Pro and the 2,600 pack give a little more than their price, so those credits keep a slightly smaller margin.
 - **The ledger** (`credit_ledger`) only ever gets new rows: + for the starter credits, a pack or a month of a plan, − for each model step. A person reads only their own rows and can't write any. Each Stripe grant carries its Stripe id, which is unique, so a payment Stripe reports twice is counted once.
 - **The app** (`src/account/`) keeps the session in `~/.morse/account.json` (0600), refreshes it, and charges each step with `spend_credits(amount, model, usage)`, which refuses once the balance is at zero. `src/account/credits.js` is the one place that picks the account's credits (signed in) or the local ledger (signed out).

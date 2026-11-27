@@ -93,6 +93,8 @@ the Supabase project from `../supabase/README.md`.
    ```sh
    aws ssm put-parameter --type SecureString --name /morse/openai-api-key        --value 'sk-...'
    aws ssm put-parameter --type SecureString --name /morse/supabase-service-key  --value 'sb_secret_...'   # or the service_role JWT
+   # optional, for Abliteration's models (without it they are refused and the rest work):
+   aws ssm put-parameter --type SecureString --name /morse/abliteration-api-key  --value 'ak_...'
    # only with JwtMode=secret (projects on the older shared JWT secret):
    aws ssm put-parameter --type SecureString --name /morse/supabase-jwt-secret   --value '...'
    ```
