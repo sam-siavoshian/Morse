@@ -219,8 +219,9 @@ function CreditsLeft({ balance }: { balance: number }) {
   );
 }
 
-/** The mark of whoever makes a model. */
-function maker(provider: string) {
+/** The mark of whoever makes a model (a model's mark comes from the service's list). */
+function maker(provider: string, mark?: string | null) {
+  if (mark === "zai" || provider === "abliteration") return <Brand name="zai" />;
   if (provider === "openai") return <Brand name="openai" />;
   return <BrainIcon />;
 }
@@ -244,11 +245,11 @@ function ModelMenu({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   };
   const line = (icon: ReactNode, label: ReactNode) => <span className="inline-flex items-center gap-2 [&_svg]:size-4">{icon}{label}</span>;
   const current = models.find((m) => `model:${m.id}` === value);
-  const shown = line(maker(current?.provider || "openai"), current?.label || "Model");
+  const shown = line(maker(current?.provider || "openai", current?.mark), current?.label || "Model");
   const item = (m: ModelInfo) => (
     <MenuRadioItem key={m.id} value={`model:${m.id}`} disabled={!m.available}>
       <span className="flex w-full items-center gap-2 [&_svg]:size-4">
-        {maker(m.provider)}
+        {maker(m.provider, m.mark)}
         <span className={m.available ? "text-foreground" : "text-muted-foreground line-through"}>{m.label}</span>
         <span className="ml-auto pl-4 text-xs text-muted-foreground">{m.available ? m.note : "Soon"}</span>
         <MenuRadioItemIndicator />

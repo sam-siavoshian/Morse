@@ -21,15 +21,17 @@
 // gpt-6.2-sol, ~7,700 of ~13,000 tokens per step missed the cache that way).
 // The developer message is added per request and never saved in `input`.
 //
-// Where the key comes from: OPENAI_API_KEY (or MORSE_MODELS_URL/KEY, any
-// server with the Responses API shape). This runner is for development: for
+// Where the key comes from: the model's maker's (models.js PROVIDERS:
+// OPENAI_API_KEY for OpenAI, ABLITERATION_API_KEY for Abliteration), or
+// MORSE_MODELS_URL/KEY, any server with the Responses API shape, for every
+// model. Each step's body is put in the maker's shape by requestFor. This runner is for development: for
 // people signed in to a Morse account, runners/cloud.js sends each step to
 // Morse's hosted server (cloud/), which holds the key and charges the account,
 // and the app never sees a provider key. The tool loop is runners/loop.js.
 
 import { skillsText } from "../skills/index.js";
 import { developerMessage, modelTools } from "../instructions.js";
-import { DEFAULT_MODEL, modelById } from "../models.js";
+import { DEFAULT_MODEL, MODELS, PROVIDERS, modelById, requestFor } from "../models.js";
 import { runToolLoop } from "./loop.js";
 import { wrapUpAt, budgetNote } from "../limits.js";
 
@@ -38,12 +40,21 @@ export { wrapUpAt, budgetNote };
 export const name = "openai";
 export { DEFAULT_MODEL };
 
-const baseUrlOf = (ctx = {}) => (ctx.baseUrl || process.env.MORSE_MODELS_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
-const keyOf = (ctx = {}) => ctx.apiKey || process.env.MORSE_MODELS_KEY || process.env.OPENAI_API_KEY;
+// { baseUrl, key, server } for one model. ctx.baseUrl / ctx.apiKey (tests, a
+// host) and MORSE_MODELS_URL win over the maker's own address.
+export function endpointOf(ctx = {}, m) {
+  const p = PROVIDERS[m?.provider] || PROVIDERS.openai;
+  const server = ctx.baseUrl || process.env.MORSE_MODELS_URL || "";
+  const baseUrl = (server || p.baseUrl).replace(/\/+$/, "");
+  const key = ctx.apiKey || process.env.MORSE_MODELS_KEY || (!server && p.keyEnv ? process.env[p.keyEnv] : "") || "";
+  return { baseUrl, key, server: !!server };
+}
 
+// Usable when any model on the list can run here.
 export async function detect(opts = {}) {
-  const ok = !!keyOf(opts) || !!process.env.MORSE_MODELS_URL;
-  return { name, installed: true, signedIn: ok, reason: ok ? null : "Morse's models aren't set up on this computer yet (no OPENAI_API_KEY)." };
+  const ok = !!opts.apiKey || !!process.env.MORSE_MODELS_URL || !!process.env.MORSE_MODELS_KEY
+    || MODELS.some((m) => m.available !== false && process.env[PROVIDERS[m.provider]?.keyEnv]);
+  return { name, installed: true, signedIn: ok, reason: ok ? null : "Morse's models aren't set up on this computer yet (no OPENAI_API_KEY or ABLITERATION_API_KEY)." };
 }
 
 // A busy or briefly unreachable model service (429, 5xx, a dropped
@@ -52,13 +63,13 @@ export async function detect(opts = {}) {
 // that had already built most of the feature.
 export const RETRY_STATUS = new Set([408, 409, 429, 500, 502, 503, 504, 529]);
 
-async function call(ctx, body, signal) {
+async function call(ctx, end, body, signal) {
   const f = ctx.fetch || fetch;
   let res;
   try {
-    res = await f(`${baseUrlOf(ctx)}/responses`, {
+    res = await f(`${end.baseUrl}/responses`, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${keyOf(ctx) || "morse"}` },
+      headers: { "content-type": "application/json", authorization: `Bearer ${end.key || "morse"}` },
       body: JSON.stringify(body),
       signal,
     });
@@ -85,6 +96,8 @@ export async function runOpenAI(ctx) {
   const model = ctx.model && modelById(ctx.model) ? ctx.model : DEFAULT_MODEL;
   const m = modelById(model);
   if (m.available === false) throw new Error(`${m.label} isn't available yet. Pick another model in Morse's settings.`);
+  const end = endpointOf(ctx, m);
+  if (!end.key && !end.server) throw new Error(`${m.label} isn't set up on this computer yet (no ${PROVIDERS[m.provider]?.keyEnv || "API key"}). Pick another model.`);
   const tools = modelTools();
   const instructions = developerMessage(`${briefing}\n\n${skillsText()}`);
 
@@ -92,11 +105,11 @@ export async function runOpenAI(ctx) {
     ...ctx, model,
     async step({ input, signal, maxOutputTokens }) {
       if (credits && !(await credits.canSpend())) throw Object.assign(new Error("You're out of credits. Add credits in Morse's settings to keep going."), { code: "out_of_credits" });
-      const res = await call(ctx, {
+      const res = await call(ctx, end, requestFor(m, {
         model, input: [instructions, ...input], tools, store: false,
         include: ["reasoning.encrypted_content"], parallel_tool_calls: true,
         max_output_tokens: maxOutputTokens,
-      }, signal);
+      }), signal);
       // Charged as soon as the step is known, so a long run can't outspend the balance.
       const usage = {
         inputTokens: res.usage?.input_tokens || 0,

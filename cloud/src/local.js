@@ -3,7 +3,7 @@
 // the end-to-end run talk to this).
 //
 //   const server = await startLocal({ handler, port?, host? })   -> { url, close() }
-//   node cloud/src/local.js      reads OPENAI_API_KEY, SUPABASE_URL,
+//   node cloud/src/local.js      reads OPENAI_API_KEY (and ABLITERATION_API_KEY, optional), SUPABASE_URL,
 //                                SUPABASE_SERVICE_ROLE_KEY and SUPABASE_JWT_SECRET
 //                                (or uses JWKS), listens on MORSE_CLOUD_PORT (8787)
 //
@@ -69,6 +69,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     verify: createVerifier(env.SUPABASE_JWT_SECRET ? { secret: env.SUPABASE_JWT_SECRET } : { jwksUrl: `${supabaseUrl}/auth/v1/.well-known/jwks.json` }),
     accounts: createAccounts({ url: supabaseUrl, serviceKey: env.SUPABASE_SERVICE_ROLE_KEY }),
     respond: createResponder({ apiKey: env.OPENAI_API_KEY, baseUrl: env.MORSE_OPENAI_URL || undefined }),
+    responders: env.ABLITERATION_API_KEY ? { abliteration: createResponder({ apiKey: env.ABLITERATION_API_KEY, baseUrl: env.MORSE_ABLITERATION_URL || "https://api.abliteration.ai/v1" }) } : {},
     log: createLog({ metrics: false }),
   });
   const s = await startLocal({ handler, port: Number(env.MORSE_CLOUD_PORT || 8787) });

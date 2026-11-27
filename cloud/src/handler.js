@@ -1,9 +1,14 @@
 // Morse's hosted server: the model side of the agent's loop. The app runs the
 // tools on the person's computer and sends each step here; the server builds
-// Morse's instructions itself, calls OpenAI with its own key, charges the
-// step to the person's account, and keeps the limits (src/config.js).
+// Morse's instructions itself, calls the model's maker (OpenAI or
+// Abliteration) with its own key, charges the step to the person's account,
+// and keeps the limits (src/config.js).
 //
-//   const handle = createHandler({ limits, store, verify, accounts, respond, now?, log? })
+//   const handle = createHandler({ limits, store, verify, accounts, respond, responders?, now?, log? })
+//     respond      OpenAI's responder (src/openai.js createResponder)
+//     responders   { [provider]: responder } for the other makers in
+//                  src/agent/models.js PROVIDERS (abliteration). A model whose
+//                  maker has none here is refused before anything is charged.
 //   await handle(event) -> { statusCode, headers, body }
 //
 // event is a Lambda Function URL event (payload 2.0); src/local.js makes the
@@ -33,7 +38,7 @@ import { readBody, checkStep } from "./validate.js";
 import { createGuard } from "./guard.js";
 import { silent } from "./log.js";
 import { instructionsText, developerMessage, modelTools, briefingContext } from "../../src/agent/instructions.js";
-import { creditsFor, costUsd } from "../../src/agent/models.js";
+import { creditsFor, costUsd, modelById, requestFor } from "../../src/agent/models.js";
 
 const json = (statusCode, value, headers = {}) => ({
   statusCode,
@@ -54,7 +59,7 @@ const bearer = (headers = {}) => {
 // OpenAI's per-user abuse signal: a stable, one-way id, never the account id itself.
 const safetyId = (userId) => crypto.createHash("sha256").update(`morse:${userId}`).digest("hex").slice(0, 32);
 
-export function createHandler({ limits, store, verify, accounts, respond, now = () => Date.now(), log = silent }) {
+export function createHandler({ limits, store, verify, accounts, respond, responders = {}, now = () => Date.now(), log = silent }) {
   const guard = createGuard({ store, limits, now });
   const tools = modelTools();
 
@@ -76,6 +81,9 @@ export function createHandler({ limits, store, verify, accounts, respond, now = 
     const { userId } = user;
     const key = `step#${userId}#${s.runId}#${s.step}`;
     const base = { userId, runId: s.runId, step: s.step, model: s.model };
+    const m = modelById(s.model);
+    const send = responders[m.provider] || (m.provider === "openai" ? respond : null);
+    if (!send) throw refuse.model(m.label);
 
     // A retry of a step that already ran: its answer, no second charge.
     const seen = await guard.peek(key);
@@ -98,11 +106,11 @@ export function createHandler({ limits, store, verify, accounts, respond, now = 
     let res;
     try {
       const instructions = developerMessage(instructionsText(briefingContext(s.context)));
-      res = await respond({
+      res = await send(requestFor(m, {
         model: s.model, input: [instructions, ...s.input], tools, store: false,
         include: ["reasoning.encrypted_content"], parallel_tool_calls: true,
         max_output_tokens: limits.model.maxOutputTokens, safety_identifier: safetyId(userId),
-      }, { timeoutMs: limits.model.timeoutSeconds * 1000 });
+      }), { timeoutMs: limits.model.timeoutSeconds * 1000 });
     } catch (e) {
       await guard.abandon(key).catch(() => {});
       log({ event: "model_error", ...base, code: e?.code, cause: e?.cause ? JSON.stringify(e.cause) : undefined });

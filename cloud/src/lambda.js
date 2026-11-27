@@ -4,7 +4,10 @@
 //   MORSE_TABLE             the DynamoDB table
 //   MORSE_SSM_PREFIX        where the secrets are in Parameter Store, e.g. /morse/
 //                           <prefix>openai-api-key, <prefix>supabase-service-key,
-//                           and <prefix>supabase-jwt-secret when JWTs are checked with the secret
+//                           and <prefix>supabase-jwt-secret when JWTs are checked with the secret;
+//                           <prefix>abliteration-api-key is optional: without it,
+//                           Abliteration's models are refused and the rest work
+//   MORSE_ABLITERATION_URL  optional, in place of https://api.abliteration.ai/v1
 //   SUPABASE_URL            https://<ref>.supabase.co
 //   MORSE_JWT_MODE          "jwks" (Supabase signing keys) or "secret" (the project's JWT secret)
 //   MORSE_LIMITS            optional JSON over src/config.js
@@ -19,10 +22,12 @@ import { createDynamoStore, sdkSend } from "./store/dynamo.js";
 import { createVerifier } from "./jwt.js";
 import { createAccounts } from "./supabase.js";
 import { createResponder } from "./openai.js";
+import { PROVIDERS } from "../../src/agent/models.js";
 import { createLog } from "./log.js";
 
-export async function readSecrets({ prefix, names, send }) {
-  const full = names.map((n) => `${prefix}${n}`);
+// optional: names read in the same call that may be missing.
+export async function readSecrets({ prefix, names, optional = [], send }) {
+  const full = [...names, ...optional].map((n) => `${prefix}${n}`);
   const res = await send({ Names: full, WithDecryption: true });
   const out = {};
   for (const p of res?.Parameters || []) out[p.Name.slice(prefix.length)] = p.Value;
@@ -43,7 +48,8 @@ export async function build(env = process.env, { ssm, dynamo, fetch, log } = {})
   const supabaseUrl = (env.SUPABASE_URL || "").replace(/\/+$/, "");
   if (!supabaseUrl) throw new Error("SUPABASE_URL is not set.");
   const names = ["openai-api-key", "supabase-service-key", ...(mode === "secret" ? ["supabase-jwt-secret"] : [])];
-  const secrets = await readSecrets({ prefix, names, send: ssm || (await ssmSend()) });
+  const secrets = await readSecrets({ prefix, names, optional: ["abliteration-api-key"], send: ssm || (await ssmSend()) });
+  const ablit = secrets["abliteration-api-key"];
   return createHandler({
     limits: loadLimits(env.MORSE_LIMITS),
     store: createDynamoStore({ table: env.MORSE_TABLE, send: dynamo || (await sdkSend()) }),
@@ -52,6 +58,7 @@ export async function build(env = process.env, { ssm, dynamo, fetch, log } = {})
       : { jwksUrl: `${supabaseUrl}/auth/v1/.well-known/jwks.json`, issuer: `${supabaseUrl}/auth/v1`, ...(fetch ? { fetch } : {}) }),
     accounts: createAccounts({ url: supabaseUrl, serviceKey: secrets["supabase-service-key"], ...(fetch ? { fetch } : {}) }),
     respond: createResponder({ apiKey: secrets["openai-api-key"], baseUrl: env.MORSE_OPENAI_URL || undefined, ...(fetch ? { fetch } : {}) }),
+    responders: ablit ? { abliteration: createResponder({ apiKey: ablit, baseUrl: env.MORSE_ABLITERATION_URL || PROVIDERS.abliteration.baseUrl, ...(fetch ? { fetch } : {}) }) } : {},
     log: log || createLog(),
   });
 }

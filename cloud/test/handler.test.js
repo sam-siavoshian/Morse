@@ -154,3 +154,31 @@ test("an unexpected error is a plain 500 and is counted", async () => {
   assert.equal(parse(res).error.message, "Something went wrong on Morse's server. Try again.");
   assert.ok(logs.some((l) => l.metric?.ServerErrors === 1));
 });
+
+test("an Abliteration model: its own responder, its documented fields, its price; pictures left out for the text-only one", async () => {
+  const { handle, respond, abliteration, accounts } = setup({ abliteration: [finalAnswer("Done.", usage(10_000, 1000, 4000, 0))] });
+  const body = stepBody({ model: "abliterated-model-large-v2" });
+  body.input = [{ role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AAAA" }, { type: "input_text", text: "Add a word count" }] }];
+  const res = await handle(event({ body }));
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(respond.bodies.length, 0);                       // OpenAI isn't called
+  const sent = abliteration.bodies[0];
+  assert.deepEqual(Object.keys(sent).sort(), ["input", "instructions", "max_output_tokens", "model", "tools"]);
+  assert.equal(sent.model, "abliterated-model-large-v2");
+  assert.match(sent.instructions, /## Boundaries — these are firm/);   // Morse's instructions, built here
+  assert.ok(!sent.input.some((i) => i.role === "developer"));
+  assert.ok(!JSON.stringify(sent.input).includes("input_image"));
+  const out = parse(res);
+  assert.equal(out.charged, creditsFor("abliterated-model-large-v2", out.usage));
+  assert.equal(out.charged, 6.05);                               // (6000 x $3 + 4000 x $0.30 + 1000 x $5) / 1e6 / 0.4
+  assert.equal(accounts.ledger[0].model, "abliterated-model-large-v2");
+});
+
+test("an Abliteration model on a server without Abliteration's key is refused before it is charged", async () => {
+  const { handle, respond, accounts } = setup();
+  const res = await handle(event({ body: stepBody({ model: "abliterated-model-large-flash" }) }));
+  assert.equal(res.statusCode, 400);
+  assert.match(parse(res).error.message, /Abliterated Large Flash isn't available/);
+  assert.equal(respond.bodies.length, 0);
+  assert.equal(accounts.ledger.length, 0);
+});

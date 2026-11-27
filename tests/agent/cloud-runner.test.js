@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { runCloud, detect, trimImages } from "../../src/agent/runners/cloud.js";
+import { MODELS } from "../../src/agent/models.js";
 import { startLocal } from "../../cloud/src/local.js";
 import { setup, hsToken, toolAnswer, finalAnswer, fakeOpenAI, usage } from "../../cloud/test/helpers.js";
 
@@ -104,11 +105,14 @@ test("runCloud: a dropped connection retries the same step and is charged once",
   assert.equal(s.accounts.ledger.length, 2);      // and each step was charged once
 });
 
-test("runCloud: GLM is refused before anything is sent; out of credits is the server's words", async (t) => {
+test("runCloud: a model marked unavailable is refused before anything is sent; out of credits is the server's words", async (t) => {
   const s = await server({ accounts: { balance: 0 } });
   t.after(s.close);
   const dir = await tmp();
-  await assert.rejects(runCloud({ url: s.url, account: account(), workspace: dir, handlers: {}, context: {}, request: "x", model: "glm-5.3", emit() {} }), /isn't available yet/);
+  MODELS.push({ id: "test-soon", provider: "openai", label: "Test Soon", tier: "top", available: false, price: null });
+  try {
+    await assert.rejects(runCloud({ url: s.url, account: account(), workspace: dir, handlers: {}, context: {}, request: "x", model: "test-soon", emit() {} }), /isn't available yet/);
+  } finally { MODELS.pop(); }
   await assert.rejects(runCloud({ url: s.url, account: account(), workspace: dir, handlers: {}, context: {}, request: "x", model: "gpt-6-luna", emit() {} }), /You're out of credits/);
   assert.equal(s.respond.bodies.length, 0);
 });

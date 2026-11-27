@@ -9,6 +9,13 @@ version number with the date when you cut a release.
 
 ### Building features
 
+- **Abliteration's models on credits.** The model menu lists GLM 5.3
+  (abliterated) under Top models and Abliterated Large Flash under Fast
+  models, from [abliteration.ai](https://abliteration.ai/), with the Z.ai
+  logo. They are charged at Abliteration's prices with the same 60% margin.
+  GLM 5.3 (abliterated) reads text only, so pictures go to it as a line of
+  text. The crossed-out "GLM 5.3, Soon" entry is gone. See
+  [docs/models-and-credits.md](docs/models-and-credits.md).
 - **A universal shortcut for any app.** Morse runs in the background, and the
   shortcut works over whatever app is in front of you: websites, Electron apps
   and native apps alike. You no longer open apps "through" Morse. See

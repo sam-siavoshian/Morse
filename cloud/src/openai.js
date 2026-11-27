@@ -1,4 +1,5 @@
-// One model step on OpenAI's Responses API, with the server's key.
+// One model step on a Responses API (OpenAI's, or Abliteration's copy of it at
+// https://api.abliteration.ai/v1), with the server's key for that maker.
 //
 //   const respond = createResponder({ apiKey, baseUrl?, fetch? })
 //   await respond(body, { timeoutMs }) -> the Responses API's answer
@@ -7,7 +8,7 @@
 import { refuse } from "./errors.js";
 
 export function createResponder({ apiKey, baseUrl = "https://api.openai.com/v1", fetch: f = globalThis.fetch }) {
-  if (!apiKey) throw new Error("createResponder needs the OpenAI API key.");
+  if (!apiKey) throw new Error("createResponder needs the model maker's API key.");
   const url = `${baseUrl.replace(/\/+$/, "")}/responses`;
 
   return async function respond(body, { timeoutMs = 840_000 } = {}) {
@@ -28,7 +29,7 @@ export function createResponder({ apiKey, baseUrl = "https://api.openai.com/v1",
     let data = null;
     try { data = JSON.parse(text); } catch {}
     if (!res.ok || !data || data.error) {
-      // 400: OpenAI couldn't take this conversation; trying again won't help.
+      // 400: the model's maker couldn't take this conversation; trying again won't help.
       const err = res.status === 400 ? refuse.modelRejected() : refuse.modelFailed();
       // OpenAI's error type and code only: never the request, never the message text in full.
       err.cause = { kind: "openai", status: res.status, type: data?.error?.type || null, code: data?.error?.code || null };
