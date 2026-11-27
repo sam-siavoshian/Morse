@@ -13,7 +13,8 @@ New here? Start with [Getting started](getting-started.md).
 | [Your features](features.md) | Turn saved features on or off, remove them, share them |
 | [The Morse server](morse-backend.md) | The small program on your computer that runs your features' behind-the-scenes work |
 | [Models and credits](models-and-credits.md) | Morse's models, credits, your account and buying more |
-| [Privacy](privacy.md) | What leaves your computer, and when |
+| [Privacy policy](legal/privacy.md) | What Morse collects, what leaves your computer, and when |
+| [Terms of service](legal/terms.md) | The rules for using Morse, credits and billing |
 | [Troubleshooting](troubleshooting.md) | What a message means and what to do |
 
 Working on Morse itself? See [For developers](dev/README.md).
