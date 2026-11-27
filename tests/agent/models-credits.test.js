@@ -133,13 +133,13 @@ test("runOpenAI: a provider error is reported in plain words", async () => {
 });
 
 test("detect: usable with a key or a Morse models server, not otherwise", async () => {
-  const saved = { k: process.env.OPENAI_API_KEY, u: process.env.MORSE_MODELS_URL, m: process.env.MORSE_MODELS_KEY };
-  delete process.env.OPENAI_API_KEY; delete process.env.MORSE_MODELS_URL; delete process.env.MORSE_MODELS_KEY;
+  const saved = { k: process.env.OPENAI_API_KEY, a: process.env.ABLITERATION_API_KEY, u: process.env.MORSE_MODELS_URL, m: process.env.MORSE_MODELS_KEY };
+  delete process.env.OPENAI_API_KEY; delete process.env.ABLITERATION_API_KEY; delete process.env.MORSE_MODELS_URL; delete process.env.MORSE_MODELS_KEY;
   try {
     assert.equal((await detect()).signedIn, false);
     assert.equal((await detect({ apiKey: "k" })).signedIn, true);
   } finally {
-    for (const [k, v] of [["OPENAI_API_KEY", saved.k], ["MORSE_MODELS_URL", saved.u], ["MORSE_MODELS_KEY", saved.m]]) if (v !== undefined) process.env[k] = v;
+    for (const [k, v] of [["OPENAI_API_KEY", saved.k], ["ABLITERATION_API_KEY", saved.a], ["MORSE_MODELS_URL", saved.u], ["MORSE_MODELS_KEY", saved.m]]) if (v !== undefined) process.env[k] = v;
   }
 });
 
