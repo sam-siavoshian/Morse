@@ -67,7 +67,7 @@ async function cmdStatus() {
   console.log(logo() + "\n");
   console.log(`  ${P.g("●")} running   ${P.d(`pid ${status.pid} · up ${fmtDuration(status.uptimeMs)}`)}`);
   console.log(`  shortcut  ${P.b(status.hotkey)}`);
-  console.log(`  AI tool   ${status.agent}${status.model && status.model !== "auto" ? ` · ${status.model}` : ""}`);
+  console.log(`  model     ${status.model && status.model !== "auto" ? status.model : "the default"}`);
   console.log(`  working   ${status.sessions} request(s) · watching ${status.watching} app(s)`);
   console.log(P.d(`  memory    ${status.memoryMb} MB`));
 }
@@ -200,7 +200,7 @@ async function cmdBackend(f) {
 }
 
 // Plain names for the doctor rows (the row labels themselves stay stable).
-const DOCTOR_NAMES = { node: "Node.js", system: "computer", folder: "Morse folder", hotkey: "shortcut", claude: "Claude Code", codex: "Codex", agent: "AI tool", rea: "app reader", decompiler: "decompiler", rizin: "Rizin", frida: "Frida", docker: "Docker", display: "screen" };
+const DOCTOR_NAMES = { node: "Node.js", system: "computer", folder: "Morse folder", hotkey: "shortcut", models: "models", rea: "app reader", decompiler: "decompiler", rizin: "Rizin", frida: "Frida", docker: "Docker", display: "screen" };
 
 async function cmdDoctor() {
   await withClient(async (client) => {

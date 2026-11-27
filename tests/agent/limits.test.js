@@ -1,11 +1,10 @@
-// Morse's own tool loops stop on their own: steps, tool calls, time and
+// Morse's tool loop stops on its own: steps, tool calls, time and
 // credits per request are capped, and the person is told why in plain words.
 import { tempDir } from "../helpers/home.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { runOpenAI } from "../../src/agent/runners/openai.js";
-import { runApi } from "../../src/agent/runners/api.js";
 import { createCredits } from "../../src/billing/credits.js";
 
 // A model that never stops calling tools; `n` calls per turn.
@@ -56,9 +55,8 @@ test("OpenAI runner: the tool-call cap for the whole request", async () => {
   await assert.rejects(runOpenAI({ ...base(), fetch: m.fetch, maxToolCalls: 25 }), (e) => e.code === "tools" && /after 25 actions/.test(e.message));
 });
 
-test("API runner: steps and wall-clock time are capped too", async () => {
-  const sdk = { messages: { create: async () => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "x", name: "report", input: {} }] }) } };
-  await assert.rejects(runApi({ ...base(), sdk, maxSteps: 3 }), (e) => e.code === "steps");
-  const slow = { messages: { create: async () => { await new Promise((r) => setTimeout(r, 30)); return { stop_reason: "tool_use", content: [{ type: "tool_use", id: "x", name: "report", input: {} }] }; } } };
-  await assert.rejects(runApi({ ...base(), sdk: slow, maxMs: 100 }), (e) => e.code === "time" && /minutes without finishing/.test(e.message));
+test("OpenAI runner: wall-clock time is capped too", async () => {
+  const m = loopingModel();
+  const slow = async (u, init) => { await new Promise((r) => setTimeout(r, 30)); return m.fetch(u, init); };
+  await assert.rejects(runOpenAI({ ...base(), fetch: slow, maxMs: 100 }), (e) => e.code === "time" && /minutes without finishing/.test(e.message));
 });

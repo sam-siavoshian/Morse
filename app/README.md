@@ -150,9 +150,9 @@ shell its height with `morse:size`):
 the first-run welcome (4 steps, start at sign in, Done); **Features** (the
 server, running or off, Start or Stop; every feature it runs with its state,
 app, saved data size, sites and keys, and Remove, which asks first; loading,
-empty and couldn't-load states); **Settings** (Open Morse shortcut, Built by,
-Model, Voice to text, Run the server with, Start Morse when you sign in,
-Reduce motion; each change says "Saved"; and Morse's version with its update:
+empty and couldn't-load states); **Settings** (Open Morse shortcut, Voice to text,
+Run the server with, Start Morse when you sign in, Reduce motion, Share usage
+and crash reports; each change says "Saved"; and Morse's version with its update:
 Checking…, Downloading…, Up to date with Check now, Update ready with Restart
 to update, Waiting to restart…).
 
@@ -184,10 +184,8 @@ and inlined into the pages at build time (never fetched at runtime):
 
 | File | Mark | Source | Licence |
 |---|---|---|---|
-| `claude-code.svg` | Claude Code | [simple-icons](https://simpleicons.org) 16.38.1, `claudecode` (from code.claude.com) | CC0 1.0 (the mark is Anthropic's trademark) |
 | `docker.svg` | Docker | simple-icons 16.38.1, `docker` (from docker.com's media resources) | CC0 1.0 (the mark is Docker's trademark) |
 | `openai.svg` | OpenAI | [lobe-icons](https://github.com/lobehub/lobe-icons) `@lobehub/icons-static-svg` 1.106.0, `openai` | MIT (the mark is OpenAI's trademark) |
-| `codex.svg` | Codex | lobe-icons `@lobehub/icons-static-svg` 1.106.0, `codex` | MIT (the mark is OpenAI's trademark) |
 
 The two black marks turn white in dark mode (the kit's `LogoTile invertInDark`).
 The app Morse is over shows its own icon: `main.js` reads it from the app's

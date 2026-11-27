@@ -8,7 +8,7 @@
 //   node demo/e2e-native/run-mousepad.mjs
 //
 // The same setup as run.mjs (Xvfb desktop with the accessibility bus, the Morse
-// service, Morse's own runner or Claude Code, the Morse Backend in Node mode),
+// service, Morse's own runner on OpenAI's models, the Morse Backend in Node mode),
 // without the desktop shell: the session is opened over the service socket as
 // the bar does. When the agent asks the person to save, the harness does what a
 // person would: types a word and presses Ctrl+S. Afterwards it keeps the mod,
@@ -17,7 +17,7 @@
 // said.
 //
 // Needs what run.mjs needs, and mousepad (apt install mousepad).
-// Env: the MORSE_E2E_* variables of run.mjs (OUT, DISPLAY_FROM, RUNNER, MODEL,
+// Env: the MORSE_E2E_* variables of run.mjs (OUT, DISPLAY_FROM, MODEL,
 // MAX_MIN, HOLD).
 
 import { spawn, execFileSync } from "node:child_process";
@@ -34,14 +34,13 @@ const APP = "mousepad";
 const APP_EXE = "/usr/bin/mousepad";
 const OUT = process.env.MORSE_E2E_OUT || path.join(os.tmpdir(), `morse-e2e-mousepad-${Date.now().toString(36)}`);
 const MAX_MIN = Number(process.env.MORSE_E2E_MAX_MIN) || 30;
-const RUNNER = process.env.MORSE_E2E_RUNNER || null;
 const MODEL = process.env.MORSE_E2E_MODEL || null;
 const HOME = path.join(OUT, "home");
 const DOCS = path.join(OUT, "docs");
 const FILE = path.join(DOCS, "chapter-one.txt");
 mkdirSync(HOME, { recursive: true }); mkdirSync(DOCS, { recursive: true });
 writeFileSync(FILE, "It was a bright cold day in April.\n");
-if (RUNNER === "openai") writeFileSync(path.join(HOME, "credits.json"), JSON.stringify({ balance: 1e6, spent: 0, history: [] }), { mode: 0o600 });
+writeFileSync(path.join(HOME, "credits.json"), JSON.stringify({ balance: 1e6, spent: 0, history: [] }), { mode: 0o600 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
@@ -160,7 +159,7 @@ async function main() {
   const client = createClient({ socketPath: SOCK });
   await client.open();
   await client.call("subscribe");
-  await client.call("settings.set", { backendMode: "node", ...(RUNNER && { agent: RUNNER }), ...(MODEL && { model: MODEL }) });
+  await client.call("settings.set", { backendMode: "node", ...(MODEL && { model: MODEL }) });
 
   startApp();
   const pid0 = await until(APP, () => appPid());

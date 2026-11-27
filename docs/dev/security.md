@@ -113,9 +113,7 @@ confined to `~/.morse/work/<session>/`.
 |---|---|
 | Read or write outside the workspace with `..` | `inWorkspace` resolves the path and refuses it |
 | …through a symbolic link in the workspace | `inWorkspace` resolves the deepest existing part to its real place; links to nowhere are refused too |
-| Use the bridge token from another account | The token is never on a command line (others can read `ps`): it reaches the `morse` tool server through a 0600 file beside the workspace, removed after the run. The bridge socket is 0600 |
-| Claude Code given more tools than Morse allows | `checkInit` stops the run before the model acts if the CLI reports any other tool or server |
-| Codex | Codex always has a shell; Morse runs it only when the person picks it, in a workspace-write sandbox with network off. It can read what you can read |
+| Give the model more tools | The model gets exactly Morse's tool list (`instructions.js` modelTools); the tool loop answers any other name with "Unknown tool" and runs nothing. There is no shell, no other process and no agent CLI |
 
 ## Text and pages read from apps (prompt injection)
 
@@ -209,8 +207,8 @@ the download links point at.
 
 ## Abuse controls on your computer
 
-Morse's own tool loops (Morse's models, and an API key) stop one request at
-60 steps, 300 tool calls (32 per step), 30 minutes and, on credits, 300
-credits and 32,000 output tokens per step (`src/agent/limits.js`). Each stop
-says which limit it reached. The CLI runners (Claude Code, Codex) stop after a
-10 idle minutes or 60 minutes in all (`src/agent/runners/cli.js`).
+Morse's tool loop (`src/agent/runners/loop.js`, the same for the local and
+the cloud runner) stops one request at 60 steps, 300 tool calls (32 per step),
+30 minutes, 300 credits and 32,000 output tokens per step
+(`src/agent/limits.js`). Each stop says which limit it reached. Morse's server
+keeps its own limits as well (`cloud/README.md`).

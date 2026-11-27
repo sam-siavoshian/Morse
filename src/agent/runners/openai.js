@@ -1,7 +1,7 @@
-// Morse's own models, on credits: Morse runs the tool loop itself over OpenAI's
-// Responses API, in process, with the same `morse` tools and workspace file
-// tools as the API runner (runners/api.js). The person brings no agent and no
-// key; each model step is charged to their credits (src/billing/credits.js).
+// Morse's models with OpenAI's Responses API called from this computer, for
+// development (OPENAI_API_KEY): Morse runs the tool loop itself (loop.js), in
+// process, with the `morse` tools and the workspace file tools. Each model step
+// is charged to the person's credits (src/account/credits.js).
 //
 // runOpenAI(ctx) -> Promise<{ input, summary, usage }>
 //   input     the whole conversation in Responses form (for the next turn)

@@ -80,8 +80,8 @@ test("the preload bridge exposes three functions and the platform, and blocks ev
   assert.deepEqual(sent, [["morse:submit", { text: "x" }]]);
   assert.equal(typeof exposed.api.on("not-a-channel", () => {}), "function");
   await assert.rejects(exposed.api.invoke("morse:submit"), /blocked/);
-  assert.equal(await exposed.api.invoke("settings:set", { agent: "auto" }), "ok");
-  assert.deepEqual(invoked, [["settings:set", { agent: "auto" }]]);
+  assert.equal(await exposed.api.invoke("settings:set", { model: "auto" }), "ok");
+  assert.deepEqual(invoked, [["settings:set", { model: "auto" }]]);
 });
 
 test("main.js only listens on channels the preload lets pages send, and only sends ones pages may receive", async () => {

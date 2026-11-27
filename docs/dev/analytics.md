@@ -71,8 +71,8 @@ Every event carries: `source` (`service` or `shell`), `morse_version`, `os`
 `dotnet`, `java`, `qt`, `native`, `unknown`). `app_hash` is the first 16 hex
 characters of an HMAC-SHA256 of the app's id with a fixed Morse key: the same
 app gives the same hash on every computer, so rates per app can be counted,
-but the app's name and id never leave. `model` is one of Morse's model ids, a
-well-known coding-agent model name, `auto`, or `other`.
+but the app's name and id never leave. `model` is one of Morse's model ids, another
+GPT or GLM name, `auto`, or `other`.
 
 | Event | Sent by | When | Properties |
 |---|---|---|---|
@@ -84,7 +84,7 @@ well-known coding-agent model name, `auto`, or `other`.
 | `change_kept` | service | Keep | `app_kind`, `app_hash`, `runner`, `model`, `web_parts`, `native_parts`, `ui_parts`, `backend_parts` |
 | `change_undone` | service | Undo | `app_kind`, `app_hash`, `runner`, `model` |
 | `feature_removed` | service | a kept change removed (`scope: change`) or a server feature removed in Settings (`scope: server_feature`) | `app_kind`, `app_hash` (change only), `scope`, `backend_features_removed` |
-| `model_picked` | shell | a choice in the overlay's model menu | `model`, `runner` |
+| `model_picked` | shell | a choice in the overlay's model menu | `model` |
 | `credits_ran_out` | service | a run on Morse's models stopped for lack of credits | `app_kind`, `app_hash`, `runner`, `model` |
 | `settings_changed` | service | one per setting that changed | `setting`; `value` only for `model`, `agent` and `telemetry` |
 | `$exception` | either | a crash, or a renderer that went away | `$exception_list` (scrubbed type, message, frames), `$exception_level` (`error`/`fatal`), `$exception_fingerprint`, `crash_kind` (`uncaught_exception`, `unhandled_rejection`, `render_process_gone`), `process_type` (`service`, `main`, `renderer`), `reason` and `exit_code` (renderer), `error_category` |
@@ -101,7 +101,7 @@ well-known coding-agent model name, `auto`, or `other`.
 | `revised` | the person asked for a change to the change on screen |
 | `abandoned` | the overlay closed with the change on screen, no Keep or Undo |
 
-`error_category`: `out_of_credits`, `cancelled`, `no_agent`, `agent_error`,
+`error_category`: `out_of_credits`, `cancelled`, `signed_out`, `agent_error`,
 `model_service`, `step_limit`, `app_unreachable`, `permission`, `timeout`,
 `stopped_early`, `invalid_request`, `busy`, `crash`, `other`. It's worked out
 from the error; the message itself is never sent with a run.
@@ -117,9 +117,12 @@ From `src/telemetry/cost.js`, with the prices in `src/agent/models.js`:
 - `revenue_usd`: `credits × CREDIT_USD` ($0.01).
 - `margin_usd`: `revenue_usd − cost_usd`. About 60% of revenue (`MARGIN`),
   a little more because each step rounds up to a hundredth of a credit.
-- `billed`: true only for Morse's own models (`runner: openai`). A run on the
-  person's own Claude Code, Codex or API key costs Morse nothing: its tokens
-  are counted, its money fields are 0.
+- `billed`: true for a run on one of Morse's models with a price (`runner:
+  openai`, the only runner). A model with no price (GLM, not out yet) has its
+  tokens counted and its money fields at 0.
+- `cost_usd` is added up step by step at the checked prices
+  (`src/agent/models.js`: cache reads and writes, and the long-context rate
+  per request), not from the run's totals.
 
 A run that fails after it was charged (out of credits, a step limit, a
 provider error) still reports what it used.

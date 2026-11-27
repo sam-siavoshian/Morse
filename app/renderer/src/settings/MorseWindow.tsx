@@ -6,13 +6,13 @@
 
 import {
   AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
-  Badge, Button, ChoiceSelect, EmptyState, IconButton, ListGroup, ListRow, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
+  Badge, Button, EmptyState, IconButton, ListGroup, ListRow, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
   Input, ScrollArea, SectionHeader, Segmented, ShortcutHint, StatusLabel, StatusLine, StatusNote, StepTrail, Switch, type StatusLineTone,
 } from "@sam/design-system";
 import { ScreenHeader, WorkspacePageContainer } from "@sam/design-system/patterns";
 import {
-  AccessibilityIcon, ActivityIcon, AppWindowIcon, BlocksIcon, BrainIcon, CalendarSyncIcon, CheckIcon, CloudOffIcon, CoinsIcon, CpuIcon, DatabaseIcon,
-  DownloadIcon, EllipsisIcon, GlobeIcon, HammerIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, LogOutIcon, MailIcon, MessageSquareTextIcon, MicIcon,
+  AccessibilityIcon, ActivityIcon, AppWindowIcon, BlocksIcon, CalendarSyncIcon, CheckIcon, CloudOffIcon, CoinsIcon, CpuIcon, DatabaseIcon,
+  DownloadIcon, EllipsisIcon, GlobeIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, LogOutIcon, MailIcon, MessageSquareTextIcon, MicIcon,
   MicOffIcon, PlayIcon, PlusIcon, PowerIcon, RefreshCwIcon, RotateCwIcon, ServerIcon, SparklesIcon, SquareIcon, Trash2Icon, UserRoundIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -430,18 +430,6 @@ function SignedIn({ view, open }: { view: AccountView; open: (payload: object) =
 
 // ---------------------------------------------------------------- settings
 
-const BUILDERS: readonly IconOption<string>[] = [
-  { value: "auto", label: "Automatic", icon: <SparklesIcon /> },
-  { value: "openai", label: "Morse’s models", icon: <Brand name="openai" /> },
-  { value: "claude-code", label: "Claude Code", icon: <Brand name="claude-code" /> },
-  { value: "codex", label: "Codex", icon: <Brand name="codex" /> },
-  { value: "api", label: "API key", icon: <KeyRoundIcon /> },
-];
-const MODELS = [
-  { value: "auto", label: "Automatic" },
-  { value: "opus", label: "Opus" },
-  { value: "sonnet", label: "Sonnet" },
-] as const;
 const VOICE: readonly IconOption<string>[] = [
   { value: "auto", label: "Automatic", icon: <SparklesIcon /> },
   { value: "local", label: "This computer", icon: <LaptopIcon /> },
@@ -461,16 +449,6 @@ function SettingsPage({ settings, save, update }: { settings: Settings | null; s
     <>
       <ListGroup>
         <ListRow media={<Icon><KeyboardIcon /></Icon>} title="Open Morse" control={<ShortcutHint keys={hotkeyKeys(settings.effectiveHotkey)} />} />
-        <ListRow
-          media={<Icon><HammerIcon /></Icon>}
-          title="Built by"
-          control={<IconSelect label="Built by" value={settings.agent || "auto"} options={BUILDERS} onChange={(v) => save({ agent: v })} />}
-        />
-        <ListRow
-          media={<Icon><BrainIcon /></Icon>}
-          title="Model"
-          control={<ChoiceSelect label="Model" value={settings.model || "auto"} options={MODELS} onChange={(v) => save({ model: v })} />}
-        />
         <ListRow
           media={<Icon><MicIcon /></Icon>}
           title="Voice to text"

@@ -242,9 +242,11 @@ test("errorCategory: a few coarse words, never the message", () => {
   assert.equal(errorCategory(Object.assign(new Error("x"), { code: "out_of_credits" })), "out_of_credits");
   assert.equal(errorCategory({ message: "You're out of credits. Add credits in Morse's settings to keep going." }), "out_of_credits");
   assert.equal(errorCategory("Cancelled."), "cancelled");
-  assert.equal(errorCategory("No usable coding agent. Claude Code isn't on PATH."), "no_agent");
+  assert.equal(errorCategory("Sign in to your Morse account to use Morse's models."), "signed_out");
+  assert.equal(errorCategory("Morse's models aren't set up on this computer yet (no OPENAI_API_KEY)."), "signed_out");
   assert.equal(errorCategory("The model service answered 500: oops"), "model_service");
-  assert.equal(errorCategory("The agent used all 60 steps without finishing."), "step_limit");
+  assert.equal(errorCategory("Morse stopped this request after 60 steps without finishing. Ask again with a smaller change, or say what to do next."), "step_limit");
+  assert.equal(errorCategory("Morse stopped this request at its limit of 300 credits. What it built so far is still there; ask again to keep going."), "step_limit");
   assert.equal(errorCategory("The agent stopped before it finished."), "stopped_early");
   assert.equal(errorCategory("Couldn't find that on the page."), "other");
 });

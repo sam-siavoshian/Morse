@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One feature, end to end, with the person's real Claude Code doing the work —
+// One feature, end to end, with Morse's own models doing the work (OpenAI) —
 // on a NATIVE desktop app (a stripped GTK ELF binary), not a website or a
 // browser. This is the path the e2e-real demo did not cover.
 //
@@ -8,8 +8,8 @@
 //
 // What is real: a desktop session (Xvfb, D-Bus, the accessibility bus, a window
 // manager), galculator started the way a person starts it, the Morse service
-// (src/service), the desktop shell (app/) with its bar, the agent runner and
-// Claude Code (signed in on this machine), the `morse` tools, the native (Frida)
+// (src/service), the desktop shell (app/) with its bar, Morse's own runner on
+// OpenAI's models (OPENAI_API_KEY on this machine), the `morse` tools, the native (Frida)
 // and ui adapters, and the Morse Backend. What is scripted: the request text,
 // the person's answers to the bar's prompts (always "yes", through the same
 // session.answer call the bar's buttons make), Keep (session.keep), and the
@@ -25,8 +25,8 @@
 //
 // Needs: Linux with Xvfb, dbus-launch, at-spi2-core, openbox, xcompmgr, xdotool,
 // ImageMagick (docs/dev/testing.md); galculator (apt install galculator); Frida
-// installed; app/ui built and app/node_modules installed; `claude` signed in.
-// Costs a real Claude Code run.
+// installed; app/ui built and app/node_modules installed; OPENAI_API_KEY (or
+// MORSE_MODELS_URL) set. Costs a real run on Morse's models.
 //
 // Env: MORSE_E2E_OUT   where logs and the Morse home go (default: OS temp dir)
 //      MORSE_E2E_SHOTS where screenshots go (default docs/screenshots/v2)
@@ -34,9 +34,7 @@
 //      MORSE_E2E_MAX_MIN   stop the agent after this many minutes (default 45)
 //      MORSE_E2E_DISPLAY   use an existing X display instead of starting Xvfb
 //      MORSE_E2E_DISPLAY_FROM  the first X display number to try (default 120)
-//      MORSE_E2E_RUNNER    the agent: claude-code (default) or openai (Morse's own
-//                          models; needs OPENAI_API_KEY or MORSE_MODELS_URL)
-//      MORSE_E2E_MODEL     the model for that runner (e.g. gpt-6.2-sol)
+//      MORSE_E2E_MODEL     which of Morse's models (e.g. gpt-6.2-sol)
 //      MORSE_E2E_SHELL=0   no desktop shell: open the session over the service's
 //                          socket (session.open + session.request), as the bar does
 //      MORSE_E2E_REVERIFY=<an earlier run's out dir>   no agent: re-run the checks
@@ -62,12 +60,11 @@ const OUT = process.env.MORSE_E2E_REVERIFY || process.env.MORSE_E2E_OUT || path.
 const SHOTS = process.env.MORSE_E2E_SHOTS || path.join(ROOT, "docs", "screenshots", "v2");
 const MAX_MIN = Number(process.env.MORSE_E2E_MAX_MIN) || 45;
 const HOME = path.join(OUT, "home");
-const RUNNER = process.env.MORSE_E2E_RUNNER || null;
 const MODEL = process.env.MORSE_E2E_MODEL || null;
 const SHELL = process.env.MORSE_E2E_SHELL !== "0";
 mkdirSync(HOME, { recursive: true }); mkdirSync(SHOTS, { recursive: true });
 // Morse's own models charge credits; a test run starts with enough of them.
-if (RUNNER === "openai" && !existsSync(path.join(HOME, "credits.json"))) {
+if (!existsSync(path.join(HOME, "credits.json"))) {
   writeFileSync(path.join(HOME, "credits.json"), JSON.stringify({ balance: 1e6, spent: 0, history: [] }), { mode: 0o600 });
 }
 
@@ -389,7 +386,7 @@ async function main() {
   listenMods(client);
   // The Morse Backend as a Node child process (no Docker), like the e2e-real demo.
   await client.call("settings.set", { backendMode: "node" }).catch((e) => log("settings.set", e.message));
-  if (RUNNER) await client.call("settings.set", { agent: RUNNER, ...(MODEL && { model: MODEL }) }).catch((e) => log("settings.set", e.message));
+  if (MODEL) await client.call("settings.set", { model: MODEL }).catch((e) => log("settings.set", e.message));
   const doc = await client.call("doctor").catch(() => null);
   log("doctor", (doc?.rows || doc || []).map?.((r) => `${r.label}:${r.ok ? "ok" : "no"}`).join(" ") || doc);
 
@@ -410,8 +407,8 @@ async function main() {
     await until("the shell's shortcut", () => (existsSync(path.join(OUT, "shell.out")) && /shortcut .* registered/.test(readFileSync(path.join(OUT, "shell.out"), "utf8"))) || null, 40000);
   }
 
-  // A plumbing check that spends no tokens: an agent that can't start.
-  if (process.env.MORSE_E2E_DRY) await client.call("settings.set", { agent: "api" });
+  // A plumbing check that spends no tokens: a model that isn't out yet, so the run can't start.
+  if (process.env.MORSE_E2E_DRY) await client.call("settings.set", { model: "glm-5.3" });
 
   // ---- events
   const events = [];
@@ -631,8 +628,8 @@ async function afterKeep({ feature }) {
 // The feature code the agent wrote, for review and for demo/e2e-native/<feature>/.
 async function copyFeatureCode(sid) {
   const ws = path.join(HOME, "work", sid);
-  // The agent's whole conversation (tool calls and results) for Morse's own
-  // runner; kept beside the workspace, out of the agent's reach.
+  // The agent's whole conversation (tool calls and results); kept beside the
+  // workspace, out of the agent's reach.
   await fs.cp(`${ws}.agent.json`, path.join(OUT, "transcript.json")).catch(() => {});
   const dest = path.join(OUT, "agent-workspace");
   await fs.cp(ws, dest, { recursive: true, filter: (s) => !s.includes(`${path.sep}.reference`) }).catch((e) => log("copy workspace", e.message));

@@ -66,17 +66,18 @@ tests/          node --test, one folder per src area
 3. [REA](https://github.com/morluto/rea) studies the app and writes a
    **dossier**: what it is built with, its modules, messages, functions. REA
    only reads. It never changes the app.
-4. The service starts the person's coding agent (Claude Code, Codex, or a
-   built-in loop for an API key) with a briefing and exactly two MCP servers:
-   `rea` and `morse`. Its file tools are limited to
+4. The service runs Morse's own tool loop (`src/agent/runners/loop.js`) on
+   one of Morse's models (OpenAI's): through Morse's server (`cloud/`) when the
+   person is signed in, or with `OPENAI_API_KEY` on this computer for
+   development. The model gets a briefing and the skills in its instructions,
+   and only the `morse` tools; its file tools are limited to
    `~/.morse/work/<session>/`. No shell, no web.
 5. The agent changes the app through Morse's **adapters**, and, if the feature
    needs it, deploys a feature to the Morse Backend.
 6. It previews the result live. The person keeps it (saved as a mod), asks for
    a change, or undoes it.
 
-The agent is picked in this order unless settings pin one: Claude Code, Codex,
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`.
+The model is the one picked in the overlay's model menu (`settings.model`).
 
 ## Adapters: how Morse changes an app
 
@@ -153,7 +154,7 @@ plain names for the labels.
 | `node`, `system` | Node version, platform |
 | `folder` | `~/.morse` exists and isn't readable by others |
 | `hotkey` | The effective shortcut (registered by the desktop app) |
-| `claude`, `codex`, `agent` | Which agents are on `PATH`; `agent` fails if none and no API key |
+| `models` | How Morse's models run: an `OPENAI_API_KEY` here (development), Morse's server once signed in (`MORSE_CLOUD_URL`), or neither (fails) |
 | `rea` | REA is ready, or will be fetched with `npx` |
 | `decompiler` | Which decompiler REA can use (Ghidra, Hopper, IDA, Kuna), or how to set one up |
 | `rizin` | Rizin on `PATH` (or `REA_RIZIN_COMMAND`), for disassembly in very large binaries |

@@ -30,7 +30,7 @@ const ALLOWED = {
   change_kept: [...APP, "runner", "model", "web_parts", "native_parts", "ui_parts", "backend_parts"],
   change_undone: [...APP, "runner", "model"],
   feature_removed: [...APP, "scope", "backend_features_removed"],
-  model_picked: ["model", "runner"],
+  model_picked: ["model"],
   credits_ran_out: [...APP, "runner", "model"],
   settings_changed: ["setting", "value"],
   $exception: ["$exception_list", "$exception_level", "$exception_fingerprint", "handled", "crash_kind", "process_type", "reason", "exit_code", "error_category"],
@@ -98,7 +98,7 @@ test("every event that leaves the computer stays inside the allowlist and carrie
   await call("session.close", { sessionId: a.sessionId });       // a change left on screen: abandoned
   // Remove the kept change; settings; a crash report.
   await call("mods.remove", { id: kept.id });
-  await call("settings.set", { model: "gpt-6.2-sol", agent: "openai", hotkey: "Ctrl+Alt+KeyM", transcription: "off" });
+  await call("settings.set", { model: "gpt-6.2-sol", hotkey: "Ctrl+Alt+KeyM", transcription: "off" });
   telemetry.exception(new Error(`couldn't read ${os.homedir()}/Documents/AcmeLedger/q3.csv`), { crash_kind: "unhandled_rejection", process_type: "service" });
   // A caller that tries to send more than the list allows.
   telemetry.capture("request_sent", { text: REQUEST, title: SECRET_APP.window.title, path: SECRET_APP.exe, runner: "openai" });
@@ -114,11 +114,11 @@ test("every event that leaves the computer stays inside the allowlist and carrie
   assert.ok(!names.has("made_up_event"));
   const outcomes = wire.named("run_finished").map((e) => e.properties.outcome);
   assert.deepEqual(outcomes, ["kept", "failed", "undone", "revised", "abandoned"]);
-  assert.equal(wire.named("run_finished")[1].properties.error_category, "other");
+  assert.equal(wire.named("run_finished")[1].properties.error_category, "model_service", "the model call failed");
 
-  // Settings say which setting; the value only for the model, the runner and the switch.
+  // Settings say which setting; the value only for the model and the switch.
   const settings = Object.fromEntries(wire.named("settings_changed").map((e) => [e.properties.setting, e.properties.value]));
-  assert.deepEqual(settings, { model: "gpt-6.2-sol", agent: "openai", hotkey: undefined, transcription: undefined });
+  assert.deepEqual(settings, { model: "gpt-6.2-sol", hotkey: undefined, transcription: undefined });
 
   // None of the person's words, the app's name, its window, its id, a path or the home folder.
   const raw = wire.rawText();

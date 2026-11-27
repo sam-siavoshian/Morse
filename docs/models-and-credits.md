@@ -1,11 +1,11 @@
 # Morse's models and credits
 
-Pick a model from the menu at the bottom of the overlay, under the box where you type. Morse then builds features with that model. You don't need a coding agent of your own. Each request uses credits, and the overlay shows how many you have left. Sign in to a Morse account to buy more.
+Pick a model from the menu at the bottom of the overlay, under the box where you type. Morse then builds features with that model. Each request uses credits, and the overlay shows how many you have left. Sign in to a Morse account to buy more.
 
 ![The model menu in the overlay](screenshots/v2/overlay-models-dark.png)
 ![The model menu open](screenshots/v2/overlay-models-open-dark.png)
 
-To go back to your own coding agent (Claude Code or Codex), choose it under **Built by** in Settings.
+The menu is the only place to choose the model.
 
 ## The models
 

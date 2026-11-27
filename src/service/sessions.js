@@ -31,7 +31,6 @@ import { RpcError, RPC } from "./errors.js";
 import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/index.js";
 
 const ADAPTER_FOR = { web: "web", native: "native", ui: "ui" };
-const RUNNER = { auto: undefined, openai: "openai", "claude-code": "claude-code", codex: "codex", api: "api" };
 const MAX_REQUEST = 4000;
 
 // Plain words for the overlay, by tool. null: the tool shows itself another way
@@ -213,7 +212,7 @@ class Session {
         // Closing the session stops a REA pass still running for it.
         this.dossier = (await this.comp.rea.loadDossier(this.target)) || (await this.comp.rea.buildDossier(this.target, { signal: this._life.signal }));
       } catch (e) {
-        this.log("dossier", this.target.name, e?.message || e); // the agent can still dig in through `rea`
+        this.log("dossier", this.target.name, e?.message || e); // the agent can still dig in with the inspect tools
       }
       return this.dossier;
     })();
@@ -386,7 +385,6 @@ class Session {
       },
       dossier: this.dossier,
       currentDossier: () => this.dossier,  // the pass may finish after the run started
-      reaMcpConfig: (o) => this.comp.rea.reaMcpConfig(o),
       ask: (q) => { live(); return this.ask(q); },
       sessions: {
         web: {
@@ -502,7 +500,7 @@ class Session {
     // A request while a change is on screen asks for a change to it.
     if (this.run?.ended) this.finishRun("revised");
     const s0 = await this.settings.resolved().catch(() => ({}));
-    this.run = { turn: turnId, startedAt: Date.now(), runner: s0.agent || "auto", model: s0.model || "auto", toolCalls: 0, usage: null, ended: null };
+    this.run = { turn: turnId, startedAt: Date.now(), runner: "openai", model: s0.model || "auto", toolCalls: 0, usage: null, ended: null };
     this.telemetry.capture("request_sent", { ...appFacts(this.target), runner: this.run.runner, model: this.run.model, turn: turnId,
       attachments: Array.isArray(attachments) ? attachments.length : 0, has_preview: !!this.preview });
     this._lastLabel = "";
@@ -526,7 +524,7 @@ class Session {
       this._abort = abort;
       const agent = this.comp.agent.runAgent({
         request: [...notes, text].join("\n\n"), attachments, signal: abort.signal, deps: this.agentDeps(text),
-        runner: RUNNER[s.agent], model: s.model && s.model !== "auto" ? s.model : undefined,
+        model: s.model && s.model !== "auto" ? s.model : undefined,
       });
       this.agent = agent;
       this._lastRun = this.pump(agent, turnId);
@@ -598,7 +596,7 @@ class Session {
         if (!this.turn) return;
         this.runFailed(ev);
         this.endTurn({ type: "error", message: oneLine(ev.message || "The agent hit an error", 300),
-          ...(ev.hint ? { hint: oneLine(ev.hint) } : /coding agent|not usable|ANTHROPIC_API_KEY|isn't on PATH|signed in/i.test(ev.message || "") && { hint: "Run `morse doctor` to see which coding agents Morse can use here." }) });
+          ...(ev.hint ? { hint: oneLine(ev.hint) } : /Sign in to your Morse account/i.test(ev.message || "") && { hint: "Open Settings, Account, to sign in." }) });
         return;
       default:
         return;                                       // preview/saved come from this session's own deps; ready/exit are plumbing

@@ -1,8 +1,9 @@
 # Morse end to end on a NATIVE desktop app, with the real AI
 
 This is the path the earlier [website demo](../e2e-real/README.md) did not cover: a
-feature built, in plain words through the Morse bar, by the person's real
-Claude Code working inside Morse, on a **native** (non‑Electron, non‑web) GTK
+feature built, in plain words through the Morse bar, by a real AI working
+inside Morse (Morse's own models; the first runs used an agent runner Morse has
+since removed), on a **native** (non‑Electron, non‑web) GTK
 app — not a browser. It proves the whole architecture end to end on a stripped
 ELF binary:
 
@@ -72,17 +73,17 @@ feature's own SQLite.
 | after (`d62e928`) | Morse's own runner, GPT-6.2 Sol | 9 clean (+2 spoiled, see below) | **8** (89 %) |
 | after, final (`068ae97`) | Morse's own runner, GPT-6.2 Sol | 6 | **5** (83 %) |
 | **after, both together** | GPT-6.2 Sol | **15** | **13** (87 %) |
-| after, final | Claude Code | 3 | **3** |
+| after, final | the earlier agent runner | 3 | **3** |
 | after | GPT-6.2 Sol, **Mousepad** (second app) | 3 | **3** |
 
 Sol cost about $0.85 per run before and $1.10 after (a little more steps:
 the agents now press the app's buttons to check their hooks); a run takes 3–5
-minutes. Claude Code runs took 1.3–2.3 minutes. Every run's transcript was kept
+minutes. Runs on the earlier agent runner took 1.3–2.3 minutes. Every run's transcript was kept
 and read.
 
 The same driver judged before and after. The driver itself had three faults
 that read working features as broken (fixed first, see "Harness" below), so
-earlier numbers in this file — including the "1 in 5" of the Claude Code runs
+earlier numbers in this file — including the "1 in 5" of the earlier runner's runs
 of November 26 — understate what worked. Two of the "after" runs were spoiled by
 running several measurements side by side on one machine: another run's kept
 mod was injected into their calculator (one agent found someone else's feature
@@ -162,8 +163,8 @@ the backend.*
 
 ## Did it work end to end? Yes — proven on run 1
 
-**Run 1 built a working feature, verified independently.** The agent (real
-Claude Code) reverse‑engineered galculator, placed three native **observe** hooks
+**Run 1 built a working feature, verified independently.** The agent (the earlier
+agent runner) reverse‑engineered galculator, placed three native **observe** hooks
 (`on_operation_button_clicked`, `all_clear`, `clear`), deployed the `calc-log`
 backend, and wired the hook to it. Checked by the driver itself — never by what
 the agent said:
@@ -195,16 +196,16 @@ the backend. The `entries` table after the checks:
 quirk of its hook — but the **result** and the **running total** are correct,
 which is what the feature is about.)
 
-## The first runs (Claude Code, November 26)
+## The first runs (the earlier agent runner, November 26)
 
 (Judged by the driver as it was then, which under-counted; see above.)
 
-Six real Claude Code runs. The architecture worked on run 1; the other runs show
+Six real runs. The architecture worked on run 1; the other runs show
 how much the **agent's hook quality varies** on this genuinely hard task
 (detecting "a completed calculation result" in a stripped GTK binary), plus the
 harness fixes those runs drove out.
 
-| Run | AI time | Turns | Cost (Claude Code est.) | What the agent built | Outcome |
+| Run | AI time | Turns | Cost (runner's est.) | What the agent built | Outcome |
 |---|---|---|---|---|---|
 | 1 | 2.8 min | 39 | $1.47 | `calc-log` backend + **3 native observe hooks** (`on_operation_button_clicked`, `all_clear`, `clear`) | **Works.** Independently verified: real calcs stored, correct total, survives restart + hook re‑attach. |
 | 2 | 2.8 min | 67 | $1.02 | `calc-log` + 1 native hook | **Hook never captured** — its `=`/expression detection was buggy; backend stayed empty. The agent over‑claimed success. |

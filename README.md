@@ -17,8 +17,7 @@ code isn't public.
 
 1. Press the shortcut over any app.
 2. Describe the feature you want.
-3. Your AI coding tool (Claude Code or Codex) works out how the app works and
-   builds it.
+3. Morse's AI models work out how the app works and build it.
 4. Try it. Keep it, change it, or undo it.
 
 Each feature can have three parts:
@@ -35,8 +34,8 @@ for buying credits for Morse's own models.
 
 ## Start
 
-You need [Node.js](https://nodejs.org) 22.13 or newer, and
-[Claude Code](https://claude.com/claude-code) or Codex installed and signed in.
+You need [Node.js](https://nodejs.org) 22.13 or newer, and a Morse account
+(Settings, Account) for Morse's models.
 
 ```bash
 git clone https://github.com/sam-siavoshian/Morse morse
@@ -79,7 +78,7 @@ These are ideas to try, not finished results.
 | Apple Notes | "Show related notes next to the one I'm reading." |
 | ChatGPT, Claude | "Keep a searchable archive of all my chats." |
 
-**Not done yet:** the AI tool has built one full feature start to finish: a
+**Not done yet:** Morse has built one full feature start to finish: a
 searchable archive on a website in Chromium, which came back after Chromium
 restarted ([what happened](demo/e2e-real/README.md)). A feature on the browser
 itself only partly worked, and none has been tried on other apps yet.
@@ -90,9 +89,8 @@ itself only partly worked, and none has been tried on other apps yet.
 - Morse sends the people who make Morse usage counts and crash reports, never
   what you ask for or what's in your apps. Turn them off in Settings.
 - Your saved features, their data and the Morse server stay on your computer.
-- When you ask for a feature, your AI coding tool sends your request and what
-  Morse learned about the app to its own AI service (Anthropic or OpenAI),
-  under your account with them.
+- When you ask for a feature, your request and what Morse learned about the
+  app go to OpenAI through Morse's server, to build it.
 
 More: [Privacy policy](docs/legal/privacy.md) and [terms of service](docs/legal/terms.md).
 

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { mkdirSync, writeFileSync, symlinkSync } from "node:fs";
 import { inWorkspace } from "../../src/agent/bridge.js";
-import { fileHandlers } from "../../src/agent/runners/api.js";
+import { fileHandlers } from "../../src/agent/runners/loop.js";
 
 test("inWorkspace refuses paths that leave the workspace, by .. or through a link", { skip: process.platform === "win32" && "symlinks need extra rights on Windows" }, async () => {
   const ws = path.join(tempDir("morse-ws-"), "ws");

@@ -100,7 +100,7 @@ export async function createService({
         // waits while this is above 0.
         working: sessions.working(),
         hotkey: s.effectiveHotkey,
-        agent: s.agent, model: s.model,
+        model: s.model,
         watching: watcher.tracked,
         memoryMb: Math.round(process.memoryUsage().rss / 1e6),
       };

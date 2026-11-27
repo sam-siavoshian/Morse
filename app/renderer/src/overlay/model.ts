@@ -29,7 +29,6 @@ export interface Settings {
   effectiveHotkey?: string;
   hotkey?: string;
   reduceMotion?: boolean;
-  agent?: string;
   model?: string;
   /** Morse's models and the person's credits, sent with the settings when the overlay opens. */
   catalog?: Catalog;
@@ -37,21 +36,10 @@ export interface Settings {
   [k: string]: unknown;
 }
 
-/** What the model menu shows as chosen: "model:<id>" for Morse's models, "agent:<name>" for the person's own agent. */
-export function builderValue(settings: Settings): string {
-  if (settings.agent === "openai") {
-    const models = settings.catalog?.models || [];
-    const id = models.some((m) => m.id === settings.model && m.available) ? settings.model : settings.catalog?.defaultModel;
-    return `model:${id}`;
-  }
-  return `agent:${settings.agent || "auto"}`;
-}
-
-/** The settings a menu choice stands for. */
-export function builderPatch(value: string, settings: Settings): { agent: string; model: string } {
-  if (value.startsWith("model:")) return { agent: "openai", model: value.slice(6) };
-  const agent = value.slice(6) || "auto";
-  return { agent, model: settings.agent === "openai" ? "auto" : String(settings.model || "auto") };
+/** The model the menu shows as chosen: the saved one while it is on the list, else the default. */
+export function chosenModel(settings: Settings): string | undefined {
+  const models = settings.catalog?.models || [];
+  return models.some((m) => m.id === settings.model && m.available) ? settings.model : settings.catalog?.defaultModel;
 }
 
 export interface ModPart { kind: "web" | "native" | "ui" | "backend"; feature?: string; title?: string; summary?: string; storage?: boolean }

@@ -1,5 +1,5 @@
 // Service settings, persisted at ~/.morse/settings.json (0600): the hotkey, the
-// agent and model, where the Morse Backend runs, voice transcription, start
+// model (the overlay's model menu), where the Morse Backend runs, voice transcription, start
 // at login, whether Morse shares usage and crash reports (src/telemetry), and
 // the Morse window's reduce motion and first-run welcome. Reads tolerate a
 // missing or corrupt file; writes are validated and atomic.
@@ -11,7 +11,6 @@ import { RpcError, RPC } from "./errors.js";
 
 export const DEFAULTS = {
   hotkey: "",              // "" = this platform's default
-  agent: "auto",
   model: "auto",
   backendMode: "auto",
   transcription: "auto",
@@ -35,7 +34,6 @@ export function validHotkey(s) {
 }
 const RULES = {
   hotkey: (v) => validHotkey(v),
-  agent: (v) => ["auto", "openai", "claude-code", "codex", "api"].includes(v),
   model: (v) => typeof v === "string" && /^[A-Za-z0-9._:\-\[\]]{1,80}$/.test(v),
   backendMode: (v) => ["auto", "docker", "node", "off"].includes(v),
   transcription: (v) => ["auto", "local", "openai", "off"].includes(v),
@@ -64,6 +62,8 @@ export function createSettings({ file = paths.settings } = {}) {
     if (cache) return cache;
     const raw = await readRaw(file);
     // A hand-edited file with a bad value falls back to the default for that key.
+    // A key Morse no longer has (the old `agent` choice) is dropped, and goes
+    // from the file at the next write.
     const clean = {};
     for (const k of Object.keys(DEFAULTS)) if (k in raw && RULES[k](raw[k])) clean[k] = raw[k];
     cache = { ...DEFAULTS, ...clean };
@@ -82,7 +82,6 @@ export function createSettings({ file = paths.settings } = {}) {
     const current = await load();
     const next = { ...current };
     for (let [k, v] of Object.entries(patch)) {
-      if (k === "agent" && v === "anthropic") v = "api"; // the older settings page's name for it
       if (!(k in DEFAULTS)) throw new RpcError(`Unknown setting: ${k}`, RPC.invalidParams);
       if (!RULES[k](v)) throw new RpcError(`Invalid value for ${k}: ${JSON.stringify(v)}`, RPC.invalidParams);
       next[k] = v;

@@ -34,7 +34,7 @@ Write for someone who uses apps, not someone who builds them.
 | enable, disable, toggle | turn on, turn off |
 | inject, deploy | add, run |
 | mod | saved feature (the command is still `morse mods`) |
-| agent, coding agent | your AI tool, your AI coding tool |
+| agent, coding agent | Morse, Morse's models |
 | reverse engineer | work out how the app works |
 | overlay | the bar (over your app) |
 | hotkey | the shortcut |
@@ -48,7 +48,7 @@ Don't use these where people read. In `docs/dev/` they're fine.
 |---|---|
 | REA, dossier | what Morse learned about the app |
 | adapter, runtime, instrumentation, Frida, CDP | how Morse reaches the app (or leave it out) |
-| MCP, tools, briefing | the tools Morse gives your AI tool |
+| tools, briefing | what Morse gives its models |
 | capabilities, permissions (of a feature) | what the feature can use |
 | native, binary, process | the app's own program, the app |
 | web layer, Electron, Chromium | built like a web page |
@@ -58,9 +58,7 @@ Don't use these where people read. In `docs/dev/` they're fine.
 | container | walled off (with Docker) |
 | daemon, service | Morse, in the background |
 
-Names of things people install are fine: Claude Code, Codex, Docker, Node.js,
-Frida. "API key" is fine: people paste one, and the AI company's site calls it
-that.
+Names of things people install or use are fine: Docker, Node.js, Frida, OpenAI.
 
 ## One name for each thing
 
@@ -71,7 +69,7 @@ that.
 | **the bar** | What opens over your app, where you describe a feature. |
 | **the Morse window** | The window with Welcome, the Morse server and Settings. |
 | **the Morse app** | The desktop app: the icon in the menu bar or tray. |
-| **your AI tool** | Claude Code, Codex, or an API key. Morse uses it to build features. |
+| **Morse's models** | The AI models Morse builds features with (OpenAI's), paid for with credits. |
 | **feature** | What you ask for and get. |
 | **saved feature** | A feature you kept. Morse adds it back each time you open the app. |
 | **the Morse server** | The small program on your computer that runs a feature's behind-the-scenes work and keeps its data. |

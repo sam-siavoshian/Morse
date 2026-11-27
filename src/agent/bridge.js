@@ -1,26 +1,14 @@
-// The `morse` tools, and the socket that carries them from the agent's process
-// tree back into the Morse service.
+// The `morse` tools: the handler table Morse's tool loop (runners/loop.js)
+// runs each tool call against, inside the service. Morse's models call these
+// tools; they act on the person's own app through the adapter sessions, the
+// mods and the Morse Backend, which the service owns.
 //
-// The `morse` MCP server runs as a child of the agent CLI and owns nothing; the
-// service owns the adapter sessions, the mods and the backend. So every tool
-// call travels: agent CLI → mcp-server.js (stdio) → this socket → the handler
-// table below, inside the service.
-//
-//   createToolHandlers(deps)                    the handler table (service side)
-//   startBridgeServer({ handlers, token })      the listener (service side)
-//   bridgeCall({ socketPath, token }, tool, args, signal)   the client (MCP side)
-//   toMcpResult(value)                          a handler value as MCP content
-//
-// Wire: newline-delimited JSON on a Unix socket (a named pipe on Windows), one
-// connection per call. Request { id, token, tool, args }; reply { id, ok, result }
-// or { id, ok:false, error }. A wrong token closes the connection unanswered.
+//   createToolHandlers(deps)   the handler table
+//   inWorkspace(workspace, p)  a path inside the session's workspace, or a ToolError
 
-import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import crypto from "node:crypto";
 import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
-import { resultText, MAX_IMAGE_BASE64_CHARS } from "./tools.js";
+import { MAX_IMAGE_BASE64_CHARS } from "./tools.js";
 import { codeFor } from "../rea/code.js";
 
 export class ToolError extends Error {}
@@ -392,129 +380,4 @@ function asImage(img) {
   if (!data || typeof data !== "string") throw new ToolError(img?.reason || "No screenshot is available for this app; read it with ui_tree or web_inspect.");
   if (data.length > MAX_IMAGE_BASE64_CHARS) throw new ToolError(`The screenshot is too large to return (${data.length} base64 characters).`);
   return { __image: { data, mimeType } };
-}
-
-// A handler value as MCP tools/call content, text bounded, and fenced as app
-// data when `tool` reads the app (tools.js APP_DATA_TOOLS).
-export function toMcpResult(value, tool = null) {
-  if (value && typeof value === "object" && value.__image) {
-    return { content: [{ type: "image", data: value.__image.data, mimeType: value.__image.mimeType }] };
-  }
-  return { content: [{ type: "text", text: resultText(tool, value) }] };
-}
-
-// Run one call against the handler table. Never throws.
-export async function dispatch(handlers, tool, args) {
-  const fn = Object.hasOwn(handlers, tool) ? handlers[tool] : null;
-  if (typeof fn !== "function") return { ok: false, error: `Unknown tool: ${tool}` };
-  try {
-    const value = await fn(args && typeof args === "object" ? args : {});
-    return { ok: true, result: value === undefined ? null : value };
-  } catch (e) {
-    return { ok: false, error: e?.message || String(e) };
-  }
-}
-
-// ---- listener (service side) ------------------------------------------------
-
-const MAX_LINE = 16 * 1024 * 1024;
-
-export function defaultSocketPath(id = crypto.randomBytes(8).toString("hex")) {
-  if (process.platform === "win32") return `\\\\.\\pipe\\morse-agent-${id}`;
-  return path.join(os.tmpdir(), `morse-agent-${id}.sock`);
-}
-
-function tokenMatches(given, token) {
-  const a = Buffer.from(String(given ?? "")), b = Buffer.from(token);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-// Returns { socketPath, close() }. close() also drops connections still waiting
-// on a reply (an unanswered ask_user), so it always resolves.
-export async function startBridgeServer({ handlers, token, socketPath = defaultSocketPath() }) {
-  if (!token) throw new Error("startBridgeServer needs a token.");
-  if (process.platform !== "win32") await fs.rm(socketPath, { force: true });
-  const sockets = new Set();
-
-  const server = net.createServer((sock) => {
-    sockets.add(sock);
-    sock.on("close", () => sockets.delete(sock));
-    sock.on("error", () => {});
-    sock.setEncoding("utf8");
-    let buf = "";
-    let busy = false;
-    sock.on("data", async (chunk) => {
-      buf += chunk;
-      if (buf.length > MAX_LINE) { sock.destroy(); return; }
-      if (busy) return;
-      busy = true;
-      let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i);
-        buf = buf.slice(i + 1);
-        let msg;
-        try { msg = JSON.parse(line); } catch { sock.destroy(); return; }
-        if (!tokenMatches(msg?.token, token)) { sock.destroy(); return; }
-        const reply = await dispatch(handlers, msg.tool, msg.args);
-        if (sock.destroyed) return;
-        sock.write(JSON.stringify({ id: msg.id, ...reply }) + "\n");
-      }
-      busy = false;
-    });
-  });
-
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, () => { server.removeListener("error", reject); resolve(); });
-  });
-  if (process.platform !== "win32") await fs.chmod(socketPath, 0o600);
-
-  let closing = null;
-  return {
-    socketPath,
-    close() {
-      closing ??= new Promise((resolve) => {
-        for (const s of sockets) s.destroy();
-        server.close(() => resolve());
-      }).then(() => (process.platform === "win32" ? undefined : fs.rm(socketPath, { force: true })));
-      return closing;
-    },
-  };
-}
-
-// ---- client (MCP server side) -----------------------------------------------
-// No timeout of its own: ask_user legitimately waits for a person. The call
-// ends when the service answers, the socket closes, or `signal` aborts.
-
-export function bridgeCall({ socketPath, token }, tool, args, signal) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const settle = (fn, v) => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener("abort", onAbort);
-      sock.destroy();
-      fn(v);
-    };
-    const onAbort = () => settle(reject, new Error("The call was cancelled."));
-    const sock = net.connect(socketPath);
-    if (signal?.aborted) return onAbort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const id = crypto.randomBytes(6).toString("hex");
-    let buf = "";
-    sock.setEncoding("utf8");
-    sock.on("connect", () => sock.write(JSON.stringify({ id, token, tool, args: args || {} }) + "\n"));
-    sock.on("data", (chunk) => {
-      buf += chunk;
-      const i = buf.indexOf("\n");
-      if (i < 0) return;
-      let msg;
-      try { msg = JSON.parse(buf.slice(0, i)); } catch { return settle(reject, new Error("Morse sent an unreadable reply.")); }
-      if (msg.ok) settle(resolve, msg.result);
-      else settle(reject, new ToolError(msg.error || "The tool failed."));
-    });
-    const gone = () => settle(reject, new Error("Morse is no longer running this session; stop and report what you have."));
-    sock.on("error", gone);
-    sock.on("close", gone);
-  });
 }

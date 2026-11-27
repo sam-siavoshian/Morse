@@ -6,7 +6,7 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { createRequire } from "node:module";
 
-import { reaCommand, reaMcpConfig, localReaScript, REA_PIN, ensureRea } from "../../src/rea/provision.js";
+import { reaCommand, localReaScript, REA_PIN, ensureRea } from "../../src/rea/provision.js";
 
 const installed = (() => { try { createRequire(import.meta.url).resolve("rea-agents/package.json"); return true; } catch { return false; } })();
 
@@ -26,12 +26,6 @@ test("the local REA is found from Morse's own location, whatever the daemon's cw
 test("without a local install the command is the pinned npx package", () => {
   const cmd = reaCommand(["doctor", "--json"], { local: null });
   assert.deepEqual([cmd.command, cmd.args, cmd.source], ["npx", ["-y", `rea-agents@${REA_PIN}`, "doctor", "--json"], "npx"]);
-});
-
-test("reaMcpConfig forwards REA's settings and what a child needs to run, nothing else", () => {
-  const cfg = reaMcpConfig({ env: { GHIDRA_INSTALL_DIR: "/g", PATH: "/bin", HOME: "/home/u", ANTHROPIC_API_KEY: "sk-secret", GITHUB_TOKEN: "t" } });
-  assert.deepEqual(cfg.env, { GHIDRA_INSTALL_DIR: "/g", PATH: "/bin", HOME: "/home/u" });
-  assert.ok(cfg.command && Array.isArray(cfg.args) && cfg.args.at(-1) === "mcp");
 });
 
 // A stand-in for `rea doctor --json`: prints a report shaped like REA 6.10's

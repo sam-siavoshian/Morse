@@ -46,8 +46,8 @@ test("runCost: the checked prices, cache writes included, added up per step so l
   assert.ok(costUsd("gpt-6.2-sol", res.usage) > perStep, "the run's total, priced as one request, would wrongly use the long-context rate");
 });
 
-test("runCost: the person's own agent costs Morse nothing; its tokens are still counted", () => {
-  const c = runCost({ runner: "claude-code", model: "claude-opus-4-1", usage: { inputTokens: 5000, cacheReadTokens: 4000, outputTokens: 900, costUsd: 0.31 } });
+test("runCost: a model with no price, or no runner, costs and earns nothing", () => {
+  const c = runCost({ model: "glm-5.3", usage: { inputTokens: 5000, cachedTokens: 4000, outputTokens: 900, credits: 3 } });
   assert.deepEqual(c, { input_tokens: 5000, cached_tokens: 4000, output_tokens: 900, credits: 0, cost_usd: 0, revenue_usd: 0, margin_usd: 0, billed: false });
   assert.equal(runCost({ runner: "openai", usage: null }).cost_usd, 0, "no usage, no cost");
 });

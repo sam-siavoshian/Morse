@@ -432,8 +432,9 @@ const NATIVE_CODE_TOOLS = [
 ];
 TOOL_DEFS.push(...NATIVE_CODE_TOOLS);
 
-// The workspace file tools the in-process runners (api, openai, cloud) add to
-// the list above. Their handlers are in runners/api.js (fileHandlers).
+// The workspace file tools the tool loop (runners/loop.js) adds to the list
+// above, for the local and the cloud runner. Their handlers are in loop.js
+// (fileHandlers).
 export const FILE_TOOLS = [
   {
     name: "workspace_list",

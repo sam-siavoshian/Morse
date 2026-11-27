@@ -39,7 +39,7 @@ const written = [];
 // Morse's models, exactly as the service lists them.
 const { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } = await import("../src/agent/models.js");
 const CATALOG = { models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD };
-const MODEL_SETTINGS_ = () => ({ ...SETTINGS, agent: "openai", model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } });
+const MODEL_SETTINGS_ = () => ({ ...SETTINGS, model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } });
 // The Morse account, as account.status and billing.plans send it.
 const { catalog: planCatalog } = await import("../src/billing/plans.js");
 const OFFERS = planCatalog();
@@ -52,7 +52,7 @@ const SIGNED_IN_NO_PLAN = { account: { ...SIGNED_IN.account, plan: null, planNam
 const HOTKEY = "Ctrl+Shift+Space";
 const TARGET = { name: "Excalidraw", kind: "browser" }; // .icon: the app's own icon, read from the page below as main.js reads it from the app
 const CAPS = { web: { ok: true }, native: { ok: false }, ui: { ok: true } };
-const SETTINGS = { effectiveHotkey: HOTKEY, hotkey: "", agent: "claude-code", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: true, loginSet: true, reduceMotion: false };
+const SETTINGS = { effectiveHotkey: HOTKEY, hotkey: "", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: true, loginSet: true, reduceMotion: false };
 const MODEL_SETTINGS = MODEL_SETTINGS_();
 const REQUEST = "Keep every board I draw and let me search old ones by what’s written on them";
 
@@ -91,7 +91,7 @@ const PREVIEW = {
 const OVERLAY = [
   ["overlay-bar", "The overlay over Excalidraw: say the feature you want", async (o) => { await open(o); }],
   ["overlay-models", "Morse's models: the model menu at the foot of the composer, and the credits left", async (o) => { await open(o, { settings: MODEL_SETTINGS }); }],
-  ["overlay-models-open", "The model menu open: top and fast models with their maker's mark, GLM crossed out, or your own agent", async (o) => { await open(o, { settings: MODEL_SETTINGS }); await openSelect(o.win, "Model"); }],
+  ["overlay-models-open", "The model menu open: top and fast models with their maker's mark, GLM crossed out", async (o) => { await open(o, { settings: MODEL_SETTINGS }); await openSelect(o.win, "Model"); }],
   ["overlay-bar-typed", "A request typed with the keyboard, ready to send", async (o) => { await open(o); await type(o.win, REQUEST); }],
   ["overlay-working", "Building it: the step it's on, across the app, the server and storage", async (o) => { await open(o); await type(o.win, REQUEST); await key(o.win, "Return"); await events(o, WORKING); await sleep(1200); }],
   ["overlay-question", "Morse asks a question with choices", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
@@ -118,7 +118,7 @@ const WINDOW = [
   ["window-backend-empty", "No features yet", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true }, features: [] }); }],
   ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
   ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
-  ["window-settings", "Settings: shortcut, built by, model, voice to text, server, sign in, motion", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-settings", "Settings: shortcut, voice to text, server, sign in, motion, reports", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
   ["window-account-signed-out", "Account, signed out: an email for the sign-in code, and the credits on this computer", async (w) => { await accountPage(w, SIGNED_OUT); }],
   ["window-account-code-sent", "Account: the code was sent; type it to sign in", async (w) => { await accountPage(w, SIGNED_OUT); await fill(w, "Email", "ada@example.com"); await click(w, "Send code"); }],
   ["window-account-signed-in", "Account, signed in: the plan, the credits left, Buy credits and Manage plan", async (w) => { await accountPage(w, SIGNED_IN); }],
@@ -128,8 +128,8 @@ const WINDOW = [
     await w.webContents.executeJavaScript(`document.querySelector('[role=switch][aria-label="Share usage and crash reports"]')?.scrollIntoView({ block: "end" })`);
     await sleep(300);
   }],
-  ["window-settings-update-ready", "Settings: an update is downloaded and ready, Restart to update", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.0", state: "ready", next: "2.0.1", percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.0"); }],
-  ["window-settings-update-current", "Settings: Morse is up to date", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.0", state: "up-to-date", next: null, percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.0"); }],
+  ["window-settings-update-ready", "Settings: an update is downloaded and ready, Restart to update", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.2", state: "ready", next: "2.0.3", percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.2"); }],
+  ["window-settings-update-current", "Settings: Morse is up to date", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.2", state: "up-to-date", next: null, percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.2"); }],
 ];
 
 // ---------------------------------------------------------------- driving

@@ -270,7 +270,7 @@ test("overlay: offline, and this app's mods", async (t) => {
   });
 });
 
-const SETTINGS = { effectiveHotkey: "Ctrl+Shift+Space", agent: "auto", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: false, loginSet: true, reduceMotion: false };
+const SETTINGS = { effectiveHotkey: "Ctrl+Shift+Space", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: false, loginSet: true, reduceMotion: false };
 
 test("the Morse window: first run, the Morse Backend and its features, settings", async (t) => {
   await withPage(t, "settings", async (o) => {
@@ -310,6 +310,9 @@ test("the Morse window: first run, the Morse Backend and its features, settings"
     assert.deepEqual(await o.last("settings:set"), { reduceMotion: true });
     await o.p.getByText("Saved").waitFor();
     assert.equal(await o.p.evaluate(() => document.documentElement.dataset.motion), "reduce", "the motion setting applies at once");
+    // Morse's models are the only builder, and the overlay's menu the only model choice.
+    assert.doesNotMatch(await o.text(), /Built by|Claude|Codex|API key/);
+    assert.equal(await o.p.getByRole("combobox", { name: "Model" }).count(), 0, "no model choice in Settings");
     // Usage and crash reports: on unless the setting says false; one switch turns them off.
     const sharing = o.p.getByRole("switch", { name: "Share usage and crash reports" });
     assert.equal(await sharing.getAttribute("aria-checked"), "true", "on by default");
@@ -380,10 +383,26 @@ test("the Morse window's account: sign in with a code, then credits, packs, plan
   });
 });
 
+test("overlay: the model menu is the only model choice: Morse's models only, and a pick saves the model", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    const m = (id, label, tier, available = true) => ({ id, provider: "openai", providerName: "OpenAI", label, tier, note: "", available, credits: { input: 5, output: 25 } });
+    const catalog = { models: [m("gpt-6.2-sol", "GPT-6.2 Sol", "top"), m("gpt-6-luna", "GPT-6 Luna", "fast"), { ...m("glm-5.3", "GLM 5.3", "top", false), provider: "zai" }], defaultModel: "gpt-6.2-sol" };
+    await open(o, { settings: { effectiveHotkey: "Ctrl+Shift+Space", model: "auto", catalog, credits: { balance: 87 } } });
+    const trigger = o.p.getByRole("button", { name: "Model" });
+    assert.match(await trigger.innerText(), /GPT-6\.2 Sol/, "automatic shows the default model");
+    await trigger.click();
+    const items = await o.p.getByRole("menuitemradio").allInnerTexts();
+    assert.equal(items.length, 3);
+    assert.ok(!items.some((x) => /Claude|Codex|agent/i.test(x)), items.join(" | "));
+    await o.p.getByRole("menuitemradio", { name: /GPT-6 Luna/ }).click();
+    assert.deepEqual(await o.last("settings:set"), { model: "gpt-6-luna" });
+  });
+});
+
 test("overlay: low on credits, the credits label becomes Add credits, which opens the account page", async (t) => {
   await withPage(t, "overlay", async (o) => {
     const catalog = { models: [{ id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } }], defaultModel: "gpt-6.2-sol" };
-    const settings = (balance) => ({ effectiveHotkey: "Ctrl+Shift+Space", agent: "openai", model: "gpt-6.2-sol", catalog, credits: { balance } });
+    const settings = (balance) => ({ effectiveHotkey: "Ctrl+Shift+Space", model: "gpt-6.2-sol", catalog, credits: { balance } });
     await open(o, { settings: settings(87) });
     await o.p.getByText("87 credits").waitFor();
     assert.equal(await o.p.getByRole("button", { name: /Add credits/ }).count(), 0);

@@ -4,7 +4,7 @@
 //   a real Chromium, started the way a person starts an app (Morse does not
 //   launch it), showing a page from a local server  →  the real daemon over its
 //   socket  →  session.open on that process (the real targets area classifies
-//   it)  →  the real runAgent with its real API runner and real tool handlers,
+//   it)  →  the real runAgent with its real OpenAI runner and real tool handlers,
 //   driven by a scripted model  →  the real web adapter  →  the real mods
 //   transaction  →  the page itself, read back through its own DevTools target.
 //
@@ -34,7 +34,7 @@ import { createClient } from "../../src/service/client.js";
 import { createSettings } from "../../src/service/settings.js";
 import { realComposition } from "../../src/service/compose.js";
 import { runAgent } from "../../src/agent/index.js";
-import { scriptedSdk, tool, reply, say } from "../service/fakes.js";
+import { scriptedModel, tool, reply, say } from "../service/fakes.js";
 import { collect, waitUntil } from "../service/helper.js";
 
 void home;
@@ -148,11 +148,11 @@ async function startService(t) {
   const settings = createSettings({ file: path.join(dir, "settings.json") });
   const real = await realComposition({ settings });
   const gate = {}; gate.promise = new Promise((r) => (gate.open = r));
-  const sdk = scriptedSdk(script(gate));
+  const sdk = scriptedModel(script(gate));
   const composition = {
     ...real,
     rea: { ensureRea: async () => ({ ok: true }), loadDossier: async () => null, buildDossier: async (tg) => ({ summary: `${tg.name}: a browser page`, limits: [] }), reaMcpConfig: () => null },
-    agent: { runAgent: (o) => runAgent({ ...o, runner: "api", deps: { ...o.deps, sdk, detectOpts: { api: { apiKey: "scripted" } } } }) },
+    agent: { runAgent: (o) => runAgent({ ...o, deps: { ...o.deps, fetch: sdk.fetch, openaiKey: "scripted", detectOpts: { openai: { apiKey: "scripted" } } } }) },
   };
   const sock = path.join(dir, "s.sock");
   const service = await createService({ log: process.env.MORSE_DEBUG ? (...a) => console.error("[svc]", ...a) : undefined, composition, socketPath: sock, workRoot: path.join(dir, "work"), settings, watchInterval: 60_000 });

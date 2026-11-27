@@ -1,8 +1,8 @@
 // A composition for service tests that is real wherever it can be hermetic:
 //
-//   agent     the REAL runAgent (src/agent) with its REAL api runner and the
-//             REAL morse tool handlers; only the model is scripted (a fake
-//             Anthropic client that answers with tool calls).
+//   agent     the REAL runAgent (src/agent) with its REAL OpenAI runner, tool
+//             loop and morse tool handlers; only the model is scripted (a fake
+//             fetch for OpenAI's Responses API that answers with tool calls).
 //   mods      the REAL src/mods, wrapped by the REAL compose.wrapMods, storing
 //             in a temp folder.
 //   targets, rea, adapters, backend
@@ -75,7 +75,6 @@ function makeRea(opts) {
     async ensureRea() { return opts.reaOk === false ? { ok: false, reason: "rea-agents not installed" } : { ok: true, version: "6.10.1" }; },
     async loadDossier(target) { return opts.cachedDossier === false ? null : dossierFor(target); },
     async buildDossier(target) { if (opts.dossierMs) await new Promise((r) => setTimeout(r, opts.dossierMs)); return dossierFor(target); },
-    reaMcpConfig() { return { command: "rea", args: ["mcp"] }; },
   };
 }
 const dossierFor = (target) => ({
@@ -174,37 +173,41 @@ function makeBackend() {
 }
 
 // ---------------------------------------------------------------- the model
-// A fake Anthropic client for the real api runner. `script(ctx)` answers each
-// model call; ctx: { request (this turn's user text), step (calls so far this
-// turn), results (the last tool results, as text), messages }.
-export function scriptedSdk(script) {
+// A fake OpenAI Responses API for the real runner, as a fetch. `script(ctx)`
+// answers each model call; ctx: { request (this turn's user text), step (calls
+// so far this turn), results (the last tool results: { error, text }), messages
+// (the conversation so far, instructions left out), system (the instructions) }.
+// A script that throws is the model service refusing the call (HTTP 400).
+export function scriptedModel(script) {
   const calls = [];
-  return {
-    calls,
-    messages: {
-      async create(args) {
-        const msgs = args.messages;
-        // The turn starts at the last user message that is text, not tool results.
-        let start;
-        for (start = msgs.length - 1; start >= 0; start--) {
-          const c = msgs[start].content;
-          if (msgs[start].role === "user" && (typeof c === "string" || (Array.isArray(c) && !c.some((b) => b.type === "tool_result")))) break;
-        }
-        const turnMsg = msgs[start]?.content;
-        const request = typeof turnMsg === "string" ? turnMsg : (turnMsg || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
-        const step = msgs.slice(start + 1).filter((m) => m.role === "assistant").length;
-        const last = msgs[msgs.length - 1];
-        const results = Array.isArray(last.content) ? last.content.filter((b) => b.type === "tool_result").map((b) => ({ error: !!b.is_error, text: (b.content || []).map((x) => x.text || "").join("") })) : [];
-        calls.push({ request, step, results, messages: JSON.parse(JSON.stringify(msgs)) });
-        return script({ request, step, results, messages: msgs, system: args.system });
-      },
-    },
+  const fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const msgs = body.input.filter((i) => i.role !== "developer");
+    const system = body.input.find((i) => i.role === "developer")?.content?.[0]?.text || "";
+    const userText = (i) => i?.role === "user" && Array.isArray(i.content) ? i.content.filter((c) => c.type === "input_text").map((c) => c.text).join("\n") : "";
+    // The turn starts at the last user message with words in it (not Morse's step note).
+    let start;
+    for (start = msgs.length - 1; start >= 0; start--) { const t = userText(msgs[start]); if (t && !t.startsWith("[Morse]")) break; }
+    const request = userText(msgs[start]);
+    const after = msgs.slice(start + 1);
+    // Each answer starts with a reasoning item (reply() adds one): that counts the steps.
+    const step = after.filter((i) => i.type === "reasoning").length;
+    let last = -1;
+    for (let i = after.length - 1; i >= 0; i--) if (after[i].type === "reasoning") { last = i; break; }
+    const results = after.slice(last + 1).filter((i) => i.type === "function_call_output")
+      .map((i) => ({ error: /(^|\n)Error: |error from /.test(i.output), text: String(i.output) }));
+    calls.push({ request, step, results, messages: JSON.parse(JSON.stringify(msgs)) });
+    let answer;
+    try { answer = await script({ request, step, results, messages: msgs, system }); }
+    catch (e) { return new Response(JSON.stringify({ error: { message: e?.message || String(e) } }), { status: 400 }); }
+    return new Response(JSON.stringify(answer), { status: 200 });
   };
+  return { calls, fetch };
 }
 let tid = 0;
-export const tool = (name, input = {}) => ({ type: "tool_use", id: `tu_${++tid}`, name, input });
-export const reply = (...blocks) => ({ content: blocks, stop_reason: blocks.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn" });
-export const say = (text) => reply({ type: "text", text });
+export const tool = (name, input = {}) => ({ type: "function_call", id: `fc_${++tid}`, call_id: `tu_${tid}`, name, arguments: JSON.stringify(input) });
+export const reply = (...items) => ({ status: "completed", output: [{ type: "reasoning", id: `rs_${++tid}`, summary: [] }, ...items], usage: { input_tokens: 0, output_tokens: 0 } });
+export const say = (text) => reply({ type: "message", role: "assistant", content: [{ type: "output_text", text }] });
 
 // The scenario most service tests share, chosen by words in the request:
 //   "fail"     the model call fails
@@ -234,17 +237,15 @@ export function appScript(opts = {}) {
   };
 }
 
-const NO_CLI = { claudeCode: { path: null }, codex: { path: null }, api: { apiKey: "test-key" } };
-
 // ---------------------------------------------------------------- composition
 export function fakeComposition(opts = {}) {
   const dir = opts.dir || mkdtempSync(path.join(os.tmpdir(), "morse-fake-mods-"));
-  const sdk = scriptedSdk(opts.script || appScript(opts));
+  const sdk = scriptedModel(opts.script || appScript(opts));
   const agent = {
     runs: [],
     runAgent(o) {
-      agent.runs.push({ runner: o.runner, model: o.model, request: o.request });
-      return runAgent({ ...o, runner: "api", deps: { ...o.deps, sdk, detectOpts: NO_CLI } });
+      agent.runs.push({ model: o.model, request: o.request });
+      return runAgent({ ...o, deps: { ...o.deps, fetch: sdk.fetch, openaiKey: "test-key", detectOpts: { openai: { apiKey: "test-key" } } } });
     },
     sdk,
   };

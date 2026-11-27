@@ -4,8 +4,6 @@
 // diagnostic for what isn't.
 //
 //   reaCommand()     → { command, args, env, source }  how to run `rea <cmd>`
-//   reaMcpConfig()   → { command, args, env }          the MCP server entry the
-//                      agent runner hands to the coding-agent CLI
 //   ensureRea()      → { available, version, source, providers, engines,
 //                        diagnostics }                 (runs `rea doctor --json`)
 
@@ -47,18 +45,8 @@ export function reaCommand(subArgs = ["mcp"], { cwd = process.cwd(), env = proce
   return { command: "npx", args: ["-y", `rea-agents@${REA_PIN}`, ...subArgs], env, source: "npx", version: null };
 }
 
-// The MCP server entry (command, args, env) for a coding-agent CLI's config.
-// E.g. Claude Code's mcpServers / Codex's config both take this shape.
-export function reaMcpConfig({ cwd = process.cwd(), env = process.env } = {}) {
-  const { command, args } = reaCommand(["mcp"], { cwd, env });
-  // Only forward the REA-relevant env the user set, plus what's needed to run.
-  const forward = {};
-  for (const k of REA_ENV_KEYS) if (env[k] != null) forward[k] = env[k];
-  return { command, args, env: forward };
-}
-
-// Environment variables REA reads to find optional analysis engines. Forwarded
-// to the MCP server; Morse never sets them itself.
+// Environment variables REA reads to find optional analysis engines. Morse
+// never sets them itself.
 export const REA_ENV_KEYS = [
   "GHIDRA_INSTALL_DIR", "HOPPER_LAUNCHER_PATH", "REA_IDA_MCP_CONFIG",
   "REA_KUNA_COMMAND", "REA_JADX_MCP_JAR", "REA_PWNTOOLS_PYTHON", "REA_RIZIN_COMMAND",

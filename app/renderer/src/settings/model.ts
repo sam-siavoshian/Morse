@@ -9,7 +9,6 @@
 export interface Settings {
   effectiveHotkey?: string;
   hotkey?: string;
-  agent?: string;
   model?: string;
   backendMode?: string;
   transcription?: string;

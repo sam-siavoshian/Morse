@@ -7,9 +7,14 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse builds with its own models only.** Every feature is built by
+  Morse's models (OpenAI's), through Morse's server once you're signed in.
+  Settings no longer has "Built by" or a model choice: pick the model in the
+  bar's model menu. Other AI tools and API keys you set up before are no
+  longer used.
 - **Shared features arrive turned off.** A feature you import runs nothing
   until you turn it on, so you can read it first.
-- **A request can't run away.** With Morse's models or an API key, one
+- **A request can't run away.** One
   request now stops at 300 credits, 60 steps, 300 actions or 30 minutes, and
   says which limit it reached.
 - **Only you can talk to Morse.** The Morse app and the `morse` command now

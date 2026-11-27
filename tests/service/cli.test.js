@@ -50,7 +50,7 @@ test("cli: status reports when Morse is not running, then when it is", async () 
     assert.match(apps.out, /Spotify/);
 
     const doctor = await run(["doctor"], env);
-    assert.match(doctor.out, /AI tool/);
+    assert.match(doctor.out, /models/);
 
     // A full request from the terminal, keeping the result.
     const did = await run(["do", "hide the sidebar"], { ...env });

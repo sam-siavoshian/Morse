@@ -284,8 +284,8 @@ function wireIpc() {
   });
   onUi("settings:set", (e, patch) => {
     const p = patch && typeof patch === "object" ? patch : {};
-    // The overlay's model menu: which model (or the person's own agent) was picked.
-    if (fromOverlay(e) && (typeof p.model === "string" || typeof p.agent === "string")) telemetry.capture("model_picked", { model: p.model, runner: p.agent });
+    // The overlay's model menu: which model was picked.
+    if (fromOverlay(e) && typeof p.model === "string") telemetry.capture("model_picked", { model: p.model });
     quiet("settings.set", p);
   });
   onSettings("settings:ready", () => { refreshSettings(); sendAccount(); sendUpdate(); });

@@ -1,14 +1,13 @@
-// Caps on one request in Morse's own tool loops (runners/api.js and
-// runners/openai.js), so a model that keeps calling tools, or a page that
-// talks it into looping, can't run forever or spend without end. The CLI
-// runners have their own bounds in runners/cli.js (idle and total time).
+// Caps on one request in Morse's tool loop (runners/loop.js, which the local
+// and the cloud runner share), so a model that keeps calling tools, or a page
+// that talks it into looping, can't run forever or spend without end.
 //
 //   steps        model turns in one request
 //   toolCalls    tool calls in one request, all steps together
 //   perStep      tool calls in one model turn; the rest get an error result
 //   ms           wall-clock time for one request
-//   credits      credits one request may spend (Morse's models only)
-//   outputTokens the most one model turn may write (Morse's models only)
+//   credits      credits one request may spend
+//   outputTokens the most one model turn may write
 
 export const LIMITS = Object.freeze({ steps: 60, toolCalls: 300, perStep: 32, ms: 30 * 60_000, credits: 300, outputTokens: 32_000 });
 

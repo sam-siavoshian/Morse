@@ -38,10 +38,7 @@ A feature can have up to three parts:
 - **A part on the Morse server**: a small program that Morse runs on your computer to do work behind the scenes. Some places call it the Morse Backend. It runs on your computer, not on Morse's online services.
 - **Its data**: what the feature keeps, stored on your computer.
 
-The AI work is done by one of these:
-
-- **Morse's models**: AI models from OpenAI that Morse runs for you, paid for with credits.
-- **Your own AI coding tool**, such as Claude Code or Codex, under your own account with that company.
+The AI work is done by **Morse's models**: AI models from OpenAI that Morse runs for you through its online services, paid for with credits.
 
 Morse does not change the app company's servers, and it does not edit the app's files on disk. It changes the app only while it is running.
 
@@ -93,7 +90,6 @@ Parts of the service rely on other companies:
 - **OpenAI** runs Morse's models.
 - **Stripe** processes payments.
 - **Supabase** runs accounts and sign-in.
-- **Your own AI coding tool**, if you choose one, such as Claude Code (Anthropic) or Codex (OpenAI). You use it under your own account and that company's terms and privacy policy. Morse is not responsible for it, and its costs are between you and that company.
 - **Websites and online services a feature connects to.** A feature may connect to sites it lists, or to an online service you set up, such as a speech-to-text service. Those are under their own terms.
 
 Morse is not responsible for other companies' services, or for outages or changes on their side. If one of them stops offering something, Morse may have to change or remove the part of the service that depends on it.
@@ -107,7 +103,6 @@ Morse is not responsible for other companies' services, or for outages or change
 - The credit cost of each model is shown in the app. Morse may change it. A change applies to requests that start after it.
 - A step that starts while you have credits is charged in full. This can take your balance slightly below zero. The next credits you buy or receive cover it first.
 - When your balance reaches zero, the request stops.
-- Using your own AI coding tool doesn't use credits.
 
 ### Free credits
 

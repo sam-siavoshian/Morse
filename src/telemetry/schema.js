@@ -29,7 +29,7 @@ export const EVENTS = {
   change_kept: [...APP, "runner", "model", "web_parts", "native_parts", "ui_parts", "backend_parts"],
   change_undone: [...APP, "runner", "model"],
   feature_removed: [...APP, "scope", "backend_features_removed"],
-  model_picked: ["model", "runner"],
+  model_picked: ["model"],
   credits_ran_out: [...APP, "runner", "model"],
   settings_changed: ["setting", "value"],
   // A crash or an error report. $exception_list is built by scrub.js from a
@@ -39,30 +39,30 @@ export const EVENTS = {
 
 // The few settings whose value is sent with settings_changed; for every other
 // setting only its name goes.
-export const VALUE_SETTINGS = new Set(["model", "agent", "telemetry"]);
+export const VALUE_SETTINGS = new Set(["model", "telemetry"]);
 
 // Values with a fixed vocabulary. Anything else becomes "other".
 export const ENUMS = {
   source: ["service", "shell"],
   app_kind: ["electron", "cef", "browser", "tauri", "dotnet", "java", "qt", "native", "unknown"],
   outcome: ["kept", "undone", "failed", "cancelled", "no_change", "revised", "abandoned"],
-  runner: ["openai", "claude-code", "codex", "api", "auto"],
+  runner: ["openai"],
   scope: ["change", "server_feature"],
-  setting: ["hotkey", "agent", "model", "backendMode", "transcription", "startAtLogin", "telemetry", "reduceMotion", "loginSet"],
+  setting: ["hotkey", "model", "backendMode", "transcription", "startAtLogin", "telemetry", "reduceMotion", "loginSet"],
   crash_kind: ["uncaught_exception", "unhandled_rejection", "render_process_gone", "reported"],
   process_type: ["service", "main", "renderer"],
   reason: ["abnormal-exit", "killed", "crashed", "oom", "launch-failed", "integrity-failure", "memory-eviction"],
-  error_category: ["out_of_credits", "cancelled", "no_agent", "agent_error", "model_service", "step_limit", "app_unreachable", "permission", "timeout", "stopped_early", "invalid_request", "busy", "crash", "other"],
+  error_category: ["out_of_credits", "cancelled", "signed_out", "agent_error", "model_service", "step_limit", "app_unreachable", "permission", "timeout", "stopped_early", "invalid_request", "busy", "crash", "other"],
   $exception_level: ["error", "fatal", "warning"],
 };
 
-// A model name as a usage fact: Morse's own ids as they are, a well-known
-// coding agent's model name, "auto"; anything else is "other".
+// A model name as a usage fact: Morse's own ids as they are, another GPT or
+// GLM name, "auto"; anything else is "other".
 export function modelFact(m) {
   if (m == null || m === "" || m === "auto") return "auto";
   const s = String(m);
   if (modelById(s)) return s;
-  return /^(claude|gpt|o[1-9]|codex|glm|sonnet|opus|haiku)[A-Za-z0-9.\-:[\]]{0,58}$/i.test(s) ? s : "other";
+  return /^(gpt|glm)[A-Za-z0-9.\-:[\]]{0,58}$/i.test(s) ? s : "other";
 }
 
 const KINDS = new Set(ENUMS.app_kind);
@@ -97,9 +97,9 @@ export function sanitize(event, props = {}) {
     if (k === "app_hash") { if (typeof v === "string" && /^[0-9a-f]{16}$/.test(v)) out[k] = v; continue; }
     if (k === "model") { out[k] = modelFact(v); continue; }
     if (k === "value") {
-      // settings_changed: the value of the model, runner and switch only.
+      // settings_changed: the value of the model and the switch only.
       if (!VALUE_SETTINGS.has(props.setting)) continue;
-      out[k] = props.setting === "model" ? modelFact(v) : typeof v === "boolean" ? v : ENUMS.runner.includes(v) ? v : "other";
+      out[k] = props.setting === "model" ? modelFact(v) : typeof v === "boolean" ? v : "other";
       continue;
     }
     if (ENUMS[k]) { out[k] = ENUMS[k].includes(v) ? v : "other"; continue; }

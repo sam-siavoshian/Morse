@@ -134,7 +134,7 @@ refuses to open a page, the call rejects with the reason.
 
 ## The agent side (handled separately)
 
-The coding agent that *builds* features is being rewritten; it must be told this
+The agent that *builds* features (Morse's models) must be told this
 capability exists and how a feature uses it. The intended wiring is a one-line
 mention in the web-part section of the briefing (`src/agent/briefing.js`), the
 `program` field on the web-part schema in `src/agent/tools.js`, and a short skill

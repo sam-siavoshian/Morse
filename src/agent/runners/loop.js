@@ -30,9 +30,50 @@
 
 import { resultText } from "../tools.js";
 import { limiter, TOO_MANY_CALLS, wrapUpAt, budgetNote } from "../limits.js";
-import { ToolError } from "../bridge.js";
-import { fileHandlers } from "./api.js";
+import path from "node:path";
+import { promises as fs } from "node:fs";
+import { ToolError, inWorkspace } from "../bridge.js";
 import { costUsd, modelById } from "../models.js";
+
+// The workspace file tools (their definitions are FILE_TOOLS in tools.js, which
+// the hosted server lists too). They reach only the session's workspace, where
+// the agent writes a backend feature's folder.
+const MAX_FILE = 1024 * 1024;
+
+export function fileHandlers(workspace) {
+  return {
+    async workspace_list({ dir = "." } = {}) {
+      const root = inWorkspace(workspace, dir);
+      const out = [];
+      const walk = async (d) => {
+        for (const e of await fs.readdir(d, { withFileTypes: true }).catch(() => [])) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) await walk(p);
+          else out.push(path.relative(workspace, p));
+          if (out.length >= 500) return;
+        }
+      };
+      await walk(root);
+      return out;
+    },
+    async workspace_read({ path: p } = {}) {
+      const abs = inWorkspace(workspace, p);
+      const st = await fs.stat(abs).catch(() => null);
+      if (!st?.isFile()) throw new ToolError(`No file ${p} in your workspace.`);
+      if (st.size > MAX_FILE) throw new ToolError(`${p} is larger than 1 MB.`);
+      return fs.readFile(abs, "utf8");
+    },
+    async workspace_write({ path: p, content } = {}) {
+      const abs = inWorkspace(workspace, p);
+      if (abs === path.resolve(workspace)) throw new ToolError("Give a file path, not the workspace itself.");
+      const text = String(content ?? "");
+      if (text.length > MAX_FILE) throw new ToolError("Files are limited to 1 MB.");
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, text);
+      return { written: p, bytes: Buffer.byteLength(text) };
+    },
+  };
+}
 
 // One tool result: text for the model, plus an image it should look at. What
 // came from the app is fenced as data (tools.js resultText).

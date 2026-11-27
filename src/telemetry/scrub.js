@@ -147,9 +147,9 @@ export function errorCategory(e) {
   const m = String(typeof e === "string" ? e : e?.message || "");
   if (/out of credits/i.test(m)) return "out_of_credits";
   if (/^cancel|was stopped|cancelled/i.test(m)) return "cancelled";
-  if (/no usable coding agent|isn't on PATH|not usable|signed in|aren't set up|ANTHROPIC_API_KEY|OPENAI_API_KEY/i.test(m)) return "no_agent";
+  if (/sign in to your morse account|aren't set up|isn't set up|OPENAI_API_KEY/i.test(m)) return "signed_out";
   if (/model service|ran out of room/i.test(m)) return "model_service";
-  if (/used all \d+ steps/i.test(m)) return "step_limit";
+  if (/after \d+ (steps|actions|minutes) without finishing|at its limit of \d+ credits/i.test(m)) return "step_limit";
   if (/can't reach|couldn't reach|reopen|no debugging|not reachable|detached/i.test(m)) return "app_unreachable";
   if (/permission|not allowed|refused/i.test(m)) return "permission";
   if (/timed? ?out|took too long|idle/i.test(m)) return "timeout";

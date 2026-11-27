@@ -18,8 +18,7 @@ information.
 | **computer** | Mac, Windows or Linux. |
 | **Morse folder** | Where Morse keeps your settings and features (`~/.morse`). Only you should be able to open it. |
 | **shortcut** | The keys that open Morse. They work while the Morse app is open. |
-| **Claude Code**, **Codex** | Whether each AI tool is installed. |
-| **AI tool** | The one Morse will use. If none is found, this line has a !. |
+| **models** | How Morse's models run here: through Morse's server once you sign in. If this copy of Morse can't reach it, this line has a !. |
 | **app reader** | The part of Morse that works out how an app works. It downloads itself the first time it's needed. |
 | **Frida** | Needed only for apps that aren't built like web pages. |
 | **Docker** | Optional. With it, the Morse server runs walled off from the rest of your computer. |
@@ -35,20 +34,17 @@ to see why, or [ask for help](#still-stuck) and include it.
 
 Start it with `morse start`, or open the Morse app.
 
-## The AI tool line has a !
+## The models line has a !
 
-Morse needs an AI coding tool to build features. Do one of these, then run
-`morse doctor` again:
-
-- Install [Claude Code](https://claude.com/claude-code) and sign in.
-- Install Codex and sign in.
-- Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` to your API key.
+Morse builds features with its own models, through Morse's server. Sign in to
+your Morse account: Settings, **Account**. If the line still has a !, this
+copy of Morse isn't set up to reach Morse's server; download Morse again from
+the website.
 
 ## The shortcut does nothing
 
 - Is the Morse app open? Look for its icon in your menu bar or tray. The
-  shortcut only works while it's open. Open it with `npm start` in the
-  `morse/app` folder.
+  shortcut only works while it's open.
 - On Linux, check the **screen** line in `morse doctor`.
 - Another app may use the same keys. To change them, set `hotkey` in
   `~/.morse/settings.json` (for example `"Ctrl+Alt+Space"`), then reopen the

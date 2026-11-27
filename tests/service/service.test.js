@@ -288,18 +288,20 @@ test("removing a kept mod removes the Morse Backend features only it used, with 
   assert.deepEqual((await client.call("backend.status")).features, ["other"]);
 });
 
-test("settings: the agent and model chosen are what the run uses; bad values are refused", async (t) => {
+test("settings: the model chosen is what the run uses; bad values and the old agent choice are refused", async (t) => {
   const s = await openSession(t);
   const changes = [];
   s.client.on((m, p) => { if (m === "settings.changed") changes.push(p); });
-  const next = await s.client.call("settings.set", { agent: "codex", model: "o4-mini", hotkey: "Ctrl+Alt+KeyM" });
+  const next = await s.client.call("settings.set", { model: "gpt-6-luna", hotkey: "Ctrl+Alt+KeyM" });
   assert.equal(next.effectiveHotkey, "Ctrl+Alt+KeyM");
   await waitUntil(() => changes.length === 1, 1000, "settings.changed");
   await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
   await s.c.waitFor("done");
-  assert.deepEqual({ runner: s.composition.agent.runs[0].runner, model: s.composition.agent.runs[0].model }, { runner: "codex", model: "o4-mini" });
-  await assert.rejects(s.client.call("settings.set", { agent: "gpt" }), /Invalid value for agent/);
-  assert.equal((await s.client.call("settings.get")).agent, "codex", "a refused write changes nothing");
+  assert.equal(s.composition.agent.runs[0].model, "gpt-6-luna");
+  await assert.rejects(s.client.call("settings.set", { model: "no spaces allowed" }), /Invalid value for model/);
+  await assert.rejects(s.client.call("settings.set", { agent: "codex" }), /Unknown setting: agent/);
+  assert.equal((await s.client.call("settings.get")).model, "gpt-6-luna", "a refused write changes nothing");
+  assert.equal((await s.client.call("settings.get")).agent, undefined);
 });
 
 test("mods API: invalid mods are refused; export → import round-trips with a new id", async (t) => {

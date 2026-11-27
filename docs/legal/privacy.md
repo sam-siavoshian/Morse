@@ -10,8 +10,7 @@ This policy says what information Morse collects, what stays on your computer, w
 
 - Your apps, the features Morse builds into them, their data and the Morse server stay on your computer.
 - Morse's online services keep your account, your plan and credits, and what each request used.
-- When you use Morse's models, your request and what the model reads from the app go to OpenAI to build the change.
-- When you use your own AI coding tool, it sends that to its own company under your account with them.
+- When you ask for a feature, your request and what the model reads from the app go to OpenAI, through Morse's online services, to build it.
 - Morse collects usage analytics and crash reports. You can turn them off in Settings.
 - Morse doesn't sell your information or use it for ads.
 
@@ -55,7 +54,7 @@ The app sends product usage events, such as:
 
 - that you opened the bar, sent a request, kept, changed or undid a feature, or opened a page in the Morse window;
 - the kind of app a feature was for (for example, "built like a web page" or "the app's own program"), and the app's name;
-- which AI tool or model was used, and the credits a request used;
+- which model was used, and the credits a request used;
 - your app version, operating system and its version, and a random ID for the install.
 
 Analytics events don't include what you typed or said, the app's code or content, screenshots, or the data your features keep.
@@ -108,11 +107,6 @@ OpenAI uses this to generate the change. Morse uses OpenAI's API. Under OpenAI's
 What you can do:
 
 - Close or hide anything private in the app before you send a request.
-- Use your own AI coding tool instead.
-
-### Your own AI coding tool
-
-If you choose your own AI coding tool in Settings, such as Claude Code or Codex, Morse gives it the same information, and it sends that to its own company under your account with them: Anthropic for Claude Code, OpenAI for Codex. Morse doesn't receive it. That company's terms and privacy policy apply. Analytics still record that a request ran and which tool was used, unless you turn analytics off.
 
 ## 5. How Morse uses information
 

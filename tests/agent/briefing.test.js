@@ -25,7 +25,8 @@ test("states the situation, the role, the full-stack objective and the tool limi
   assert.match(b, /purely cosmetic change .* is the small case/);
   assert.match(b, /any kind of binary/);
   // Tools and how far they reach.
-  assert.match(b, /Ghidra and the other analysis engines are reached through REA/);
+  assert.match(b, /REA studied the app read-only/);
+  assert.doesNotMatch(b, /\(MCP\)|Claude|Codex/);
   assert.match(b, /never changes the app/);
   assert.match(b, /no shell and no general network/);
   assert.match(b, /Go out of your way inside these tools[^.]*\. Never go outside them/);
@@ -61,7 +62,7 @@ test("the web part guide names the kit and what revert undoes", () => {
 // sends them to the recipe: observe small, trigger it themselves, confirm hits.
 test("the native part guide points at the native skill's recipe", () => {
   const b = buildBriefing({ target: preview });
-  assert.match(b, /read the native skill at `\.reference\/skills\/morse-native\.md` first and follow its recipe one step at a time/);
+  assert.match(b, /read the native skill, the "SKILL: changing a native app's running code" section below, first and follow its recipe one step at a time/);
   for (const step of ["native_find_function", "native_function_code", "native_resolve", "trigger it yourself (`ui_act`)", "`hits`", "morse.call", "morse.backend(\"<id>\")"]) assert.ok(b.includes(step), step);
   assert.match(b, /a wrong native call crashes the app/);
   assert.match(b, /a calculator key, a menu, a view/);
