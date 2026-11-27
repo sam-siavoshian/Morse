@@ -6,17 +6,20 @@
 // One architecture per file. The preview Windows installer was 235,410,666
 // bytes because one exe carried both x64 and arm64 Electron runtimes.
 //
-// Signing is skipped, not failed, when its secrets are missing: the build
-// still makes an app, just an unsigned one (macOS and Windows then warn the
-// person on first open). An unsigned Mac app is still signed "ad hoc" (no
-// name, no Apple account): Apple silicon Macs won't run an app without any
-// signature, and turning Electron's fuses changes the signed files.
+// Which signing a build gets comes from signing.js (signingPlan), the same
+// answer build.js checks for missing secrets and writes to signing.json for
+// the check after the build. With no secrets the build still makes an app,
+// just an unsigned one (macOS and Windows then warn the person on first
+// open). An unsigned Mac app is still signed "ad hoc" (no name, no Apple
+// account): Apple silicon Macs won't run an app without any signature, and
+// turning Electron's fuses changes the signed files.
 
 import { ELECTRON_LANGS, trimPackagedRuntime } from "./slim.js";
+import { signingPlan } from "./signing.js";
 
 export function builderConfig({ stage, out, res, electronDist = null, electronVersion, env = process.env }) {
-  const macSigned = !!(env.CSC_LINK || env.CSC_NAME);
-  const notarize = macSigned && !!((env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID) || (env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER));
+  const { mac: { sign: macSigned, notarize } } = signingPlan(env, "mac");
+  const win = signingPlan(env, "win").win;
   return {
     appId: "dev.morse.desktop",
     productName: "Morse",
@@ -76,9 +79,9 @@ export function builderConfig({ stage, out, res, electronDist = null, electronVe
       entitlementsInherit: `${res}/entitlements.mac.plist`,
       // Morse quits an open app with AppleScript before opening it again with Morse.
       extendInfo: { NSAppleEventsUsageDescription: "Morse quits an app you chose so it can open it again with Morse connected.", LSUIElement: false },
-      // Placeholders until there is an Apple Developer ID (docs/dev/releasing.md):
-      // CSC_LINK + CSC_KEY_PASSWORD sign; APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD +
-      // APPLE_TEAM_ID (or an App Store Connect API key) notarize.
+      // CSC_LINK + CSC_KEY_PASSWORD sign with the company's Developer ID;
+      // an App Store Connect API key (APPLE_API_KEY, _ID, _ISSUER) or
+      // APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID notarize.
       identity: macSigned ? undefined : null,
       notarize,
     },
@@ -90,10 +93,11 @@ export function builderConfig({ stage, out, res, electronDist = null, electronVe
     win: {
       target: [{ target: "nsis", arch: ["x64", "arm64"] }],
       icon: `${res}/icon.png`,
-      // Placeholder until there is a code signing certificate (docs/dev/releasing.md):
-      // WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD (a .pfx), or Azure Trusted Signing below.
-      ...(env.AZURE_TENANT_ID && env.AZURE_SIGNING_ACCOUNT ? { azureSignOptions: {
-        publisherName: env.AZURE_PUBLISHER_NAME || "Morse",
+      // Azure Trusted Signing, or WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD (a .pfx),
+      // which electron-builder reads by itself. publisherName is the company's
+      // name exactly as on the certificate; signing.js checks the files carry it.
+      ...(win.via === "azure" ? { azureSignOptions: {
+        publisherName: env.AZURE_PUBLISHER_NAME.trim(),
         endpoint: env.AZURE_SIGNING_ENDPOINT,
         codeSigningAccountName: env.AZURE_SIGNING_ACCOUNT,
         certificateProfileName: env.AZURE_CERT_PROFILE,

@@ -15,6 +15,9 @@
 // The Electron runtime: on Linux, the one demo/electron-app/build.mjs finds
 // (~/.cache/morse/electron), so nothing is downloaded; elsewhere
 // electron-builder downloads ELECTRON_VERSION. Signing: docs/dev/releasing.md.
+// A half-set group of signing secrets stops the build before it starts, and
+// dist/desktop-app/signing.json records what was asked for, so
+// `node desktop-app/signing.js` can check the files afterwards.
 //
 // What is not copied: source maps, type declarations, TypeScript sources, a
 // CommonJS file that has an .mjs twin, and json-schema-to-ts (types only).
@@ -30,6 +33,7 @@ import { builderConfig } from "./builder.config.js";
 import { buildNativePicker } from "./native-picker.js";
 import { findElectron, electronVersion } from "../demo/electron-app/build.mjs";
 import { TYPE_ONLY_DEPS, SKIP_DEP_DIRS, depFileShips, publishedInstallerName } from "./slim.js";
+import { signingPlan, describePlan, planRecord } from "./signing.js";
 
 export const ELECTRON_VERSION = "45.0.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -159,13 +163,22 @@ const ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
 `;
 
 async function main() {
+  const platform = args.includes("--mac") ? "mac" : args.includes("--win") ? "win" : args.includes("--linux") ? "linux"
+    : { darwin: "mac", win32: "win" }[process.platform] || "linux";
+  const plan = signingPlan(process.env, platform);
+  if (!args.includes("--stage-only")) {
+    if (plan.problems.length) {
+      for (const p of plan.problems) console.error(`Signing: ${p}`);
+      console.error("Set the missing secrets, or remove the ones for that kind of signing (docs/dev/releasing.md#what-signing-needs).");
+      process.exit(1);
+    }
+    say(describePlan(plan));
+  }
   const { stage: st, res } = await stage();
   if (args.includes("--stage-only")) return;
   let eb;
   try { eb = createRequire(path.join(here, "package.json"))("electron-builder"); }
   catch { console.error("electron-builder isn't installed. Run: npm ci --prefix desktop-app"); process.exit(1); }
-  const platform = args.includes("--mac") ? "mac" : args.includes("--win") ? "win" : args.includes("--linux") ? "linux"
-    : { darwin: "mac", win32: "win" }[process.platform] || "linux";
   // Linux builds use the runtime already on this machine, when it's the right version.
   const local = platform === "linux" && process.platform === "linux" ? findElectron() : null;
   const electronDist = local && electronVersion(local) === ELECTRON_VERSION ? local : null;
@@ -183,6 +196,7 @@ async function main() {
     if (dest !== f) await fs.rename(f, dest);
     say(`made ${path.relative(root, dest)}`);
   }
+  await fs.writeFile(path.join(OUT, "signing.json"), JSON.stringify(planRecord(plan), null, 2));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

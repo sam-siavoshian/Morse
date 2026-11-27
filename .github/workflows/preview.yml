@@ -7,7 +7,8 @@
 #             Morse-linux-x86_64.AppImage.
 #             Signed only when the signing secrets are set (docs/dev/releasing.md);
 #             otherwise the Mac app is signed ad hoc, so it opens after one
-#             "Open Anyway"
+#             "Open Anyway". With secrets set, desktop-app/signing.js fails the
+#             build unless the files really are signed that way
 #   smoke     the packaged CLI and automatic updater tests on macOS, Windows
 #             and Linux
 #   release   the GitHub pre-release tagged "preview": the tag moves to this
@@ -113,6 +114,9 @@ jobs:
           APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_API_KEY_P8: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY_P8 || '' }}
+          APPLE_API_KEY_ID: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER || '' }}
           WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
           WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
           AZURE_TENANT_ID: ${{ runner.os == 'Windows' && secrets.AZURE_TENANT_ID || '' }}
@@ -124,9 +128,15 @@ jobs:
           AZURE_PUBLISHER_NAME: ${{ runner.os == 'Windows' && secrets.AZURE_PUBLISHER_NAME || '' }}
         run: |
           # An empty secret is the same as none.
-          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID WIN_CSC_LINK WIN_CSC_KEY_PASSWORD AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_CERT_PROFILE AZURE_PUBLISHER_NAME; do
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER WIN_CSC_LINK WIN_CSC_KEY_PASSWORD AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_CERT_PROFILE AZURE_PUBLISHER_NAME; do
             [ -z "${!v}" ] && unset "$v"
           done
+          # The App Store Connect API key is a .p8 file: electron-builder wants its path.
+          if [ -n "${APPLE_API_KEY_P8:-}" ]; then
+            export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY"
+            unset APPLE_API_KEY_P8
+          fi
           # On GitHub's Macs, hdiutil sometimes can't eject the disk image it just
           # made (the system is still scanning it): try the build again.
           for i in 1 2 3; do
@@ -134,6 +144,12 @@ jobs:
             [ "$i" = 3 ] && exit 1
             echo "::warning::build failed (try $i), trying again"; hdiutil info | grep -q "/Volumes/Morse" && hdiutil detach -force "/Volumes/Morse "* 2>/dev/null; sleep 10
           done
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+      # With signing secrets set, an unsigned or half-signed build stops here
+      # instead of reaching the preview release. No secrets: nothing to check.
+      - name: Signed the way the secrets say
+        shell: bash
+        run: node desktop-app/signing.js
       - name: The Mac app is signed (ad hoc or with the Developer ID) and starts
         if: runner.os == 'macOS'
         shell: bash
@@ -207,6 +223,10 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       R: ${{ github.repository }}
+      # Only whether the secrets are set (true or false), for the notes. The
+      # desktop job's signing check already failed if they didn't work.
+      MAC_NOTARIZED: ${{ secrets.MAC_CSC_LINK != '' && (secrets.APPLE_ID != '' || secrets.APPLE_API_KEY_P8 != '') }}
+      WIN_SIGNED: ${{ secrets.WIN_CSC_LINK != '' || secrets.AZURE_TENANT_ID != '' }}
     steps:
       # package.json is the version written into build.json. Without a checkout
       # that field was empty and the app could not name the update.
@@ -237,8 +257,16 @@ jobs:
             echo
             echo "**Morse:** Mac: \`Morse-mac-arm64.dmg\` (Apple silicon) or \`Morse-mac-x64.dmg\` (Intel). Windows: \`Morse-Setup.exe\` (x64) or \`Morse-Setup-arm64.exe\`. Linux: \`Morse-linux-x86_64.AppImage\`."
             echo
-            echo "Downloaded in a browser, Morse isn't signed yet, so the first time: on a Mac, open Morse, then System Settings, Privacy & Security, **Open Anyway** (on macOS 14 and older: right-click Morse, Open). On Windows: **More info**, then **Run anyway**."
-            echo
+            if [ "$MAC_NOTARIZED" != true ] && [ "$WIN_SIGNED" != true ]; then
+              echo "Downloaded in a browser, Morse isn't signed yet, so the first time: on a Mac, open Morse, then System Settings, Privacy & Security, **Open Anyway** (on macOS 14 and older: right-click Morse, Open). On Windows: **More info**, then **Run anyway**."
+              echo
+            elif [ "$MAC_NOTARIZED" != true ]; then
+              echo "The Mac app isn't notarized yet, so the first time: open Morse, then System Settings, Privacy & Security, **Open Anyway** (on macOS 14 and older: right-click Morse, Open)."
+              echo
+            elif [ "$WIN_SIGNED" != true ]; then
+              echo "The Windows installer isn't signed yet, so the first time: **More info**, then **Run anyway**."
+              echo
+            fi
             echo "\`morse-cli.tgz\` is the CLI package. \`SHA256SUMS\` has every file's SHA-256."
           } > notes.md
       - name: Move the preview tag here and replace the files
