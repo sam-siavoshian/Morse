@@ -1,0 +1,13 @@
+# Supabase CLI settings for Morse's project. `supabase init` would write many
+# more; the CLI uses its defaults for anything not set here.
+project_id = "morse"
+
+[auth.email]
+# Sign-in is a code typed into Morse, not a link.
+otp_length = 6
+otp_expiry = 600
+
+# Stripe calls this one. It has no Supabase JWT; the function checks Stripe's
+# signature instead.
+[functions.stripe-webhook]
+verify_jwt = false

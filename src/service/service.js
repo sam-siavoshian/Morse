@@ -4,7 +4,7 @@
 // desktop shell are both thin clients of the methods here.
 //
 // Notifications: session.event · mods.changed · settings.changed ·
-// target.changed · ui.overlay (an overlay part for the shell to draw or remove)
+// target.changed · account.changed · ui.overlay (an overlay part for the shell to draw or remove)
 // · ui.click (the person clicked an element of one, and what it did).
 
 import { paths } from "../shared/paths.js";
@@ -13,6 +13,7 @@ import { createPeer } from "./jsonrpc.js";
 import { realComposition } from "./compose.js";
 import { createSettings } from "./settings.js";
 import { createCredits } from "../billing/credits.js";
+import { createAccount, accountCredits, accountMethods } from "../account/index.js";
 import { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } from "../agent/models.js";
 import { createSessionManager } from "./sessions.js";
 import { createWatcher } from "./watcher.js";
@@ -42,7 +43,8 @@ export async function createService({
   socketPath = paths.socket,
   workRoot = paths.work,
   settings = createSettings(),
-  credits = createCredits(),
+  credits = createCredits(),        // the ledger on this computer, used while signed out
+  account = createAccount(),
   log = () => {},
   watchInterval = 4000,
   sweepInterval = 60_000,
@@ -50,6 +52,9 @@ export async function createService({
   startedAt = Date.now(),
 } = {}) {
   const comp = composition || (await realComposition({ settings, log }));
+  // Runs on Morse's models are charged to the account when signed in, to the
+  // ledger on this computer otherwise. Decided here, and only here.
+  const ledger = accountCredits({ account, local: credits });
   const subscribers = new Set();
   const connections = new Set();
   let listener = null;
@@ -66,7 +71,7 @@ export async function createService({
   });
   const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
   const sessions = createSessionManager({
-    comp, settings, credits, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
+    comp, settings, credits: ledger, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
     notify: broadcast,
   });
@@ -90,7 +95,10 @@ export async function createService({
 
     // Morse's models and the person's credits.
     "models.list": () => ({ models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD }),
-    "credits.get": () => credits.get(),
+    "credits.get": () => ledger.get(),
+
+    // The Morse account (sign in by email code) and paying for credits.
+    ...accountMethods({ account, credits: ledger, broadcast: (m, p) => broadcast(m, p), log }),
 
     "targets.frontmost": () => comp.targets.frontmost(),
     "targets.list": () => comp.targets.list(),
