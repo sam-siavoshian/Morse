@@ -7,6 +7,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { paths } from "../shared/paths.js";
 import { isMain } from "../shared/is-main.js";
+import { lockDownHome } from "../shared/private.js";
 import { createService, VERSION } from "./service.js";
 
 export { createService, VERSION };
@@ -14,6 +15,8 @@ export { createService, VERSION };
 const LOG_MAX = 5 * 1024 * 1024;
 
 export async function startDaemon({ composition, log } = {}) {
+  // ~/.morse 0700, its key files 0600, and umask 077 for everything made later.
+  await lockDownHome({ home: paths.home });
   await fs.mkdir(paths.logs, { recursive: true, mode: 0o700 }).catch(() => {});
   const logFile = path.join(paths.logs, "service.log");
   // One generation of rotation keeps the log from growing without bound.

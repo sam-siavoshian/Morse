@@ -7,6 +7,9 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse's folder is private.** `~/.morse` and everything Morse writes in it
+  (saved features, logs, the Morse server's data, keys) can be read only by
+  you, even if an older Morse made some of it readable by others.
 - **Features on the Morse server stay inside their limits.** A feature's code
   can now reach only its own files and what Morse gives it: no other files, no
   programs, and no websites except the ones it lists. A listed name that leads
