@@ -17,11 +17,18 @@
 //     the watcher; the last one out detaches).
 //   - A kept mod is handed to the watcher, which owns it from then on, so it
 //     outlives this session and is not applied twice.
+//
+// Usage reports (src/telemetry): overlay_opened, request_sent, and one
+// run_finished per request once its outcome is known: kept, undone, failed,
+// cancelled, no_change (finished without a change), revised (the person asked
+// for a change to it) or abandoned (closed without Keep or Undo). Only coarse
+// facts go: never the request, the app's name, its window or anything in it.
 
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { paths } from "../shared/paths.js";
 import { RpcError, RPC } from "./errors.js";
+import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/index.js";
 
 const ADAPTER_FOR = { web: "web", native: "native", ui: "ui" };
 const RUNNER = { auto: undefined, openai: "openai", "claude-code": "claude-code", codex: "codex", api: "api" };
@@ -79,17 +86,25 @@ const newId = () => `s${Date.now().toString(36)}${(counter++).toString(36)}`;
 
 export function createSessionManager({
   comp, settings, credits = null, account = null, emit, notify = () => {}, log = () => {}, workRoot = paths.work, watcher = null, attachments,
-  idleMs = 30 * 60_000, dossierWaitMs = 20_000,
+  idleMs = 30 * 60_000, dossierWaitMs = 20_000, telemetry = noopTelemetry(),
 }) {
   const sessions = new Map();
 
   async function open({ pid } = {}) {
     if (pid != null && (!Number.isInteger(pid) || pid <= 0)) throw new RpcError("pid must be a positive integer", RPC.invalidParams);
-    const target = pid != null ? await comp.targets.fromPid(pid) : await comp.targets.frontmost();
-    const session = new Session({ target, comp, settings, credits, account, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs });
+    let target;
+    try {
+      target = pid != null ? await comp.targets.fromPid(pid) : await comp.targets.frontmost();
+    } catch (e) {
+      telemetry.capture("overlay_opened", { ok: false, error_category: errorCategory(e) });
+      throw e;
+    }
+    const session = new Session({ target, comp, settings, credits, account, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry });
     sessions.set(session.id, session);
     session.beginDossier();
     const mods = await comp.mods.forTarget(target).catch(() => []);
+    const caps = target.capabilities || {};
+    telemetry.capture("overlay_opened", { ...appFacts(target), ok: true, web_ok: !!caps.web?.ok, native_ok: !!caps.native?.ok, ui_ok: !!caps.ui?.ok, saved_changes: mods.length });
     return { sessionId: session.id, target, capabilities: target.capabilities, mods };
   }
 
@@ -128,8 +143,10 @@ export function createSessionManager({
 }
 
 class Session {
-  constructor({ target, comp, settings, credits = null, account = null, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs }) {
+  constructor({ target, comp, settings, credits = null, account = null, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry = noopTelemetry() }) {
     this.attachments = attachments;
+    this.telemetry = telemetry;
+    this.run = null;                // the request being worked on, for run_finished (see track*)
     this.id = newId();
     this.target = target;
     this.comp = comp;
@@ -431,6 +448,12 @@ class Session {
     this.turn = true;
     const turnId = ++this._turns;
     this.history.push({ text, at: Date.now() });
+    // A request while a change is on screen asks for a change to it.
+    if (this.run?.ended) this.finishRun("revised");
+    const s0 = await this.settings.resolved().catch(() => ({}));
+    this.run = { turn: turnId, startedAt: Date.now(), runner: s0.agent || "auto", model: s0.model || "auto", toolCalls: 0, usage: null, ended: null };
+    this.telemetry.capture("request_sent", { ...appFacts(this.target), runner: this.run.runner, model: this.run.model, turn: turnId,
+      attachments: Array.isArray(attachments) ? attachments.length : 0, has_preview: !!this.preview });
     this._lastLabel = "";
     this.emit({ type: "progress", line: "Thinking" });
 
@@ -457,6 +480,7 @@ class Session {
       this.agent = agent;
       this._lastRun = this.pump(agent, turnId);
     } catch (e) {
+      this.runFailed({ message: e?.message || String(e) });
       this.endTurn({ type: "error", message: oneLine(e?.message || e, 300) });
       return { ok: false, error: e?.message || String(e) };
     }
@@ -478,9 +502,9 @@ class Session {
         if (this._turns === turnId) this.forward(ev);   // a closing run's stragglers don't touch the next turn
       }
     } catch (e) {
-      if (mine()) this.endTurn({ type: "error", message: oneLine(e?.message || e, 300) });
+      if (mine()) { this.runFailed({ message: e?.message || String(e) }); this.endTurn({ type: "error", message: oneLine(e?.message || e, 300) }); }
     } finally {
-      if (mine()) this.endTurn({ type: "error", message: "The agent stopped before it finished." });
+      if (mine()) { this.runFailed({ message: "The agent stopped before it finished." }); this.endTurn({ type: "error", message: "The agent stopped before it finished." }); }
       if (this.agent === agent) { this.agent = null; this._abort = null; }
     }
   }
@@ -495,7 +519,14 @@ class Session {
         if (line) this.emit({ type: "progress", line });
         return;
       }
+      case "ready":
+        if (this.run && !this.run.ended) {
+          if (typeof ev.runner === "string") this.run.runner = ev.runner;
+          if (ev.model != null) this.run.model = ev.model;
+        }
+        return;
       case "tool": {
+        if (this.run && !this.run.ended) this.run.toolCalls++;
         const label = ev.label ? oneLine(ev.label, 80) : toolLabel(ev.name);
         if (!label || label === this._lastLabel) return;
         this._lastLabel = label;
@@ -506,11 +537,15 @@ class Session {
         if (!this.turn) return;
         const summary = summaryOf(ev.summary ?? ev.turn);
         const usage = ev.usage && typeof ev.usage === "object" ? { usage: ev.usage } : {};
+        this.runEnded(ev.usage);
+        // A change to keep or undo: its outcome comes with the person's choice.
+        if (!this.preview) this.finishRun("no_change");
         this.endTurn(this.preview ? { type: "done", summary, mod: this.preview.mod, ...usage } : { type: "done", summary, ...usage });
         return;
       }
       case "error":
         if (!this.turn) return;
+        this.runFailed(ev);
         this.endTurn({ type: "error", message: oneLine(ev.message || "The agent hit an error", 300),
           ...(ev.hint ? { hint: oneLine(ev.hint) } : /coding agent|not usable|ANTHROPIC_API_KEY|isn't on PATH|signed in/i.test(ev.message || "") && { hint: "Run `morse doctor` to see which coding agents Morse can use here." }) });
         return;
@@ -533,12 +568,50 @@ class Session {
 
   async cancel() {
     this.turn = false;
+    this.finishRun("cancelled");
     await this.stopAgent();
     await this.revertPreview();
     await this.revertProbes();
     await this.removeNewFeatures();
     this.emit({ type: "cancelled" });
     return { ok: true };
+  }
+
+  // ---------------------------------------------------------------- usage reports
+  // The agent finished working on this request (its outcome may still wait on
+  // the person).
+  runEnded(usage) {
+    const r = this.run;
+    if (!r || r.ended) return;
+    r.ended = Date.now();
+    if (usage && typeof usage === "object") r.usage = usage;
+  }
+
+  runFailed(ev = {}) {
+    const r = this.run;
+    if (!r || r.ended) return;
+    this.runEnded(ev.usage);
+    const category = errorCategory(ev);
+    if (category === "out_of_credits") this.telemetry.capture("credits_ran_out", { ...appFacts(this.target), runner: r.runner, model: r.model });
+    this.finishRun(category === "cancelled" ? "cancelled" : "failed", category);
+  }
+
+  // One run_finished per request, with what it cost and what it brought in.
+  finishRun(outcome, category) {
+    const r = this.run;
+    if (!r) return;
+    this.run = null;
+    const ended = r.ended || Date.now();
+    const usage = r.usage || {};
+    const model = usage.model || r.model;
+    this.telemetry.capture("run_finished", {
+      ...appFacts(this.target), outcome, runner: r.runner, model,
+      ...runCost({ runner: r.runner, model, usage }),
+      duration_ms: Math.max(0, ended - r.startedAt),
+      steps: Number.isFinite(usage.steps) ? usage.steps : Number.isFinite(usage.turns) ? usage.turns : undefined,
+      tool_calls: r.toolCalls, turn: r.turn,
+      ...(outcome === "failed" && { error_category: category || "other" }),
+    });
   }
 
   // ---------------------------------------------------------------- keep / undo
@@ -569,6 +642,10 @@ class Session {
     if (adopted) await this.revertPreview();
     else { this._kept.push(this.preview); this.preview = null; }
     await this.revertProbes();
+    const kinds = (k) => (saved.parts || []).filter((p) => p?.kind === k).length;
+    this.telemetry.capture("change_kept", { ...appFacts(this.target), runner: this.run?.runner, model: this.run?.model,
+      web_parts: kinds("web"), native_parts: kinds("native"), ui_parts: kinds("ui"), backend_parts: kinds("backend") });
+    this.finishRun("kept");
     this.emit({ type: "kept", mod: saved });
     return saved;
   }
@@ -597,12 +674,15 @@ class Session {
     const r = await this.revertPreview();
     const removed = await this.removeNewFeatures();
     this._notes.push(`(The person undid your change "${mod.title}"; it is no longer applied.${removed.length ? ` The Morse Backend feature${removed.length > 1 ? "s" : ""} you deployed for it (${removed.join(", ")}) and ${removed.length > 1 ? "their" : "its"} data were removed; deploy again if you need ${removed.length > 1 ? "them" : "it"}.` : ""})`);
+    this.telemetry.capture("change_undone", { ...appFacts(this.target), runner: this.run?.runner, model: this.run?.model });
+    this.finishRun("undone");
     this.emit({ type: "reverted", ...(r.ok ? {} : { warning: "Part of the change couldn't be taken back. Restart the app to clear it." }) });
     return { ok: true, reverted: true };
   }
 
   async dispose() {
     if (this._closed) return;
+    this.finishRun(this.run?.ended ? "abandoned" : "cancelled");
     this.turn = false;
     await this.stopAgent();
     this._closed = true;

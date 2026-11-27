@@ -56,7 +56,7 @@ export function createRemoteCredits(account, { now = () => Date.now() } = {}) {
       let balance;
       try { balance = round(await account.rpc("spend_credits", { amount: charged, model, usage: u })); }
       catch (e) {
-        if (e instanceof AccountError && /out_of_credits/.test(e.message)) { known = { balance: 0, at: now() }; throw new Error(OUT); }
+        if (e instanceof AccountError && /out_of_credits/.test(e.message)) { known = { balance: 0, at: now() }; throw Object.assign(new Error(OUT), { code: "out_of_credits" }); }
         throw e;
       }
       known = { balance, at: now() };

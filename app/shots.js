@@ -123,6 +123,11 @@ const WINDOW = [
   ["window-account-code-sent", "Account: the code was sent; type it to sign in", async (w) => { await accountPage(w, SIGNED_OUT); await fill(w, "Email", "ada@example.com"); await click(w, "Send code"); }],
   ["window-account-signed-in", "Account, signed in: the plan, the credits left, Buy credits and Manage plan", async (w) => { await accountPage(w, SIGNED_IN); }],
   ["window-account-buy", "Account with no plan: Buy credits opens the packs", async (w) => { await accountPage(w, SIGNED_IN_NO_PLAN); await click(w, "Buy credits"); await sleep(400); }],
+  ["window-settings-sharing", "Settings, at the foot: Share usage and crash reports, on by default", async (w) => {
+    await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button");
+    await w.webContents.executeJavaScript(`document.querySelector('[role=switch][aria-label="Share usage and crash reports"]')?.scrollIntoView({ block: "end" })`);
+    await sleep(300);
+  }],
 ];
 
 // ---------------------------------------------------------------- driving

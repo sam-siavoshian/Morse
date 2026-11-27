@@ -87,7 +87,8 @@ itself only partly worked, and none has been tried on other apps yet.
 
 ## Privacy
 
-- Morse sends nothing to the people who make Morse.
+- Morse sends the people who make Morse usage counts and crash reports, never
+  what you ask for or what's in your apps. Turn them off in Settings.
 - Your saved features, their data and the Morse server stay on your computer.
 - When you ask for a feature, your AI coding tool sends your request and what
   Morse learned about the app to its own AI service (Anthropic or OpenAI),

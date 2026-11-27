@@ -10,8 +10,9 @@ This page is checked against Morse's code. If they ever disagree,
   your email, your credits, and for each request the model used and how much
   of it, never what you asked. Stripe handles paying, and Morse never sees your
   card. Signed out, nothing goes there.
-- Morse sends nothing to the people who make Morse. No tracking, no ads, no
-  crash reports.
+- Morse sends the people who make Morse usage counts and crash reports, never
+  what you ask for or what's in your apps. One switch in Settings turns them
+  off. No ads.
 - Your saved features, their data and the Morse server stay on your computer.
 - Something leaves your computer only when you ask for a feature. Then your AI
   coding tool sends it to its AI service.
@@ -39,6 +40,37 @@ Claude Code and Codex are their own programs, with their own privacy rules.
 While it works, the AI tool can only use the tools Morse gives it. It can't
 run other commands or browse the web. It can only write files in its own
 work folder, `~/.morse/work/`.
+
+## Usage and crash reports
+
+Morse sends a few counts to PostHog, a product analytics service, so the
+people who make Morse can see what works, what breaks and what Morse's models
+cost. It's on by default. **Settings, Share usage and crash reports** turns it
+off, and then nothing more is sent.
+
+What goes:
+
+- a random number made when Morse was installed (and your Morse account's id,
+  once Morse has accounts);
+- the kind of app you used Morse in (a browser, an Electron app, a native
+  app), and a scrambled code for the app instead of its name;
+- which AI tool and model built the feature, how many tokens and credits it
+  used, what it cost, how long it took, and whether you kept it, undid it, or
+  it failed (with a one-word reason);
+- which setting you changed, and the new value only for the model, the AI
+  tool and this switch;
+- when Morse crashes: the error, with every file path, your user name, web
+  addresses, email addresses and anything that looks like a key taken out;
+- your computer's system (macOS, Windows, Linux) and Morse's version.
+
+What never goes: what you typed or said, the app's name, its windows or
+anything in them, screenshots, code, your files or their paths, your saved
+features or their data, your settings' values (except the three above), and
+your API keys. PostHog isn't told where you are. Reports that can't be sent
+(when you're offline) are dropped, not kept for later.
+
+The list of what may be sent is in Morse's code, and a test fails if Morse
+ever sends anything else ([analytics.md](dev/analytics.md)).
 
 ## What stays on your computer
 
@@ -80,4 +112,5 @@ trust, or read the file first.
 
 ## Children
 
-Morse isn't made for children under 13. It collects nothing from anyone.
+Morse isn't made for children under 13. Its usage reports carry nothing
+personal about anyone.

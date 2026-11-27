@@ -5,7 +5,10 @@
 //
 // runOpenAI(ctx) -> Promise<{ input, summary, usage }>
 //   input     the whole conversation in Responses form (for the next turn)
-//   usage     { model, inputTokens, cachedTokens, cacheWriteTokens, outputTokens, credits }
+//   usage     { model, inputTokens, cachedTokens, cacheWriteTokens, outputTokens, credits, costUsd, steps }
+//             (an error thrown after the first step carries it too, as err.usage,
+//             since those steps were charged; running out of credits is
+//             err.code "out_of_credits")
 //   ctx: { handlers, workspace, briefing, request, images, history?, model?,
 //          credits?, apiKey?, baseUrl?, fetch?, signal?, emit, maxSteps? }
 //
@@ -70,7 +73,7 @@ export async function runOpenAI(ctx) {
   return runToolLoop({
     ...ctx, model,
     async step({ input, signal, maxOutputTokens }) {
-      if (credits && !(await credits.canSpend())) throw new Error("You're out of credits. Add credits in Morse's settings to keep going.");
+      if (credits && !(await credits.canSpend())) throw Object.assign(new Error("You're out of credits. Add credits in Morse's settings to keep going."), { code: "out_of_credits" });
       const res = await call(ctx, {
         model, input: [instructions, ...input], tools, store: false,
         include: ["reasoning.encrypted_content"], parallel_tool_calls: true,

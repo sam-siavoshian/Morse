@@ -310,6 +310,11 @@ test("the Morse window: first run, the Morse Backend and its features, settings"
     assert.deepEqual(await o.last("settings:set"), { reduceMotion: true });
     await o.p.getByText("Saved").waitFor();
     assert.equal(await o.p.evaluate(() => document.documentElement.dataset.motion), "reduce", "the motion setting applies at once");
+    // Usage and crash reports: on unless the setting says false; one switch turns them off.
+    const sharing = o.p.getByRole("switch", { name: "Share usage and crash reports" });
+    assert.equal(await sharing.getAttribute("aria-checked"), "true", "on by default");
+    await sharing.click();
+    assert.deepEqual(await o.last("settings:set"), { telemetry: false });
   });
 });
 

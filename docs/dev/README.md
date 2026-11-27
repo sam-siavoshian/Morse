@@ -12,6 +12,8 @@ version.
   and opens the browser's tabs through Morse, safely.
 - [Security](security.md): who could attack each part of Morse, and what
   stops them.
+- [Analytics](analytics.md): the usage and crash reports Morse sends to
+  PostHog, what each event carries, and ready-made cost and margin queries.
 - [backend/README.md](../../backend/README.md): writing a Morse Backend
   feature.
 - [app/README.md](../../app/README.md): the desktop app and its pages.

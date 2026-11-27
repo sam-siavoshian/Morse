@@ -19,7 +19,7 @@
 //                                 MORSE_CLOUD_URL), "openai" runs through the server (runners/cloud.js)
 //
 // Events: ready · progress { line } · tool { name, label } · preview { handle, mod, parts }
-//         · saved { mod } · done { summary } · error { message } · exit { code, reason }
+//         · saved { mod } · done { summary, usage? } · error { message, code?, usage? } · exit { code, reason }
 // The stream ends after `exit`.
 //
 // One run is one request. A follow-up request in the same session is another
@@ -105,7 +105,8 @@ export function runAgent({ request, attachments = [], deps, signal, runner, mode
       reason = await start({ request: String(request), attachments, deps, runner, model, signal: ac.signal, emit, previews });
     } catch (e) {
       reason = ac.signal.aborted ? "abort" : null;
-      emit({ type: "error", message: ac.signal.aborted ? "Cancelled." : e?.message || String(e) });
+      emit({ type: "error", message: ac.signal.aborted ? "Cancelled." : e?.message || String(e),
+        ...(e?.code === "out_of_credits" && { code: e.code }), ...(e?.usage && { usage: e.usage }) });
       emit({ type: "exit", code: null, reason: reason || "error" });
     } finally {
       // A run that was stopped (cancel, idle, timeout, isolation guard) leaves
@@ -151,7 +152,8 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
   for (const [k, fn] of Object.entries(handlers)) {
     handlers[k] = async (args) => { inflight++; try { return await fn(args); } finally { inflight--; } };
   }
-  const toolEvent = (e) => (e.type === "tool" ? toolLabel(e) : e);
+  // A CLI's ready line says which model it runs; which runner it is comes from here.
+  const toolEvent = (e) => (e.type === "tool" ? toolLabel(e) : e.type === "ready" ? { ...e, runner: chosen.name } : e);
   const out = (e) => { const x = toolEvent(e); if (x) emit(x); };
   const saveState = (extra) => writeJson(stateFile, { ...state, ...extra, runner: chosen.name, history: [...state.history, request].slice(-20) });
 

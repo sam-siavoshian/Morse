@@ -234,6 +234,23 @@ test("the account and billing methods: status, send code, verify, checkout, port
   assert.equal(sent.at(-1)[1].signedIn, false);
 });
 
+test("usage reports follow the account: identify(accountId) on sign-in, identify(null) on sign-out", async () => {
+  const ctx = setup();
+  const local = createCredits({ file: path.join(tempDir(), "c.json"), starter: 100 });
+  const ids = [];
+  const telemetry = { identify: (id) => ids.push(id) };
+  const m = accountMethods({ account: ctx.account, credits: accountCredits({ account: ctx.account, local }), telemetry });
+  await m["account.sendCode"]({ email: "ada@example.com" });
+  await assert.rejects(m["account.verify"]({ email: "ada@example.com", code: "000000" }));
+  assert.deepEqual(ids, [], "a wrong code identifies nobody");
+  await m["account.verify"]({ email: "ada@example.com", code: ctx.fake.lastCode });
+  const userId = (await ctx.account.status()).userId;
+  assert.ok(userId);
+  assert.deepEqual(ids, [userId]);
+  await m["account.signOut"]();
+  assert.deepEqual(ids, [userId, null]);
+});
+
 test("only https pages open", () => {
   assert.equal(safeUrl("https://checkout.stripe.com/x"), "https://checkout.stripe.com/x");
   for (const u of ["http://checkout.stripe.com/x", "file:///etc/passwd", "javascript:alert(1)", "", null]) assert.equal(safeUrl(u), null, String(u));

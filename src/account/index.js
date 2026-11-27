@@ -8,7 +8,9 @@
 //   billing.checkout { kind, key } -> { url }   a Stripe Checkout page (https)
 //   billing.portal                 -> { url }   Stripe's page for the plan
 //
-// Signing in or out broadcasts account.changed with the new status.
+// Signing in or out broadcasts account.changed with the new status, and tells
+// the usage reports (src/telemetry) who is signed in: identify(accountId) on
+// sign-in, identify(null) on sign-out (docs/dev/analytics.md).
 
 import { RpcError, RPC } from "../service/errors.js";
 import { catalog, offerFor, planByKey } from "../billing/plans.js";
@@ -32,7 +34,8 @@ export function safeUrl(u) {
   try { const x = new URL(String(u)); return x.protocol === "https:" ? x.toString() : null; } catch { return null; }
 }
 
-export function accountMethods({ account, credits, broadcast = () => {}, log = () => {} }) {
+export function accountMethods({ account, credits, broadcast = () => {}, log = () => {}, telemetry = null }) {
+  const identify = (id) => { try { telemetry?.identify?.(id || null); } catch (e) { log("telemetry", e?.message || e); } };
   async function status() {
     const base = await account.status();
     const out = { configured: base.configured, signedIn: base.signedIn, email: base.email, plan: null, planName: null, status: null, renews: null, cancelAtPeriodEnd: false, balance: null, source: base.signedIn ? "account" : "local" };
@@ -73,8 +76,8 @@ export function accountMethods({ account, credits, broadcast = () => {}, log = (
   return {
     "account.status": wrap(status),
     "account.sendCode": wrap(async (p) => account.sendCode(p?.email)),
-    "account.verify": wrap(async (p) => { await account.verify(p?.email, p?.code); return changed(); }),
-    "account.signOut": wrap(async () => { await account.signOut(); await changed(); return { ok: true }; }),
+    "account.verify": wrap(async (p) => { const r = await account.verify(p?.email, p?.code); identify(r?.userId); return changed(); }),
+    "account.signOut": wrap(async () => { await account.signOut(); identify(null); await changed(); return { ok: true }; }),
     "billing.plans": () => catalog(),
     "billing.checkout": wrap(async (p) => {
       const kind = p?.kind, key = p?.key;

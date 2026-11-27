@@ -24,5 +24,6 @@ export const paths = {
   settings: path.join(HOME, "settings.json"),
   credits: path.join(HOME, "credits.json"),
   account: path.join(HOME, "account.json"),     // the Morse account's session (0600)
+  installId: path.join(HOME, "install-id"),   // anonymous, random; the only id usage reports carry before sign-in
   logs: path.join(HOME, "logs"),
 };
