@@ -37,6 +37,7 @@ app.on("window-all-closed", () => {}); // the tray keeps Morse running
 app.on("web-contents-created", (_e, c) => {
   c.setWindowOpenHandler(() => ({ action: "deny" }));
   c.on("will-navigate", (e) => e.preventDefault());
+  c.on("will-attach-webview", (e) => e.preventDefault());
 });
 
 // ---- service connection ----------------------------------------------------
@@ -179,9 +180,16 @@ function hideOverlay() {
 // are strings, ids are ids.
 const str = (v, max = 4000) => (typeof v === "string" && v.length <= max ? v : null);
 const fromOverlay = (e) => overlay && !overlay.isDestroyed() && e.sender === overlay.webContents;
+// The Morse window's channels answer only the Morse window: a parts window
+// draws mod content over other apps, and must not reach settings or the backend.
+const fromSettings = (e) => settingsWin && !settingsWin.isDestroyed() && e.sender === settingsWin.webContents;
 
 function wireIpc() {
   const onOverlay = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromOverlay(e)) fn(p || {}); });
+  const onSettings = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromSettings(e)) fn(e, p || {}); });
+  // The overlay picks the model too (its model menu); the parts windows never set anything.
+  const onUi = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromSettings(e) || fromOverlay(e)) fn(e, p || {}); });
+  const onSettingsHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromSettings(e)) throw new Error("blocked"); return fn(e, p); });
   const sid = () => current?.sessionId;
 
   onOverlay("morse:submit", ({ text }) => { const t = str(text); if (t?.trim() && sid()) quiet("session.request", { sessionId: sid(), text: t }); });
@@ -226,13 +234,13 @@ function wireIpc() {
   });
 
   // The Morse window: settings, and the Morse Backend's page.
-  ipcMain.handle("settings:set", async (_e, patch) => {
+  onSettingsHandle("settings:set", async (_e, patch) => {
     const next = await client.call("settings.set", patch && typeof patch === "object" ? patch : {});
     return next;
   });
-  ipcMain.on("settings:set", (_e, patch) => { quiet("settings.set", patch && typeof patch === "object" ? patch : {}); });
-  ipcMain.on("settings:ready", () => refreshSettings());
-  ipcMain.on("tray:action", async (e, { action, id } = {}) => {
+  onUi("settings:set", (_e, patch) => { quiet("settings.set", patch && typeof patch === "object" ? patch : {}); });
+  onSettings("settings:ready", () => refreshSettings());
+  onSettings("tray:action", async (e, { action, id } = {}) => {
     try {
       if (action === "backend.start") await call("backend.start");
       else if (action === "backend.stop") await call("backend.stop");
