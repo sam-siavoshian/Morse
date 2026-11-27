@@ -167,11 +167,17 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
 
   const token = crypto.randomBytes(24).toString("hex");
   const bridge = await startBridgeServer({ handlers, token });
+  // The token reaches the morse MCP server through a 0600 file beside the
+  // workspace, never through argv: another account can read a process's
+  // command line (ps), and the MCP config is on the agent CLI's.
+  const tokenFile = `${workspace}.bridge-token`;
   try {
+    await fs.rm(tokenFile, { force: true });
+    await fs.writeFile(tokenFile, token, { mode: 0o600, flag: "wx" });
     const mcpConfig = { mcpServers: {} };
     const rea = typeof deps.reaMcpConfig === "function" ? await Promise.resolve(deps.reaMcpConfig({ cwd: workspace })).catch(() => null) : null;
     if (rea?.command) mcpConfig.mcpServers.rea = rea;
-    mcpConfig.mcpServers.morse = { command: process.execPath, args: [MCP_SERVER], env: { MORSE_BRIDGE_SOCKET: bridge.socketPath, MORSE_BRIDGE_TOKEN: token } };
+    mcpConfig.mcpServers.morse = { command: process.execPath, args: [MCP_SERVER], env: { MORSE_BRIDGE_SOCKET: bridge.socketPath, MORSE_BRIDGE_TOKEN_FILE: tokenFile } };
 
     const r = RUNNERS[chosen.name];
     const binPath = chosen.info.path || r.bin;
@@ -194,6 +200,7 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
     if (!reason && held.some((e) => e.type === "done")) await saveState(conversation ? { conversationId: conversation.id } : {});
   } finally {
     await bridge.close();
+    await fs.rm(tokenFile, { force: true }).catch(() => {});
   }
   for (const e of held) if (!reason || e.type === "exit") emit(e);
   return reason;

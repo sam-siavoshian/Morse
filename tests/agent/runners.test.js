@@ -271,3 +271,18 @@ test("spawnable: on Windows a script runs under Node and an npm .cmd shim is rea
   assert.match(spawnable("C:\\x\\odd.bat", [], { platform: "win32", read: () => "echo hi" }).problem, /batch file/);
   assert.equal(spawnable("C:\\x\\claude.exe", ["a"], { platform: "win32" }).file, "C:\\x\\claude.exe");
 });
+
+test("runAgent: the bridge token is never on a command line (others can read argv); it rides in a 0600 file", async (t) => {
+  const logFile = path.join(tempDir(), "argv.log");
+  fakeEnv(t, { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_MODE: "", FAKE_CLAUDE_SCRIPT: JSON.stringify([{ tool: "report", args: { message: "hi" } }]) });
+  const { deps: d } = deps();
+  const events = await collect(runAgent({ request: "x", deps: d }));
+  assert.ok(events.some((e) => e.type === "progress" && e.line === "hi"), "the tool still reached Morse");
+  const argv = JSON.parse(readFileSync(logFile, "utf8").trim().split("\n")[0]);
+  const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]);
+  const env = config.mcpServers.morse.env;
+  assert.equal(env.MORSE_BRIDGE_TOKEN, undefined, "no token in argv");
+  assert.ok(env.MORSE_BRIDGE_TOKEN_FILE, "a token file instead");
+  assert.ok(!env.MORSE_BRIDGE_TOKEN_FILE.startsWith(path.resolve(d.workspace) + path.sep), "outside the agent's workspace");
+  assert.ok(!existsSync(env.MORSE_BRIDGE_TOKEN_FILE), "removed when the run ends");
+});
