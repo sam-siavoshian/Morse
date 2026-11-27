@@ -13,6 +13,7 @@ version.
 - [backend/README.md](../../backend/README.md): writing a Morse Backend
   feature.
 - [app/README.md](../../app/README.md): the desktop app and its pages.
+- [Releasing](releasing.md): cutting a release, the update feed, signing.
 
 ## Set up
 

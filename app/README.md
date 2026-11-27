@@ -13,6 +13,8 @@ app/
   parts.js                         the parts windows: a feature's buttons and panels over another app
   renderer/                        the pages' source: React 19 + Tailwind 4 + Vite, built from the kit
   ui/                              the built pages (committed): exactly what shell.js serves
+  updater.js, daemon.js            updates: electron-updater, and replacing the service with the app's own version
+  electron-builder.config.cjs      the packages and the update feed; scripts/ stages, releases, uploads
   shots.js                         screenshots of every state into docs/screenshots/v2/
   parts-demo.mjs                   the parts over Chromium, for real, with screenshots (Linux)
 ```
@@ -150,7 +152,29 @@ server, running or off, Start or Stop; every feature it runs with its state,
 app, saved data size, sites and keys, and Remove, which asks first; loading,
 empty and couldn't-load states); **Settings** (Open Morse shortcut, Built by,
 Model, Voice to text, Run the server with, Start Morse when you sign in,
-Reduce motion; each change says "Saved").
+Reduce motion; each change says "Saved"; and Morse's version with its update:
+Checking…, Downloading…, Up to date with Check now, Update ready with Restart
+to update, Waiting to restart…).
+
+## Packages and updates
+
+```bash
+MORSE_UPDATE_URL=https://… npm run dist     # this OS's package into dist/release/, with latest*.yml
+npm run release                             # the same, then upload to the update feed
+```
+
+The app updates itself from `MORSE_UPDATE_URL`, a plain HTTPS folder
+(electron-builder's `generic` provider; no GitHub releases). It checks a
+minute after start and every 4 hours, downloads in the background, says once
+that an update is ready, and installs it on quit or on Restart to update,
+never while Morse is working. An update also replaces the always-on service:
+the app stops it before installing, and on start replaces any service whose
+version isn't its own. How to cut a release, sign it, and set up the feed:
+[docs/dev/releasing.md](../docs/dev/releasing.md).
+
+| Update ready | Up to date |
+|---|---|
+| ![Settings with an update ready](../docs/screenshots/v2/window-settings-update-ready-light.png) | ![Settings, up to date](../docs/screenshots/v2/window-settings-update-current-light.png) |
 
 ## Icons and product marks
 

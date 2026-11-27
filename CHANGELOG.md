@@ -7,6 +7,10 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse updates itself.** The app checks for a new version now and then,
+  downloads it in the background, and installs it when you quit or choose
+  Restart to update in Settings. It never restarts while Morse is working on a
+  feature. The background service is replaced with the new version too.
 - **A new architecture: a universal shortcut for any app.** Morse no longer
   connects to apps one at a time over the browser's debugging protocol, and you
   no longer open apps "through" Morse. It runs in the background and the shortcut
