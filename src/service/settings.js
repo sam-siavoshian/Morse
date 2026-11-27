@@ -1,7 +1,8 @@
 // Service settings, persisted at ~/.morse/settings.json (0600): the hotkey, the
 // agent and model, where the Morse Backend runs, voice transcription, start
-// at login, and whether Morse shares usage and crash reports (src/telemetry). Reads tolerate a missing or corrupt file; writes are validated and
-// atomic.
+// at login, whether Morse shares usage and crash reports (src/telemetry), and
+// the Morse window's reduce motion and first-run welcome. Reads tolerate a
+// missing or corrupt file; writes are validated and atomic.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -16,6 +17,8 @@ export const DEFAULTS = {
   transcription: "auto",
   startAtLogin: false,
   telemetry: true,         // "Share usage and crash reports": on by default; off sends nothing
+  reduceMotion: false,     // the Settings window's "Reduce motion"
+  loginSet: false,         // the Morse window's first-run welcome is done
 };
 
 // What each key accepts. An invalid value is refused, not stored.
@@ -38,6 +41,8 @@ const RULES = {
   transcription: (v) => ["auto", "local", "openai", "off"].includes(v),
   startAtLogin: (v) => typeof v === "boolean",
   telemetry: (v) => typeof v === "boolean",
+  reduceMotion: (v) => typeof v === "boolean",
+  loginSet: (v) => typeof v === "boolean",
 };
 
 export function defaultHotkey(platform = process.platform) {

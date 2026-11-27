@@ -130,6 +130,22 @@ test("settings: defaults, validation, persist + reload, 0600", async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+test("settings: the Settings window's own switches, reduce motion and the welcome being done, are kept", async () => {
+  const dir = await tmp("morse-set3-");
+  const file = path.join(dir, "settings.json");
+  const s = createSettings({ file });
+  assert.equal((await s.resolved()).reduceMotion, false);
+  assert.equal((await s.resolved()).loginSet, false);
+  const r = await s.set({ reduceMotion: true, loginSet: true });
+  assert.equal(r.reduceMotion, true);
+  assert.equal(r.loginSet, true);
+  const back = await createSettings({ file }).load();
+  assert.deepEqual([back.reduceMotion, back.loginSet], [true, true]);
+  await assert.rejects(s.set({ reduceMotion: "yes" }), (e) => e.code === RPC.invalidParams);
+  await assert.rejects(s.set({ loginSet: 1 }), (e) => e.code === RPC.invalidParams);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
 test("settings: hotkeys need a modifier and a real key", () => {
   for (const ok of ["", "Ctrl+Shift+Space", "Alt+Space", "Meta+KeyK", "Ctrl+Alt+Digit5", "Ctrl+F5"]) assert.ok(validHotkey(ok), ok);
   for (const bad of ["Space", "Ctrl+", "Ctrl+Ctrl+Space", "Hyper+Space", "Ctrl+Space; rm", 42, "Ctrl+Shift+Space+Space"]) assert.ok(!validHotkey(bad), String(bad));
