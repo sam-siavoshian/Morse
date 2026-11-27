@@ -83,6 +83,5 @@ stops. Nothing is changed.
 
 ## Still stuck
 
-[Open an issue](https://github.com/sam-siavoshian/Morse/issues/new). Say what
-you did, what Morse said, and paste what `morse doctor` printed. Leave out
-your API keys.
+Email [CONTACT EMAIL]. Say what you did, what Morse said, and paste what
+`morse doctor` printed. Leave out any keys.

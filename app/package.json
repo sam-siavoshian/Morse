@@ -3,7 +3,7 @@
   "productName": "Morse",
   "version": "2.0.2",
   "description": "Morse desktop shell: the universal shortcut. Tray, global hotkey, and the overlay drawn over any app.",
-  "license": "MIT",
+  "license": "UNLICENSED",
   "private": true,
   "type": "module",
   "main": "main.js",
