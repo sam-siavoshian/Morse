@@ -192,6 +192,30 @@ test("cli: install-login-item writes and removes a per-platform entry, quoting p
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+// A browser's helpers (its network service among them) can outlive the main
+// process for a moment, still holding the profile. A reopen started then shared
+// the profile with them; on the Windows runner the new network service failed
+// and the page the browser was reopened with never loaded. The new instance
+// starts only once the old one's helpers are gone (or after helpersMs).
+test("relaunch: the new instance starts once the old one's helper processes are gone", async (t) => {
+  const { relaunch } = await import("../../src/service/compose.js");
+  const idle = ["-e", "setTimeout(() => {}, 30000)"];
+  const main = spawn(process.execPath, idle, { stdio: "ignore" });
+  const helper = spawn(process.execPath, idle, { stdio: "ignore" });
+  const started = [];
+  t.after(() => { for (const p of [main.pid, helper.pid, ...started]) { try { process.kill(p, "SIGKILL"); } catch {} } });
+  await new Promise((r) => setTimeout(r, 200));
+  let helperGoneAt = null;
+  helper.on("exit", () => { helperGoneAt = Date.now(); });
+  // Closing the app ends its main process at once and its helper 800ms later.
+  const close = (pid) => { process.kill(pid, "SIGKILL"); setTimeout(() => helper.kill("SIGKILL"), 800); };
+  let startedAt = null;
+  const fromPid = async (pid) => { startedAt ??= Date.now(); started.push(pid); return { pid, name: "App" }; };
+  const next = await relaunch({ pid: main.pid, pids: [main.pid, helper.pid], name: "App" }, { exe: process.execPath, args: idle }, { fromPid, close });
+  assert.ok(helperGoneAt && startedAt >= helperGoneAt, "started after the helper exited");
+  assert.notEqual(next.pid, main.pid);
+});
+
 // A reopen that fails must not leave the person without their app, and the
 // session must follow the process that runs now (seen for real: every tool
 // then failed with "process N is not running").

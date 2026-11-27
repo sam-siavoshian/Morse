@@ -7,6 +7,10 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Reopening an app keeps what it was showing.** When Morse reopens an app
+  once to change it, a browser on macOS now comes back on the page it was
+  showing, not a new tab. On Windows, Morse waits for the app's helper
+  processes to close before it starts the app again, so the page loads.
 - **A new architecture: a universal shortcut for any app.** Morse no longer
   connects to apps one at a time over the browser's debugging protocol, and you
   no longer open apps "through" Morse. It runs in the background and the shortcut

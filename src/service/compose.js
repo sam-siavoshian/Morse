@@ -68,7 +68,7 @@ export function askToQuit(pid) {
 // Close a running app and start it again with new arguments (the web
 // adapter's one-time offer). Waits for the old process to go and for the new
 // one to be `ready`. The app's files are never touched.
-export async function relaunch(target, { exe, args = [] } = {}, { ready = async () => true, fromPid, closeMs = 10_000, upMs = 20_000, log = () => {}, close = askToQuit } = {}) {
+export async function relaunch(target, { exe, args = [] } = {}, { ready = async () => true, fromPid, closeMs = 10_000, helpersMs = 5_000, upMs = 20_000, log = () => {}, close = askToQuit } = {}) {
   if (!exe) throw new RpcError("Morse doesn't know how to reopen this app", RPC.unsupported);
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
   const until = async (ms, fn) => {
@@ -83,6 +83,14 @@ export async function relaunch(target, { exe, args = [] } = {}, { ready = async 
   };
   close(target.pid);
   if (!(await until(closeMs, () => !alive(target.pid)))) throw new RpcError(`${target.name} didn't close. Close it yourself, then ask again.`, RPC.app);
+  // Its helper processes (a browser's network service, GPU, renderers) can
+  // outlive the main one for a moment, still holding the profile's files. A
+  // new instance started then shares the profile with them: on Windows its
+  // network service fails, restarts, and the page it was opened with never
+  // loads (the tab keeps its address and has no document). Give them a few
+  // seconds to go; one still there after that (or a pid reused) doesn't stop the reopen.
+  const helpers = (target.pids || []).filter((p) => p !== target.pid);
+  if (helpers.length && !(await until(helpersMs, () => !helpers.some(alive)))) log("relaunch", `helpers still running: ${helpers.filter(alive).join(" ")}`);
   const child = spawn(exe, args, { detached: true, stdio: "ignore" });
   child.on("error", (e) => log("relaunch", e?.message || e));
   child.unref();

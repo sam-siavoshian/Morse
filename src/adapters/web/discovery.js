@@ -52,11 +52,12 @@ export function linuxArgv(pid, read = p => readFileSync(p), exists = existsSync)
   } catch { return null; }
 }
 
-// A rewritten process title back into argv. A new argument starts at every
-// token that begins with "-", looks like a URL, or follows an argument that is
-// not a --switch=value; otherwise the token continues a switch's value that
-// had a space in it (a path such as --user-data-dir=/Users/A B/profile), when
-// that path exists. argv[0] is the longest prefix that is an existing file.
+// A rewritten process title (or macOS ps's line) back into argv. A new
+// argument starts at every token that begins with "-" or looks like a URL;
+// any other token continues the argument before it when together they name a
+// path that exists (or whose folder does): a switch's value with a space in it
+// (--user-data-dir=/Users/A B/profile) or an absolute file path
+// (/Users/A B/notes.txt). Otherwise it starts a new argument. argv[0] is the longest prefix that is an existing file.
 export function splitTitle(title, exists = existsSync) {
   const tokens = String(title).trim().split(/ +/);
   let i = 1;
@@ -65,11 +66,29 @@ export function splitTitle(title, exists = existsSync) {
   for (const tok of tokens.slice(i)) {
     const prev = out.length > 1 ? out[out.length - 1] : null;
     const value = prev && /^--?[\w-]+=/.test(prev) ? prev.slice(prev.indexOf("=") + 1) : null;
-    const continues = value != null && !/^-/.test(tok) && !/^[a-z][\w+.-]*:/i.test(tok) && (exists(`${value} ${tok}`) || exists(path.dirname(`${value} ${tok}`)) && !exists(value));
+    const plain = (t) => !/^-/.test(t) && !/^[a-z][\w+.-]*:/i.test(t);   // not a switch, not a URL
+    const continues = plain(tok) && (value != null
+      ? exists(`${value} ${tok}`) || exists(path.dirname(`${value} ${tok}`)) && !exists(value)
+      // a file argument with a space in its path (absolute paths only: a
+      // relative name's folder is the current one, which always exists)
+      : prev != null && plain(prev) && path.isAbsolute(prev) && (exists(`${prev} ${tok}`) || exists(path.dirname(`${prev} ${tok}`)) && !exists(prev)));
     if (continues) out[out.length - 1] = `${prev} ${tok}`;
     else out.push(tok);
   }
   return out;
+}
+
+// macOS: ps joins the arguments with spaces, as a rewritten title on Linux
+// does, so it is split back the same way. Without this a relaunch kept only
+// the --switches, and the page or file the app was opened with was lost: the
+// reopened browser came back on its new-tab page (seen on the macOS runner).
+// argv[0] is the app's executable when the line starts with it (its path has
+// spaces: "Google Chrome.app/Contents/MacOS/Google Chrome").
+export function darwinArgv(cmd, exe = null, exists = existsSync) {
+  const s = String(cmd ?? "").trim();
+  if (!s) return null;
+  const known = exe && (s === exe || s.startsWith(exe + " "));
+  return splitTitle(s, known ? (p) => p === exe || exists(p) : exists);
 }
 
 // The command line of a pid as one string (read-only), or "".
@@ -184,6 +203,7 @@ export async function discoverEndpoint(target, opts = {}) {
   const cmd = opts.commandLine ?? (argv ? argv.join(" ") : await commandLine(target?.pid, { platform }));
   // Windows keeps the command line as one string, but splits it by fixed rules.
   if (!argv && platform === "win32" && cmd) argv = windowsArgv(cmd);
+  if (!argv && platform === "darwin" && cmd) argv = darwinArgv(cmd, target?.exe, opts.exists);
 
   const cmdPort = portFromCommandLine(cmd);
   if (cmdPort) {
@@ -215,10 +235,10 @@ export async function discoverEndpoint(target, opts = {}) {
 // { exe, args, app, note }: reopen `exe` with `args`. The caller (the service,
 // after the person said yes) closes the app and starts this; then the new
 // process's command line carries the port, and discoverEndpoint finds it.
-// args are the app's own arguments (exact on Linux and Windows; on macOS only
-// its --switches, since ps joins the arguments with spaces and that can't be
-// split back reliably), minus any
-// debugging or origin-widening switch it had, plus our port. Recent Google
+// args are the app's own arguments (exact on Linux and Windows; on macOS split
+// back from ps's line, see darwinArgv; from a bare command line string, only
+// its --switches), minus any debugging or origin-widening switch it had, plus
+// our port. Recent Google
 // Chrome ignores the switch on its default profile by design; then the port
 // never answers and the caller reports that.
 export function buildRelaunch(target, { cmd = "", argv = null, port } = {}) {

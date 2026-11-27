@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   portFromCommandLine, userDataDirFromCommandLine, readDevToolsActivePort, discoverEndpoint,
-  buildRelaunch, defaultUserDataDirs, pickFreePort, linuxArgv, splitTitle, windowsArgv,
+  buildRelaunch, defaultUserDataDirs, pickFreePort, linuxArgv, splitTitle, windowsArgv, darwinArgv,
 } from "../../src/adapters/web/discovery.js";
 import { primaryTarget, isChromium } from "../../src/adapters/web/index.js";
 import { runNowSource, onNewDocumentSource, offSource } from "../../src/adapters/web/kit.js";
@@ -62,7 +62,7 @@ test("relaunch plan: exact argv on Linux, our port added, debugging/origin switc
   assert.equal(ep.relaunch.exe, "/opt/App/app");
   assert.deepEqual(ep.relaunch.args, ["/opt/App/resources/app.asar", "--foo", "--remote-debugging-port=9555"]);
 
-  // Without an exact argv (macOS/Windows), only switches are carried over.
+  // From a bare command line string (no argv), only switches are carried over.
   const mac = buildRelaunch({ exe: "/Applications/Foo.app/Contents/MacOS/Foo" }, { cmd: "/Applications/Foo.app/Contents/MacOS/Foo --lang=en --remote-debugging-pipe", port: 9001 });
   assert.deepEqual(mac.args, ["--lang=en", "--remote-debugging-port=9001"]);
 });
@@ -84,6 +84,23 @@ test("linuxArgv: a rewritten process title is split back into the app's argument
   // And the relaunch plan built from it keeps every switch.
   const plan = buildRelaunch({ exe: "/opt/chromium/chrome" }, { argv, port: 9333 });
   assert.deepEqual(plan.args, [...argv.slice(1), "--remote-debugging-port=9333"]);
+});
+
+// macOS: ps joins the arguments with spaces. Taking only the --switches lost
+// the page the browser was opened with, so the reopened browser came back on
+// its new-tab page (seen on the macOS runner: the e2e reopen test found no
+// http page). The line is split back like a rewritten Linux title.
+test("discoverEndpoint on macOS: the relaunch keeps the page and file arguments, not just the switches", async () => {
+  const exe = "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+  const files = new Set(["/Users/A B", "/Users/A B/notes.html", "/var/T/profile"]);
+  const cmd = `${exe} --headless=new --user-data-dir=/var/T/profile /Users/A B/notes.html http://127.0.0.1:5000/ --remote-debugging-port=0`;
+  const r = await discoverEndpoint({ pid: 9, exe, name: "Google Chrome for Testing", platform: "darwin" },
+    { platform: "darwin", commandLine: cmd, exists: (p) => files.has(p), version: async () => null, dirs: [], relaunchPort: 9555 });
+  assert.equal(r.relaunch.exe, exe);
+  assert.deepEqual(r.relaunch.args, ["--headless=new", "--user-data-dir=/var/T/profile", "/Users/A B/notes.html", "http://127.0.0.1:5000/", "--remote-debugging-port=9555"]);
+  // Relative names are never joined (their folder, the current one, always exists).
+  assert.deepEqual(darwinArgv("/bin/app a.txt b.txt", "/bin/app", (p) => p === "."), ["/bin/app", "a.txt", "b.txt"]);
+  assert.equal(darwinArgv(""), null);
 });
 
 test("pickFreePort gives a bindable loopback port", async () => {
