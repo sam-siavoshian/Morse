@@ -16,7 +16,9 @@
 import { TOOL_DEFS, boundText } from "../tools.js";
 import { ToolError } from "../bridge.js";
 import { skillsText } from "../skills/index.js";
-import { FILE_TOOLS, fileHandlers } from "./api.js";
+import { FILE_TOOLS, fileHandlers, wrapUpAt, budgetNote } from "./api.js";
+
+export { wrapUpAt, budgetNote };
 import { DEFAULT_MODEL, modelById } from "../models.js";
 
 export const name = "openai";
@@ -159,6 +161,10 @@ export async function runOpenAI(ctx) {
     // Results first, then any pictures they carried (a user turn can't sit between a call and its result).
     const flat = results.flat();
     input.push(...flat.filter((r) => r.type === "function_call_output"), ...flat.filter((r) => r.role === "user"));
+    // Near the end of the budget, say so: a run that spent its last steps on
+    // extras ended with an error even though its feature already worked.
+    const left = maxSteps - step - 1;
+    if (left === wrapUpAt(maxSteps)) input.push({ role: "user", content: [{ type: "input_text", text: budgetNote(left) }] });
   }
   throw Object.assign(new Error(`The agent used all ${maxSteps} steps without finishing.`), { input, usage });
 }

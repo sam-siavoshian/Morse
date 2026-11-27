@@ -129,9 +129,18 @@ export async function runApi(ctx) {
         return { type: "tool_result", tool_use_id: u.id, content: [{ type: "text", text: e?.message || String(e) }], is_error: true };
       }
     }));
-    messages.push({ role: "user", content: results });
+    // Near the end of the budget, say so (see budgetNote).
+    const left = maxSteps - step - 1;
+    messages.push({ role: "user", content: left === wrapUpAt(maxSteps) ? [...results, { type: "text", text: budgetNote(left) }] : results });
   }
   throw new Error(`The agent used all ${maxSteps} steps without finishing.`);
 }
+
+// When, and what, to tell the agent about its remaining steps. Seen for real: a
+// run spent its last steps on extras and ended with "used all 60 steps" although
+// its feature already worked.
+export const wrapUpAt = (maxSteps) => Math.max(2, Math.min(10, Math.floor(maxSteps / 6)));
+export const budgetNote = (left) =>
+  `[Morse] ${left} steps are left in this run. Stop exploring and adding extras now: make sure the preview you want the person to keep is applied (mod_preview with all its parts) and works, then end with your short summary. If it doesn't work yet, say plainly what is missing.`;
 
 export default { name, detect, runApi, DEFAULT_MODEL };

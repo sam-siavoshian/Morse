@@ -255,6 +255,14 @@ test("api runner: refusals and step limits are errors", async () => {
   const base = { handlers: {}, workspace: tempDir(), briefing: "B", request: "x", emit: () => {} };
   await assert.rejects(runApi({ ...base, sdk: sdk({ stop_reason: "refusal", content: [] }) }), /declined/);
   await assert.rejects(runApi({ ...base, maxSteps: 2, sdk: sdk({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "x", name: "report", input: {} }] }) }), /all 2 steps/);
+  // A few steps before the end the agent is told to wrap up, beside the step's tool results.
+  const seen = [];
+  const recorder = { messages: { create: async (p) => { seen.push(JSON.parse(JSON.stringify(p.messages))); return { stop_reason: "tool_use", content: [{ type: "tool_use", id: `t${seen.length}`, name: "report", input: {} }] }; } } };
+  await assert.rejects(runApi({ ...base, handlers: { report: async () => ({}) }, maxSteps: 12, sdk: recorder }), /all 12 steps/);
+  const last = seen.at(-1).filter((m) => m.role === "user" && Array.isArray(m.content));
+  const notes = last.flatMap((m) => m.content).filter((b) => b.type === "text" && /steps are left in this run/.test(b.text));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].text, /^\[Morse\] 2 steps are left/);
 });
 
 
