@@ -177,23 +177,29 @@ export function nodeAt(tree, p) {
   return n;
 }
 
-// Nodes whose name/value/role contains `text` (case-insensitive substring).
+// Nodes whose name/value/role contains `text` (case-insensitive substring), or
+// matches it as a regular expression (case-insensitive, per field, so "^7$"
+// finds the button named 7 and "save|export" either): agents write both.
 // An exact name match comes first, then what is on screen, then the rest, in
 // tree order: "New Tab" finds the button called that before a tab whose title
 // mentions it, and a visible control before a hidden one of the same name.
 export function findNodes(tree, text, { role = null, limit = 50 } = {}) {
   const needle = String(text ?? "").toLowerCase();
+  let rx = null;
+  if (needle && /[\^$|()[\]*+?\\{}.]/.test(needle)) { try { rx = new RegExp(String(text), "i"); } catch { rx = null; } }
   const hits = [];
   const walk = n => {
     const hay = `${n.name}\n${n.value ?? ""}\n${n.role}`.toLowerCase();
-    if ((!needle || hay.includes(needle)) && (!role || n.role.toLowerCase() === String(role).toLowerCase())) {
+    const hit = !needle || hay.includes(needle) || (rx && [n.name, n.value, n.role].some(f => f != null && rx.test(String(f))));
+    if (hit && (!role || n.role.toLowerCase() === String(role).toLowerCase())) {
       hits.push({ id: n.id, role: n.role, name: n.name, value: n.value, path: n.path, bounds: n.bounds, actions: n.actions,
         ...(n.states ? { states: n.states } : {}), ...(n.secret ? { secret: true } : {}) });
     }
     n.children.forEach(walk);
   };
   if (tree) walk(tree);
-  const rank = h => (needle && h.name.toLowerCase() === needle ? 0 : 2) + (!h.states || h.states.includes("showing") ? 0 : 1);
+  const exact = h => needle && (h.name.toLowerCase() === needle || (rx && rx.source.startsWith("^") && rx.source.endsWith("$") && rx.test(h.name)));
+  const rank = h => (exact(h) ? 0 : 2) + (!h.states || h.states.includes("showing") ? 0 : 1);
   return hits.map((h, i) => [rank(h), i, h]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, limit).map(x => x[2]);
 }
 

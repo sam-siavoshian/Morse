@@ -46,10 +46,14 @@ test("parsers normalise each platform to one node shape with path ids", () => {
   assert.deepEqual(parseXdotoolShell("WINDOW=1\nX=5\nY=6\nWIDTH=300\nHEIGHT=200\n"), { x: 5, y: 6, width: 300, height: 200 });
 });
 
-test("findNodes: case-insensitive substring, no regex from user text", () => {
+test("findNodes: case-insensitive substring, or a regex as ui_tree's `text` says", () => {
   const t = parseMacAx(MAC_AX);
   assert.equal(findNodes(t, "new note")[0].id, "[0]");
   assert.deepEqual(findNodes(t, "(", {}), [], "a stray regex character is just text");
+  // Seen for real: agents asked for "^7$" (a calculator key) and "History|Total" and got nothing.
+  assert.equal(findNodes(t, "^new note$")[0].id, "[0]", "anchored per field");
+  assert.deepEqual(findNodes(t, "^note$"), [], "anchors hold");
+  assert.ok(findNodes(t, "xyz|new n").some((h) => h.id === "[0]"), "alternation");
   assert.equal(findNodes(t, "", { role: "textfield" })[0].name, "Search");
 });
 
