@@ -33,6 +33,12 @@
 //      MORSE_E2E_HOLD=1    leave everything running at the end, for a look around
 //      MORSE_E2E_MAX_MIN   stop the agent after this many minutes (default 45)
 //      MORSE_E2E_DISPLAY   use an existing X display instead of starting Xvfb
+//      MORSE_E2E_DISPLAY_FROM  the first X display number to try (default 120)
+//      MORSE_E2E_RUNNER    the agent: claude-code (default) or openai (Morse's own
+//                          models; needs OPENAI_API_KEY or MORSE_MODELS_URL)
+//      MORSE_E2E_MODEL     the model for that runner (e.g. gpt-6.2-sol)
+//      MORSE_E2E_SHELL=0   no desktop shell: open the session over the service's
+//                          socket (session.open + session.request), as the bar does
 
 import { spawn, execFileSync } from "node:child_process";
 import { promises as fs, existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
@@ -54,7 +60,14 @@ const OUT = process.env.MORSE_E2E_OUT || path.join(os.tmpdir(), `morse-e2e-nativ
 const SHOTS = process.env.MORSE_E2E_SHOTS || path.join(ROOT, "docs", "screenshots", "v2");
 const MAX_MIN = Number(process.env.MORSE_E2E_MAX_MIN) || 45;
 const HOME = path.join(OUT, "home");
+const RUNNER = process.env.MORSE_E2E_RUNNER || null;
+const MODEL = process.env.MORSE_E2E_MODEL || null;
+const SHELL = process.env.MORSE_E2E_SHELL !== "0";
 mkdirSync(HOME, { recursive: true }); mkdirSync(SHOTS, { recursive: true });
+// Morse's own models charge credits; a test run starts with enough of them.
+if (RUNNER === "openai" && !existsSync(path.join(HOME, "credits.json"))) {
+  writeFileSync(path.join(HOME, "credits.json"), JSON.stringify({ balance: 1e6, spent: 0, history: [] }), { mode: 0o600 });
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
@@ -88,7 +101,7 @@ async function until(what, fn, ms = 30000, every = 200) {
 // ---------------------------------------------------------------- the desktop
 async function desktop() {
   if (process.env.MORSE_E2E_DISPLAY) { env.DISPLAY = process.env.MORSE_E2E_DISPLAY; return; }
-  let n = 120;
+  let n = Number(process.env.MORSE_E2E_DISPLAY_FROM) || 120;
   while (existsSync(`/tmp/.X11-unix/X${n}`)) n++;
   env.DISPLAY = `:${n}`;
   // 3200x2000 at device scale 2: a 1600x1000 desktop, captured sharp.
@@ -129,9 +142,12 @@ const appWindowByClass = () => largestWindow(sh("xdotool", ["search", "--onlyvis
 function appPid() {
   const wid = appWindowByClass();
   if (wid) { const p = Number(sh("xdotool", ["getwindowpid", wid]).trim()); if (p) return p; }
+  // Only an instance on THIS run's display: another run (or another person's
+  // app) on another display is never picked, or killed at the end.
   for (const d of readdirSync("/proc").filter((n) => /^\d+$/.test(n))) {
-    let cmd = "";
-    try { cmd = readFileSync(`/proc/${d}/cmdline`, "utf8"); } catch { continue; }
+    let cmd = "", environ = "";
+    try { cmd = readFileSync(`/proc/${d}/cmdline`, "utf8"); environ = readFileSync(`/proc/${d}/environ`, "utf8"); } catch { continue; }
+    if (!environ.split("\0").includes(`DISPLAY=${env.DISPLAY}`)) continue;
     if (cmd.replace(/\0/g, " ").includes(APP_EXE) || cmd.replace(/\0/g, " ").trim() === APP) return Number(d);
   }
   return null;
@@ -325,6 +341,7 @@ async function main() {
   await client.call("subscribe");
   // The Morse Backend as a Node child process (no Docker), like the e2e-real demo.
   await client.call("settings.set", { backendMode: "node" }).catch((e) => log("settings.set", e.message));
+  if (RUNNER) await client.call("settings.set", { agent: RUNNER, ...(MODEL && { model: MODEL }) }).catch((e) => log("settings.set", e.message));
   const doc = await client.call("doctor").catch(() => null);
   log("doctor", (doc?.rows || doc || []).map?.((r) => `${r.label}:${r.ok ? "ok" : "no"}`).join(" ") || doc);
 
@@ -340,8 +357,10 @@ async function main() {
   // works even when a modded instance's a11y registration was disturbed by Frida.
   await until("galculator's buttons", () => captureButtons(pid0), 20000).catch(() => log("button capture deferred to verify()"));
 
-  start(path.join(ROOT, "app", "node_modules", ".bin", "electron"), [...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--force-device-scale-factor=2", path.join(ROOT, "app")], { out: path.join(OUT, "shell.out") });
-  await until("the shell's shortcut", () => (existsSync(path.join(OUT, "shell.out")) && /shortcut .* registered/.test(readFileSync(path.join(OUT, "shell.out"), "utf8"))) || null, 40000);
+  if (SHELL) {
+    start(path.join(ROOT, "app", "node_modules", ".bin", "electron"), [...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--force-device-scale-factor=2", path.join(ROOT, "app")], { out: path.join(OUT, "shell.out") });
+    await until("the shell's shortcut", () => (existsSync(path.join(OUT, "shell.out")) && /shortcut .* registered/.test(readFileSync(path.join(OUT, "shell.out"), "utf8"))) || null, 40000);
+  }
 
   // A plumbing check that spends no tokens: an agent that can't start.
   if (process.env.MORSE_E2E_DRY) await client.call("settings.set", { agent: "api" });
@@ -372,19 +391,26 @@ async function main() {
 
   // ---- the person presses the shortcut over galculator and types the request.
   const wid = appWindow(pid0);
-  sh("xdotool", ["windowactivate", "--sync", wid]);
-  await sleep(500);
-  sh("xdotool", ["key", "--clearmodifiers", "ctrl+shift+space"]);
-  await until("the bar's session", async () => (await client.call("session.list")).length > 0, 20000);
-  sid = (await client.call("session.list"))[0].id;
-  state.sessionId = sid; saveState();
-  await sleep(1500);
-  shot("bar-open");
-  sh("xdotool", ["type", "--delay", "12", REQUESTS[FEATURE]]);
-  await sleep(400);
-  shot("bar-typed");
-  sh("xdotool", ["key", "Return"]);
-  const typed = await next((e) => e.type === "progress", 8000).then(() => true, () => false);
+  let typed = false;
+  if (SHELL) {
+    sh("xdotool", ["windowactivate", "--sync", wid]);
+    await sleep(500);
+    sh("xdotool", ["key", "--clearmodifiers", "ctrl+shift+space"]);
+    await until("the bar's session", async () => (await client.call("session.list")).length > 0, 20000);
+    sid = (await client.call("session.list"))[0].id;
+    state.sessionId = sid; saveState();
+    await sleep(1500);
+    shot("bar-open");
+    sh("xdotool", ["type", "--delay", "12", REQUESTS[FEATURE]]);
+    await sleep(400);
+    shot("bar-typed");
+    sh("xdotool", ["key", "Return"]);
+    typed = await next((e) => e.type === "progress", 8000).then(() => true, () => false);
+  } else {
+    // What the bar does when the shortcut is pressed over the app.
+    sid = (await client.call("session.open", { pid: pid0 })).sessionId;
+    state.sessionId = sid; saveState();
+  }
   if (!typed) {
     log("the bar didn't take the typed request; sending it the way the bar does (session.request)");
     await client.call("session.request", { sessionId: sid, text: REQUESTS[FEATURE] });
@@ -424,7 +450,10 @@ async function main() {
         // If the agent asks the person to perform a calculation themselves, do one.
         const q = String(ev.question || "");
         const asksYouToCalc = /\b(you|please)\b/i.test(q) && /(calculat|press|button|comput|do (a|one|another|the)|=|type)/i.test(q) && !/may i|can i|let me|should i/i.test(q);
-        if (asksYouToCalc) await doAskedCalc();
+        // A person asked to reopen the app (after it closed or crashed) reopens it.
+        const asksToReopen = /\b(re-?open|re-?start|re-?launch|open .* again|start .* again)\b/i.test(q) || !appPid();
+        if (asksToReopen && !appPid()) { log("person", "reopens", APP, "as asked"); startApp(); await until(APP, () => appPid(), 20000).catch(() => {}); await sleep(2500); }
+        else if (asksYouToCalc) await doAskedCalc();
         const answer = ev.choices?.[0] || "Done.";
         await sleep(900);
         log("person", "answers", answer);
@@ -543,6 +572,9 @@ async function verify({ client, sid, pid0, feature }) {
 // The feature code the agent wrote, for review and for demo/e2e-native/<feature>/.
 async function copyFeatureCode(sid) {
   const ws = path.join(HOME, "work", sid);
+  // The agent's whole conversation (tool calls and results) for Morse's own
+  // runner; kept beside the workspace, out of the agent's reach.
+  await fs.cp(`${ws}.agent.json`, path.join(OUT, "transcript.json")).catch(() => {});
   const dest = path.join(OUT, "agent-workspace");
   await fs.cp(ws, dest, { recursive: true, filter: (s) => !s.includes(`${path.sep}.reference`) }).catch((e) => log("copy workspace", e.message));
   await fs.cp(path.join(HOME, "backend", "features"), path.join(OUT, "deployed-features"), { recursive: true }).catch(() => {});
@@ -554,6 +586,7 @@ try {
   await main();
   code = results.length && results.every((r) => r.ok) ? 0 : 1;
 } catch (e) {
+  check("the run reached its end", false, e?.message || String(e));
   log("run failed:", e?.stack || e?.message || String(e));
 } finally {
   state.results = results; state.minutes = +((Date.now() - t0) / 60000).toFixed(1); saveState();
