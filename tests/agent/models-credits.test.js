@@ -131,6 +131,46 @@ test("runOpenAI: a provider error is reported in plain words", async () => {
   );
 });
 
+// Seen for real: one "503 overloaded" ended a native run that had already
+// built a working feature. Busy and unreachable moments are waited out.
+test("runOpenAI: a busy or unreachable model service is retried, then reported", async () => {
+  const dir = await tmp();
+  const answers = [
+    () => ({ ok: false, status: 503, headers: new Headers(), text: async () => JSON.stringify({ error: { message: "Our servers are currently overloaded." } }) }),
+    () => { throw new TypeError("fetch failed"); },
+    () => ({ ok: false, status: 429, headers: new Headers({ "retry-after": "1" }), text: async () => "{}" }),
+    () => ({ ok: true, status: 200, text: async () => JSON.stringify({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] }) }),
+  ];
+  let n = 0;
+  const waits = [];
+  const res = await runOpenAI({ handlers: {}, workspace: dir, briefing: "", request: "x", emit() {}, fetch: async () => answers[n++](), apiKey: "k",
+    retryDelaysMs: [10, 20, 30, 40], sleep: async (ms) => { waits.push(ms); } });
+  assert.equal(res.summary, "ok");
+  assert.equal(n, 4);
+  assert.deepEqual(waits, [10, 20, 1000], "the service's retry-after wins");
+
+  // Not retried: a refusal that won't change (401), and a service that stays down past the last try.
+  let calls = 0;
+  await assert.rejects(runOpenAI({ handlers: {}, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", retryDelaysMs: [1, 1], sleep: async () => {},
+    fetch: async () => { calls++; return { ok: false, status: 401, text: async () => "{}" }; } }), /answered 401/);
+  assert.equal(calls, 1);
+  calls = 0;
+  await assert.rejects(runOpenAI({ handlers: {}, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", retryDelaysMs: [1, 1], sleep: async () => {},
+    fetch: async () => { calls++; return { ok: false, status: 502, text: async () => "bad gateway" }; } }), /answered 502: bad gateway/);
+  assert.equal(calls, 3);
+});
+
+// A run that used all its steps keeps its conversation (index.js saves it), so
+// "keep going" resumes instead of starting over.
+test("runOpenAI: running out of steps hands back the conversation so far", async () => {
+  const dir = await tmp();
+  const step = { status: "completed", output: [{ type: "function_call", call_id: "c", name: "report", arguments: "{}" }] };
+  const e = await runOpenAI({ handlers: { report: async () => ({}) }, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", maxSteps: 2,
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(step) }) }).then(() => null, (x) => x);
+  assert.match(e.message, /used all 2 steps/);
+  assert.ok(Array.isArray(e.input) && e.input.filter((i) => i.type === "function_call_output").length === 2);
+});
+
 test("detect: usable with a key or a Morse models server, not otherwise", async () => {
   const saved = { k: process.env.OPENAI_API_KEY, u: process.env.MORSE_MODELS_URL, m: process.env.MORSE_MODELS_KEY };
   delete process.env.OPENAI_API_KEY; delete process.env.MORSE_MODELS_URL; delete process.env.MORSE_MODELS_KEY;

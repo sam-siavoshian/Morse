@@ -45,20 +45,51 @@ function resultOf(callId, value) {
   return [{ type: "function_call_output", call_id: callId, output: boundText(value === undefined ? null : value) }];
 }
 
+// A busy or briefly unreachable model service (429, 5xx, a dropped
+// connection) is waited out a few times before the run gives up: one overloaded
+// moment used to end a run that had already built most of the feature.
+export const RETRY_STATUS = new Set([408, 409, 429, 500, 502, 503, 504, 529]);
+const RETRY_DELAYS_MS = [2000, 6000, 15000, 30000];
+
 async function call(ctx, body, signal) {
+  const delays = ctx.retryDelaysMs || RETRY_DELAYS_MS;
+  const wait = ctx.sleep || ((ms) => new Promise((r, j) => {
+    const t = setTimeout(r, ms);
+    signal?.addEventListener("abort", () => { clearTimeout(t); j(new Error("Cancelled.")); }, { once: true });
+  }));
+  for (let attempt = 0; ; attempt++) {
+    try { return await callOnce(ctx, body, signal); }
+    catch (e) {
+      if (signal?.aborted || !e.retryable || attempt >= delays.length) throw e;
+      const after = Number.isFinite(e.retryAfterMs) ? Math.min(e.retryAfterMs, 60000) : delays[attempt];
+      await wait(after);
+    }
+  }
+}
+
+async function callOnce(ctx, body, signal) {
   const f = ctx.fetch || fetch;
-  const res = await f(`${baseUrlOf(ctx)}/responses`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${keyOf(ctx) || "morse"}` },
-    body: JSON.stringify(body),
-    signal,
-  });
+  let res;
+  try {
+    res = await f(`${baseUrlOf(ctx)}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${keyOf(ctx) || "morse"}` },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw Object.assign(new Error(`The model service couldn't be reached: ${e?.message || e}`), { retryable: true });
+  }
   const text = await res.text();
   let data;
   try { data = JSON.parse(text); } catch { data = null; }
   if (!res.ok || !data) {
     const msg = data?.error?.message || text.slice(0, 300) || `HTTP ${res.status}`;
-    throw new Error(`The model service answered ${res.status}: ${msg}`);
+    const ra = Number(res.headers?.get?.("retry-after"));
+    throw Object.assign(new Error(`The model service answered ${res.status}: ${msg}`), {
+      retryable: RETRY_STATUS.has(res.status), ...(Number.isFinite(ra) && ra > 0 && { retryAfterMs: ra * 1000 }),
+    });
   }
   if (data.error) throw new Error(data.error.message || "The model service returned an error.");
   return data;
@@ -129,7 +160,7 @@ export async function runOpenAI(ctx) {
     const flat = results.flat();
     input.push(...flat.filter((r) => r.type === "function_call_output"), ...flat.filter((r) => r.role === "user"));
   }
-  throw new Error(`The agent used all ${maxSteps} steps without finishing.`);
+  throw Object.assign(new Error(`The agent used all ${maxSteps} steps without finishing.`), { input, usage });
 }
 
 export default { name, detect, runOpenAI, DEFAULT_MODEL };
