@@ -53,6 +53,8 @@ export function wrapTargets(m) {
     fromPid: async (pid) => must(await m.fromPid(pid)),
     list: async () => m.list(),
     processes: async () => host.process.listProcesses(),
+    // Whether a process still runs (one of another user still counts as running).
+    alive: (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } },
     relaunch: (target, spec, opts) => relaunch(target, spec, { ...opts, fromPid: async (pid) => must(await m.fromPid(pid)) }),
   };
 }

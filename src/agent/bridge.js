@@ -62,8 +62,8 @@ export function createToolHandlers(deps) {
     async target_info() { return (typeof deps.currentTarget === "function" ? deps.currentTarget() : null) ?? deps.target ?? null; },
 
     async dossier({ section = "summary" } = {}) {
-      const d = deps.dossier;
-      if (!d) return { note: "REA has no dossier for this app yet. Use the `rea` tools to analyse it." };
+      const d = (typeof deps.currentDossier === "function" ? deps.currentDossier() : null) || deps.dossier;
+      if (!d) return { note: "REA has no dossier for this app yet (it may still be building one). Don't wait for it: find code with native_find_function / native_function_code, or the `rea` tools." };
       if (section === "all") return d;
       return { [section]: d[section] ?? null };
     },
@@ -104,7 +104,9 @@ export function createToolHandlers(deps) {
       if (args.action.kind !== "observe") {
         throw new ToolError("native_hook only observes. To change behaviour, preview a native part with a 'replace' action through mod_preview.");
       }
-      return need(sessions.native, "The native adapter").hook({ target: args.target, action: args.action });
+      const r = await crashAware(deps, () => need(sessions.native, "The native adapter").hook({ target: args.target, action: args.action }));
+      const check = await nativeCheck(deps, { waitMs: deps.nativeSettleMs ?? 300 });
+      return check?.crashed ? { ...r, ...check } : r;
     },
 
     async ui_tree(args = {}) { return need(sessions.ui, "The ui adapter").tree(args); },
@@ -146,7 +148,13 @@ export function createToolHandlers(deps) {
     async mod_preview(args = {}) {
       if (!Array.isArray(args.parts) || !args.parts.length) throw new ToolError("mod_preview needs a non-empty `parts` array.");
       const parts = args.parts.map((p) => (p?.kind === "backend" ? backendPart(deps.workspace, p) : p));
-      return need(deps.mods, "Mods").preview(parts);
+      const preview = () => need(deps.mods, "Mods").preview(parts);
+      const res = parts.some((p) => p?.kind === "native") ? await crashAware(deps, preview) : await preview();
+      // A native part runs inside the app: say whether the app survived it and
+      // how to confirm each hook took effect.
+      if (!parts.some((p) => p?.kind === "native")) return res;
+      const check = await nativeCheck(deps, { waitMs: deps.nativeSettleMs ?? 1500 });
+      return check ? { ...res, native: check } : res;
     },
     async mod_revert(args = {}) {
       required(args, "handle");
@@ -208,6 +216,12 @@ function nativeCodeHandlers(deps, { need, required }) {
       if (by.length !== 1) throw new ToolError("Give exactly one of `string`, `name` or `ref`.");
       const { file, view: v } = await view(args.module);
       const r = await v.find({ [by[0]]: by[0] === "ref" ? hex(parse(args.ref, "ref")) : String(args[by[0]]), regex: !!args.regex, limit: args.limit });
+      // Many apps keep their code in their own libraries, not the executable
+      // (a launcher of a few KB): nothing found there points at them.
+      if (!args.module && !(r.functions || []).length) {
+        const libs = await appLibraries(deps, native).catch(() => []);
+        if (libs.length) return { binary: file, ...r, hint: `Nothing here. This app's own code may be in ${libs.map((l) => l.name).join(", ")}: search again with module set to one of them.` };
+      }
       return { binary: file, ...r };
     },
 
@@ -242,20 +256,81 @@ function nativeCodeHandlers(deps, { need, required }) {
       const action = { kind: "call" };
       for (const k of ["retType", "argTypes", "args", "thread", "when", "every", "times", "timeoutMs", "undo"]) if (args[k] !== undefined) action[k] = args[k];
       action.retType ??= "void"; action.argTypes ??= []; action.args ??= [];
-      const r = await native().hook({ target: args.target, action });
+      const r = await crashAware(deps, () => native().hook({ target: args.target, action }));
       if (r?.result && r.result.ok === false) throw new ToolError(`The call failed inside the app: ${r.result.error}`);
-      return {
+      const out = {
         handle: r?.handle ?? null,
         ...(r?.result && { result: r.result.value ?? null }),
         ...(r?.pending && { pending: true, note: "Waiting for its trigger; the result arrives in native_events." }),
         ...(action.every && { note: "Repeats are reported in native_events." }),
       };
+      const check = await nativeCheck(deps, { waitMs: deps.nativeSettleMs ?? 500 });
+      return check?.crashed ? { ...out, ...check } : out;
     },
 
     async native_events(args = {}) {
-      return native().inspect({ what: "events", ...(args.since != null && { since: args.since }), ...(args.id && { id: String(args.id) }), ...(args.limit && { limit: args.limit }) });
+      const r = await native().inspect({ what: "events", ...(args.since != null && { since: args.since }), ...(args.id && { id: String(args.id) }), ...(args.limit && { limit: args.limit }) });
+      // How often each hook has run: 0 hits after using the app means the hook
+      // is on a function that path doesn't call.
+      let gone = null;
+      const hooks = await native().inspect({ what: "hooks" }).then((h) => h?.hooks, (e) => { if (GONE.test(e?.message || "")) gone = e.message; return null; });
+      if (gone) return { ...r, crashed: true, warning: `The app is no longer running (${gone}): these are its last events. If your native code was in it, it most likely crashed it. Ask the person to reopen the app (ask_user); Morse follows the new process by itself.` };
+      return Array.isArray(hooks) ? { ...r, hooks: args.id ? hooks.filter((h) => h.id === String(args.id)) : hooks } : r;
     },
   };
+}
+
+// After native code went into the app: is the app still running, and what
+// does each hook report? { hooks, note } | { crashed: true, warning } | null.
+const GONE = /not running|detached|no longer|exited|process .* (is )?gone|has terminated|crash/i;
+export async function nativeCheck(deps, { waitMs = 1500 } = {}) {
+  const inspect = deps.sessions?.native?.inspect;
+  if (typeof inspect !== "function") return null;
+  if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+  try {
+    const r = await inspect({ what: "hooks" });
+    const hooks = Array.isArray(r?.hooks) ? r.hooks : null;
+    if (!hooks) return null;
+    const broken = hooks.filter((h) => h.errors > 0);
+    return {
+      hooks,
+      note: broken.length
+        ? `${broken.length} hook(s) threw: ${broken.map((h) => `${h.id}: ${h.lastError}`).join("; ")}. Fix the body and preview again.`
+        : "Installed. `hits` counts how often each hook has run. Now make the app do the thing (ui_act on the control that triggers it), then read native_events: hits still 0 means the hook is on a function that path doesn't call.",
+    };
+  } catch (e) {
+    const msg = e?.message || String(e);
+    if (!GONE.test(msg)) return null;
+    return {
+      crashed: true,
+      warning: `The app stopped right after this change (${msg}). The native code you just added most likely crashed it: a wrong argument or return type, reading a bad pointer, or calling UI functions off the app's main thread (an advanced script runs on Morse's thread; wrap UI work in morse.main(fn)). Nothing of it remains. Ask the person to reopen the app (ask_user); Morse follows the new process by itself. Then try a smaller change and confirm each step with native_events.`,
+    };
+  }
+}
+
+// The app's own libraries: loaded modules named after the executable (or
+// installed beside it, outside the system's library folders).
+export async function appLibraries(deps, native) {
+  const exe = deps.target?.exe;
+  if (!exe) return [];
+  const stem = path.basename(exe).replace(/\.(exe|app)$/i, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (stem.length < 3) return [];
+  const mods = await native().inspect({ what: "modules" });
+  const dir = path.dirname(exe);
+  return (Array.isArray(mods) ? mods : []).filter((m) => m?.path && m.path !== exe && (
+    m.name.toLowerCase().replace(/[^a-z0-9]/g, "").includes(stem) || path.dirname(m.path) === dir && !/^\/(usr\/)?lib/.test(dir)
+  )).slice(0, 5).map((m) => ({ name: m.name, path: m.path }));
+}
+
+// A native step that failed because the app died says so, instead of
+// Frida's bare "script is destroyed".
+async function crashAware(deps, fn) {
+  try { return await fn(); }
+  catch (e) {
+    const check = await nativeCheck(deps, { waitMs: 200 }).catch(() => null);
+    if (check?.crashed) throw new ToolError(`${e?.message || e}. ${check.warning}`);
+    throw e;
+  }
 }
 
 // Resolve a path the agent gave against its workspace; refuse anything outside.

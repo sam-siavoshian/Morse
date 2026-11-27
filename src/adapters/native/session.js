@@ -127,6 +127,9 @@ export class NativeFridaSession extends EventEmitter {
 
   inspect(query) { return this.#live().inspect(query || {}); }
 
+  // Every installed hook and call: [{ id, kind, address?, hits?, errors?, lastError? }].
+  status() { return this.#live().status(); }
+
   // Per-spec results [{ id, status: "applied"|"errored", error? }]; a spec that
   // errors is isolated and reverted inside the target.
   apply(specs) { return this.#live().apply(specs); }
