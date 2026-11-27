@@ -322,6 +322,74 @@ test("the Morse window says so when the shell doesn't answer about the features"
   });
 });
 
+const OFFERS = { plans: [{ key: "starter", name: "Starter", usd: 10, credits: 1000 }, { key: "pro", name: "Pro", usd: 30, credits: 3000 }], packs: [{ key: "pack-1000", name: "1,000 credits", usd: 10, credits: 1000 }], creditUsd: 0.01 };
+
+test("the Morse window's account: sign in with a code, then credits, packs, plans and sign out", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await o.p.getByRole("radio", { name: "Account" }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "status" });
+    await o.emit("account:state", { account: { configured: true, signedIn: false, balance: 87.4 }, offers: OFFERS });
+    await o.p.getByText("Credits on this computer").waitFor();
+    assert.match(await o.text(), /87 credits/);
+    assert.ok(await o.p.getByRole("button", { name: "Send code" }).isDisabled());
+    await o.p.getByRole("textbox", { name: "Email" }).fill("ada@example.com");
+    await o.p.keyboard.press("Enter");
+    assert.deepEqual(await o.last("account:action"), { action: "sendCode", email: "ada@example.com" });
+    await o.p.getByText("Code sent. Check your email.").waitFor();
+    // A wrong code says so, in place.
+    await o.p.evaluate(() => { const inv = window.morse.invoke; window.morse.invoke = (c, p) => (p?.action === "verify" ? (window.__sent.push([c, p]), Promise.resolve({ error: "That code didn’t work. Check it, or send a new one." })) : inv(c, p)); });
+    await o.p.getByRole("textbox", { name: "Code" }).fill("123456");
+    await o.p.getByRole("button", { name: "Sign in" }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "verify", email: "ada@example.com", code: "123456" });
+    await o.p.getByText("That code didn’t work.", { exact: false }).waitFor();
+
+    await o.emit("account:state", { account: { configured: true, signedIn: true, email: "ada@example.com", balance: 46 }, offers: OFFERS });
+    await o.p.getByText("46 credits left").waitFor();
+    await o.p.getByRole("button", { name: "Buy credits" }).click();
+    await o.p.getByRole("menuitem", { name: /1,000 credits/ }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "checkout", kind: "pack", key: "pack-1000" });
+    await o.p.getByText("Finish in your browser.").waitFor();
+    await o.p.getByRole("button", { name: "Choose a plan" }).click();
+    await o.p.getByRole("menuitem", { name: /Pro/ }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "checkout", kind: "plan", key: "pro" });
+
+    await o.emit("account:state", { account: { configured: true, signedIn: true, email: "ada@example.com", plan: "pro", planName: "Pro", renews: "2026-12-27T12:00:00Z", balance: 3046 }, offers: OFFERS });
+    await o.p.getByText("Pro plan").waitFor();
+    assert.match(await o.text(), /3,000 credits a month, \$30\. Renews Dec 27\./);
+    await o.p.getByRole("button", { name: "Manage plan" }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "portal" });
+    await o.p.getByRole("button", { name: "Sign out" }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "signOut" });
+    assert.doesNotMatch(await o.text(), JARGON);
+
+    // Not set up: says so, and keeps showing this computer's credits.
+    await o.emit("account:state", { account: { configured: false, signedIn: false, balance: 12 }, offers: OFFERS });
+    await o.p.getByText("Accounts aren’t set up", { exact: false }).waitFor();
+    // The shell can send the window to a page (the overlay's "Add credits").
+    await o.p.getByRole("radio", { name: "Settings" }).click();
+    await o.emit("settings:page", { page: "account" });
+    assert.deepEqual(await o.last("account:action"), { action: "status" }, "the page asks again when it opens");
+    await o.emit("account:state", { account: { configured: true, signedIn: false, balance: 12 }, offers: OFFERS });
+    await o.p.getByText("Credits on this computer").waitFor();
+  });
+});
+
+test("overlay: low on credits, the credits label becomes Add credits, which opens the account page", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    const catalog = { models: [{ id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } }], defaultModel: "gpt-6.2-sol" };
+    const settings = (balance) => ({ effectiveHotkey: "Ctrl+Shift+Space", agent: "openai", model: "gpt-6.2-sol", catalog, credits: { balance } });
+    await open(o, { settings: settings(87) });
+    await o.p.getByText("87 credits").waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /Add credits/ }).count(), 0);
+    await open(o, { settings: settings(4.2) });
+    await o.p.getByRole("button", { name: /Add credits/ }).click();
+    assert.deepEqual(await o.last("morse:settings"), { page: "account" });
+    await open(o, { settings: settings(-0.4) });
+    await o.p.getByRole("button", { name: "Out of credits. Add credits" }).waitFor();
+  });
+});
+
 test("parts: draws a mod's overlay parts at their rects, reports clicks and where it drew", async (t) => {
   await withPage(t, "parts", async (o) => {
     assert.ok((await o.sent()).some(([c]) => c === "parts:ready"));

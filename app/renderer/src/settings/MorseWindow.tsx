@@ -1,18 +1,19 @@
 // The Morse window (the tray's "Settings…"): your features and the server on
-// this computer that runs them, and the few settings Morse has. On the first
+// this computer that runs them, your Morse account and its credits, and the
+// few settings Morse has. On the first
 // open it is the welcome instead: the shortcut, and starting at sign in.
 // Few words, an icon on every row.
 
 import {
   AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
   Badge, Button, ChoiceSelect, EmptyState, IconButton, ListGroup, ListRow, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
-  ScrollArea, SectionHeader, Segmented, ShortcutHint, StatusLabel, StatusLine, StatusNote, StepTrail, Switch, type StatusLineTone,
+  Input, ScrollArea, SectionHeader, Segmented, ShortcutHint, StatusLabel, StatusLine, StatusNote, StepTrail, Switch, type StatusLineTone,
 } from "@sam/design-system";
 import { ScreenHeader, WorkspacePageContainer } from "@sam/design-system/patterns";
 import {
-  AccessibilityIcon, AppWindowIcon, BlocksIcon, BrainIcon, CheckIcon, CloudOffIcon, CpuIcon, DatabaseIcon, EllipsisIcon, GlobeIcon,
-  HammerIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, MessageSquareTextIcon, MicIcon, MicOffIcon, PlayIcon, PowerIcon, RefreshCwIcon,
-  ServerIcon, SparklesIcon, SquareIcon, Trash2Icon,
+  AccessibilityIcon, AppWindowIcon, BlocksIcon, BrainIcon, CalendarSyncIcon, CheckIcon, CloudOffIcon, CoinsIcon, CpuIcon, DatabaseIcon,
+  EllipsisIcon, GlobeIcon, HammerIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, LogOutIcon, MailIcon, MessageSquareTextIcon, MicIcon,
+  MicOffIcon, PlayIcon, PlusIcon, PowerIcon, RefreshCwIcon, ServerIcon, SparklesIcon, SquareIcon, Trash2Icon, UserRoundIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
@@ -20,21 +21,28 @@ import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { hotkeyKeys } from "../lib/keys";
 import { Brand, IconSelect, type IconOption } from "../lib/marks";
-import { FEATURE_STATUS, readBackend, type BackendView, type Feature, type Settings } from "./model";
+import {
+  FEATURE_STATUS, creditCount, dollars, readAccount, readBackend, shortDate,
+  type AccountView, type BackendView, type Feature, type Offer, type Settings,
+} from "./model";
 
-type Page = "backend" | "settings";
+type Page = "backend" | "account" | "settings";
+const pageFrom = (v: unknown): Page => (v === "settings" || v === "account" ? v : "backend");
 /** How long the Features page waits for the shell before it says it couldn't load. */
 export const BACKEND_WAIT_MS = 4000;
 
 export function MorseWindow() {
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [page, setPage] = useState<Page>(() => (new URLSearchParams(location.search).get("page") === "settings" ? "settings" : "backend"));
+  const [page, setPage] = useState<Page>(() => pageFrom(new URLSearchParams(location.search).get("page")));
   const [saved, setSaved] = useState<{ text: string; tone: StatusLineTone }>({ text: "", tone: "" });
 
   useEffect(() => {
-    const off = morse.on("settings:state", (s) => setSettings(s || {}));
+    const offs = [
+      morse.on("settings:state", (s) => setSettings(s || {})),
+      morse.on("settings:page", (p) => setPage(pageFrom(p?.page))),
+    ];
     morse.send("settings:ready");
-    return off;
+    return () => offs.forEach((off) => off());
   }, []);
   useEffect(() => { applyMotion(settings?.reduceMotion === true); }, [settings?.reduceMotion]);
 
@@ -61,14 +69,14 @@ export function MorseWindow() {
           <Segmented<Page>
             label="Page"
             value={page}
-            options={[{ value: "backend", label: "Features" }, { value: "settings", label: "Settings" }]}
+            options={[{ value: "backend", label: "Features" }, { value: "account", label: "Account" }, { value: "settings", label: "Settings" }]}
             onChange={setPage}
           />
         }
       />
       <ScrollArea className="min-h-0 flex-1">
         <WorkspacePageContainer>
-          {page === "backend" ? <FeaturesPage /> : <SettingsPage settings={settings} save={save} />}
+          {page === "backend" ? <FeaturesPage /> : page === "account" ? <AccountPage /> : <SettingsPage settings={settings} save={save} />}
         </WorkspacePageContainer>
       </ScrollArea>
     </div>
@@ -222,6 +230,199 @@ function FeatureRow({ feature: f, serverOn, onRemove }: { feature: Feature; serv
         </Menu>
       }
     />
+  );
+}
+
+// ---------------------------------------------------------------- your Morse account and its credits
+
+/** What an account action answered: { ok, ... } or { error }. */
+type Answer = { ok?: boolean; error?: string; email?: string };
+const act = async (payload: object): Promise<Answer> => {
+  try { return (await morse.invoke("account:action", payload)) || {}; }
+  catch { return { error: "Can’t reach Morse right now. Try again in a moment." }; }
+};
+
+function AccountPage() {
+  const [view, setView] = useState<AccountView | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [note, setNote] = useState<{ text: string; tone: StatusLineTone }>({ text: "", tone: "" });
+
+  useEffect(() => {
+    setFailed(false);
+    const off = morse.on("account:state", (p) => { const v = readAccount(p); if (v) { setView(v); setFailed(false); } });
+    act({ action: "status" });
+    const t = setTimeout(() => setView((v) => { if (!v) setFailed(true); return v; }), BACKEND_WAIT_MS);
+    return () => { off(); clearTimeout(t); };
+  }, [attempt]);
+
+  if (!view && !failed) return <LoadingState variant="rows" count={3} label="Loading" />;
+  if (!view) {
+    return (
+      <EmptyState
+        icon={<CloudOffIcon />}
+        title="Couldn’t load your account"
+        description="Try again in a moment."
+        action={<Button variant="outline" onClick={() => setAttempt((n) => n + 1)}><RefreshCwIcon /> Try again</Button>}
+      />
+    );
+  }
+
+  const { account } = view;
+  // Stripe's page opens in the browser; the balance updates when this window is back in front.
+  const open = async (payload: object) => {
+    setNote({ text: "Opening…", tone: "" });
+    const r = await act(payload);
+    setNote(r.error ? { text: r.error, tone: "error" } : { text: "Finish in your browser.", tone: "ok" });
+  };
+
+  return (
+    <>
+      {!account.configured ? (
+        <StatusNote tone="neutral">Accounts aren’t set up in this copy of Morse. Your credits stay on this computer.</StatusNote>
+      ) : account.signedIn ? (
+        <SignedIn view={view} open={open} />
+      ) : (
+        <SignIn />
+      )}
+      {!account.signedIn ? (
+        <ListGroup>
+          <ListRow
+            media={<Icon><CoinsIcon /></Icon>}
+            title="Credits on this computer"
+            description="Morse’s models use them. Sign in to buy more."
+            control={account.balance != null ? <span className="text-sm text-muted-foreground tabular-nums">{creditCount(account.balance)}</span> : null}
+          />
+        </ListGroup>
+      ) : null}
+      <StatusLine text={note.text} tone={note.tone} />
+    </>
+  );
+}
+
+function SignIn() {
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const codeField = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (sentTo) codeField.current?.focus(); }, [sentTo]);
+
+  const send = async () => {
+    if (!email.trim() || busy) return;
+    setBusy(true); setError("");
+    const r = await act({ action: "sendCode", email: email.trim() });
+    setBusy(false);
+    if (r.error) setError(r.error);
+    else { setSentTo(r.email || email.trim()); setCode(""); }
+  };
+  const verify = async () => {
+    if (!sentTo || !code.trim() || busy) return;
+    setBusy(true); setError("");
+    const r = await act({ action: "verify", email: sentTo, code: code.trim() });
+    setBusy(false);
+    if (r.error) setError(r.error);
+  };
+  const enter = (fn: () => void) => (e: { key: string; preventDefault(): void }) => { if (e.key === "Enter") { e.preventDefault(); fn(); } };
+
+  return (
+    <>
+      <ListGroup aria-label="Sign in">
+        {sentTo ? (
+          <>
+            <ListRow
+              media={<Icon><MailIcon /></Icon>}
+              title={sentTo}
+              description="Code sent. Check your email."
+              control={<Button variant="ghost" size="sm" onClick={() => { setSentTo(null); setError(""); }}>Change email</Button>}
+            />
+            <ListRow
+              media={<Icon><KeyRoundIcon /></Icon>}
+              title="Code"
+              control={
+                <div className="flex items-center gap-2">
+                  <Input ref={codeField} size="sm" font="mono" inputMode="numeric" autoComplete="one-time-code" aria-label="Code" placeholder="123456"
+                    value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={enter(verify)} className="w-28" />
+                  <Button variant="primary" size="sm" loading={busy} disabled={!code.trim()} onClick={verify}>Sign in</Button>
+                </div>
+              }
+            />
+          </>
+        ) : (
+          <ListRow
+            media={<Icon><MailIcon /></Icon>}
+            title="Sign in"
+            description="Buy credits and keep them on every computer."
+            control={
+              <div className="flex items-center gap-2">
+                <Input size="sm" type="email" autoComplete="email" aria-label="Email" placeholder="you@example.com"
+                  value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={enter(send)} className="w-52" />
+                <Button variant="primary" size="sm" loading={busy} disabled={!email.trim()} onClick={send}>Send code</Button>
+              </div>
+            }
+          />
+        )}
+      </ListGroup>
+      {error ? <StatusLine text={error} tone="error" /> : null}
+    </>
+  );
+}
+
+const planLine = (o: Offer) => `${creditCount(o.credits)} a month, ${dollars(o.usd)}`;
+
+function OfferMenu({ label, icon, offers, line, onPick, variant }: {
+  label: string; icon: ReactNode; offers: Offer[]; line: (o: Offer) => string; onPick: (o: Offer) => void; variant: "primary" | "outline";
+}) {
+  return (
+    <Menu>
+      <MenuTrigger render={<Button variant={variant} size="sm" disabled={!offers.length} />}>{icon} {label}</MenuTrigger>
+      <MenuPopup align="end">
+        {offers.map((o) => (
+          <MenuItem key={o.key} onClick={() => onPick(o)}>
+            <span className="flex w-full items-center gap-4">
+              <span className="text-foreground">{o.name}</span>
+              <span className="ml-auto text-xs text-muted-foreground">{line(o)}</span>
+            </span>
+          </MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+function SignedIn({ view, open }: { view: AccountView; open: (payload: object) => void }) {
+  const { account, offers } = view;
+  const plan = account.plan ? offers.plans.find((p) => p.key === account.plan) : null;
+  const renews = account.renews ? shortDate(account.renews) : "";
+  const planText = account.plan
+    ? [plan ? planLine(plan) : null, renews ? `${account.cancelAtPeriodEnd ? "Ends" : "Renews"} ${renews}.` : null].filter(Boolean).join(". ")
+    : "No plan. Credits you buy don’t run out.";
+  return (
+    <ListGroup>
+      <ListRow
+        media={<Icon><UserRoundIcon /></Icon>}
+        title={account.email || "Signed in"}
+        description={account.offline ? "Can’t reach your account right now." : "Signed in"}
+        control={<Button variant="outline" size="sm" onClick={() => act({ action: "signOut" })}><LogOutIcon /> Sign out</Button>}
+      />
+      <ListRow
+        media={<Icon><CoinsIcon /></Icon>}
+        title="Credits"
+        description={account.balance != null ? `${creditCount(account.balance)} left` : "Can’t tell right now."}
+        control={<OfferMenu label="Buy credits" icon={<PlusIcon />} variant="primary" offers={offers.packs} line={(o) => dollars(o.usd)} onPick={(o) => open({ action: "checkout", kind: "pack", key: o.key })} />}
+      />
+      <ListRow
+        media={<Icon><CalendarSyncIcon /></Icon>}
+        title={account.planName ? `${account.planName} plan` : "Plan"}
+        description={planText}
+        control={
+          account.plan
+            ? <Button variant="outline" size="sm" onClick={() => open({ action: "portal" })}>Manage plan</Button>
+            : <OfferMenu label="Choose a plan" icon={<CalendarSyncIcon />} variant="outline" offers={offers.plans} line={planLine} onPick={(o) => open({ action: "checkout", kind: "plan", key: o.key })} />
+        }
+      />
+    </ListGroup>
   );
 }
 

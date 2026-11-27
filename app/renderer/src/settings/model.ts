@@ -57,3 +57,65 @@ export function readBackend(p: any): BackendView | null {
       .map((f: any) => ({ ...f, title: f.title || f.id, state: (f.state in FEATURE_STATUS ? f.state : "idle") as FeatureState })),
   };
 }
+
+// ---------------------------------------------------------------- the Morse account
+// account:state   { account, offers }: account.status and billing.plans, sent
+//                 on settings:ready, when the window gets focus, and after each
+//                 account:action (invoke: sendCode, verify, signOut, checkout,
+//                 portal, status; it answers { ok, ... } or { error }).
+// settings:page   { page }: show that page ("account"), e.g. from the overlay's "Add credits".
+
+export interface Account {
+  /** SUPABASE_URL and SUPABASE_ANON_KEY are set for the service. */
+  configured: boolean;
+  signedIn: boolean;
+  email?: string | null;
+  /** The plan's key and name, while it is active. */
+  plan?: string | null;
+  planName?: string | null;
+  /** When the plan renews (ISO), or ends when cancelAtPeriodEnd. */
+  renews?: string | null;
+  cancelAtPeriodEnd?: boolean;
+  /** Credits left: the account's when signed in, this computer's otherwise. null: not known now. */
+  balance?: number | null;
+  /** Signed in, but the account couldn't be reached. */
+  offline?: boolean;
+}
+
+/** A plan (credits each month) or a pack (credits once). */
+export interface Offer { key: string; name: string; usd: number; credits: number }
+export interface Offers { plans: Offer[]; packs: Offer[] }
+export interface AccountView { account: Account; offers: Offers }
+
+const isOffer = (o: any): o is Offer => !!o && typeof o.key === "string" && typeof o.name === "string" && Number.isFinite(o.usd) && Number.isFinite(o.credits);
+
+/** The account payload the shell sends, made safe to draw. */
+export function readAccount(p: any): AccountView | null {
+  const a = p?.account;
+  if (!a || typeof a !== "object") return null;
+  return {
+    account: {
+      configured: a.configured !== false,
+      signedIn: !!a.signedIn,
+      email: typeof a.email === "string" ? a.email : null,
+      plan: typeof a.plan === "string" ? a.plan : null,
+      planName: typeof a.planName === "string" ? a.planName : null,
+      renews: typeof a.renews === "string" ? a.renews : null,
+      cancelAtPeriodEnd: !!a.cancelAtPeriodEnd,
+      balance: Number.isFinite(a.balance) ? a.balance : null,
+      offline: !!a.offline,
+    },
+    offers: {
+      plans: Array.isArray(p?.offers?.plans) ? p.offers.plans.filter(isOffer) : [],
+      packs: Array.isArray(p?.offers?.packs) ? p.offers.packs.filter(isOffer) : [],
+    },
+  };
+}
+
+export const creditCount = (n: number) =>
+  `${new Intl.NumberFormat("en", { maximumFractionDigits: Math.abs(n) < 10 ? 2 : 0 }).format(n)} ${n === 1 ? "credit" : "credits"}`;
+export const dollars = (usd: number) => `$${new Intl.NumberFormat("en", { maximumFractionDigits: 2 }).format(usd)}`;
+export function shortDate(iso: string) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(d);
+}

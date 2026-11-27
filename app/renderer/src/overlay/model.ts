@@ -21,6 +21,10 @@ export interface ModelInfo {
 export interface Catalog { models: ModelInfo[]; defaultModel: string }
 export interface Credits { balance: number; spent?: number }
 
+/** Below this many credits the composer's credits label becomes "Add credits". */
+export const LOW_CREDITS = 10;
+export const lowOnCredits = (c?: Credits | null) => !!c && Number.isFinite(c.balance) && c.balance < LOW_CREDITS;
+
 export interface Settings {
   effectiveHotkey?: string;
   hotkey?: string;

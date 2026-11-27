@@ -22,7 +22,7 @@ import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
-import { builderPatch, builderValue, initial, reduce, stepStates, type Mod, type ModelInfo, type ModPart, type Permission, type State, type StepId } from "./model";
+import { builderPatch, builderValue, initial, lowOnCredits, reduce, stepStates, type Mod, type ModelInfo, type ModPart, type Permission, type State, type StepId } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
 
@@ -194,9 +194,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
             <ComposerSurface.ContextStrip className="flex items-center gap-2 pr-3 pb-2 pl-2.5">
               <ModelMenu s={s} dispatch={dispatch} />
               {s.changing ? <Chip variant="soft" tone="sky" icon={<PencilIcon className="size-3" />}>{s.changing.title}</Chip> : null}
-              {s.settings.agent === "openai" && s.settings.credits ? (
-                <span className="ml-auto text-xs text-muted-foreground">{credits(s.settings.credits.balance)}</span>
-              ) : null}
+              {s.settings.agent === "openai" && s.settings.credits ? <CreditsLeft balance={s.settings.credits.balance} /> : null}
             </ComposerSurface.ContextStrip>
           ) : null}
         </ComposerSurface.Host>
@@ -209,6 +207,17 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 // ---------------------------------------------------------------- the model menu
 
 const credits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 2 : 0 }).format(n)} credits`;
+
+/** The credits left, at the composer's foot; when they're low or gone, the way to add more (Settings, Account). */
+function CreditsLeft({ balance }: { balance: number }) {
+  if (!lowOnCredits({ balance })) return <span className="ml-auto text-xs text-muted-foreground">{credits(balance)}</span>;
+  return (
+    <Button variant="ghost" size="xs" className="ml-auto" aria-label={balance > 0 ? `${credits(balance)} left. Add credits` : "Out of credits. Add credits"}
+      onClick={() => morse.send("morse:settings", { page: "account" })}>
+      <PlusIcon /> Add credits
+    </Button>
+  );
+}
 
 /** The mark of whoever makes a model or an agent. */
 function maker(provider: string) {
