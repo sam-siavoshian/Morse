@@ -124,6 +124,9 @@ export function createSessionManager({
     has: (id) => sessions.has(id),
     list: () => [...sessions.values()].map((s) => s.info()),
     count: () => sessions.size,
+    // In the middle of something: a turn running, a prompt waiting on the
+    // person, or a change on the app that is neither kept nor undone.
+    working: () => [...sessions.values()].filter((s) => s.busy || s.preview).length,
   };
 }
 

@@ -19,8 +19,9 @@ import { createWatcher } from "./watcher.js";
 import { createAttachments } from "./attach.js";
 import { doctor as runDoctor } from "./doctor.js";
 import { RpcError, RPC } from "./errors.js";
+import { VERSION } from "./version.js";
 
-export const VERSION = "2.0.0";
+export { VERSION };
 
 const str = (p, k, { optional = false } = {}) => {
   const v = p?.[k];
@@ -48,6 +49,9 @@ export async function createService({
   sweepInterval = 60_000,
   sessionIdleMs,
   startedAt = Date.now(),
+  // What `shutdown` does once it has answered: the daemon (index.js) stops and
+  // exits; in-process (tests, the shell's MORSE_FAKE) it just stops.
+  onShutdown = null,
 } = {}) {
   const comp = composition || (await realComposition({ settings, log }));
   const subscribers = new Set();
@@ -81,6 +85,10 @@ export async function createService({
         version: VERSION, pid: process.pid,
         uptimeMs: Date.now() - startedAt,
         sessions: sessions.count(),
+        // Sessions in the middle of something: a request running, a question
+        // waiting, or a change on the app not kept or undone yet. An update
+        // waits while this is above 0.
+        working: sessions.working(),
         hotkey: s.effectiveHotkey,
         agent: s.agent, model: s.model,
         watching: watcher.tracked,
@@ -164,6 +172,23 @@ export async function createService({
     async "settings.set"(p) { const next = await settings.set(p); broadcast("settings.changed", next); return next; },
 
     doctor: () => runDoctor({ comp, settings }),
+
+    // Stop this service: the desktop app asks before an update installs, and
+    // when it finds a service of another version running. `ifIdle` refuses
+    // (RPC.busy) while a session is working, so an update never cuts a request
+    // short. `reason: "update"` also stops the Morse Backend, whose server is
+    // part of this version's files (the new service starts it again when a
+    // feature needs it). The reply goes out before the service stops.
+    shutdown(p = {}) {
+      if (p.ifIdle === true && sessions.working() > 0) throw new RpcError("Morse is working on a request", RPC.busy);
+      const reason = typeof p.reason === "string" ? p.reason.slice(0, 40) : "asked";
+      log("shutdown requested", reason);
+      setTimeout(async () => {
+        if (reason === "update") await withTimeout(Promise.resolve(comp.backend?.stop?.()).catch((e) => log("backend stop", e?.message || e)), 8000, "stopping the Morse Backend", log);
+        if (onShutdown) onShutdown(reason); else stop().catch((e) => log("shutdown", e?.message || e));
+      }, 20).unref?.();
+      return { ok: true, version: VERSION };
+    },
 
     subscribe(_p, _msg, ctx) { subscribers.add(ctx.peer); return { ok: true }; },
     unsubscribe(_p, _msg, ctx) { subscribers.delete(ctx.peer); return { ok: true }; },

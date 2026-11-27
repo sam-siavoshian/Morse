@@ -25,10 +25,10 @@ export async function startDaemon({ composition, log } = {}) {
     if (process.env.MORSE_DEBUG) console.error("[morse]", ...a);
   });
 
-  const service = await createService({ composition, log: logger });
+  let stopping = false;
+  const service = await createService({ composition, log: logger, onShutdown: (why) => shutdown(`asked: ${why}`) });
   await service.start();
 
-  let stopping = false;
   const shutdown = async (why, code = 0) => {
     if (stopping) return; stopping = true;
     logger(`shutting down (${why})`);
