@@ -68,11 +68,50 @@ In Stripe, Developers, Webhooks, add an endpoint:
 - `checkout.session.completed`, `checkout.session.async_payment_succeeded`
 - `invoice.paid`
 - `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`
+- `refund.created`, `refund.updated`, `charge.dispute.created`, `charge.dispute.funds_reinstated`
 
 Copy its signing secret, then `supabase secrets set STRIPE_WEBHOOK_SECRET=whsec_...`.
 Try it with `stripe trigger checkout.session.completed` or a test-mode purchase.
 
-## 5. Point the app at the project
+## 5. Turn on the abuse controls
+
+Free credits and the payment page are what people will try to misuse. The
+migration `…_abuse_controls.sql` does the database side. Set these by hand:
+
+**Supabase dashboard**
+
+1. Authentication, Rate Limits: emails sent 60 an hour (needs your own SMTP
+   sender), sign-ups and sign-ins 20 per 5 minutes per IP, code checks 20 per
+   5 minutes per IP, session refreshes 150 per 5 minutes per IP. The same
+   numbers are in `config.toml` for local runs.
+2. Authentication, Providers, Email: keep "Confirm email" on, code length 6,
+   and at least 60 seconds between codes to one address.
+3. Authentication, Hooks (where your plan offers it): add a **Before User Created** hook of type
+   Postgres, function `public.hook_before_user_created`. It refuses throwaway
+   email domains before an account or an email exists.
+4. Authentication, Attack Protection: turn on CAPTCHA (Cloudflare Turnstile)
+   once the app can show it; until then the IP limits above are the guard.
+5. Keep `abuse_settings` sensible: `starter_grants_per_hour` (200) is a circuit
+   breaker. Past it, new accounts' starter credits are held. Look at
+   `starter_grants` where `status = 'held'`, and give one with
+   `select public.release_starter_grant('<email key>')`.
+
+**Stripe dashboard**
+
+1. Radar, Rules: keep "Block if CVC verification fails" and "Block if postal
+   code verification fails" on; add "Request 3D Secure if :risk_level: =
+   'elevated'" and "Block if :risk_level: = 'highest'". With Radar for Fraud
+   Teams, add a velocity rule that blocks a card or customer after a few
+   declines in an hour.
+2. Radar, Settings: turn on card testing protection (on by default with
+   Radar). Lower the block threshold if you see many declines.
+3. Payments, Payment methods, Cards: leave 3D Secure on "Automatic", so the
+   card's bank can ask for it.
+4. Settings, Checkout: turn on "Limit customers to one subscription".
+5. Developers, Webhooks: send the refund and dispute events listed in step 4,
+   so a refund or chargeback takes the credits back.
+
+## 6. Point the app at the project
 
 The Morse service reads two settings from its environment:
 
@@ -87,7 +126,10 @@ account and keeps credits on the computer, as before.
 
 ## What it does
 
-- A new account gets 100 starter credits once (the trigger on `auth.users`).
+- A new account gets 100 starter credits once its email is confirmed, and
+  only once per inbox: `a.b+x@gmail.com` and `ab@gmail.com` are one inbox, and
+  deleting the account and making it again gives nothing. Throwaway email
+  domains get none.
 - A pack adds its credits once per Checkout Session. A plan adds its monthly
   credits once per paid invoice, so each month. Unused credits stay.
 - Every grant carries its Stripe id, which is unique in the ledger: when
@@ -95,8 +137,11 @@ account and keeps credits on the computer, as before.
 - A user reads only their own rows and can't add, change or delete any. The
   app spends only through `spend_credits()`, which refuses once the balance is
   at zero.
-- Refunds aren't automatic. To take credits back, add a `refund` row with a
-  negative amount in the SQL editor.
+- A refund or a chargeback takes the credits back (once each). A won dispute
+  gives them back. The balance can go below zero; spending stops until it is
+  above zero again.
+- One person can open at most 10 payment pages an hour, 30 a day, and only
+  with a confirmed email.
 
 ## Honest limits
 

@@ -175,9 +175,10 @@ tokens or keys.
 
 ## Account sign-in, the credit ledger, Stripe
 
-Built in the billing branch (Supabase and Stripe). The controls here are in
-`supabase/migrations/20261128000000_abuse_controls.sql` and
-`supabase/patches/billing-abuse-controls.patch`, to merge after it.
+Supabase and Stripe. The controls here are in
+`supabase/migrations/20261128000000_abuse_controls.sql` (it runs after
+`20261127000000_accounts_and_credits.sql`), the Edge Functions under
+`supabase/functions/` and `supabase/config.toml`.
 
 | Try | What stops it |
 |---|---|

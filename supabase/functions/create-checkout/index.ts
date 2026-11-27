@@ -7,7 +7,7 @@
 // session (and on the subscription) so the webhook knows whose credits these are.
 
 import { offerFor } from "../_shared/plans.js";
-import { customerFor, json, returnUrl, stripe, userOf } from "../_shared/stripe.ts";
+import { admin, customerFor, json, returnUrl, stripe, userOf } from "../_shared/stripe.ts";
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "Use POST." }, 405);
@@ -23,6 +23,16 @@ Deno.serve(async (req) => {
     const price = Deno.env.get(offer.priceEnv);
     if (!price) return json({ error: `${offer.name} isn't on sale yet (${offer.priceEnv} isn't set).` }, 503);
 
+    // A confirmed email, and at most a few payment pages an hour per person:
+    // card testers open many (supabase/migrations/…_abuse_controls.sql).
+    const { error: limited } = await admin().rpc("note_checkout_attempt", { uid: user.id });
+    if (limited) {
+      const msg = String(limited.message || "");
+      if (msg.includes("too_many_checkouts")) return json({ error: "Too many payment pages opened. Try again in an hour." }, 429);
+      if (msg.includes("email_not_confirmed")) return json({ error: "Confirm your email first: sign in with the code we sent." }, 403);
+      throw limited;
+    }
+
     const customer = await customerFor(user);
     const metadata = { user_id: user.id, kind, key };
     const base = returnUrl();
@@ -33,6 +43,8 @@ Deno.serve(async (req) => {
       line_items: [{ price, quantity: 1 }],
       metadata,
       ...(kind === "plan" ? { subscription_data: { metadata } } : { payment_intent_data: { metadata } }),
+      // A page left open is no use to anyone after half an hour (Stripe's minimum).
+      expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
       success_url: `${base}${base.includes("?") ? "&" : "?"}paid=1`,
       cancel_url: base,
     });

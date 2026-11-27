@@ -39,7 +39,7 @@ create role authenticated nologin;
 create role service_role nologin bypassrls;
 create extension if not exists pgcrypto;
 create schema auth;
-create table auth.users (id uuid primary key default gen_random_uuid(), email text);
+create table auth.users (id uuid primary key default gen_random_uuid(), email text, email_confirmed_at timestamptz);
 create function auth.uid() returns uuid language sql stable as $$
   select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''), (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid
 $$;
@@ -99,8 +99,8 @@ test("the migration on Postgres: RLS, spend_credits, the sign-up grant, one gran
   const as = (uid, sql) => `begin; set local role authenticated; set local request.jwt.claim.sub = '${uid}'; ${sql}; commit;`;
   const anon = (sql) => `begin; set local role anon; ${sql}; commit;`;
 
-  // Sign-up: a profile and 100 starter credits, once.
-  must(`insert into auth.users (id, email) values ('${A}', 'a@example.com'), ('${B}', 'b@example.com')`);
+  // Sign-up: a profile and, once the email is confirmed, 100 starter credits, once.
+  must(`insert into auth.users (id, email, email_confirmed_at) values ('${A}', 'a@example.com', now()), ('${B}', 'b@example.com', now())`);
   assert.equal(must(`select count(*) from public.profiles`), "2");
   assert.equal(must(`select amount || ' ' || kind || ' ' || stripe_ref from public.credit_ledger where user_id = '${A}'`), `100.00 grant starter:${A}`);
   fails(`insert into public.credit_ledger (user_id, amount, kind, stripe_ref) values ('${A}', 100, 'grant', 'starter:${A}')`, /duplicate key|unique/);

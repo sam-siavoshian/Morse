@@ -17,9 +17,10 @@ const ENV = { STRIPE_PRICE_STARTER: "price_starter", STRIPE_PRICE_PRO: "price_pr
 const USER = "00000000-0000-4000-8000-000000000001";
 
 function fakeDb() {
-  const ledger = [], subs = new Map(), customers = new Map([["cus_1", USER]]);
+  const ledger = [], subs = new Map(), customers = new Map([["cus_1", USER]]), charges = new Map([["ch_1", "cus_1"], ["ch_orphan", "cus_nobody"]]);
   return {
     ledger, subs,
+    async customerOfCharge(id) { return charges.get(id) || null; },
     async userForCustomer(c) { return customers.get(c) || null; },
     async addCredits(row) {
       if (ledger.some((l) => l.stripe_ref === row.stripe_ref)) return { inserted: false };
@@ -132,4 +133,32 @@ test("events it doesn't handle are ignored, and garbage is refused", async () =>
   const db = fakeDb();
   assert.equal((await handleEvent({ type: "charge.refunded", data: { object: {} } }, { db, prices })).action, "ignored");
   await assert.rejects(handleEvent(null, { db, prices }), (e) => e.status === 400);
+});
+
+test("a pack session whose price isn't the pack's grants nothing", async () => {
+  const db = fakeDb();
+  assert.equal((await handleEvent(checkout({ amount_subtotal: 100 }), { db, prices })).action, "ignored");
+  assert.equal((await handleEvent(checkout({ amount_subtotal: 1000, currency: "eur" }), { db, prices })).action, "ignored");
+  assert.equal((await handleEvent(checkout({ id: "cs_ok", amount_subtotal: 1000, currency: "usd" }), { db, prices })).action, "granted");
+  assert.equal(total(db), 1000);
+});
+
+test("refunds and disputes take the credits back, once each; a won dispute gives them back", async () => {
+  const db = fakeDb();
+  await handleEvent(checkout(), { db, prices });
+  const refund = (id, amount, over = {}) => ({ id: `evt_${id}`, type: "refund.created", data: { object: { id, amount, currency: "usd", charge: "ch_1", status: "succeeded", ...over } } });
+  assert.equal((await handleEvent(refund("re_1", 400), { db, prices })).action, "granted");
+  assert.equal((await handleEvent(refund("re_1", 400), { db, prices })).action, "duplicate");
+  assert.equal((await handleEvent({ ...refund("re_1", 400), type: "refund.updated" }, { db, prices })).action, "duplicate");
+  assert.equal((await handleEvent(refund("re_2", 100, { status: "failed" }), { db, prices })).action, "ignored");
+  assert.equal(total(db), 600);
+  const dispute = (type) => ({ id: "evt_d", type, data: { object: { id: "dp_1", amount: 600, currency: "usd", charge: "ch_1" } } });
+  await handleEvent(dispute("charge.dispute.created"), { db, prices });
+  await handleEvent(dispute("charge.dispute.created"), { db, prices });
+  assert.equal(total(db), 0);
+  await handleEvent(dispute("charge.dispute.funds_reinstated"), { db, prices });
+  assert.equal(total(db), 600);
+  assert.deepEqual(db.ledger.filter((l) => l.kind === "refund").map((l) => l.stripe_ref), ["refund:re_1", "dispute:dp_1", "dispute-won:dp_1"]);
+  // No account to take them from: Stripe should send it again, so it fails.
+  await assert.rejects(handleEvent(refund("re_3", 100, { charge: "ch_orphan" }), { db, prices }), BillingError);
 });

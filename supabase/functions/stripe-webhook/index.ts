@@ -33,6 +33,11 @@ function database() {
     async saveSubscription(row: Record<string, unknown>) {
       ok(await db.from("subscriptions").upsert({ ...row, updated_at: new Date().toISOString() }, { onConflict: "id" }));
     },
+    // A refund or a dispute names only its charge; the charge names the customer.
+    async customerOfCharge(chargeId: string) {
+      const charge = await stripe().charges.retrieve(chargeId);
+      return typeof charge.customer === "string" ? charge.customer : charge.customer?.id ?? null;
+    },
   };
 }
 

@@ -12,6 +12,7 @@
 //                                   inserted: false when row.stripe_ref is already there
 //   getSubscription(id)          -> row or null
 //   saveSubscription(row)        -> void                  insert or update by id
+//   customerOfCharge(chargeId)   -> customer id or null   (Stripe: the charge a refund or dispute is about)
 //
 // Idempotency: every grant carries the Stripe object's id as stripe_ref, which
 // is UNIQUE in credit_ledger. Stripe sends an event again when it isn't sure
@@ -22,6 +23,12 @@
 //     paid, metadata.kind "pack": the pack's credits, once per Checkout Session.
 //   invoice.paid for a plan's price, with money actually paid: the plan's
 //     monthly credits, once per invoice (so once each billing period).
+// What takes credits back (credits are exactly what was paid: 1 credit = 1 cent):
+//   refund.created (succeeded or pending): the refunded amount, once per refund.
+//   charge.dispute.created: the disputed amount, once per dispute; if the
+//     dispute is won (charge.dispute.funds_reinstated) it is given back once.
+//   The balance may go below zero; spend_credits then refuses until it is
+//   above zero again.
 // Anything else, or a price this file doesn't know, grants nothing.
 
 import { PLANS, PACKS, packByKey } from "./plans.js";
@@ -65,6 +72,13 @@ async function onCheckout(session, { db }) {
   if (meta.kind !== "pack") return { action: "ignored", reason: "not a credit pack" };
   const pack = packByKey(meta.key);
   if (!pack) return { action: "ignored", reason: `unknown pack ${meta.key}` };
+  // The pack's price is what was charged before tax. A session made some other
+  // way (a payment link, a hand-made session) with pack metadata but another
+  // price grants nothing.
+  if (Number.isFinite(session.amount_subtotal) && session.amount_subtotal !== Math.round(pack.usd * 100)) {
+    return { action: "ignored", reason: `paid ${session.amount_subtotal} cents, but ${pack.key} costs ${Math.round(pack.usd * 100)}` };
+  }
+  if (session.currency && String(session.currency).toLowerCase() !== "usd") return { action: "ignored", reason: `paid in ${session.currency}, not usd` };
   const user = meta.user_id || session.client_reference_id || (await userFor({ db, customer: idOf(session.customer) }));
   if (!user) throw new BillingError(`Checkout Session ${session.id} has no user.`);
   return grant(db, { user_id: user, amount: pack.credits, kind: "purchase", note: pack.name, stripe_ref: session.id });
@@ -110,6 +124,37 @@ async function onSubscription(sub, deleted, eventCreated, { db, prices }) {
   return { action: "saved", subscription: row };
 }
 
+// Credits for an amount in cents (1 credit = $0.01, so the same number).
+const creditsOfCents = (cents, currency) => {
+  if (currency && String(currency).toLowerCase() !== "usd") throw new BillingError(`An amount in ${currency}, not usd; take the credits back by hand.`);
+  return Math.round(Number(cents) || 0);
+};
+
+async function userOfCharge(db, chargeId) {
+  if (!chargeId || typeof db.customerOfCharge !== "function") return null;
+  const customer = await db.customerOfCharge(chargeId);
+  return customer ? db.userForCustomer(customer) : null;
+}
+
+async function onRefund(refund, { db }) {
+  if (refund.status === "failed" || refund.status === "canceled") return { action: "ignored", reason: `refund ${refund.status}` };
+  const credits = creditsOfCents(refund.amount, refund.currency);
+  if (!(credits > 0)) return { action: "ignored", reason: "nothing refunded" };
+  const user = await userOfCharge(db, idOf(refund.charge));
+  if (!user) throw new BillingError(`Refund ${refund.id} is for a charge with no Morse account.`);
+  return grant(db, { user_id: user, amount: -credits, kind: "refund", note: "Refunded", stripe_ref: `refund:${refund.id}` });
+}
+
+async function onDispute(dispute, reinstated, { db }) {
+  const credits = creditsOfCents(dispute.amount, dispute.currency);
+  if (!(credits > 0)) return { action: "ignored", reason: "nothing disputed" };
+  const user = await userOfCharge(db, idOf(dispute.charge));
+  if (!user) throw new BillingError(`Dispute ${dispute.id} is for a charge with no Morse account.`);
+  return reinstated
+    ? grant(db, { user_id: user, amount: credits, kind: "refund", note: "Dispute won", stripe_ref: `dispute-won:${dispute.id}` })
+    : grant(db, { user_id: user, amount: -credits, kind: "refund", note: "Disputed payment", stripe_ref: `dispute:${dispute.id}` });
+}
+
 export async function handleEvent(event, { db, prices = new Map() } = {}) {
   if (!event || typeof event !== "object" || !event.type) throw new BillingError("Not a Stripe event.", 400);
   const obj = event.data?.object || {};
@@ -123,6 +168,13 @@ export async function handleEvent(event, { db, prices = new Map() } = {}) {
     case "customer.subscription.updated":
     case "customer.subscription.deleted":
       return onSubscription(obj, event.type.endsWith(".deleted"), event.created, { db, prices });
+    case "refund.created":
+    case "refund.updated":
+      return onRefund(obj, { db });
+    case "charge.dispute.created":
+      return onDispute(obj, false, { db });
+    case "charge.dispute.funds_reinstated":
+      return onDispute(obj, true, { db });
     default:
       return { action: "ignored", reason: `not handled: ${event.type}` };
   }
