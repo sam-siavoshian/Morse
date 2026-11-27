@@ -14,8 +14,9 @@
 // themselves: what they report comes here over IPC first. The service sends
 // the rest. Both follow the "Share usage and crash reports" setting.
 
-import { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, clipboard, session as electronSession, screen, protocol, shell } from "electron";
+import { app, BrowserWindow, Tray, Menu, Notification, nativeImage, globalShortcut, ipcMain, clipboard, session as electronSession, screen, protocol, shell } from "electron";
 import path from "node:path";
+import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon } from "./shell.js";
@@ -23,6 +24,9 @@ import { createPartsLayer } from "./parts.js";
 import { createClient, ping } from "../src/service/client.js";
 import { createSettings } from "../src/service/settings.js";
 import { createTelemetry, noopTelemetry } from "../src/telemetry/index.js";
+import { VERSION } from "../src/service/version.js";
+import { ensureService, stopService } from "./daemon.js";
+import { createUpdater } from "./updater.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(HERE, "preload.cjs");
@@ -34,9 +38,9 @@ if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 app.setName("Morse");
 registerScheme({ protocol });
 
-let overlay = null, tray = null, settingsWin = null, client = null, ownService = null, parts = null;
+let overlay = null, tray = null, settingsWin = null, client = null, ownService = null, parts = null, updater = null;
 let current = null;          // { sessionId, target } of the open overlay session
-let hotkey = "", hotkeyOk = true, quitting = false;
+let hotkey = "", hotkeyOk = true, quitting = false, quitStarted = false, quitDone = false;
 let telemetry = noopTelemetry();
 
 // Crash reports. The monitor sees an uncaught exception without changing what
@@ -56,6 +60,7 @@ app.on("render-process-gone", (_e, _contents, details) => {
   const err = Object.assign(new Error(`A Morse page's renderer went away (${details.reason})`), { name: "RenderProcessGone", stack: "" });
   telemetry.exception(err, { crash_kind: "render_process_gone", process_type: "renderer", reason: details.reason, exit_code: details.exitCode, fatal: true });
 });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 app.on("second-instance", () => toggleOverlay());
 app.on("window-all-closed", () => {}); // the tray keeps Morse running
@@ -76,9 +81,12 @@ async function connectService() {
     const { fakeComposition } = await import("../tests/service/fakes.js");
     ownService = await createService({ composition: fakeComposition({}) });
     await ownService.start();
-  } else if (!(await ping()).up) {
-    spawnDaemon();
-    for (let i = 0; i < 50 && !(await ping({ timeout: 300 })).up; i++) await new Promise((r) => setTimeout(r, 100));
+  } else {
+    // The service that came with this app: one of another version (still
+    // running from before an update, or started by another install) is
+    // replaced once it finishes what it is working on (app/daemon.js).
+    const { replaced } = await ensureService({ expected: VERSION, ping, request: requestOnce, kill: (pid, sig) => process.kill(pid, sig), spawn: spawnDaemon, sleep, log });
+    if (replaced) log("service replaced with", VERSION);
   }
   client = createClient();
   await client.open();
@@ -120,6 +128,12 @@ function onNotification(method, params) {
     // the parts layer draws it in a window of its own over that app (parts.js).
     parts?.update(params);
   }
+}
+
+// One call on a connection of its own (the shell's may be closing, or not open yet).
+async function requestOnce(method, params) {
+  const c = createClient();
+  try { return await c.call(method, params); } finally { c.close(); }
 }
 
 const call = (m, p) => client.call(m, p).catch((e) => { log(m, e?.message || e); throw e; });
@@ -274,7 +288,10 @@ function wireIpc() {
     if (fromOverlay(e) && (typeof p.model === "string" || typeof p.agent === "string")) telemetry.capture("model_picked", { model: p.model, runner: p.agent });
     quiet("settings.set", p);
   });
-  onSettings("settings:ready", () => { refreshSettings(); sendAccount(); });
+  onSettings("settings:ready", () => { refreshSettings(); sendAccount(); sendUpdate(); });
+  // Updates: the Morse window's row (Restart to update, Check now).
+  onSettings("update:restart", () => { updater?.restart(); });
+  onSettings("update:check", () => { updater?.check(); });
   // The Morse account, from the Morse window: each action is one service call;
   // a Stripe page it returns opens in the browser. The answer is { ok, ... } or { error }.
   onSettingsHandle("account:action", async (e, p = {}) => {
@@ -363,13 +380,14 @@ async function buildTrayMenu() {
 
   return Menu.buildFromTemplate([
     { label: !up ? "Morse is starting…" : hotkeyOk ? `Press ${hotkey} over any app` : `${hotkey} is taken by another app`, enabled: false },
-    ...(up && !hotkeyOk ? [{ label: "Choose another shortcut…", click: openSettings }] : []),
+    ...(up && !hotkeyOk ? [{ label: "Choose another shortcut…", click: () => openSettings("settings") }] : []),
     { label: "Open Morse here", enabled: up, click: () => openOverlay() },
     { type: "separator" },
     { label: "Your mods", submenu: modItems },
     { label: backend.running ? "Morse Backend: on" : "Morse Backend: off", enabled: up, click: () => quiet(backend.running ? "backend.stop" : "backend.start").then(refreshTray) },
     { type: "separator" },
-    { label: "Settings…", click: openSettings },
+    ...updateItems(),
+    { label: "Settings…", click: () => openSettings() },
     { label: "Quit Morse", accelerator: MAC ? "Cmd+Q" : undefined, click: quit },
   ]);
 }
@@ -387,7 +405,7 @@ function openSettings(page) {
     webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false },
   });
   settingsWin.removeMenu?.();
-  settingsWin.loadURL(page ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
+  settingsWin.loadURL(page === "settings" || page === "account" ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
   settingsWin.once("ready-to-show", () => settingsWin.show());
   settingsWin.on("focus", () => sendAccount()); // back from paying in the browser: the new balance
   settingsWin.on("closed", () => (settingsWin = null));
@@ -407,15 +425,88 @@ async function refreshSettings(next) {
   settingsWin.webContents.send("settings:state", next || await quiet("settings.get") || {});
 }
 
+// ---- updates -----------------------------------------------------------------
+// electron-updater against the feed this package was built with
+// (MORSE_UPDATE_URL at build time: docs/dev/releasing.md). MORSE_UPDATE_URL at
+// run time points it somewhere else, for trying a feed. Off in development
+// and in a Linux package other than the AppImage.
+async function startUpdater() {
+  const feed = process.env.MORSE_UPDATE_URL || "";
+  const built = app.isPackaged && existsSync(path.join(process.resourcesPath, "app-update.yml"));
+  const canInstall = process.platform !== "linux" || !!process.env.APPIMAGE;
+  let autoUpdater = null;
+  if (!canInstall) log("update", "only the AppImage updates itself on Linux");
+  else if ((built || feed) && !process.env.MORSE_FAKE) {
+    try {
+      const mod = await import("electron-updater");
+      autoUpdater = mod.autoUpdater || mod.default?.autoUpdater;
+      if (feed) { autoUpdater.forceDevUpdateConfig = !app.isPackaged; autoUpdater.setFeedURL({ provider: "generic", url: feed }); }
+    } catch (e) { log("update", e?.message || e); autoUpdater = null; }
+  }
+  updater = createUpdater({
+    autoUpdater, version: app.getVersion(), log,
+    ...(Number(process.env.MORSE_UPDATE_FIRST_CHECK_MS) > 0 && { firstCheckMs: Number(process.env.MORSE_UPDATE_FIRST_CHECK_MS) }),
+    // Working: the overlay is open, or the service is in the middle of a request.
+    isBusy: async () => !!current || ((await quiet("status"))?.working || 0) > 0,
+    prepareInstall,
+    abortInstall: () => { quitting = false; quitStarted = false; quitDone = false; reconnect(); },
+    onChange: () => { sendUpdate(); refreshTray(); },
+    onReady: ({ next }) => {
+      if (!Notification.isSupported()) return;
+      const n = new Notification({ title: `Morse ${next} is ready`, body: "It installs when you quit Morse. To install it now, choose Restart to update in Settings.", silent: true });
+      n.on("click", () => openSettings("settings"));
+      n.show();
+    },
+  });
+  updater.start();
+}
+
+// Before an update installs: stop the service (it refuses while a request is
+// running), and for a restart, close the shell's own pieces first.
+async function prepareInstall({ restart }) {
+  const wasQuitting = quitting;
+  quitting = true; // the service going away is not a crash: don't reconnect
+  const { up, status } = await ping();
+  if (up) {
+    const r = await stopService({ status, request: requestOnce, ping, kill: (pid, sig) => process.kill(pid, sig), sleep, log, ifIdle: true, reason: "update" });
+    if (r !== "stopped") { quitting = wasQuitting; return false; }
+  }
+  if (restart) {
+    quitStarted = quitDone = true;
+    await telemetry.shutdown(2000).catch(() => {});
+    try { globalShortcut.unregisterAll(); } catch {}
+    parts?.destroy();
+    client?.close();
+  }
+  return true;
+}
+
+function sendUpdate() {
+  if (updater && settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("update:state", updater.view());
+}
+
+function updateItems() {
+  const u = updater?.view();
+  if (u?.state !== "ready") return [];
+  return [u.restartPending
+    ? { label: "Updates when Morse is done", enabled: false }
+    : { label: `Restart to update to Morse ${u.next}`, click: () => updater.restart() }];
+}
+
 // ---- lifecycle -------------------------------------------------------------
 async function quit() {
-  quitting = true;
+  if (quitStarted) return;
+  quitStarted = quitting = true;
   try { globalShortcut.unregisterAll(); } catch {}
   await closeSession();
+  updater?.stop();
+  // An update that is ready installs as Morse quits, if the service can stop.
+  try { await updater?.beforeQuit(); } catch (e) { log("update", e?.message || e); }
   parts?.destroy();
   try { if (ownService) await ownService.stop(); } catch {}
   client?.close();
   await telemetry.shutdown(2000).catch(() => {});
+  quitDone = true;
   app.quit();
 }
 
@@ -437,7 +528,14 @@ app.whenReady().then(async () => {
   try { await connectService(); } catch (e) { log("service", e?.message || e); reconnect(); }
   await refreshTray();
   await syncHotkey();
+  await startUpdater();
   log("ready");
 });
 
-app.on("before-quit", () => { quitting = true; });
+// Every way out (the tray's Quit, the OS logging out) goes through quit(), so
+// an update installs the same way whichever it is.
+app.on("before-quit", (e) => {
+  if (quitDone) return;
+  e.preventDefault();
+  quit();
+});

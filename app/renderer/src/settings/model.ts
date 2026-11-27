@@ -121,3 +121,23 @@ export function shortDate(iso: string) {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(d);
 }
+
+// update:state  Morse's own updates (app/updater.js), for the Settings row.
+export type UpdateState = "off" | "idle" | "checking" | "downloading" | "up-to-date" | "ready";
+export interface UpdateView {
+  version: string;
+  state: UpdateState;
+  /** The version found, downloading or ready. */
+  next: string | null;
+  /** The person chose Restart while Morse was working: it restarts when it's done. */
+  restartPending: boolean;
+}
+
+const UPDATE_STATES: readonly UpdateState[] = ["off", "idle", "checking", "downloading", "up-to-date", "ready"];
+
+/** The update payload the shell sends, made safe to draw. */
+export function readUpdate(p: any): UpdateView | null {
+  if (!p || typeof p !== "object" || typeof p.version !== "string") return null;
+  const state = UPDATE_STATES.includes(p.state) ? (p.state as UpdateState) : "idle";
+  return { version: p.version, state, next: typeof p.next === "string" ? p.next : null, restartPending: p.restartPending === true };
+}

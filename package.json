@@ -1,6 +1,6 @@
 {
   "name": "morse-cli",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "Add the features your apps are missing. Press a shortcut over any app, describe a feature, and your AI coding tool builds it — on your own computer.",
   "license": "MIT",
   "type": "module",

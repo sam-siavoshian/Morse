@@ -66,7 +66,17 @@ Click the menu bar or tray icon to open it. It has three pages:
 - **Features:** the server, every feature it runs, and the data each one keeps.
   See [The Morse server](morse-backend.md).
 - **Settings:** which AI tool and model to use, how the server runs,
-  voice to text, starting Morse when you sign in, and less motion.
+  voice to text, starting Morse when you sign in, and less motion. At the
+  bottom: the version of Morse, and its update.
+
+## Updates
+
+Morse checks for a new version now and then, and downloads it in the
+background. When it's ready, Morse tells you once. It installs when you quit
+Morse, or choose **Restart to update** in Settings or the tray menu. If Morse
+is working on a feature, it waits until it's done.
+
+![Settings with an update ready](screenshots/v2/window-settings-update-ready-light.png)
 
 Settings are kept in `~/.morse/settings.json`. The `morse` command uses the
 same ones.

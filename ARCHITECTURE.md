@@ -251,7 +251,11 @@ can't use a Windows pipe or pose as one. Methods:
 `ui.click {id, key}` (a click on an overlay part the shell drew) ·
 `models.list` · `credits.get` · `account.status` · `account.sendCode` ·
 `account.verify` · `account.signOut` · `billing.plans` · `billing.checkout` ·
-`billing.portal` (see docs/models-and-credits.md).
+`billing.portal` (see docs/models-and-credits.md) ·
+`shutdown {ifIdle?, reason?}` (stop the service; `ifIdle` refuses with
+`busy` while a session is working, `reason: "update"` also stops the Morse
+Backend). `status` reports `version` and `working` (sessions in the middle of
+something).
 
 Notifications to subscribers: `session.event` (the agent events above),
 `target.changed`, `mods.changed`, `account.changed`, `ui.overlay` (an overlay part to draw, move
@@ -260,7 +264,10 @@ or remove), `ui.click` (what a click on one did).
 The CLI (`morse`) and the desktop shell (`app/`) are both thin clients of this
 API. The shell owns only: tray, global hotkey registration, the overlay window,
 and the parts windows that draw ui overlay parts over other apps (shaped to the
-parts, never taking the keyboard; `app/README.md`).
+parts, never taking the keyboard; `app/README.md`), and the app's own updates.
+The shell only talks to a service of its own version (`src/service/version.js`):
+one of another version is stopped and replaced (`app/daemon.js`,
+`docs/dev/releasing.md`).
 
 ## Product flow
 

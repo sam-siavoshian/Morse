@@ -19,6 +19,8 @@
 //   settings:state  settings         the current settings (Morse window)
 //   settings:page   { page }         show this page of the Morse window ("account")
 //   account:state   { account, offers }   the Morse account (account.status) and the plans and packs (billing.plans)
+//   update:state    { version, state, next, percent, restartPending }   Morse's own updates (Morse window;
+//                                    app/updater.js): state off|idle|checking|downloading|up-to-date|ready
 //   tray:state      reserved
 // To the shell (window.morse.send):
 //   morse:submit { text } · morse:answer { id, answer } | { id, grant } · morse:keep { title? }
@@ -27,6 +29,7 @@
 //   morse:size { height }   the card's height in CSS px; the window shrinks to it
 //   tray:action { action: "backend.status"|"backend.start"|"backend.stop"|"feature.remove", id? }
 //   settings:set { key: value } · settings:ready
+//   update:restart   install the update that is ready (waits while Morse is working) · update:check
 //   parts:click { id, key }  the person clicked element `key` of part `id` · parts:ready
 //   parts:shape { rects }    where the parts window has something drawn (CSS px); it takes clicks only there
 // window.morse.invoke("settings:set", patch) resolves with the new settings.
@@ -37,12 +40,13 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 const FROM_MAIN = new Set([
   "morse:open", "session.event", "morse:mods", "morse:show-mods", "morse:hide", "morse:parts",
-  "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state",
+  "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state",
 ]);
 const TO_MAIN = new Set([
   "morse:submit", "morse:cancel", "morse:answer", "morse:keep", "morse:undo",
   "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size",
   "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "account:action",
+  "update:restart", "update:check",
 ]);
 const INVOKE = new Set(["settings:set", "account:action"]);
 

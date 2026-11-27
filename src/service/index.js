@@ -35,10 +35,10 @@ export async function startDaemon({ composition, log, telemetry } = {}) {
   const s = await settings.load();
   const tel = telemetry || createTelemetry({ source: "service", enabled: s.telemetry !== false, log: logger });
 
-  const service = await createService({ composition, log: logger, settings, telemetry: tel });
+  let stopping = false;
+  const service = await createService({ composition, log: logger, settings, telemetry: tel, onShutdown: (why) => shutdown(`asked: ${why}`) });
   await service.start();
 
-  let stopping = false;
   const shutdown = async (why, code = 0) => {
     if (stopping) return; stopping = true;
     logger(`shutting down (${why})`);

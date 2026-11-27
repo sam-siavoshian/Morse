@@ -12,8 +12,8 @@ import {
 import { ScreenHeader, WorkspacePageContainer } from "@sam/design-system/patterns";
 import {
   AccessibilityIcon, ActivityIcon, AppWindowIcon, BlocksIcon, BrainIcon, CalendarSyncIcon, CheckIcon, CloudOffIcon, CoinsIcon, CpuIcon, DatabaseIcon,
-  EllipsisIcon, GlobeIcon, HammerIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, LogOutIcon, MailIcon, MessageSquareTextIcon, MicIcon,
-  MicOffIcon, PlayIcon, PlusIcon, PowerIcon, RefreshCwIcon, ServerIcon, SparklesIcon, SquareIcon, Trash2Icon, UserRoundIcon,
+  DownloadIcon, EllipsisIcon, GlobeIcon, HammerIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, LogOutIcon, MailIcon, MessageSquareTextIcon, MicIcon,
+  MicOffIcon, PlayIcon, PlusIcon, PowerIcon, RefreshCwIcon, RotateCwIcon, ServerIcon, SparklesIcon, SquareIcon, Trash2Icon, UserRoundIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
@@ -22,8 +22,8 @@ import { morse } from "../lib/bridge";
 import { hotkeyKeys } from "../lib/keys";
 import { Brand, IconSelect, type IconOption } from "../lib/marks";
 import {
-  FEATURE_STATUS, creditCount, dollars, readAccount, readBackend, shortDate,
-  type AccountView, type BackendView, type Feature, type Offer, type Settings,
+  FEATURE_STATUS, creditCount, dollars, readAccount, readBackend, readUpdate, shortDate,
+  type AccountView, type BackendView, type Feature, type Offer, type Settings, type UpdateView,
 } from "./model";
 
 type Page = "backend" | "account" | "settings";
@@ -35,11 +35,13 @@ export function MorseWindow() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [page, setPage] = useState<Page>(() => pageFrom(new URLSearchParams(location.search).get("page")));
   const [saved, setSaved] = useState<{ text: string; tone: StatusLineTone }>({ text: "", tone: "" });
+  const [update, setUpdate] = useState<UpdateView | null>(null);
 
   useEffect(() => {
     const offs = [
       morse.on("settings:state", (s) => setSettings(s || {})),
       morse.on("settings:page", (p) => setPage(pageFrom(p?.page))),
+      morse.on("update:state", (u) => { const v = readUpdate(u); if (v) setUpdate(v); }),
     ];
     morse.send("settings:ready");
     return () => offs.forEach((off) => off());
@@ -76,7 +78,7 @@ export function MorseWindow() {
       />
       <ScrollArea className="min-h-0 flex-1">
         <WorkspacePageContainer>
-          {page === "backend" ? <FeaturesPage /> : page === "account" ? <AccountPage /> : <SettingsPage settings={settings} save={save} />}
+          {page === "backend" ? <FeaturesPage /> : page === "account" ? <AccountPage /> : <SettingsPage settings={settings} save={save} update={update} />}
         </WorkspacePageContainer>
       </ScrollArea>
     </div>
@@ -453,7 +455,7 @@ const RUN: readonly IconOption<string>[] = [
   { value: "off", label: "Off", icon: <PowerIcon /> },
 ];
 
-function SettingsPage({ settings, save }: { settings: Settings | null; save: Save }) {
+function SettingsPage({ settings, save, update }: { settings: Settings | null; save: Save; update: UpdateView | null }) {
   if (!settings) return <LoadingState variant="rows" count={4} label="Loading" />;
   return (
     <>
@@ -498,6 +500,42 @@ function SettingsPage({ settings, save }: { settings: Settings | null; save: Sav
           control={<Switch checked={settings.telemetry !== false} aria-label="Share usage and crash reports" onCheckedChange={(on) => save({ telemetry: on })} />}
         />
       </ListGroup>
+      {update ? <ListGroup><UpdateRow update={update} /></ListGroup> : null}
     </>
   );
+}
+
+// Morse's own version, and its update: found, downloading, ready to install.
+// Trouble checking (offline, the feed down) is never shown: the row stays as
+// it was, and the shell logs it.
+function UpdateRow({ update: u }: { update: UpdateView }) {
+  const check = <Button variant="outline" size="sm" onClick={() => morse.send("update:check")}><RefreshCwIcon /> Check now</Button>;
+  const row = { media: <Icon><DownloadIcon /></Icon>, title: `Morse ${u.version}` };
+  switch (u.state) {
+    case "off":
+      return <ListRow {...row} description="This copy of Morse doesn’t update itself." />;
+    case "checking":
+      return <ListRow {...row} status={<StatusNote tone="working">Checking…</StatusNote>} />;
+    case "downloading":
+      return <ListRow {...row} status={<StatusNote tone="working">Downloading {u.next ? `Morse ${u.next}` : "the update"}…</StatusNote>} />;
+    case "up-to-date":
+      return <ListRow {...row} status={<StatusLabel tone="success" animate={false}>Up to date</StatusLabel>} control={check} />;
+    case "ready":
+      return u.restartPending ? (
+        <ListRow
+          {...row}
+          description={`Morse ${u.next} installs when Morse finishes the current request.`}
+          status={<StatusNote tone="working">Waiting to restart…</StatusNote>}
+        />
+      ) : (
+        <ListRow
+          {...row}
+          description={`Morse ${u.next} installs when you restart or quit Morse.`}
+          status={<StatusLabel tone="info" animate={false}>Update ready</StatusLabel>}
+          control={<Button variant="primary" size="sm" onClick={() => morse.send("update:restart")}><RotateCwIcon /> Restart to update</Button>}
+        />
+      );
+    default:
+      return <ListRow {...row} control={check} />;
+  }
 }

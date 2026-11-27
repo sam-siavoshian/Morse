@@ -1,0 +1,144 @@
+name: Release
+
+# Builds the Morse app for macOS, Windows and Linux, and uploads the packages
+# and the latest*.yml files the app checks for updates to the update feed.
+# Runs on a version tag (v2.0.1) or by hand, never on a pull request.
+# docs/dev/releasing.md says how to cut a release and what to set up.
+#
+# Settings (repository Settings → Secrets and variables → Actions):
+#   variables  MORSE_UPDATE_URL   the feed: the https:// folder the app reads
+#              FEED_S3_BUCKET, FEED_S3_PREFIX, FEED_S3_ENDPOINT, FEED_S3_REGION
+#   secrets    FEED_S3_ACCESS_KEY_ID, FEED_S3_SECRET_ACCESS_KEY   write access to the feed
+#              MAC_CSC_LINK, MAC_CSC_KEY_PASSWORD                  Developer ID Application certificate
+#              APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID  notarization
+#              WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD                  Windows code signing certificate
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload to the update feed (off: build only, the packages stay on the run)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Versions agree
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: app/package.json, src/service/version.js and the tag say the same version
+        shell: bash
+        env:
+          FEED: ${{ vars.MORSE_UPDATE_URL }}
+        run: |
+          app=$(node -p "require('./app/package.json').version")
+          svc=$(node --input-type=module -e "import('./src/service/version.js').then(m => console.log(m.VERSION))")
+          echo "app $app, service $svc, ref $GITHUB_REF_NAME"
+          [ "$app" = "$svc" ] || { echo "::error::app/package.json ($app) and src/service/version.js ($svc) differ"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$app" ]; then echo "::error::tag $GITHUB_REF_NAME isn't v$app"; exit 1; fi
+          case "$FEED" in https://*) ;; *) echo "::error::set the MORSE_UPDATE_URL variable to the feed's https:// address"; exit 1;; esac
+          echo "version=$app" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install the packaging tools
+        run: npm ci
+        working-directory: app
+      # app/ui (the built pages) is committed, so the private design kit isn't needed here.
+      - name: Package
+        working-directory: app
+        shell: bash
+        env:
+          MORSE_UPDATE_URL: ${{ vars.MORSE_UPDATE_URL }}
+          GH_TOKEN: ""                       # electron-builder never publishes; scripts/upload-feed.mjs does
+          # macOS: signing and notarization. Empty secrets leave the package unsigned.
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Windows: signing.
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
+        run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morse-${{ needs.check.outputs.version }}-${{ runner.os }}
+          path: |
+            app/dist/release/*.dmg
+            app/dist/release/*.zip
+            app/dist/release/*.exe
+            app/dist/release/*.AppImage
+            app/dist/release/*.blockmap
+            app/dist/release/latest*.yml
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Upload to the update feed
+    needs: [check, build]
+    if: github.event_name == 'push' || inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Add required reviewers to this environment (Settings → Environments) to approve each release by hand.
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: morse-${{ needs.check.outputs.version }}-*
+          path: release
+          merge-multiple: true
+      - name: Upload (packages first, latest*.yml last)
+        env:
+          FEED_S3_BUCKET: ${{ vars.FEED_S3_BUCKET }}
+          FEED_S3_PREFIX: ${{ vars.FEED_S3_PREFIX }}
+          FEED_S3_ENDPOINT: ${{ vars.FEED_S3_ENDPOINT }}
+          AWS_REGION: ${{ vars.FEED_S3_REGION || 'auto' }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.FEED_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.FEED_S3_SECRET_ACCESS_KEY }}
+        run: |
+          ls -la release
+          node app/scripts/upload-feed.mjs release
+      - name: Check the feed answers with this version
+        env:
+          FEED: ${{ vars.MORSE_UPDATE_URL }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          for f in latest.yml latest-mac.yml latest-linux.yml; do
+            got=$(curl -fsSL "${FEED%/}/$f" | sed -n 's/^version: //p')
+            echo "$f: $got"
+            [ "$got" = "$VERSION" ] || { echo "::error::$f says $got, not $VERSION"; exit 1; }
+          done

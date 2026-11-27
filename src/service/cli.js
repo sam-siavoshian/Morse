@@ -22,6 +22,7 @@ import { isMain } from "../shared/is-main.js";
 import { createClient, ping } from "./client.js";
 import { paint as P, shown, logo } from "./term.js";
 import { paths } from "../shared/paths.js";
+import { VERSION } from "./version.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON = path.join(HERE, "index.js");
@@ -81,8 +82,14 @@ async function cmdStart() {
 async function cmdStop() {
   const { up, status } = await ping();
   if (!up) { console.log("Morse is not running."); return; }
-  try { process.kill(status.pid, "SIGTERM"); }
-  catch (e) { console.error(`Couldn't stop Morse (process ${status.pid}): ${e.message}`); process.exitCode = 1; return; }
+  // Ask it to stop (on Windows a signal can't let it put the apps back first);
+  // a service too old to know `shutdown` gets the signal.
+  const client = createClient();
+  try { await client.call("shutdown", { reason: "morse stop" }); }
+  catch {
+    try { process.kill(status.pid, "SIGTERM"); }
+    catch (e) { console.error(`Couldn't stop Morse (process ${status.pid}): ${e.message}`); process.exitCode = 1; return; }
+  } finally { client.close(); }
   // It puts every app back as it was before it exits; wait for that.
   for (let i = 0; i < 100 && (await ping({ timeout: 300 })).up; i++) await new Promise((r) => setTimeout(r, 100));
   console.log("Morse stopped.");
@@ -320,7 +327,7 @@ export async function main(argv = process.argv.slice(2)) {
     switch (cmd) {
       case undefined: case "status": return await cmdStatus();
       case "-h": case "--help": case "help": return console.log(HELP);
-      case "-v": case "--version": return console.log("morse 2.0.0");
+      case "-v": case "--version": return console.log(`morse ${VERSION}`);
       case "start": return await cmdStart();
       case "stop": return await cmdStop();
       case "do": return await cmdDo(f);
