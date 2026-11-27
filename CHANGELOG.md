@@ -7,6 +7,9 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Draft terms of service and privacy policy** for the paid app, in
+  [docs/legal/](docs/legal/). They are drafts for review and not yet in
+  effect. `docs/privacy.md` now points to the new privacy policy.
 - **A new architecture: a universal shortcut for any app.** Morse no longer
   connects to apps one at a time over the browser's debugging protocol, and you
   no longer open apps "through" Morse. It runs in the background and the shortcut

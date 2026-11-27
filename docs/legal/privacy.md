@@ -1,0 +1,240 @@
+> Draft for the owner to review with a lawyer. Not yet in effect.
+
+# Morse privacy policy
+
+Effective date: [EFFECTIVE DATE]
+
+This policy says what information Morse collects, what stays on your computer, where information goes, and the choices you have. It covers the Morse desktop app, the Morse website, your Morse account, and the online services Morse runs for them ("the service"). The [terms of service](terms.md) use the same words.
+
+## In short
+
+- Your apps, the features Morse builds into them, their data and the Morse server stay on your computer.
+- Morse's online services keep your account, your plan and credits, and what each request used.
+- When you use Morse's models, your request and what the model reads from the app go to OpenAI to build the change.
+- When you use your own AI coding tool, it sends that to its own company under your account with them.
+- Morse collects usage analytics and crash reports. You can turn them off in Settings.
+- Morse doesn't sell your information or use it for ads.
+
+## 1. Who Morse is
+
+[COMPANY LEGAL NAME] ("Morse") is responsible for your information. For the EU and UK GDPR, Morse is the controller.
+
+Address: [COMPANY POSTAL ADDRESS]
+Email: [CONTACT EMAIL]
+
+[EU/UK REPRESENTATIVE: name and address, if the company has no office in the EU or UK and one is required. Remove this line if not needed.]
+
+## 2. What Morse collects
+
+### Your account
+
+- Your email address, and the one-time sign-in codes sent to it.
+- Account details such as when you signed up and last signed in, and your settings for analytics and crash reports.
+
+Accounts and sign-in run on Supabase.
+
+### Payments
+
+- Your plan, the credit packs you buy, what you paid, and when.
+- Billing details that Stripe gives Morse: your name, billing country and postcode, the card brand and its last four digits, and the expiry date.
+
+Stripe processes payments. Your full card number goes to Stripe, never to Morse.
+
+### Usage and credits
+
+For each request that uses Morse's models, Morse records:
+
+- which model was used, how many tokens it read and wrote, and the credits charged;
+- when the request ran, and whether it finished, stopped or failed.
+
+Morse needs this to charge credits and show your balance. Morse's online services pass the content of a request to OpenAI and back to your app; they record the counts above, not the content.
+
+### Usage analytics
+
+The app sends product usage events, such as:
+
+- that you opened the bar, sent a request, kept, changed or undid a feature, or opened a page in the Morse window;
+- the kind of app a feature was for (for example, "built like a web page" or "the app's own program"), and the app's name;
+- which AI tool or model was used, and the credits a request used;
+- your app version, operating system and its version, and a random ID for the install.
+
+Analytics events don't include what you typed or said, the app's code or content, screenshots, or the data your features keep.
+
+**Analytics are on by default.** You can turn them off with a setting in Morse, under Settings. After that, the app stops sending usage events.
+
+### Crash reports
+
+When the app or one of its parts crashes or hits an error, it sends a crash report: the error message, a stack trace, the app version, the operating system, and the random install ID. A stack trace can include file paths on your computer, which may include your user name.
+
+**Crash reports are sent unless you turn them off** in Settings.
+
+### Support
+
+If you email Morse, Morse keeps your email address, what you wrote, and anything you attach.
+
+### The website
+
+The website keeps standard server logs: your IP address, browser, the pages you asked for, and when. See section 9 for cookies.
+
+## 3. What stays on your computer
+
+These stay on your computer. Morse's online services don't receive them, except for what goes to an AI model while it works on a request (section 4):
+
+| What | Where |
+|---|---|
+| The apps you change | Where they are installed. Morse doesn't edit their files. |
+| Your saved features | `~/.morse/mods/` |
+| What Morse learned about each app | `~/.morse/dossiers/` |
+| The Morse server (also called the Morse Backend) and each feature's data | `~/.morse/backend/` |
+| Settings, and any API keys you add | `~/.morse/`, which only your user account can open |
+
+The Morse server runs only on your computer. Only programs on your computer can reach it, and only with a secret key Morse makes for you. A feature can connect only to the websites it lists. What a feature sends to those websites is under their privacy policies.
+
+When you speak instead of typing, Morse uses a speech-to-text program on your computer if you have one. Otherwise it uses the online service you set up, under that service's policy.
+
+## 4. What goes to OpenAI, and when
+
+Morse sends information to OpenAI only while Morse's models work on a request you made. Then OpenAI receives:
+
+- what you typed or said;
+- the app's name and window;
+- what Morse learned about how the app works, worked out on your computer;
+- the app's code and structure that the model reads while it works;
+- screenshots and page content it looks at, which can include whatever the app shows at that moment, such as your messages or documents;
+- the results of the tools it uses, such as the replies of the feature's part on the Morse server.
+
+OpenAI uses this to generate the change. Morse uses OpenAI's API. Under OpenAI's API terms at the time of writing, OpenAI doesn't use API data to train its models by default, and may keep it for up to 30 days to detect abuse. See [OpenAI's privacy policy](https://openai.com/policies/privacy-policy).
+
+What you can do:
+
+- Close or hide anything private in the app before you send a request.
+- Use your own AI coding tool instead.
+
+### Your own AI coding tool
+
+If you choose your own AI coding tool in Settings, such as Claude Code or Codex, Morse gives it the same information, and it sends that to its own company under your account with them: Anthropic for Claude Code, OpenAI for Codex. Morse doesn't receive it. That company's terms and privacy policy apply. Analytics still record that a request ran and which tool was used, unless you turn analytics off.
+
+## 5. How Morse uses information
+
+| Use | Information | Legal basis (EU and UK) |
+|---|---|---|
+| Run your account and sign you in | Account | Contract |
+| Build the features you ask for | Request content sent to OpenAI | Contract |
+| Charge credits, bill you, show your balance | Payments, usage and credits | Contract |
+| Keep tax and accounting records | Payments | Legal obligation |
+| Fix crashes and errors | Crash reports | Legitimate interests: keeping Morse working |
+| Understand how Morse is used, and improve it | Usage analytics | Legitimate interests: improving Morse. You can turn it off. |
+| Stop abuse and fraud, and enforce the terms | Account, usage and credits, logs | Legitimate interests: protecting users and the service |
+| Answer you | Support emails | Contract or legitimate interests |
+| Tell you about changes to the service, the terms or prices | Account | Contract or legal obligation |
+
+Morse doesn't sell your information, share it for advertising, or use it to train AI models. Morse sends marketing email only if you agree to it, and every such email has a link to stop them.
+
+## 6. Who processes information for Morse
+
+These companies process information for Morse, only to provide the service:
+
+| Company | What they do | What they receive |
+|---|---|---|
+| Supabase | Accounts and sign-in | Account |
+| Stripe | Payments | Payments, and your full card details |
+| OpenAI | Morse's models | Request content (section 4) |
+| [ANALYTICS AND CRASH REPORTING PROVIDER, for example PostHog] | Usage analytics and crash reports | Analytics and crash reports |
+| [WEBSITE HOST, for example Vercel] | The website | Website logs |
+| [EMAIL PROVIDER] | Sign-in codes and support email | Email address, support emails |
+
+Morse may also share information:
+
+- when the law requires it, such as a valid court order;
+- to protect people's safety, or Morse's rights, or to stop fraud or abuse;
+- with a company that takes over Morse or the service, which must keep to this policy or tell you first.
+
+## 7. Where information is stored
+
+Morse's online services and its processors store information in [DATA LOCATION: for example "the United States" or "the EU"]. Processors may handle it in other countries too.
+
+When information from the EU, the UK or Switzerland goes to a country without an adequacy decision, Morse uses the European Commission's standard contractual clauses (with the UK addendum), or another transfer method the law allows. You can ask Morse for a copy.
+
+## 8. How long Morse keeps information
+
+| Information | How long |
+|---|---|
+| Account | While your account is open, then deleted within 30 days of closing it |
+| Payment records | 7 years, or as long as tax and accounting law requires |
+| Usage and credits per request | While your account is open, then kept with payment records where needed for billing |
+| Usage analytics | 12 months |
+| Crash reports | 90 days |
+| Support emails | 2 years after the conversation ends |
+| Website logs | 30 days |
+| Request content at OpenAI | Under OpenAI's policy (section 4) |
+
+Morse may keep information longer where the law requires it, or to settle a dispute or stop abuse. Information on your computer stays until you remove it.
+
+## 9. Cookies on the website
+
+The website uses:
+
+- **Needed cookies and storage**, to sign you in and remember your choices, such as light or dark.
+- **Analytics cookies**, to see how the website is used, from the analytics provider in section 6. Where the law requires it, the website asks before setting them, and you can change your choice at any time.
+
+The website doesn't use advertising cookies. You can also block or delete cookies in your browser. The desktop app doesn't use cookies for analytics; it uses the setting in section 2.
+
+## 10. Your rights
+
+Wherever you live, you can:
+
+- **see** the information Morse holds about you;
+- **get a copy** of it in a common format;
+- **correct** it;
+- **delete** it, by closing your account or asking Morse;
+- **turn off** usage analytics and crash reports in Settings;
+- **stop** marketing email.
+
+To use these rights, email [CONTACT EMAIL] from your account's email address. Morse may need to confirm it's you. Morse answers within one month, or sooner where the law requires. It's free.
+
+To delete what's on your computer, remove Morse and the `~/.morse/` folder. Morse can't reach it.
+
+### EU, UK and Swiss residents
+
+Under the GDPR and UK GDPR you also have the right to:
+
+- limit how Morse uses your information;
+- object to uses based on legitimate interests, including analytics;
+- withdraw consent at any time, where Morse relies on it;
+- complain to your data protection authority. In the UK, that's the Information Commissioner's Office.
+
+### California residents
+
+Under the CCPA, as changed by the CPRA:
+
+- In the last 12 months Morse collected: identifiers (email, install ID, IP address), commercial information (plans, packs, credits), internet activity (usage analytics, crash reports, website logs), and the request content sent to OpenAI. The sources, uses and processors are in sections 2 to 6.
+- You can ask to know what Morse collected, to delete it, and to correct it.
+- Morse doesn't sell or share personal information, as the CCPA defines those words, and doesn't use sensitive personal information for anything beyond providing the service.
+- Morse won't treat you differently for using these rights.
+- Someone you authorise can make a request for you. Morse may ask them for proof.
+
+Other US states give similar rights. Morse offers them to everyone in the US.
+
+## 11. Children
+
+Morse isn't made for children. It isn't for anyone under 13, or under 16 in the EEA, and Morse doesn't knowingly collect information from them. The terms also require account holders to be adults. If you think a child has given Morse information, email [CONTACT EMAIL] and Morse will delete it.
+
+## 12. Security
+
+- Information travels to and from Morse's online services over encrypted connections.
+- Morse's processors encrypt stored information.
+- Sign-in uses one-time codes sent to your email, not passwords.
+- Morse limits who can see information to the people who need it to run the service.
+- On your computer, Morse's folder is readable only by your user account, and the Morse server accepts only programs on your computer that have its secret key.
+
+No system is perfectly secure. If a breach affects your information, Morse will tell you and the authorities as the law requires.
+
+## 13. Changes to this policy
+
+Morse may change this policy. For a change that matters, Morse will tell you at least 30 days before it applies, by email or in the app. The date at the top shows the current version.
+
+## 14. Contact
+
+[COMPANY LEGAL NAME]
+[COMPANY POSTAL ADDRESS]
+Email: [CONTACT EMAIL]

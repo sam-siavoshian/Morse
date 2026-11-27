@@ -93,7 +93,7 @@ itself only partly worked, and none has been tried on other apps yet.
   Morse learned about the app to its own AI service (Anthropic or OpenAI),
   under your account with them.
 
-More: [Privacy](docs/privacy.md).
+More: [Privacy policy](docs/legal/privacy.md) and [terms of service](docs/legal/terms.md).
 
 ## Limits
 
