@@ -13,7 +13,7 @@
 // the key and the balance, MORSE_MODELS_URL points this runner at it instead
 // (same Responses API shape), and the app never sees a provider key.
 
-import { TOOL_DEFS, boundText } from "../tools.js";
+import { TOOL_DEFS, resultText } from "../tools.js";
 import { ToolError } from "../bridge.js";
 import { skillsText } from "../skills/index.js";
 import { FILE_TOOLS, fileHandlers } from "./api.js";
@@ -35,14 +35,14 @@ function toolList() {
 }
 
 // One tool result: text for the model, plus an image it should look at.
-function resultOf(callId, value) {
+function resultOf(callId, value, tool) {
   if (value && typeof value === "object" && value.__image) {
     return [
       { type: "function_call_output", call_id: callId, output: "The picture follows." },
       { role: "user", content: [{ type: "input_image", image_url: `data:${value.__image.mimeType};base64,${value.__image.data}` }] },
     ];
   }
-  return [{ type: "function_call_output", call_id: callId, output: boundText(value === undefined ? null : value) }];
+  return [{ type: "function_call_output", call_id: callId, output: resultText(tool, value) }];
 }
 
 async function call(ctx, body, signal) {
@@ -119,9 +119,9 @@ export async function runOpenAI(ctx) {
       try {
         const fn = Object.hasOwn(all, c.name) ? all[c.name] : null;
         if (!fn) throw new ToolError(`Unknown tool: ${c.name}`);
-        return resultOf(c.call_id, await fn(c._args || {}));
+        return resultOf(c.call_id, await fn(c._args || {}), c.name);
       } catch (e) {
-        return [{ type: "function_call_output", call_id: c.call_id, output: `Error: ${e?.message || String(e)}` }];
+        return [{ type: "function_call_output", call_id: c.call_id, output: resultText(c.name, `Error: ${e?.message || String(e)}`, { error: true }) }];
       }
     }));
     for (const c of calls) delete c._args;

@@ -14,7 +14,7 @@
 
 import path from "node:path";
 import { promises as fs } from "node:fs";
-import { TOOL_DEFS, boundText } from "../tools.js";
+import { TOOL_DEFS, resultText } from "../tools.js";
 import { inWorkspace, ToolError } from "../bridge.js";
 import { skillsText } from "../skills/index.js";
 
@@ -80,11 +80,11 @@ export function fileHandlers(workspace) {
   };
 }
 
-function resultContent(value) {
+function resultContent(value, tool) {
   if (value && typeof value === "object" && value.__image) {
     return [{ type: "image", source: { type: "base64", media_type: value.__image.mimeType, data: value.__image.data } }];
   }
-  return [{ type: "text", text: boundText(value === undefined ? null : value) }];
+  return [{ type: "text", text: resultText(tool, value) }];
 }
 
 export async function runApi(ctx) {
@@ -124,9 +124,9 @@ export async function runApi(ctx) {
       try {
         const fn = Object.hasOwn(all, u.name) ? all[u.name] : null;
         if (!fn) throw new ToolError(`Unknown tool: ${u.name}`);
-        return { type: "tool_result", tool_use_id: u.id, content: resultContent(await fn(u.input || {})) };
+        return { type: "tool_result", tool_use_id: u.id, content: resultContent(await fn(u.input || {}), u.name) };
       } catch (e) {
-        return { type: "tool_result", tool_use_id: u.id, content: [{ type: "text", text: e?.message || String(e) }], is_error: true };
+        return { type: "tool_result", tool_use_id: u.id, content: [{ type: "text", text: resultText(u.name, e?.message || String(e), { error: true }) }], is_error: true };
       }
     }));
     messages.push({ role: "user", content: results });

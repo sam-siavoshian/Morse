@@ -12,7 +12,7 @@
 
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
-import { TOOL_DEFS, toolDef } from "./tools.js";
+import { TOOL_DEFS, toolDef, resultText } from "./tools.js";
 import { toMcpResult, bridgeCall, ToolError } from "./bridge.js";
 
 export const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -46,10 +46,10 @@ export async function handleRpc(msg, { call, signal } = {}) {
       const name = params?.name;
       if (!toolDef(name)) return err(-32602, `Unknown tool: ${name}`);
       try {
-        return ok(toMcpResult(await call(name, params?.arguments || {}, signal)));
+        return ok(toMcpResult(await call(name, params?.arguments || {}, signal), name));
       } catch (e) {
         // A failed tool is a result the model reads and recovers from.
-        const text = e instanceof ToolError ? e.message : `Tool error: ${e?.message || e}`;
+        const text = resultText(name, e instanceof ToolError ? e.message : `Tool error: ${e?.message || e}`, { error: true });
         return ok({ content: [{ type: "text", text }], isError: true });
       }
     }

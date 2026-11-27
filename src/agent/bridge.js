@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
-import { boundText, MAX_IMAGE_BASE64_CHARS } from "./tools.js";
+import { resultText, MAX_IMAGE_BASE64_CHARS } from "./tools.js";
 import { codeFor } from "../rea/code.js";
 
 export class ToolError extends Error {}
@@ -319,12 +319,13 @@ function asImage(img) {
   return { __image: { data, mimeType } };
 }
 
-// A handler value as MCP tools/call content, text bounded.
-export function toMcpResult(value) {
+// A handler value as MCP tools/call content, text bounded, and fenced as app
+// data when `tool` reads the app (tools.js APP_DATA_TOOLS).
+export function toMcpResult(value, tool = null) {
   if (value && typeof value === "object" && value.__image) {
     return { content: [{ type: "image", data: value.__image.data, mimeType: value.__image.mimeType }] };
   }
-  return { content: [{ type: "text", text: boundText(value === undefined ? null : value) }] };
+  return { content: [{ type: "text", text: resultText(tool, value) }] };
 }
 
 // Run one call against the handler table. Never throws.
