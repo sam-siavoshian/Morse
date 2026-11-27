@@ -12,6 +12,7 @@ New here? Start with [Getting started](getting-started.md).
 | [The Morse app](desktop-app.md) | The shortcut, the bar over your app, and the Morse window |
 | [Your features](features.md) | Turn saved features on or off, remove them, share them |
 | [The Morse server](morse-backend.md) | The small program on your computer that runs your features' behind-the-scenes work |
+| [Models and credits](models-and-credits.md) | Morse's models, credits, your account and buying more |
 | [Privacy](privacy.md) | What leaves your computer, and when |
 | [Troubleshooting](troubleshooting.md) | What a message means and what to do |
 

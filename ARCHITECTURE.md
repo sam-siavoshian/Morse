@@ -55,6 +55,9 @@ src/agent/      briefing, agent runners, the `morse` MCP server
 src/backend/    Morse Backend manager + client (start, stop, deploy feature)
 src/service/    the daemon: sessions, JSON-RPC API, CLI (`morse`)
 src/shared/     paths (~/.morse), logging, errors, small utilities
+src/account/    the Morse account (Supabase) and which credits a run spends
+src/billing/    the local credit ledger, and the plans and packs for sale
+supabase/       accounts, credit ledger and Stripe functions (docs/models-and-credits.md)
 backend/        the Morse Backend server itself + Dockerfile
 app/            desktop shell (Electron): tray, global hotkey, overlay window
 tests/          node --test, one folder per src area
@@ -232,10 +235,13 @@ One daemon per user, JSON-RPC 2.0 over a local socket
 `session.answer` · `mods.list` · `mods.save` · `mods.toggle` · `mods.remove` ·
 `mods.export` · `mods.import` · `backend.status` · `backend.start` ·
 `backend.stop` · `settings.get` · `settings.set` · `doctor` · `ui.overlays` ·
-`ui.click {id, key}` (a click on an overlay part the shell drew).
+`ui.click {id, key}` (a click on an overlay part the shell drew) ·
+`models.list` · `credits.get` · `account.status` · `account.sendCode` ·
+`account.verify` · `account.signOut` · `billing.plans` · `billing.checkout` ·
+`billing.portal` (see docs/models-and-credits.md).
 
 Notifications to subscribers: `session.event` (the agent events above),
-`target.changed`, `mods.changed`, `ui.overlay` (an overlay part to draw, move
+`target.changed`, `mods.changed`, `account.changed`, `ui.overlay` (an overlay part to draw, move
 or remove), `ui.click` (what a click on one did).
 
 The CLI (`morse`) and the desktop shell (`app/`) are both thin clients of this

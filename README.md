@@ -30,8 +30,8 @@ Each feature can have three parts:
 | **Its data** | What the feature keeps, on your computer | The lyrics for each song, so each one is done once |
 
 It works on any app on Mac, Windows or Linux, not only web-based ones.
-Everything runs on your computer. There's no Morse account, and Morse runs no
-servers of its own.
+Everything runs on your computer. You don't need a Morse account: one is only
+for buying credits for Morse's own models.
 
 ## Start
 
@@ -110,6 +110,7 @@ More: [Privacy](docs/privacy.md).
 - [Docs](docs/README.md): using Morse.
 - [For developers](docs/dev/README.md): how Morse is built.
 - [ARCHITECTURE.md](ARCHITECTURE.md): the full technical design.
+- [Models and credits](docs/models-and-credits.md): Morse's models, credits, accounts and paying.
 
 ## License
 
