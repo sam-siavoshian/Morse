@@ -78,7 +78,7 @@ on the person's computer, because they act on the person's own apps.
 You need the AWS CLI with credentials for the account, the AWS SAM CLI, and
 the Supabase project from `../supabase/README.md`.
 
-1. **Run the migrations** (the billing branch's first, then this one):
+1. **Run the migrations** (all of `supabase/migrations`, in order):
 
    ```sh
    supabase db push
@@ -262,6 +262,6 @@ a full tool loop through it (`tests/integration/cloud-e2e.test.js`).
 - If Supabase can't be reached after a step ran, the step isn't charged; it is
   logged and the charge-failure alarm fires. Before a step, the same outage
   refuses the step, so this can't run on for long.
-- The app still has `spend_credits` (the billing branch) for running Morse's
+- The app still has `spend_credits` (`src/account/credits.js`) for running Morse's
   models with its own key. Once every copy uses the server, revoke it from
   `authenticated`.

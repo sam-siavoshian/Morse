@@ -28,9 +28,9 @@ Email: [CONTACT EMAIL]
 ### Your account
 
 - Your email address, and the one-time sign-in codes sent to it.
-- Account details such as when you signed up and last signed in, and your settings for analytics and crash reports.
+- Account details such as when you signed up and last signed in, and whether your account is suspended.
 
-Accounts and sign-in run on Supabase.
+Accounts and sign-in run on Supabase. The app keeps your signed-in session in `~/.morse/account.json` on your computer, readable only by your user account.
 
 ### Payments
 
@@ -41,31 +41,32 @@ Stripe processes payments. Your full card number goes to Stripe, never to Morse.
 
 ### Usage and credits
 
-For each request that uses Morse's models, Morse records:
+For each step of a request that uses Morse's models, Morse records in your account:
 
 - which model was used, how many tokens it read and wrote, and the credits charged;
-- when the request ran, and whether it finished, stopped or failed.
+- when it ran, and an ID for the step, so a step sent twice is charged once.
 
-Morse needs this to charge credits and show your balance. Morse's online services pass the content of a request to OpenAI and back to your app; they record the counts above, not the content.
+Morse needs this to charge credits, show your balance and keep its limits (such as how many requests you can send a minute). Morse's server passes the content of a request to OpenAI and back to your app. It keeps each step's answer from the model for up to a day, so a step whose answer was lost on the way can be sent again without being charged twice, then deletes it. Its logs keep IDs, counts and errors for 14 days, never the content.
 
 ### Usage analytics
 
 The app sends product usage events, such as:
 
 - that you opened the bar, sent a request, kept, changed or undid a feature, or opened a page in the Morse window;
-- the kind of app a feature was for (for example, "built like a web page" or "the app's own program"), and the app's name;
-- which model was used, and the credits a request used;
-- your app version, operating system and its version, and a random ID for the install.
+- the kind of app a feature was for (for example, "built like a web page" or "the app's own program"), and a one-way code made from the app's ID, so the same app can be counted without its name;
+- which model was used, the tokens and credits a request used, and what it cost Morse;
+- whether you changed a setting, and for the model and this switch, the new value;
+- your app version, operating system and its version, whether you are signed in, and a random ID for the install. Once you sign in, your account ID is used instead, linked to the install ID.
 
-Analytics events don't include what you typed or said, the app's code or content, screenshots, or the data your features keep.
-
-**Analytics are on by default.** You can turn them off with a setting in Morse, under Settings. After that, the app stops sending usage events.
+Analytics events don't include what you typed or said, the app's name, window titles or file paths, the app's code or content, screenshots, or the data your features keep. Morse sends only the events and details on a fixed list, and asks the analytics provider not to work out your location from your IP address.
 
 ### Crash reports
 
-When the app or one of its parts crashes or hits an error, it sends a crash report: the error message, a stack trace, the app version, the operating system, and the random install ID. A stack trace can include file paths on your computer, which may include your user name.
+When the app or one of its parts crashes or hits an error, it sends a crash report: the error message, a stack trace, the app version, the operating system, and the random install ID (or your account ID once you sign in). Before it is sent, Morse removes file paths outside Morse itself, your home folder and user name, web addresses, email addresses and anything that looks like a key.
 
-**Crash reports are sent unless you turn them off** in Settings.
+### One switch
+
+**Usage analytics and crash reports are on by default.** One switch turns both off: Settings, **Share usage and crash reports**. Off, the app stops sending them at once, and drops what it hadn't sent yet.
 
 ### Support
 
@@ -85,15 +86,15 @@ These stay on your computer. Morse's online services don't receive them, except 
 | Your saved features | `~/.morse/mods/` |
 | What Morse learned about each app | `~/.morse/dossiers/` |
 | The Morse server (also called the Morse Backend) and each feature's data | `~/.morse/backend/` |
-| Settings, and any API keys you add | `~/.morse/`, which only your user account can open |
+| Settings, your signed-in session, and keys you give a feature | `~/.morse/`, which only your user account can open |
 
-The Morse server runs only on your computer. Only programs on your computer can reach it, and only with a secret key Morse makes for you. A feature can connect only to the websites it lists. What a feature sends to those websites is under their privacy policies.
+The Morse server runs only on your computer. Only programs on your computer can reach it, and only with a secret key Morse makes for you. A feature can connect only to the websites it lists, and the first time it wants to, Morse asks you. A key you type in for a feature stays on your computer. What a feature sends to those websites is under their privacy policies.
 
 When you speak instead of typing, Morse uses a speech-to-text program on your computer if you have one. Otherwise it uses the online service you set up, under that service's policy.
 
 ## 4. What goes to OpenAI, and when
 
-Morse sends information to OpenAI only while Morse's models work on a request you made. Then OpenAI receives:
+Morse sends information to OpenAI only while Morse's models work on a request you made. It goes through Morse's server, which adds Morse's instructions and calls OpenAI. Then OpenAI receives:
 
 - what you typed or said;
 - the app's name and window;
@@ -132,8 +133,9 @@ These companies process information for Morse, only to provide the service:
 |---|---|---|
 | Supabase | Accounts and sign-in | Account |
 | Stripe | Payments | Payments, and your full card details |
-| OpenAI | Morse's models | Request content (section 4) |
-| [ANALYTICS AND CRASH REPORTING PROVIDER, for example PostHog] | Usage analytics and crash reports | Analytics and crash reports |
+| OpenAI | Morse's models | Request content (section 4), and a one-way code made from your account ID, which OpenAI uses to spot abuse |
+| Amazon Web Services | Morse's server, which runs Morse's models for you | Request content on its way to OpenAI, your account ID, usage and credits |
+| PostHog | Usage analytics and crash reports | Analytics and crash reports |
 | [WEBSITE HOST, for example Vercel] | The website | Website logs |
 | [EMAIL PROVIDER] | Sign-in codes and support email | Email address, support emails |
 
@@ -156,6 +158,8 @@ When information from the EU, the UK or Switzerland goes to a country without an
 | Account | While your account is open, then deleted within 30 days of closing it |
 | Payment records | 7 years, or as long as tax and accounting law requires |
 | Usage and credits per request | While your account is open, then kept with payment records where needed for billing |
+| A step's answer from the model, on Morse's server | Up to 1 day |
+| Morse's server logs (IDs, counts and errors) | 14 days |
 | Usage analytics | 12 months |
 | Crash reports | 90 days |
 | Support emails | 2 years after the conversation ends |

@@ -133,9 +133,9 @@ confined to `~/.morse/work/<session>/`.
   - run code from a shared file: imported features arrive turned off.
 - What it can do inside a session: run code in the app's page through the
   tools, and add a feature to the Morse server with the hosts it declares.
-  The person sees a feature's sites and keys in the Morse window. A prompt
-  before a feature first gets outbound hosts or secrets would be a further
-  step; it is not built.
+  The first deploy that asks for outbound hosts or secrets asks the person in
+  the overlay first, and again for anything new; the Morse window lists each
+  feature's sites and keys.
 
 ## The desktop app (Electron)
 
@@ -161,8 +161,10 @@ spreads by itself. Today Morse ships through npm (`morse-cli`) and the desktop
 app's packaging; the update feed must be served over HTTPS and the app signed
 (Developer ID and notarisation on macOS, Authenticode on Windows) so the OS
 and the updater check the signature. AGENTS.md step 10 asks for a check on
-each OS before the feed is published. There is no in-app updater code in this
-repository yet to review.
+each OS before the feed is published. The in-app updater is `app/updater.js`
+over electron-updater, which checks each download's SHA-512 from the feed;
+the app never runs against a service of another version (`app/daemon.js`).
+Packaging, signing and the feed: `docs/dev/releasing.md`.
 
 ## Files under ~/.morse
 

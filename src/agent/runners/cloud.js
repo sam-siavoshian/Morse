@@ -12,7 +12,7 @@
 //            url?, account?, token?, fetch?, retryDelayMs? }
 //
 // url: MORSE_CLOUD_URL (the Lambda Function URL, see cloud/README.md).
-// account: the Morse account (src/account, the billing branch): its
+// account: the Morse account (src/account): its
 // accessToken() is the Supabase session's access token, which the server
 // checks. token / MORSE_CLOUD_TOKEN: a fixed token, for development.
 //

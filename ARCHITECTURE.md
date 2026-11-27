@@ -57,9 +57,12 @@ src/service/    the daemon: sessions, JSON-RPC API, CLI (`morse`)
 src/shared/     paths (~/.morse), logging, errors, small utilities
 src/account/    the Morse account (Supabase) and which credits a run spends
 src/billing/    the local credit ledger, and the plans and packs for sale
-supabase/       accounts, credit ledger and Stripe functions (docs/models-and-credits.md)
+src/telemetry/  usage, cost and crash reports to PostHog, behind one switch
+supabase/       accounts, credit ledger, abuse controls and Stripe functions
+cloud/          Morse's server for Morse's models (AWS Lambda)
 backend/        the Morse Backend server itself + Dockerfile
-app/            desktop shell (Electron): tray, global hotkey, overlay window
+app/            desktop shell (Electron): tray, global hotkey, overlay window, updater
+site/           the public website (`npm run pages`, deployed by Vercel)
 tests/          node --test, one folder per src area
 ```
 
@@ -281,6 +284,39 @@ parts, never taking the keyboard; `app/README.md`), and the app's own updates.
 The shell only talks to a service of its own version (`src/service/version.js`):
 one of another version is stopped and replaced (`app/daemon.js`,
 `docs/dev/releasing.md`).
+
+## Around the app
+
+What runs outside the person's computer, and what watches over it. Each part
+has its own page; this is the map.
+
+- **Accounts and credits** (`src/account`, `supabase/`): email-code sign-in
+  with Supabase; the session is kept 0600 in `~/.morse/account.json`. Credits
+  are an append-only ledger in Postgres; `src/account/credits.js` is the one
+  place that picks the account's credits (signed in) or the local ledger
+  (signed out). Migrations run in order: accounts and credits, abuse controls
+  (free credits once per confirmed inbox, payment page limits), hosted models,
+  starter credits. `docs/models-and-credits.md`, `supabase/README.md`.
+- **Billing** (`src/billing/plans.js`, `supabase/functions/`): the one list of
+  plans and packs (the edge functions keep a tested copy), Stripe Checkout and
+  the billing portal, and a signed webhook that grants each payment once by its
+  Stripe id and takes refunds and disputes back. `docs/pricing.md`.
+- **Morse's server** (`cloud/`): one model step per call, signed in with the
+  Supabase session. It builds the instructions itself from `src/agent`, calls
+  OpenAI with its own key, charges the step once, and keeps its own limits
+  (per request, per minute, per day). `cloud/README.md`.
+- **Usage and crash reports** (`src/telemetry`): an allowlist of events and
+  properties (`schema.js`), scrubbed errors (`scrub.js`), an install id until
+  sign-in and the account id after (`identify`). One setting, `telemetry`,
+  turns all of it off. `docs/dev/analytics.md`.
+- **Updates and releases** (`app/updater.js`, `app/daemon.js`,
+  `src/service/version.js`): electron-builder packages, a generic update
+  feed, and an app that never runs against a service of another version.
+  `docs/dev/releasing.md`.
+- **The website** (`site/`): static pages built by `npm run pages`; the legal
+  pages render `docs/legal/*.md`.
+- **Security**: who could attack each part and what stops them,
+  `docs/dev/security.md`.
 
 ## Product flow
 

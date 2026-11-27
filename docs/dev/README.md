@@ -18,6 +18,10 @@ version.
   feature.
 - [app/README.md](../../app/README.md): the desktop app and its pages.
 - [Releasing](releasing.md): cutting a release, the update feed, signing.
+- [supabase/README.md](../../supabase/README.md): accounts, the credit ledger,
+  Stripe, and the abuse controls.
+- [cloud/README.md](../../cloud/README.md): Morse's server for Morse's models,
+  on AWS Lambda.
 
 ## Set up
 
