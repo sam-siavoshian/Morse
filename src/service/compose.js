@@ -222,6 +222,7 @@ export function wrapBackend(m, { settings = null } = {}) {
     status: () => m.status(),
     stop: () => m.stop(),
     deployFeature,
+    setSecrets: (values) => (typeof m.setSecrets === "function" ? m.setSecrets(values) : { changed: false }),
     removeFeature: async (id) => { await ensureRunning(); return m.removeFeature(id); },
     features: async () => ((await m.status()).running ? m.listFeatures() : []),
     logs: async (feature) => { await ensureRunning(); return m.logs(feature); },

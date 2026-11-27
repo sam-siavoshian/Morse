@@ -150,6 +150,7 @@ function makeAdapters(opts) {
 function makeBackend() {
   let running = false;
   const features = new Set();
+  const secrets = {};
   const ensureRunning = async () => { running = true; return { url: "http://127.0.0.1:8808", token: "tok", mode: "node", port: 8808 }; };
   return {
     ensureRunning,
@@ -157,6 +158,8 @@ function makeBackend() {
     async stop() { running = false; },
     async deployFeature(dir) { await ensureRunning(); const id = path.basename(String(dir)); features.add(id); return { ok: true, id }; },
     async removeFeature(id) { features.delete(id); return { ok: true }; },
+    async setSecrets(values) { Object.assign(secrets, values); return { changed: true }; },
+    _secrets: secrets,
     async features() { return [...features].map((id) => ({ id, title: id, state: "idle" })); },
     async logs() { return [{ text: "hello" }]; },
     async call(feature, p) { return { status: 200, contentType: "application/json", body: { feature, path: p } }; },
@@ -227,6 +230,15 @@ export function appScript(opts = {}) {
     if (r.includes("backend")) {
       steps.push(() => reply(tool("workspace_write", { path: "csv-export/feature.json", content: JSON.stringify({ id: "csv-export", title: "CSV export", routes: [] }) })));
       steps.push(() => reply(tool("backend_deploy_feature", { dir: "csv-export" })));
+    }
+    // A feature that asks for a site and a key ("weather"), and later one more site ("more"); "radar" asks for one site.
+    for (const id of ["weather", "radar"]) {
+      if (!r.includes(id)) continue;
+      const permissions = id === "weather"
+        ? { hosts: ["api.weather.example", ...(r.includes("more") ? ["tiles.weather.example"] : [])], secrets: ["weather_key"] }
+        : { hosts: ["radar.example"] };
+      steps.push(() => reply(tool("workspace_write", { path: `${id}/feature.json`, content: JSON.stringify({ id, title: id === "weather" ? "Weather" : "Radar", routes: [], permissions }) })));
+      steps.push(() => reply(tool("backend_deploy_feature", { dir: id })));
     }
     if (r.includes("twice")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "first{}" }] })));
     steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css }, ...(r.includes("backend") ? [{ kind: "backend", feature: "csv-export" }] : [])] })));

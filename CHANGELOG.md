@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse asks before a feature connects to a site or uses a key.** The first
+  time a feature on the Morse server wants to reach a website or use one of
+  your keys, the bar asks you, and nothing is set up until you say yes. A key
+  you type there stays on this computer. It asks again only when the feature
+  wants something new.
 - **New prices.** Starter is $10 a month for 1,000 credits and Pro $30 a month
   for 3,300. Packs are $10 for 1,000 credits and $25 for 2,600. A new account
   starts with 250 free credits, up from 100.

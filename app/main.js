@@ -238,9 +238,13 @@ function wireIpc() {
 
   onOverlay("morse:submit", ({ text }) => { const t = str(text); if (t?.trim() && sid()) quiet("session.request", { sessionId: sid(), text: t }); });
   onOverlay("morse:cancel", () => { if (sid()) quiet("session.cancel", { sessionId: sid() }); });
-  onOverlay("morse:answer", ({ id, answer, grant }) => {
+  onOverlay("morse:answer", ({ id, answer, grant, secrets }) => {
     if (!sid()) return;
-    quiet("session.answer", { sessionId: sid(), ...(str(id, 200) && { id }), ...(typeof grant === "boolean" && { grant }), ...(answer != null && { answer: String(answer).slice(0, 2000) }) });
+    // A feature's secrets, typed in its permission prompt: names and values, bounded. They go to the service only.
+    const typed = secrets && typeof secrets === "object" && !Array.isArray(secrets)
+      ? Object.fromEntries(Object.entries(secrets).slice(0, 32).filter(([k, v]) => str(k, 128) && str(v, 8192)))
+      : null;
+    quiet("session.answer", { sessionId: sid(), ...(str(id, 200) && { id }), ...(typeof grant === "boolean" && { grant }), ...(answer != null && { answer: String(answer).slice(0, 2000) }), ...(typed && grant === true && { secrets: typed }) });
   });
   onOverlay("morse:keep", async ({ title }) => {
     if (!sid()) return;

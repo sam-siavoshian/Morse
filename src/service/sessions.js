@@ -30,6 +30,39 @@ import { paths } from "../shared/paths.js";
 import { RpcError, RPC } from "./errors.js";
 import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/index.js";
 
+// ---------------------------------------------------------------- feature permissions
+// What a Morse Backend feature asks for in feature.json permissions: the sites
+// it connects to and the secrets it uses. The first deploy that asks for any
+// asks the person first, with the overlay's permission prompt; what they
+// allowed is kept per feature (~/.morse/backend/granted.json, 0600), so a
+// later deploy that asks for nothing new goes ahead, and one that asks for
+// more asks again, for the new ones only.
+const grantsFile = () => path.join(paths.backend, "granted.json");
+async function readGrants() {
+  try { const v = JSON.parse(await fs.readFile(grantsFile(), "utf8")); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
+async function saveGrant(id, { hosts, secrets }) {
+  const all = await readGrants();
+  const was = all[id] || {};
+  all[id] = { hosts: [...new Set([...(was.hosts || []), ...hosts])], secrets: [...new Set([...(was.secrets || []), ...secrets])] };
+  await fs.mkdir(paths.backend, { recursive: true, mode: 0o700 });
+  const tmp = `${grantsFile()}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(all, null, 2), { mode: 0o600 });
+  await fs.rename(tmp, grantsFile());
+}
+/** The id, title, hosts and secrets a feature folder's feature.json asks for (the backend checks the rest). */
+export async function featureAsks(dir) {
+  let m = {};
+  try { m = JSON.parse(await fs.readFile(path.join(String(dir), "feature.json"), "utf8")) || {}; } catch {}
+  const list = (v, f) => [...new Set((Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && x.trim()).map(f))].slice(0, 32);
+  return {
+    id: typeof m.id === "string" && m.id ? m.id : path.basename(String(dir)),
+    title: typeof m.title === "string" && m.title.trim() ? oneLine(m.title, 80) : null,
+    hosts: list(m.permissions?.hosts, (h) => h.trim().toLowerCase()),
+    secrets: list(m.permissions?.secrets, (s) => s.trim().toLowerCase()),
+  };
+}
+
 const ADAPTER_FOR = { web: "web", native: "native", ui: "ui" };
 const MAX_REQUEST = 4000;
 
@@ -169,7 +202,7 @@ class Session {
     this._life = new AbortController();  // aborted when the session closes
     this._adapters = new Map();     // name -> Promise<{ session, release }>
     this._probes = [];              // exploratory hooks outside the preview: { sess, handle }
-    this._prompts = new Map();      // id -> { kind: "permission"|"question", resolve }
+    this._prompts = new Map();      // id -> { kind: "permission"|"question", resolve, withSecrets? }
     this.preview = null;            // { id, mod, tx, sessions }
     this._previews = 0;
     this._kept = [];                // kept previews the watcher couldn't take over yet; reverted on close
@@ -329,14 +362,19 @@ class Session {
   }
 
   // ---------------------------------------------------------------- prompts
-  prompt(kind, event) {
+  prompt(kind, event, extra = {}) {
     const id = `${kind[0]}${this.id}.${++this._promptSeq}`;
     return new Promise((resolve) => {
-      this._prompts.set(id, { kind, resolve });
+      this._prompts.set(id, { kind, resolve, ...extra });
       this.emit({ ...event, id });
     });
   }
   askPermission(permission) { return this.prompt("permission", { type: "permission", permission }).then((v) => v === true); }
+  // A feature's permission prompt: { grant, secrets } (the values the person typed for the secrets it named).
+  askFeature(permission) {
+    return this.prompt("permission", { type: "permission", permission }, { secretNames: permission.secrets || [] })
+      .then((v) => (v && typeof v === "object" ? v : { grant: v === true, secrets: {} }));
+  }
   ask({ question, choices } = {}) {
     return this.prompt("question", {
       type: "question", question: oneLine(question, 400),
@@ -344,16 +382,23 @@ class Session {
     });
   }
 
-  // { id, grant } answers a permission; { id, answer } answers a question.
-  // Without an id, the oldest prompt waiting.
-  answer({ id, grant, answer } = {}) {
+  // { id, grant, secrets? } answers a permission; { id, answer } answers a
+  // question. Without an id, the oldest prompt waiting. secrets: the values
+  // for a feature's secrets, only the names its prompt asked for.
+  answer({ id, grant, answer, secrets } = {}) {
     if (id != null && typeof id !== "string") throw new RpcError("id must be a string", RPC.invalidParams);
     const key = id ?? this._prompts.keys().next().value;
     const slot = key != null && this._prompts.get(key);
     if (!slot) throw new RpcError("No question is waiting", RPC.app);
     this._prompts.delete(key);
     this.state = "working";
-    if (slot.kind === "permission") slot.resolve(grant === true);
+    if (slot.kind === "permission" && slot.secretNames) {
+      const typed = {};
+      if (grant === true && secrets && typeof secrets === "object") {
+        for (const name of slot.secretNames) if (typeof secrets[name] === "string" && secrets[name].trim()) typed[name] = secrets[name].trim().slice(0, 8192);
+      }
+      slot.resolve({ grant: grant === true, secrets: typed });
+    } else if (slot.kind === "permission") slot.resolve(grant === true);
     else slot.resolve(answer == null ? "" : oneLine(answer, 2000));
     return { ok: true };
   }
@@ -435,6 +480,20 @@ class Session {
       backend: {
         deployFeature: async (dir) => {
           live();
+          // Sites and secrets it hasn't been allowed yet: ask the person first.
+          const asks = await featureAsks(dir);
+          const had = (await readGrants())[asks.id] || {};
+          const hosts = asks.hosts.filter((h) => !(had.hosts || []).includes(h));
+          const secrets = asks.secrets.filter((s) => !(had.secrets || []).includes(s));
+          if (hosts.length || secrets.length) {
+            const r = await this.askFeature({ kind: "feature", feature: asks.title || asks.id, hosts, secrets });
+            live();
+            if (!r.grant) {
+              throw new RpcError(`The person didn't allow ${asks.title || asks.id} to ${[hosts.length && `connect to ${hosts.join(", ")}`, secrets.length && `use ${secrets.join(", ")}`].filter(Boolean).join(" or ")}. Build it without that, or say plainly what is missing.`, RPC.permission);
+            }
+            if (Object.keys(r.secrets).length && typeof this.comp.backend.setSecrets === "function") await this.comp.backend.setSecrets(r.secrets);
+            await saveGrant(asks.id, { hosts, secrets });
+          }
           const before = new Set(((await this.comp.backend.features?.().catch(() => null)) || []).map((f) => f?.id || f));
           const r = await this.comp.backend.deployFeature(dir);
           const id = r?.id || path.basename(String(dir));

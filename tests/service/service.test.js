@@ -244,6 +244,49 @@ test("a backend part needs its feature deployed, then applies with the mod", asy
   assert.equal(started.token, undefined, "the bearer token never leaves the daemon");
 });
 
+test("a feature's sites and secrets: the first deploy asks the person, the same again doesn't, more asks for the new ones", async (t) => {
+  const s = await openSession(t);
+  // First time: the overlay's permission prompt, with what the feature asks for.
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "weather in the sidebar" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission, { kind: "feature", feature: "Weather", hosts: ["api.weather.example"], secrets: ["weather_key"] });
+  assert.deepEqual((await s.client.call("backend.status")).features, [], "nothing is deployed before the person answers");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: true, secrets: { weather_key: " k-123 ", other: "not asked for" } });
+  await s.c.waitFor("done");
+  assert.deepEqual((await s.client.call("backend.status")).features, ["weather"]);
+  assert.deepEqual(s.composition.backend._secrets, { weather_key: "k-123" }, "only the secrets it asked for, as typed");
+
+  // The same again: no prompt.
+  let mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "weather again" });
+  await s.c.waitFor("done", { from: mark });
+  assert.equal(s.c.byType("permission").length, 1, "asked once");
+
+  // One more site: asked again, for that site only.
+  mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "more weather" });
+  const again = await s.c.waitFor("permission", { from: mark });
+  assert.deepEqual(again.permission, { kind: "feature", feature: "Weather", hosts: ["tiles.weather.example"], secrets: [] });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: again.id, grant: true });
+  await s.c.waitFor("done", { from: mark });
+});
+
+test("a feature's sites refused: it isn't deployed, and the model is told why", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "radar" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission.hosts, ["radar.example"]);
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  await s.c.waitFor("done");
+  assert.deepEqual((await s.client.call("backend.status")).features, []);
+  const told = s.composition.agent.sdk.calls.find((c) => c.results.some((r) => /didn't allow Radar to connect to radar\.example/.test(r.text)));
+  assert.ok(told, "the deploy's error reached the model");
+  // Refused isn't remembered as allowed: the next deploy asks again.
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "radar please" });
+  await s.c.waitFor("permission", { from: mark });
+});
+
 test("undo takes a feature the agent deployed for the change off the Morse Backend; keep leaves it", async (t) => {
   const s = await openSession(t);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "backend csv export" });

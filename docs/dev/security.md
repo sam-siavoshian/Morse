@@ -69,6 +69,7 @@ The CLI and the desktop app talk to Morse in the background over
 | Steal the token | It stays in Node: the token file and `manager.json` are 0600, it isn't passed on argv (env only), never forwarded to a feature, and never sent to a page or injected code (`morse.backend()` calls go through Morse) |
 | Path tricks to reach the management API from a feature path | `src/backend/index.js` `call` refuses `..`, encoded dots and slashes; the server routes `/f/<id>/…` only to that feature |
 | Path traversal in a deploy | `registry.js` `safeRel` refuses absolute paths, `..`, backslashes; files are written to a staging folder first |
+| The model deploys a feature that talks to a site or reads a key the person never agreed to | The first deploy that lists hosts or secrets asks the person in the overlay (`sessions.js` deployFeature); what they allowed is kept per feature in `~/.morse/backend/granted.json` (0600), and anything new asks again. A refusal deploys nothing. Typed keys go to `~/.morse/backend/secrets.json` (0600) and reach the server as an environment variable, never argv |
 
 ## Feature workers
 

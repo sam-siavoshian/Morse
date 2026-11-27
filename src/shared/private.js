@@ -11,7 +11,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
-export const SECRET_FILES = ["settings.json", "credits.json", "account.json", "backend/token", "backend/manager.json"];
+export const SECRET_FILES = ["settings.json", "credits.json", "account.json", "install-id", "backend/token", "backend/manager.json", "backend/secrets.json", "backend/granted.json"];
 
 export async function lockDownHome({ home, platform = process.platform, umask = true } = {}) {
   if (platform === "win32") return { locked: false };
