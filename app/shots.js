@@ -112,6 +112,8 @@ const WINDOW = [
   ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
   ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
   ["window-settings", "Settings: shortcut, built by, model, voice to text, server, sign in, motion", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-settings-update-ready", "Settings: an update is downloaded and ready, Restart to update", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.0", state: "ready", next: "2.0.1", percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.0"); }],
+  ["window-settings-update-current", "Settings: Morse is up to date", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.0", state: "up-to-date", next: null, percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.0"); }],
 ];
 
 // ---------------------------------------------------------------- driving
@@ -127,7 +129,7 @@ ipcMain.on("morse:size", (_e, { height }) => {
   const h = Math.max(120, Math.min(Math.round(height), OVERLAY_SIZE.height));
   if (h !== b.height) overlayWin.setBounds({ ...b, y: b.y + b.height - h, height: h });
 });
-for (const ch of ["morse:answer", "morse:keep", "morse:undo", "morse:cancel", "morse:close", "morse:mod", "morse:interactive", "tray:action", "settings:ready", "morse:ready", "morse:settings"]) ipcMain.on(ch, (_e, p) => sent.push([ch, p]));
+for (const ch of ["morse:answer", "morse:keep", "morse:undo", "morse:cancel", "morse:close", "morse:mod", "morse:interactive", "tray:action", "settings:ready", "morse:ready", "morse:settings", "update:restart", "update:check"]) ipcMain.on(ch, (_e, p) => sent.push([ch, p]));
 let settingsNow = { ...SETTINGS };
 ipcMain.handle("settings:set", (_e, patch) => (settingsNow = { ...settingsNow, ...patch }));
 
@@ -152,6 +154,12 @@ async function openSelect(win, name) {
 }
 async function events(o, list) { for (const e of list) { o.win.webContents.send("session.event", ev(e)); await sleep(90); } await sleep(700); }
 async function settingsState(w, s) { settingsNow = { ...s }; w.webContents.send("settings:state", s); await sleep(500); }
+async function updateState(w, u) { w.webContents.send("update:state", u); await sleep(300); }
+// Scroll the row with this title into view (the Morse window scrolls; the capture is what is on screen).
+async function reveal(win, title) {
+  await win.webContents.executeJavaScript(`[...document.querySelectorAll("h3")].find((h) => h.textContent.trim() === ${JSON.stringify(title)})?.scrollIntoView({ block: "end" })`);
+  await sleep(300);
+}
 async function backendState(w, v) { w.webContents.send("morse:state", v); await sleep(600); }
 async function type(win, text) { win.webContents.insertText(text); await sleep(250); }
 async function key(win, keyCode) {

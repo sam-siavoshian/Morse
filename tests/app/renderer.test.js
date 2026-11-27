@@ -322,6 +322,31 @@ test("the Morse window says so when the shell doesn't answer about the features"
   });
 });
 
+test("the Morse window: Morse's version and its update, Restart to update, Check now", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await o.emit("update:state", { version: "2.0.0", state: "checking", next: null, percent: null, restartPending: false });
+    await o.p.getByRole("radio", { name: "Settings" }).click();
+    await o.p.getByText("Morse 2.0.0").waitFor();
+    await o.p.getByText("Checking…").waitFor();
+    await o.emit("update:state", { version: "2.0.0", state: "up-to-date", next: null, percent: null, restartPending: false });
+    await o.p.getByText("Up to date").waitFor();
+    await o.p.getByRole("button", { name: "Check now" }).click();
+    assert.ok((await o.sent()).some(([c]) => c === "update:check"));
+    await o.emit("update:state", { version: "2.0.0", state: "downloading", next: "2.0.1", percent: 40, restartPending: false });
+    await o.p.getByText("Downloading Morse 2.0.1…").waitFor();
+    await o.emit("update:state", { version: "2.0.0", state: "ready", next: "2.0.1", percent: null, restartPending: false });
+    await o.p.getByText("Update ready").waitFor();
+    await o.p.getByRole("button", { name: "Restart to update" }).click();
+    assert.ok((await o.sent()).some(([c]) => c === "update:restart"));
+    await o.emit("update:state", { version: "2.0.0", state: "ready", next: "2.0.1", percent: null, restartPending: true });
+    await o.p.getByText("Waiting to restart…").waitFor();
+    assert.equal(await o.p.getByRole("button", { name: "Restart to update" }).count(), 0);
+    const text = await o.text();
+    assert.doesNotMatch(text, /!|error|failed/i, "calm words, no errors");
+  });
+});
+
 test("parts: draws a mod's overlay parts at their rects, reports clicks and where it drew", async (t) => {
   await withPage(t, "parts", async (o) => {
     assert.ok((await o.sent()).some(([c]) => c === "parts:ready"));
