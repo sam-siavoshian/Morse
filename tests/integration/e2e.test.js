@@ -145,6 +145,7 @@ async function startService(t) {
   const sdk = scriptedSdk(script(gate));
   const composition = {
     ...real,
+    targets: { ...real.targets, relaunch: (tg, spec, o) => { console.log("E2E-DIAG relaunch spec " + JSON.stringify(spec)); return real.targets.relaunch(tg, spec, o); } }, // TEMP win32 diagnostic
     rea: { ensureRea: async () => ({ ok: true }), loadDossier: async () => null, buildDossier: async (tg) => ({ summary: `${tg.name}: a browser page`, limits: [] }), reaMcpConfig: () => null },
     agent: { runAgent: (o) => runAgent({ ...o, runner: "api", deps: { ...o.deps, sdk, detectOpts: { api: { apiKey: "scripted" } } } }) },
   };
@@ -246,5 +247,19 @@ test("an app started without a debugging port: Morse asks, reopens it once, and 
   const [info] = (await client.call("session.list")).filter((s) => s.id === opened.sessionId);
   assert.notEqual(info.target.pid, child.pid, "the session follows the reopened process");
   t.after(() => { try { process.kill(info.target.pid, "SIGKILL"); } catch {} });
-  await waitUntil(async () => (await seen({ pid: info.target.pid }))?.ad === "none", 10000, "the reopened app shows the change").catch((e) => { throw new Error(`${e.message} (${lastLook})`); });
+  await waitUntil(async () => (await seen({ pid: info.target.pid }))?.ad === "none", 10000, "the reopened app shows the change").catch(async (e) => {
+    // TEMP win32 diagnostic
+    let diag = "";
+    try {
+      const row = createHost().process.listProcesses().find((p) => p.pid === info.target.pid);
+      diag += `\nCMD(orig ${child.pid}, new ${info.target.pid}): ${row?.cmd}`;
+      const port = await devtoolsPort({ pid: info.target.pid });
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      diag += `\nLIST: ${JSON.stringify(list.map((x) => [x.type, x.url, x.title]))}`;
+      diag += `\nDOC: ${JSON.stringify(await pageEval({ pid: info.target.pid }, "document.readyState + ' ' + location.href + ' ' + document.documentElement.outerHTML.slice(0, 600)"))}`;
+    } catch (x) { diag += `\nDIAG ERR ${x?.stack || x}`; }
+    diag += `\nEVENTS: ${JSON.stringify(c.events).slice(0, 6000)}`;
+    console.log("E2E-DIAG" + diag.replace(/\n/g, "\nE2E-DIAG "));
+    throw new Error(`${e.message} (${lastLook})`);
+  });
 });
