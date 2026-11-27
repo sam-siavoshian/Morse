@@ -1,0 +1,109 @@
+# Skill: changing a native app's running code
+
+Read this before you hook, call or replace anything in a native program (ELF,
+Mach-O, PE, Qt, GTK, .NET apphost — anything the `native` adapter attaches to).
+It is the recipe that works, and the rules that keep the app alive. Most failed
+native features failed the same way: a big injected script, never seen running,
+that hooked the wrong code or crashed the app. Small and confirmed wins.
+
+## 1. The recipe — in this order, one step at a time
+
+1. **Find the code.** `native_find_function` by a **string** the behaviour shows
+   or records (a label, a message, a log line), or by **name** when the binary
+   keeps symbols (toolkit apps often export their signal handlers:
+   `on_*_clicked`, `*_activate`, `*_changed`, `*_cb`). The program's own
+   functions come first; `import:true` rows are library functions.
+2. **Read it.** `native_function_code` (pseudocode). Look for two things: the
+   function that runs when the behaviour happens, and an **accessor** the app
+   already has for the value you need (a function that returns the current
+   text, number, file name, item). Calling the app's own accessor is far more
+   robust than reading raw struct offsets or stack slots.
+3. **Target it.** An exported function: `{kind:"export", symbol}`. Otherwise
+   `native_resolve` the static address and use the `target` it returns.
+4. **Observe it, tiny.** `native_hook` with a one-line body, e.g.
+   `onEnter: "emit({ hit: 1 })"`. Nothing else yet.
+5. **Trigger it yourself.** Make the app run that code: find the control with
+   `ui_tree` and press it with `ui_act` (a calculator key, a menu item, a view
+   switch — anything that creates, sends and deletes none of the person's data;
+   put back what it leaves on screen afterwards). If only a real action on their
+   data would trigger it (saving a file, sending a message), ask the person to
+   do it once with `ask_user`. Then `native_events`: your `emit` arrived and the
+   hook's `hits` went up ⇒ right function. `hits: 0` ⇒ wrong function: go back
+   to step 1 with another candidate instead of adding logic.
+6. **Read the value.** In that hook, get what the feature needs (usually in
+   `onLeave`, after the app did its work) through the app's accessor
+   (`morse.call(...)`, below) and `emit` it. Trigger again and compare with what
+   the app shows (`screenshot`, `ui_tree`). Fix until they match.
+7. **Wire the backend and preview.** Add `morse.backend("<id>").post(...)` to
+   that body, then `mod_preview` the native part **plus** the backend part. The
+   result's `native.hooks` lists each hook; trigger the behaviour once more and
+   read the row back with `backend_call`. Only now does the feature work.
+   Remove your test rows.
+8. **Then, if there is time, extras** — and confirm each one the same way.
+
+Budget your steps: steps 1–3 should take a handful of calls. If ten reads have
+not found the function, observe two or three candidates at once and let `hits`
+decide.
+
+## 2. Rules that keep the app alive
+
+- Your bodies run **inside the app**. A JavaScript exception is caught and shown
+  (`errors` / `lastError` on the hook in `native_events`); a wrong native call —
+  wrong argument or return types, a bad pointer, a freed object — **kills the
+  app**. Prefer reading through the app's accessors to raw memory.
+- **Threads.** An `observe` or `replace` body runs on the thread that called the
+  function; a UI handler's caller is the app's main thread, so toolkit calls are
+  safe there. An `advanced` script's body, and anything in a `setTimeout` or
+  after an `await`, runs on Morse's own thread: never call UI functions there —
+  wrap them in `await morse.main(() => …)`.
+- Never read stack slots (`this.context.rsp.add(n)`) or name a versioned library
+  file (`libgtk-3.so.0.2409.32`): `morse.fn("gtk_button_get_label", …)` finds an
+  export in whatever module has it.
+- **Don't build windows or widgets in a native app with raw toolkit calls**
+  unless the person asked for UI inside the app. To show what the feature
+  knows, add a `ui` overlay part to the same `mod_preview` (Morse draws it over
+  the window) and update it live from your hook:
+  `{ kind:"ui", overlay:{ anchor:"top-right", elements:[{ type:"text", id:"total", text:"Total: 0" }] } }`
+  plus `morse.overlay.set("total", "Total: " + t)` in the native body. If you
+  must add in-app UI, do it last, after the core path works, through
+  `morse.main`.
+- **If the app dies,** the tool result says so. Ask the person to reopen it
+  (`ask_user`); Morse follows the new process by itself. Then take a smaller
+  step. A change that crashed the app once will crash it again.
+
+## 3. The kit inside every body (`morse`)
+
+| | |
+|---|---|
+| `morse.fn(where, ret, args)` | a cached NativeFunction. `where`: an export name (`"g_free"`), `"module!symbol"`, a target object, or a pointer |
+| `morse.call(where, ret, args, ...values)` | call it once, e.g. `morse.call("gtk_button_get_label", "pointer", ["pointer"], args[0])` |
+| `morse.cstr(p)` | the UTF-8 string at `p`, or `null` (NULL or unreadable) |
+| `morse.str(text)` | a C string the app can read, kept alive |
+| `morse.main(fn)` | run `fn` on the app's main thread; resolves with its result |
+| `morse.overlay.set(id, text)` | new text for the element with that `id` in this mod's `ui` overlay part (a button shows it as its label) |
+| `morse.state` | an object kept for this part across calls; `morse.shared`: one object all parts share |
+| `morse.backend(id)` | `.get/.post/.call` to your Morse Backend feature (morse-backend skill §8) |
+
+In an observe hook `this` is one object per call, shared by its `onEnter` and
+`onLeave`: set `this.x` on enter, read it on leave.
+
+## 4. A complete example (an unnamed app; the shape, not its names)
+
+```js
+// 1-3: found by name and exported: target {kind:"export", symbol:"on_save_activate"};
+//      its pseudocode shows on_save_activate(GtkMenuItem *item, AppWindow *win).
+// 4-5: native_hook observe onEnter "emit({hit:1})", pressed File > Save with ui_act
+//      (ask_user if saving is the person's call) → native_events shows hits: 1.
+// 6-7: the part that goes in mod_preview with { kind:"backend", feature:"save-log" }:
+{ kind: "native",
+  target: { kind: "export", symbol: "on_save_activate" },
+  action: { kind: "observe",
+    onEnter: "this.win = args[1];",
+    onLeave: `
+      const doc = morse.call("app_window_get_document", "pointer", ["pointer"], this.win);
+      const path = morse.cstr(morse.call("app_document_get_path", "pointer", ["pointer"], doc));
+      emit({ saved: path });
+      if (path) morse.backend("save-log").post("/saves", { path })
+        .then(r => emit({ stored: r.ok }), e => emit({ error: String(e) }));
+    ` } }
+```

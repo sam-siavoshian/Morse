@@ -17,7 +17,9 @@ import { promises as fs } from "node:fs";
 import { TOOL_DEFS, FILE_TOOLS, resultText } from "../tools.js";
 import { inWorkspace, ToolError } from "../bridge.js";
 import { skillsText } from "../skills/index.js";
-import { limiter, TOO_MANY_CALLS } from "../limits.js";
+import { limiter, TOO_MANY_CALLS, wrapUpAt, budgetNote } from "../limits.js";
+
+export { wrapUpAt, budgetNote };
 
 export const name = "api";
 export const DEFAULT_MODEL = "claude-opus-5-5";
@@ -120,7 +122,9 @@ export async function runApi(ctx) {
         return { type: "tool_result", tool_use_id: u.id, content: [{ type: "text", text: resultText(u.name, e?.message || String(e), { error: true }) }], is_error: true };
       }
     }));
-    messages.push({ role: "user", content: results });
+    // Near the end of the budget, say so (see budgetNote).
+    const left = limit.limits.steps - limit.steps;
+    messages.push({ role: "user", content: left === wrapUpAt(limit.limits.steps) ? [...results, { type: "text", text: budgetNote(left) }] : results });
   }
 }
 

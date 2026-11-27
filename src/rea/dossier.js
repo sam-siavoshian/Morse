@@ -73,14 +73,14 @@ async function saveDossier(target, dossier, { dir, host }) {
 // ---- build ------------------------------------------------------------------
 
 // buildDossier(target, { depth, client, host, cwd, env, cache, dir, budgetMs, signal })
-//   depth:    how many hook candidates to list (default 6, at most 64)
+//   depth:    how many hook candidates to list (default 12, at most 64)
 //   client:   a started ReaClient to use (tests inject one); else one is
 //             spawned for this pass and stopped after it
 //   cache:    false skips reading and writing the cache
 //   budgetMs: the time budget for the whole pass (default 2 minutes)
 //   reaCmd:   { command, args } to spawn instead of reaCommand(["mcp"])
 export async function buildDossier(target, {
-  depth = 6, client, host = createHost(), cwd = process.cwd(), env = process.env,
+  depth = 12, client, host = createHost(), cwd = process.cwd(), env = process.env,
   cache = true, dir, budgetMs = 120000, signal, reaCmd,
 } = {}) {
   if (cache) {
@@ -287,8 +287,8 @@ async function routeNative(ctx) {
       const rows = arr(ex.data?.normalized_result?.exports);
       native.exports = { count: rows.length, names: rows.map(r => r.name).filter(Boolean).slice(0, 200) };
       // Exported functions are hookable by name, with the export table as evidence.
-      native.candidates = rows
-        .filter(r => r.name && !r.forwarder && (r.type == null || r.type === "function"))
+      native.candidates = rankCandidates(rows
+        .filter(r => r.name && !r.forwarder && (r.type == null || r.type === "function")))
         .slice(0, ctx.depth)
         .map(r => ({ name: r.name, address: r.address ?? r.value ?? null, evidence: "export", evidenceId: ex.data.evidence_id || null }));
     }
@@ -446,6 +446,17 @@ function summarize(d) {
   if (d.dotnet) parts.push(`.NET ${d.dotnet.frameworks.join(", ") || "assembly"}${d.dotnet.counts?.types != null ? `, ${d.dotnet.counts.types} types` : ""}`);
   if (d.limits.length) parts.push(`${d.limits.length} limit(s) recorded`);
   return parts.join(" · ");
+}
+
+// Exported functions most likely to sit behind something a person does, first:
+// UI event handlers by their conventional names (on_*, *_clicked, *_activate,
+// *_changed, *_cb, *Handler, *Callback…), then the rest in export order.
+// Runtime and linker symbols (_init, _start, __libc…) go last.
+const HANDLER = /^on_|^on[A-Z]|_(clicked|activated?|changed|toggled|pressed|released|selected|response|cb|callback|handler)$|(Clicked|Activated?|Changed|Toggled|Pressed|Handler|Callback)$/;
+const RUNTIME = /^(_init|_fini|_start|main|__|_ITM_|_IO_|_dl_|_edata|_end|frame_dummy|register_tm_clones|deregister_tm_clones)/;
+export function rankCandidates(rows) {
+  const score = r => (HANDLER.test(r.name) ? 0 : RUNTIME.test(r.name) ? 2 : 1);
+  return rows.map((r, i) => ({ r, i, s: score(r) })).sort((a, b) => a.s - b.s || a.i - b.i).map(x => x.r);
 }
 
 const arr = x => (Array.isArray(x) ? x : []);

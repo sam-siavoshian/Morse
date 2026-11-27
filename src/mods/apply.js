@@ -82,7 +82,23 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
       return { ok: false, error: `part ${index} (${part.kind}) failed: ${e.message}`, failedIndex: index };
     }
   }
+  routeOverlayText(tx, sessions);
   return tx;
+}
+
+// A mod with native parts and a ui overlay part: what its injected code shows
+// with morse.overlay.set(id, text) goes to this mod's overlays (and no other
+// mod's); revert stops it with the other releases.
+function routeOverlayText(tx, sessions) {
+  const overlayIds = tx.parts.filter(p => p.adapter === "ui" && p.handle?.id && !p.handle.oneShot).map(p => p.handle.id);
+  const nativeIds = new Set(tx.parts.filter(p => p.adapter === "native" && p.handle?.id).map(p => p.handle.id));
+  if (!overlayIds.length || !nativeIds.size) return;
+  if (typeof sessions.native?.on !== "function" || typeof sessions.ui?.setText !== "function") return;
+  const off = sessions.native.on("ui", (e) => {
+    if (e?.id != null && !nativeIds.has(e.id)) return;
+    try { sessions.ui.setText(e.key, e.text, { ids: overlayIds }); } catch {}
+  });
+  if (typeof off === "function") tx[STATE].releases.push(off);
 }
 
 // { ok, failures:[{ adapter, index, error }] }. `sessions` defaults to the ones

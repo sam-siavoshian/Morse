@@ -165,3 +165,23 @@ test("runCloud: the app's own limits (src/agent/limits.js) apply in the shared l
     (e) => e.code === "steps" && /after 3 steps without finishing/.test(e.message),
   );
 });
+
+test("runCloud: the shared loop's retry on a busy server and its wrap-up note reach the cloud runner too", async () => {
+  let n = 0;
+  const bodies = [];
+  const f = async (_u, init) => {
+    n++;
+    if (n === 1) return new Response(JSON.stringify({ error: { code: "model_failed", message: "The model service is busy." } }), { status: 502 });
+    const { gunzipSync } = await import("node:zlib");
+    const b = JSON.parse(gunzipSync(Buffer.from(init.body)).toString());
+    if (b.input) bodies.push(b);
+    return new Response(JSON.stringify({ output: [{ type: "function_call", call_id: `c${n}`, name: "report", arguments: "{}" }], usage: {}, charged: 0 }), { status: 200 });
+  };
+  const waits = [];
+  await assert.rejects(runCloud({ url: "https://cloud.example", account: account(), fetch: f, workspace: await tmp(), handlers: { report: async () => ({}) }, context: {}, request: "x", emit() {},
+    maxSteps: 12, retryDelaysMs: [5], sleep: async (ms) => { waits.push(ms); } }), (e) => e.code === "steps");
+  assert.deepEqual(waits, [5], "the 502 was waited out once");
+  assert.equal(bodies[0].step, 0, "and the same step was sent again");
+  const notes = (b) => b.input.filter((i) => i.role === "user" && /steps are left in this run/.test(i.content?.[0]?.text || ""));
+  assert.equal(notes(bodies.at(-1)).length, 1, "told to wrap up, once");
+});

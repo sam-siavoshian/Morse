@@ -107,6 +107,78 @@ function __makeBackend(feature) {
 }
 var morse = { backend: __makeBackend };
 
+// The rest of the kit: small, safe helpers so an injected body doesn't have to
+// rebuild the same plumbing (and get it subtly wrong) every time.
+//   morse.fn(where, retType, argTypes)   a NativeFunction, cached. 'where' is an
+//        export name ("g_free"), "module!symbol", a target object
+//        ({kind:"export"|"offset"|"signature", ...}) or a NativePointer.
+//   morse.call(where, retType, argTypes, ...args)   call it once.
+//   morse.cstr(p, max?)   the UTF-8 string at p, or null for NULL / unreadable.
+//   morse.str(text)       a UTF-8 copy in memory the target can read (kept alive).
+//   morse.main(fn)        run fn on the app's main thread (the next time it
+//        waits for events) and resolve with what it returns. UI toolkit calls
+//        (GTK, Qt, AppKit, Win32 windows) must run there: an advanced script
+//        runs on Morse's own thread, so its UI work goes through morse.main.
+//        An observe/replace body already runs on the thread that called the
+//        function (for a UI handler: the main thread) and needs no main().
+//   morse.overlay.set(id, text)   show text in the element with that id of this
+//        mod's ui overlay part (drawn over the window; no widgets in the app).
+//   morse.state           an object kept for this part across calls (shared by
+//        onEnter and onLeave); morse.shared is one object every part shares.
+var __fnCache = new Map();
+var __kept = [];
+var __shared = {};
+function __where(w) {
+  if (w instanceof NativePointer) return w;
+  if (w && typeof w === "object") return resolveTarget(w);
+  var name = String(w), bang = name.indexOf("!");
+  if (bang > 0) return resolveTarget({ kind: "export", module: name.slice(0, bang), symbol: name.slice(bang + 1) });
+  return resolveTarget({ kind: "export", symbol: name });
+}
+function __fn(w, retType, argTypes) {
+  var key = (w instanceof NativePointer ? w.toString() : JSON.stringify(w)) + "|" + (retType || "void") + "|" + (argTypes || []).join(",");
+  var f = __fnCache.get(key);
+  if (!f) { f = new NativeFunction(__where(w), retType || "void", argTypes || []); __fnCache.set(key, f); }
+  return f;
+}
+function __cstr(p, max) {
+  try {
+    if (p === null || p === undefined) return null;
+    var q = p instanceof NativePointer ? p : ptr(String(p));
+    if (q.isNull()) return null;
+    return max ? q.readUtf8String(max) : q.readUtf8String();
+  } catch (e) { return null; }
+}
+function __str(text) {
+  var m = Memory.allocUtf8String(String(text));
+  __kept.push(m);
+  if (__kept.length > 4096) __kept.splice(0, __kept.length - 4096);
+  return m;
+}
+function kitFor(spec) {
+  var state = {};
+  return {
+    backend: __makeBackend,
+    fn: __fn,
+    call: function (w, retType, argTypes) { return __fn(w, retType, argTypes).apply(null, Array.prototype.slice.call(arguments, 3)); },
+    cstr: __cstr,
+    str: __str,
+    main: function (fn) { return onMainThread(fn); },
+    // Show live text in an element of this mod's ui overlay part (by the
+    // element's id): the overlay Morse draws over the window, so a native
+    // feature can show what it knows without building widgets in the app.
+    overlay: {
+      set: function (elementId, text) {
+        try { send({ type: "morse:ui", part: spec ? spec.id : null, key: String(elementId), text: text == null ? "" : String(text).slice(0, 2000) }); return true; }
+        catch (e) { return false; }
+      },
+    },
+    state: state,
+    shared: __shared,
+    id: spec ? spec.id : null,
+  };
+}
+
 // ---- module / target resolution ------------------------------------------
 
 function findModule(name) {
@@ -240,21 +312,75 @@ function hexOf(buf) {
 
 // ---- apply / revert -------------------------------------------------------
 
+// A body's source as a function. A syntax error says which body and why,
+// instead of Frida's bare "SyntaxError".
+function compile(params, src, what) {
+  try { return Function.apply(null, params.concat([String(src)])); }
+  catch (e) { throw new Error(what + " doesn't compile: " + e.message); }
+}
+
+// How often each hook ran and how its body failed: what tells the agent that
+// a hook took effect (hits > 0 after using the app) or is broken (errors).
+function newStats(spec, addr) {
+  return { id: spec.id, kind: spec.action.kind, address: addr ? addr.toString() : null, hits: 0, errors: 0, lastError: null, last: null };
+}
+function failed(st, id, where, e) {
+  st.errors++;
+  st.lastError = where + ": " + (e && e.message ? e.message : String(e));
+  if (st.errors <= 5 || st.errors % 100 === 0) report("error", id, st.lastError + (st.errors > 5 ? " (" + st.errors + " times)" : ""));
+}
+function hookStatus() {
+  var out = [];
+  installed.forEach(function (rec, id) {
+    if (rec.stats) out.push({ id: id, kind: rec.stats.kind, address: rec.stats.address, hits: rec.stats.hits, errors: rec.stats.errors, lastError: rec.stats.lastError, lastHit: rec.stats.last });
+    else out.push({ id: id, kind: rec.call ? "call" : rec.advanced ? "advanced" : "hook" });
+  });
+  return out;
+}
+
+// ---- run on the main thread -------------------------------------------------
+// Queue fn; the main thread runs every queued fn the next time it enters one of
+// its wait functions (poll / mach_msg / MsgWait…), which is where an event loop
+// idles. Listeners exist only while something is queued.
+var __mainQueue = [];
+var __mainHooks = [];
+function onMainThread(fn) {
+  return new Promise(function (resolve, reject) {
+    __mainQueue.push({ fn: fn, resolve: resolve, reject: reject });
+    if (__mainHooks.length) return;
+    var tid = mainThreadId(), names = MAIN_WAITS[Process.platform] || MAIN_WAITS.linux;
+    names.forEach(function (nm) {
+      var p = Module.findGlobalExportByName(nm);
+      if (!p) return;
+      try {
+        __mainHooks.push(Interceptor.attach(p, { onEnter: function () {
+          if (Process.getCurrentThreadId() !== tid || !__mainQueue.length) return;
+          var q = __mainQueue.splice(0);
+          for (var i = 0; i < q.length; i++) { try { q[i].resolve(q[i].fn()); } catch (e) { q[i].reject(e); } }
+          setTimeout(function () { if (!__mainQueue.length) { __mainHooks.splice(0).forEach(function (h) { try { h.detach(); } catch (e) {} }); } }, 0);
+        } }));
+      } catch (e) {}
+    });
+    if (!__mainHooks.length) { var q = __mainQueue.splice(0); q.forEach(function (x) { x.reject(new Error("no wait function to catch the main thread in on " + Process.platform)); }); }
+  });
+}
+
 function installOne(spec) {
   if (installed.has(spec.id) && !revertOne(spec.id)) throw new Error("couldn't revert the existing hook for " + spec.id + " before replacing it");
   var a = spec.action;
 
   if (a.kind === "observe") {
     var addr = resolveTarget(spec.target);
-    var onEnter = a.onEnter ? new Function("args", "log", "emit", "morse", a.onEnter) : null;
-    var onLeave = a.onLeave ? new Function("retval", "log", "emit", "morse", a.onLeave) : null;
+    var onEnter = a.onEnter ? compile(["args", "log", "emit", "morse"], a.onEnter, "onEnter") : null;
+    var onLeave = a.onLeave ? compile(["retval", "log", "emit", "morse"], a.onLeave, "onLeave") : null;
     var log = function (m) { report("info", spec.id, String(m)); };
     var emit = function (obj) { try { send({ type: "tap", id: spec.id, data: obj }); } catch (e) { report("error", spec.id, "emit: " + e.message); } };
+    var kit = kitFor(spec), st = newStats(spec, addr);
     var listener = Interceptor.attach(addr, {
-      onEnter: function (args) { if (onEnter) { try { onEnter(args, log, emit, morse); } catch (e) { report("error", spec.id, "onEnter: " + e.message); } } },
-      onLeave: function (retval) { if (onLeave) { try { onLeave(retval, log, emit, morse); } catch (e) { report("error", spec.id, "onLeave: " + e.message); } } },
+      onEnter: function (args) { st.hits++; st.last = Date.now(); if (onEnter) { try { onEnter.call(this, args, log, emit, kit); } catch (e) { failed(st, spec.id, "onEnter", e); } } },
+      onLeave: function (retval) { if (onLeave) { try { onLeave.call(this, retval, log, emit, kit); } catch (e) { failed(st, spec.id, "onLeave", e); } } },
     });
-    installed.set(spec.id, { listener: listener });
+    installed.set(spec.id, { listener: listener, stats: st });
     return;
   }
 
@@ -262,15 +388,17 @@ function installOne(spec) {
     var addr2 = resolveTarget(spec.target);
     var argTypes = a.argTypes || [];
     var orig = new NativeFunction(addr2, a.retType, argTypes);
-    var make = new Function("orig", "log", "args", "morse", a.body);
+    var make = compile(["orig", "log", "args", "morse"], a.body, "body");
     var log2 = function (m) { report("info", spec.id, String(m)); };
+    var kit2 = kitFor(spec), st2 = newStats(spec, addr2);
     var cb = new NativeCallback(function () {
       var args = Array.prototype.slice.call(arguments);
-      try { return make(orig, log2, args, morse); }
-      catch (e) { report("error", spec.id, "replacement threw: " + e.message); return orig.apply(null, args); }
+      st2.hits++; st2.last = Date.now();
+      try { return make(orig, log2, args, kit2); }
+      catch (e) { failed(st2, spec.id, "replacement", e); return orig.apply(null, args); }
     }, a.retType, argTypes);
     Interceptor.replace(addr2, cb);
-    installed.set(spec.id, { target: addr2, replaced: true, keepAlive: cb });
+    installed.set(spec.id, { target: addr2, replaced: true, keepAlive: cb, stats: st2 });
     return;
   }
 
@@ -289,11 +417,11 @@ function installOne(spec) {
     var log3 = function (m) { report("info", spec.id, String(m)); };
     var emit2 = function (obj) { try { send({ type: "tap", id: spec.id, data: obj }); } catch (e) {} };
     var address = spec.target ? resolveTarget(spec.target) : null;
-    var body = new Function("log", "emit", "spec", "address", "morse", a.script);
-    var cleanup = body(log3, emit2, spec, address, morse);
+    var body = compile(["log", "emit", "spec", "address", "morse"], a.script, "script");
+    var cleanup = body(log3, emit2, spec, address, kitFor(spec));
     if (typeof cleanup !== "function") {
       if (cleanup && typeof cleanup.detach === "function") { var l = cleanup; cleanup = function () { l.detach(); }; }
-      else throw new Error("advanced script must return a cleanup function");
+      else throw new Error("advanced script must return a cleanup function, but it returned " + (cleanup === undefined ? "nothing" : typeof cleanup) + ": end it with 'return () => { /* detach what it attached */ };' (an Interceptor listener can be returned as it is)");
     }
     installed.set(spec.id, { advanced: true, cleanup: cleanup });
     return;
@@ -484,5 +612,6 @@ rpc.exports = {
   revert: function (id) { return { id: id, ok: revertOne(id) }; },
   detach: function () { return detachAll(); },
   installed: function () { return Array.from(installed.keys()); },
+  status: function () { return hookStatus(); },
 };
 `;

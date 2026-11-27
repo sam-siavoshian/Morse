@@ -2,8 +2,8 @@
 // them from.
 //
 // A "skill" is a self-contained teaching document (a Markdown file beside this
-// one) that the agent reads when it needs that knowledge. Today there is one:
-// the Morse Backend skill. The point of this module is that there is a single
+// one) that the agent reads when it needs that knowledge: the Morse Backend,
+// native code, and the program capability. The point of this module is that there is a single
 // source of truth: a runner makes the skills available by placing the files in
 // the agent's workspace under `.reference/skills/` (file-workspace runners:
 // Claude Code, Codex) and/or by appending their text to the system prompt
@@ -29,6 +29,12 @@ export const SKILLS = [
     title: "the Morse Backend",
     file: "morse-backend.md",
     when: "the feature needs a server, storage, background work or pushes",
+  },
+  {
+    id: "morse-native",
+    title: "changing a native app's running code",
+    file: "morse-native.md",
+    when: "the feature hooks, calls or replaces functions in a native program",
   },
   {
     id: "morse-program",

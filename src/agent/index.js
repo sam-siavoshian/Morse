@@ -160,11 +160,19 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
   if (chosen.name === "openai" && chosen.cloud) {
     emit({ type: "ready", runner: "openai", model: model || openai.DEFAULT_MODEL, via: "cloud" });
     // The server builds the instructions from these facts; the app sends no instructions.
-    const { input, summary, usage } = await cloud.runCloud({
-      handlers, workspace, request, images, history: state.runner === "openai" ? state.input || [] : [],
-      context: briefingContext({ target: deps.target, dossier: deps.dossier, mods: savedMods }),
-      model, signal, emit: out, account: deps.account, url: deps.cloudUrl, fetch: deps.fetch, ...deps.limits,
-    });
+    let result;
+    try {
+      result = await cloud.runCloud({
+        handlers, workspace, request, images, history: state.runner === "openai" ? state.input || [] : [],
+        context: briefingContext({ target: deps.target, dossier: deps.dossier, mods: savedMods }),
+        model, signal, emit: out, account: deps.account, url: deps.cloudUrl, fetch: deps.fetch, ...deps.limits,
+      });
+    } catch (e) {
+      // As below: a run that stopped part way keeps its conversation.
+      if (Array.isArray(e?.input)) await saveState({ input: e.input }).catch(() => {});
+      throw e;
+    }
+    const { input, summary, usage } = result;
     await saveState({ input });
     emit({ type: "done", summary, usage });
     emit({ type: "exit", code: 0, reason: null });
@@ -173,10 +181,19 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
 
   if (chosen.name === "openai") {
     emit({ type: "ready", runner: "openai", model: model || openai.DEFAULT_MODEL });
-    const { input, summary, usage } = await openai.runOpenAI({
-      handlers, workspace, briefing, request, images, history: state.runner === "openai" ? state.input || [] : [],
-      model, signal, emit: out, credits: deps.credits, apiKey: deps.openaiKey, baseUrl: deps.modelsUrl, fetch: deps.fetch, ...deps.limits,
-    });
+    let result;
+    try {
+      result = await openai.runOpenAI({
+        handlers, workspace, briefing, request, images, history: state.runner === "openai" ? state.input || [] : [],
+        model, signal, emit: out, credits: deps.credits, apiKey: deps.openaiKey, baseUrl: deps.modelsUrl, fetch: deps.fetch, ...deps.limits,
+      });
+    } catch (e) {
+      // A run that stopped part way (out of steps) keeps its conversation, so a
+      // follow-up ("keep going") resumes it rather than starting over.
+      if (Array.isArray(e?.input)) await saveState({ input: e.input }).catch(() => {});
+      throw e;
+    }
+    const { input, summary, usage } = result;
     await saveState({ input });
     emit({ type: "done", summary, usage });
     emit({ type: "exit", code: 0, reason: null });

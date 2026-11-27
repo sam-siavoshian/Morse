@@ -124,6 +124,10 @@ export async function runCloud(ctx) {
 
   try {
     const result = await runToolLoop({
+      // A hiccup (the server or the model, a lost connection) is sent again by
+      // the shared loop's retry (loop.js), with the same runId and step, so it
+      // is charged once.
+      retryDelaysMs: ctx.retryDelaysMs || (ctx.retryDelayMs != null ? [delay, delay * 2] : undefined),
       ...ctx, model,
       async step({ input, index, signal }) {
         const payload = { runId, step: index, model, context, input: trimImages(input) };
@@ -133,10 +137,13 @@ export async function runCloud(ctx) {
             if (!res.output?.some?.((o) => o?.type === "function_call")) ended = true;   // the server freed the slot
             return res;
           } catch (e) {
-            // A step that's still running on the server (its answer was lost) is waited for longer.
-            const tries = e.code === "step_running" ? 60 : 3;
-            if (!e.retry || attempt + 1 >= tries || signal?.aborted) throw e;
-            await new Promise((r) => setTimeout(r, delay * Math.min(attempt + 1, 5)));
+            // A step that's still running on the server (its answer was lost) is waited for here, longer.
+            if (e.code === "step_running" && attempt + 1 < 60 && !signal?.aborted) {
+              await new Promise((r) => setTimeout(r, delay * Math.min(attempt + 1, 5)));
+              continue;
+            }
+            if (e.retry && e.code !== "step_running") e.retryable = true;
+            throw e;
           }
         }
       },

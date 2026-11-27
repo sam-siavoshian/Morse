@@ -10,6 +10,12 @@
 //
 // The caps on one request (steps, tool calls, time, credits, output per turn)
 // are src/agent/limits.js, checked here so every runner on this loop has them.
+// Also here for every runner: a step that fails with err.retryable (a busy or
+// briefly unreachable model service: 429, 5xx, a dropped connection) is sent
+// again after a wait (ctx.retryDelaysMs, ctx.sleep for tests); near the end of
+// the step budget the agent is told to wrap up (limits.js budgetNote); and an
+// error after the first step carries the conversation as err.input, so a
+// follow-up ("keep going") resumes it.
 //
 //   step({ input, index, signal, maxOutputTokens }) -> { output, status, usage, charged?, balance? }
 //     input   the conversation so far, in Responses form (no instructions in it)
@@ -23,7 +29,7 @@
 // the first step carries the usage so far as err.usage: those steps were charged.
 
 import { resultText } from "../tools.js";
-import { limiter, TOO_MANY_CALLS } from "../limits.js";
+import { limiter, TOO_MANY_CALLS, wrapUpAt, budgetNote } from "../limits.js";
 import { ToolError } from "../bridge.js";
 import { fileHandlers } from "./api.js";
 import { costUsd, modelById } from "../models.js";
@@ -42,6 +48,24 @@ export function resultOf(callId, value, tool) {
 
 const round = (v) => Math.round(v * 100) / 100;
 
+export const RETRY_DELAYS_MS = [2000, 6000, 15000, 30000];
+
+// Run fn, and again after each delay while it fails with err.retryable. A
+// retryAfterMs on the error (the service's Retry-After) wins, up to a minute.
+export async function withRetry(fn, { signal, delays = RETRY_DELAYS_MS, sleep } = {}) {
+  const wait = sleep || ((ms) => new Promise((r, j) => {
+    const t = setTimeout(r, ms);
+    signal?.addEventListener("abort", () => { clearTimeout(t); j(new Error("Cancelled.")); }, { once: true });
+  }));
+  for (let attempt = 0; ; attempt++) {
+    try { return await fn(attempt); }
+    catch (e) {
+      if (signal?.aborted || !e?.retryable || attempt >= delays.length) throw e;
+      await wait(Number.isFinite(e.retryAfterMs) ? Math.min(e.retryAfterMs, 60_000) : delays[attempt]);
+    }
+  }
+}
+
 export async function runToolLoop(ctx) {
   const { handlers, workspace, request, images = [], history = [], signal, emit, model, step } = ctx;
   // Steps, tool calls, time and credits for this one request (limits.js).
@@ -49,23 +73,24 @@ export async function runToolLoop(ctx) {
   const all = { ...handlers, ...fileHandlers(workspace) };
   const usage = { model, inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, credits: 0, costUsd: 0, steps: 0 };
   const priced = modelById(model)?.price ? modelById(model) : null;
+  const input = [...history];
   try {
     return await loop();
   } catch (e) {
     const err = e instanceof Error ? e : new Error(String(e));
     if (usage.steps && !err.usage) err.usage = { ...usage };
+    if (usage.steps && !err.input) err.input = input;
     throw err;
   }
 
   async function loop() {
-    const input = [...history];
     const first = images.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.base64}` }));
     input.push({ role: "user", content: [...first, { type: "input_text", text: request }] });
 
     for (let index = 0; ; index++) {
       if (signal?.aborted) throw new Error("Cancelled.");
       limit.check({ credits: usage.credits });
-      const res = await step({ input, index, signal, maxOutputTokens: limit.limits.outputTokens });
+      const res = await withRetry(() => step({ input, index, signal, maxOutputTokens: limit.limits.outputTokens }), { signal, delays: ctx.retryDelaysMs, sleep: ctx.sleep });
 
       const u = res.usage || {};
       usage.inputTokens += u.inputTokens || 0; usage.cachedTokens += u.cachedTokens || 0;
@@ -104,6 +129,10 @@ export async function runToolLoop(ctx) {
       // Results first, then any pictures they carried (a user turn can't sit between a call and its result).
       const flat = results.flat();
       input.push(...flat.filter((r) => r.type === "function_call_output"), ...flat.filter((r) => r.role === "user"));
+      // Near the end of the budget, say so: a run that spent its last steps on
+      // extras ended with an error even though its feature already worked.
+      const left = limit.limits.steps - limit.steps;
+      if (left === wrapUpAt(limit.limits.steps)) input.push({ role: "user", content: [{ type: "input_text", text: budgetNote(left) }] });
     }
   }
 }

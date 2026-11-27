@@ -113,3 +113,27 @@ test("api runner: the skill rides in the system prompt (so a self-hosted/API mod
   assert.match(system, /backend_deploy_feature/);
   assert.match(system, /Morse starts it, not you/);
 });
+
+// ---- the native skill ---------------------------------------------------------
+// Real native runs failed by writing one big injected script that was never seen
+// running (wrong function, or a crash). The skill teaches the recipe that works.
+
+test("the native skill teaches the find → observe → trigger → confirm → wire recipe and the crash rules", () => {
+  const native = SKILLS.find((s) => s.id === "morse-native");
+  assert.ok(native, "morse-native is in the catalogue");
+  assert.equal(skillRef("morse-native"), `${WORKSPACE_SKILLS_DIR}/morse-native.md`);
+  const s = readSkill(native);
+  const order = ["native_find_function", "native_function_code", "native_resolve", "native_hook", "ui_act", "native_events", "hits", "mod_preview", "backend_call"];
+  let at = -1;
+  for (const k of order) { const i = s.indexOf(k, at + 1); assert.ok(i > at, `${k} comes in recipe order`); at = i; }
+  assert.match(s, /wrong function: go back\s+to step 1/);
+  assert.match(s, /An `advanced` script's body[\s\S]*runs on Morse's own\s+thread: never call UI functions there/);
+  assert.match(s, /morse\.main/);
+  assert.match(s, /Never read stack slots/);
+  assert.match(s, /Don't build windows or widgets in a native app with raw toolkit calls/);
+  assert.match(s, /If the app dies,[\s\S]*Morse follows the new process/);
+  for (const k of ["morse.fn(", "morse.call(", "morse.cstr(", "morse.str(", "morse.main(", "morse.state", "morse.backend(", "morse.overlay.set("]) assert.ok(s.includes(k), k);
+  assert.match(s, /add a `ui` overlay part to the same `mod_preview`[\s\S]*morse\.overlay\.set\("total"/);
+  assert.ok(skillsText().includes("SKILL: changing a native app's running code"), "runners that append skills get it too");
+  assert.ok(skillFiles().some((f) => f.dest === `${WORKSPACE_SKILLS_DIR}/morse-native.md`), "file runners get it in the workspace");
+});

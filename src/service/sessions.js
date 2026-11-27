@@ -236,6 +236,9 @@ class Session {
   // ---------------------------------------------------------------- adapters
   // The adapter session for `name`, attached the first time it is asked for.
   adapter(name) {
+    // An adapter attached to a process that has since exited is no use: follow
+    // the reopened app first (or say it is gone).
+    if (!this.appAlive()) return this.followApp().then(() => this.adapter(name));
     if (!this._adapters.has(name)) {
       const p = this._attach(name);
       this._adapters.set(name, p);
@@ -247,6 +250,7 @@ class Session {
   async _attach(name) {
     const adapter = this.comp.adapters.get(name);
     if (!adapter) throw new RpcError(`Morse has no ${name} adapter`, RPC.unsupported);
+    await this.followApp();
     let probe = await adapter.probe(this.target);
     if (!probe.ok && probe.needsRelaunch && probe.relaunch) {
       const refused = new RpcError(`The person chose not to reopen ${this.target.name}, so Morse can't change its page. Try the ui or native tools.`, RPC.permission);
@@ -268,6 +272,44 @@ class Session {
     on("detached", () => this._adapters.delete(name));
     // ui overlays reach the shell from the attachment pool (attach.js), whoever applied them.
     return { session: lease.session, release: async () => { offs.forEach((f) => f()); await lease.release(); } };
+  }
+
+  // Is the app's process still running? (The targets area answers; without a
+  // way to tell, it is taken to be.)
+  appAlive() {
+    if (!Number.isInteger(this.target?.pid) || typeof this.comp.targets?.alive !== "function") return true;
+    try { return this.comp.targets.alive(this.target.pid) !== false; } catch { return true; }
+  }
+
+  // When the app's process is gone (it was closed, or a change crashed it) and
+  // the person has opened it again, the session follows the new process of the
+  // same executable, as it does after a relaunch. Adapters still attached to
+  // the old process are dropped. With no new process, say so plainly.
+  async followApp() {
+    const old = this.target;
+    if (this.appAlive()) return false;
+    const alive = (pid) => this.comp.targets.alive(pid);
+    let next = null;
+    try {
+      const running = typeof this.comp.targets.list === "function" ? await this.comp.targets.list() : [];
+      // The same app, in this desktop session (not one showing on another display).
+      const here = (pid) => typeof this.comp.targets.sameSession !== "function" || this.comp.targets.sameSession(pid) !== false;
+      const same = (running || []).find((t) => t && t.pid !== old.pid && ((old.exe && t.exe === old.exe) || (old.id && t.id === old.id)) && here(t.pid));
+      if (same) next = typeof this.comp.targets.fromPid === "function" ? await this.comp.targets.fromPid(same.pid).catch(() => same) : same;
+    } catch {}
+    if (!next || !Number.isInteger(next.pid) || !alive(next.pid)) {
+      throw new RpcError(`${old.name || "The app"} is not running any more (process ${old.pid} exited${this.preview || this._probes.length ? "; a native change Morse made to it may have crashed it" : ""}). Ask the person to open it again (ask_user), then carry on: Morse follows the new process by itself.`, RPC.unsupported);
+    }
+    for (const [name, p] of [...this._adapters]) {
+      this._adapters.delete(name);
+      p.then((lease) => lease.release()).catch(() => {});
+    }
+    this._probes = [];
+    if (this.preview) { this.preview = null; this.log("follow", "the previewed process is gone; the preview went with it"); }
+    this.target = next;
+    this.notify("target.changed", { sessionId: this.id, target: next });
+    this.emit({ type: "progress", line: `Following the reopened ${oneLine(next.name || "app", 60)}` });
+    return true;
   }
 
   // The one-time relaunch the web adapter offers when a running app exposes no
@@ -336,8 +378,14 @@ class Session {
       credits: this.credits,
       account: this.account,
       target: this.target,
-      currentTarget: () => this.target,   // after a reopen the app is a new process
+      // After a reopen the app is a new process; one that exited says so.
+      currentTarget: async () => {
+        try { await this.followApp(); }
+        catch (e) { return { ...this.target, running: false, note: e?.message || String(e) }; }
+        return this.target;
+      },
       dossier: this.dossier,
+      currentDossier: () => this.dossier,  // the pass may finish after the run started
       reaMcpConfig: (o) => this.comp.rea.reaMcpConfig(o),
       ask: (q) => { live(); return this.ask(q); },
       sessions: {

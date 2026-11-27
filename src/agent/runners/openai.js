@@ -31,6 +31,9 @@ import { skillsText } from "../skills/index.js";
 import { developerMessage, modelTools } from "../instructions.js";
 import { DEFAULT_MODEL, modelById } from "../models.js";
 import { runToolLoop } from "./loop.js";
+import { wrapUpAt, budgetNote } from "../limits.js";
+
+export { wrapUpAt, budgetNote };
 
 export const name = "openai";
 export { DEFAULT_MODEL };
@@ -43,20 +46,35 @@ export async function detect(opts = {}) {
   return { name, installed: true, signedIn: ok, reason: ok ? null : "Morse's models aren't set up on this computer yet (no OPENAI_API_KEY)." };
 }
 
+// A busy or briefly unreachable model service (429, 5xx, a dropped
+// connection) is marked retryable; the shared tool loop (loop.js) waits it out
+// a few times before the run gives up: one overloaded moment used to end a run
+// that had already built most of the feature.
+export const RETRY_STATUS = new Set([408, 409, 429, 500, 502, 503, 504, 529]);
+
 async function call(ctx, body, signal) {
   const f = ctx.fetch || fetch;
-  const res = await f(`${baseUrlOf(ctx)}/responses`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${keyOf(ctx) || "morse"}` },
-    body: JSON.stringify(body),
-    signal,
-  });
+  let res;
+  try {
+    res = await f(`${baseUrlOf(ctx)}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${keyOf(ctx) || "morse"}` },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw Object.assign(new Error(`The model service couldn't be reached: ${e?.message || e}`), { retryable: true });
+  }
   const text = await res.text();
   let data;
   try { data = JSON.parse(text); } catch { data = null; }
   if (!res.ok || !data) {
     const msg = data?.error?.message || text.slice(0, 300) || `HTTP ${res.status}`;
-    throw new Error(`The model service answered ${res.status}: ${msg}`);
+    const ra = Number(res.headers?.get?.("retry-after"));
+    throw Object.assign(new Error(`The model service answered ${res.status}: ${msg}`), {
+      retryable: RETRY_STATUS.has(res.status), ...(Number.isFinite(ra) && ra > 0 && { retryAfterMs: ra * 1000 }),
+    });
   }
   if (data.error) throw new Error(data.error.message || "The model service returned an error.");
   return data;

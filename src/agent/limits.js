@@ -45,3 +45,10 @@ export function limiter(over = {}) {
 }
 
 export const TOO_MANY_CALLS = (perStep) => `Not run: at most ${perStep} tool calls run in one step. Call fewer at a time.`;
+
+// When, and what, to tell the agent about its remaining steps. Seen for real: a
+// run spent its last steps on extras and ended with "used all 60 steps" although
+// its feature already worked.
+export const wrapUpAt = (maxSteps) => Math.max(2, Math.min(10, Math.floor(maxSteps / 6)));
+export const budgetNote = (left) =>
+  `[Morse] ${left} steps are left in this run. Stop exploring and adding extras now: make sure the preview you want the person to keep is applied (mod_preview with all its parts) and works, then end with your short summary. If it doesn't work yet, say plainly what is missing.`;

@@ -171,6 +171,65 @@ test("runOpenAI: a provider error is reported in plain words", async () => {
   );
 });
 
+// Seen for real: one "503 overloaded" ended a native run that had already
+// built a working feature. Busy and unreachable moments are waited out.
+test("runOpenAI: a busy or unreachable model service is retried, then reported", async () => {
+  const dir = await tmp();
+  const answers = [
+    () => ({ ok: false, status: 503, headers: new Headers(), text: async () => JSON.stringify({ error: { message: "Our servers are currently overloaded." } }) }),
+    () => { throw new TypeError("fetch failed"); },
+    () => ({ ok: false, status: 429, headers: new Headers({ "retry-after": "1" }), text: async () => "{}" }),
+    () => ({ ok: true, status: 200, text: async () => JSON.stringify({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] }) }),
+  ];
+  let n = 0;
+  const waits = [];
+  const res = await runOpenAI({ handlers: {}, workspace: dir, briefing: "", request: "x", emit() {}, fetch: async () => answers[n++](), apiKey: "k",
+    retryDelaysMs: [10, 20, 30, 40], sleep: async (ms) => { waits.push(ms); } });
+  assert.equal(res.summary, "ok");
+  assert.equal(n, 4);
+  assert.deepEqual(waits, [10, 20, 1000], "the service's retry-after wins");
+
+  // Not retried: a refusal that won't change (401), and a service that stays down past the last try.
+  let calls = 0;
+  await assert.rejects(runOpenAI({ handlers: {}, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", retryDelaysMs: [1, 1], sleep: async () => {},
+    fetch: async () => { calls++; return { ok: false, status: 401, text: async () => "{}" }; } }), /answered 401/);
+  assert.equal(calls, 1);
+  calls = 0;
+  await assert.rejects(runOpenAI({ handlers: {}, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", retryDelaysMs: [1, 1], sleep: async () => {},
+    fetch: async () => { calls++; return { ok: false, status: 502, text: async () => "bad gateway" }; } }), /answered 502: bad gateway/);
+  assert.equal(calls, 3);
+});
+
+// A run that used all its steps keeps its conversation (index.js saves it), so
+// "keep going" resumes instead of starting over.
+test("runOpenAI: running out of steps hands back the conversation so far", async () => {
+  const dir = await tmp();
+  const step = { status: "completed", output: [{ type: "function_call", call_id: "c", name: "report", arguments: "{}" }] };
+  const e = await runOpenAI({ handlers: { report: async () => ({}) }, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", maxSteps: 2,
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(step) }) }).then(() => null, (x) => x);
+  assert.match(e.message, /after 2 steps without finishing/);
+  assert.ok(Array.isArray(e.input) && e.input.filter((i) => i.type === "function_call_output").length === 2);
+});
+
+// Seen for real: a run spent its last steps on extras and ended with "used all
+// 60 steps" although its feature already worked. A few steps before the end the
+// agent is told to settle on a working preview and finish.
+test("runOpenAI: near the end of its steps the agent is told to wrap up, once", async () => {
+  const { wrapUpAt, budgetNote } = await import("../../src/agent/runners/openai.js");
+  const dir = await tmp();
+  const step = { status: "completed", output: [{ type: "function_call", call_id: "c", name: "report", arguments: "{}" }] };
+  const bodies = [];
+  await runOpenAI({ handlers: { report: async () => ({}) }, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", maxSteps: 30,
+    fetch: async (_u, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, status: 200, text: async () => JSON.stringify(step) }; } }).catch(() => {});
+  assert.equal(wrapUpAt(30), 5);
+  assert.equal(wrapUpAt(60), 10);
+  assert.equal(wrapUpAt(6), 2);
+  const notes = (b) => b.input.filter((i) => i.role === "user" && /steps are left in this run/.test(i.content?.[0]?.text || ""));
+  assert.equal(notes(bodies.at(-1)).length, 1, "said once");
+  assert.equal(bodies.findIndex((b) => notes(b).length), 30 - 5, "with five steps to go");
+  assert.match(budgetNote(5), /\[Morse\] 5 steps are left[\s\S]*mod_preview with all its parts[\s\S]*end with your short summary/);
+});
+
 test("detect: usable with a key or a Morse models server, not otherwise", async () => {
   const saved = { k: process.env.OPENAI_API_KEY, u: process.env.MORSE_MODELS_URL, m: process.env.MORSE_MODELS_KEY };
   delete process.env.OPENAI_API_KEY; delete process.env.MORSE_MODELS_URL; delete process.env.MORSE_MODELS_KEY;

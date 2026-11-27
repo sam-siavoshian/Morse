@@ -514,6 +514,26 @@ test("watcher: each running instance of an app gets its saved mods; helper proce
   assert.equal(comp.adapters._log.filter(([, op]) => op === "apply").length, 2);
 });
 
+// Seen for real while measuring native runs side by side: one session's kept
+// mod went into another desktop's calculator (another X display), and that
+// person's agent found someone else's feature already there.
+test("watcher: an instance on another desktop session gets nothing", async (t) => {
+  const comp = fakeComposition();
+  const exe = "/usr/bin/calc";
+  const inst = (pid) => ({ ...fakeTarget({ pid, exe }), pids: [pid] });
+  const running = [inst(4242), inst(6000)];
+  comp.targets.list = async () => [{ ...fakeTarget({ pid: 4242, exe }), pids: [4242, 6000] }];
+  comp.targets.fromPid = async (pid) => running.find((i) => i.pid === pid) || Promise.reject(new Error("gone"));
+  comp.targets.processes = async () => [{ pid: 1, ppid: 0, exe: "", cmd: "/sbin/init" }, ...running.map((i) => ({ pid: i.pid, ppid: 1, exe: "", cmd: exe }))];
+  comp.targets.sameSession = (pid) => pid !== 6000;
+  await comp.mods.save({ morse: 2, id: "m", title: "M", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: "x{}" }] });
+  const { service, stop } = await startTestService({ composition: comp });
+  t.after(stop);
+  await service.watcher.tick();
+  await service.watcher.tick();
+  assert.deepEqual(service.watcher.instances().map((i) => i.pid), [4242]);
+});
+
 test("closing a session stops its REA pass", async (t) => {
   const comp = fakeComposition({ cachedDossier: false });
   let signal = null;

@@ -241,3 +241,17 @@ test("relaunch: when the app doesn't come back with a port, it is opened again a
   }
   process.kill(now.pid, 0); // alive
 });
+
+test("sameDisplay: a Linux process on another X display is another session", async () => {
+  const { sameDisplay } = await import("../../src/service/compose.js");
+  const env = (d) => () => `HOME=/root\0DISPLAY=${d}\0PATH=/bin`;
+  const at = { platform: "linux", env: { DISPLAY: ":71" } };
+  assert.equal(sameDisplay(1, { ...at, read: env(":71") }), true);
+  assert.equal(sameDisplay(1, { ...at, read: env(":71.0") }), true, "the screen number doesn't matter");
+  assert.equal(sameDisplay(1, { ...at, read: env("localhost:71") }), true);
+  assert.equal(sameDisplay(1, { ...at, read: env(":72") }), false);
+  assert.equal(sameDisplay(1, { ...at, read: () => "HOME=/root\0" }), true, "no display: not ours to judge");
+  assert.equal(sameDisplay(1, { ...at, read: () => { throw new Error("EACCES"); } }), true);
+  assert.equal(sameDisplay(1, { platform: "linux", env: {}, read: env(":72") }), true, "Morse without a display");
+  assert.equal(sameDisplay(1, { platform: "darwin", env: { DISPLAY: ":0" }, read: env(":72") }), true);
+});
