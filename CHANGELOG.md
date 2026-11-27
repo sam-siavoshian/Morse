@@ -7,6 +7,10 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Features on the Morse server stay inside their limits.** A feature's code
+  can now reach only its own files and what Morse gives it: no other files, no
+  programs, and no websites except the ones it lists. A listed name that leads
+  back to your computer or your home network is refused.
 - **Reopening an app keeps what it was showing.** When Morse reopens an app
   once to change it, a browser on macOS now comes back on the page it was
   showing, not a new tab. On Windows, Morse waits for the app's helper
