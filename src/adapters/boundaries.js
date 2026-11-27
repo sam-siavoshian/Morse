@@ -78,6 +78,18 @@ export function authorizeTarget(target, {
   if (!Number.isInteger(pid) || pid <= 0) return { ok: false, reason: "no valid target process" };
   if (pid === process.pid) return { ok: false, reason: "refusing to instrument Morse itself" };
 
+  // The app's other processes (renderers, helpers) are reached too (the ui
+  // adapter finds windows by them, a reopen waits on them), so each one the
+  // OS can tell us about must be this user's as well.
+  const others = Array.isArray(target.pids) ? target.pids.filter((p) => Number.isInteger(p) && p > 0 && p !== pid) : [];
+  if (others.includes(process.pid)) return { ok: false, reason: "refusing to instrument Morse itself" };
+  if (uid != null) {
+    for (const p of others) {
+      const o = liveOwner(p);
+      if (Number.isInteger(o) && o !== uid) return { ok: false, reason: `process ${p} of this app belongs to uid ${o}, not you (uid ${uid}); Morse only touches your own processes` };
+    }
+  }
+
   const live = liveOwner(pid);
   if (live === "gone") return { ok: false, reason: `process ${pid} is not running` };
   if (Number.isInteger(live) && uid != null) {
