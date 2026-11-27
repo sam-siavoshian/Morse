@@ -53,7 +53,18 @@ test("the web part guide names the kit and what revert undoes", () => {
   assert.match(b, /keeps running after Undo unless you register its removal with `morse.cleanup\(fn\)`/);
   // Seen for real: two agents JSON.parse'd (or TextDecoder'd) an already parsed body, so their list never drew.
   assert.match(b, /a JSON reply's `body` is already the parsed value \(do not `JSON.parse` it\)/);
-  assert.match(b, /Pressing the controls your own part added is not acting as the person/);
+  assert.match(b, /Pressing controls that change none of their data is not acting as the person — your part's own buttons/);
+});
+
+// Seen for real (demo/e2e-native): agents wrote big injected scripts they never
+// saw run, which hooked the wrong code or crashed the app. The native guide
+// sends them to the recipe: observe small, trigger it themselves, confirm hits.
+test("the native part guide points at the native skill's recipe", () => {
+  const b = buildBriefing({ target: preview });
+  assert.match(b, /read the native skill at `\.reference\/skills\/morse-native\.md` first and follow its recipe one step at a time/);
+  for (const step of ["native_find_function", "native_function_code", "native_resolve", "trigger it yourself (`ui_act`)", "`hits`", "morse.call", "morse.backend(\"<id>\")"]) assert.ok(b.includes(step), step);
+  assert.match(b, /a wrong native call crashes the app/);
+  assert.match(b, /a calculator key, a menu, a view/);
 });
 
 test("picks the client guide for the kind of app", () => {
