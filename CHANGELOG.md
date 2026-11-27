@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Shared features arrive turned off.** A feature you import runs nothing
+  until you turn it on, so you can read it first.
 - **A request can't run away.** With Morse's models or an API key, one
   request now stops at 300 credits, 60 steps, 300 tool calls or 30 minutes,
   and says which limit it reached.
