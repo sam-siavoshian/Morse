@@ -210,8 +210,9 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 
 const credits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 2 : 0 }).format(n)} credits`;
 
-/** The mark of whoever makes a model or an agent. */
-function maker(provider: string) {
+/** The mark of whoever makes a model or an agent (a model's mark comes from the service's list). */
+function maker(provider: string, mark?: string | null) {
+  if (mark === "glm" || provider === "abliteration") return <Brand name="glm" />;
   if (provider === "openai") return <Brand name="openai" />;
   if (provider === "claude-code") return <Brand name="claude-code" />;
   if (provider === "codex") return <Brand name="codex" />;
@@ -244,11 +245,11 @@ function ModelMenu({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const chosenModel = models.find((m) => `model:${m.id}` === value);
   const chosenAgent = OWN_AGENTS.find((a) => a.value === value);
   // "Automatic" (Settings' default) shows as your own agent until a model is picked here.
-  const shown = chosenModel ? line(maker(chosenModel.provider), chosenModel.label) : line(maker(chosenAgent?.provider || "auto"), chosenAgent?.label || "Your agent");
+  const shown = chosenModel ? line(maker(chosenModel.provider, chosenModel.mark), chosenModel.label) : line(maker(chosenAgent?.provider || "auto"), chosenAgent?.label || "Your agent");
   const item = (m: ModelInfo) => (
     <MenuRadioItem key={m.id} value={`model:${m.id}`} disabled={!m.available}>
       <span className="flex w-full items-center gap-2 [&_svg]:size-4">
-        {maker(m.provider)}
+        {maker(m.provider, m.mark)}
         <span className={m.available ? "text-foreground" : "text-muted-foreground line-through"}>{m.label}</span>
         <span className="ml-auto pl-4 text-xs text-muted-foreground">{m.available ? m.note : "Soon"}</span>
         <MenuRadioItemIndicator />

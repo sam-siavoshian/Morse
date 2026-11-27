@@ -1,5 +1,5 @@
-// Morse's own models, on credits: Morse runs the tool loop itself over OpenAI's
-// Responses API, in process, with the same `morse` tools and workspace file
+// Morse's own models, on credits: Morse runs the tool loop itself over the
+// Responses API (OpenAI's, and Abliteration's copy of it), in process, with the same `morse` tools and workspace file
 // tools as the API runner (runners/api.js). The person brings no agent and no
 // key; each model step is charged to their credits (src/billing/credits.js).
 //
@@ -9,25 +9,44 @@
 //   ctx: { handlers, workspace, briefing, request, images, history?, model?,
 //          credits?, apiKey?, baseUrl?, fetch?, signal?, emit, maxSteps? }
 //
-// Where the key comes from: OPENAI_API_KEY today. When Morse's server holds
-// the key and the balance, MORSE_MODELS_URL points this runner at it instead
-// (same Responses API shape), and the app never sees a provider key.
+// Where a model runs: its maker's address and key (models.js PROVIDERS:
+// OPENAI_API_KEY for OpenAI, ABLITERATION_API_KEY for Abliteration). When
+// Morse's server holds the keys and the balance, MORSE_MODELS_URL points every
+// model at it instead (same Responses API shape), and the app never sees a
+// provider key.
 
 import { TOOL_DEFS, boundText } from "../tools.js";
 import { ToolError } from "../bridge.js";
 import { skillsText } from "../skills/index.js";
 import { FILE_TOOLS, fileHandlers } from "./api.js";
-import { DEFAULT_MODEL, modelById } from "../models.js";
+import { DEFAULT_MODEL, MODELS, PROVIDERS, modelById } from "../models.js";
 
 export const name = "openai";
 export { DEFAULT_MODEL };
 
-const baseUrlOf = (ctx = {}) => (ctx.baseUrl || process.env.MORSE_MODELS_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
-const keyOf = (ctx = {}) => ctx.apiKey || process.env.MORSE_MODELS_KEY || process.env.OPENAI_API_KEY;
+// { baseUrl, key, provider } for one model. ctx.baseUrl / ctx.apiKey (tests,
+// a host) and MORSE_MODELS_URL win over the maker's own address.
+function endpointOf(ctx = {}, m) {
+  const p = PROVIDERS[m?.provider] || PROVIDERS.openai;
+  const server = ctx.baseUrl || process.env.MORSE_MODELS_URL;
+  const baseUrl = (server || p.baseUrl || PROVIDERS.openai.baseUrl).replace(/\/+$/, "");
+  const key = ctx.apiKey || process.env.MORSE_MODELS_KEY || (!server && p.keyEnv ? process.env[p.keyEnv] : "") || "";
+  return { baseUrl, key, provider: m?.provider || "openai", server: !!server };
+}
 
+// Signed in when any model on the list can run here.
 export async function detect(opts = {}) {
-  const ok = !!keyOf(opts) || !!process.env.MORSE_MODELS_URL;
-  return { name, installed: true, signedIn: ok, reason: ok ? null : "Morse's models aren't set up on this computer yet (no OPENAI_API_KEY)." };
+  const ok = !!opts.apiKey || !!process.env.MORSE_MODELS_URL || !!process.env.MORSE_MODELS_KEY
+    || MODELS.some((m) => m.available !== false && process.env[PROVIDERS[m.provider]?.keyEnv]);
+  return { name, installed: true, signedIn: ok, reason: ok ? null : "Morse's models aren't set up on this computer yet (no OPENAI_API_KEY or ABLITERATION_API_KEY)." };
+}
+
+// What a model that can't see pictures gets in place of each one.
+const NO_PICTURE = { type: "input_text", text: "[A picture was here. This model can't look at pictures, so work from the text.]" };
+function withoutPictures(items) {
+  return items.map((it) => (Array.isArray(it?.content) && it.content.some((c) => c?.type === "input_image")
+    ? { ...it, content: it.content.map((c) => (c?.type === "input_image" ? NO_PICTURE : c)) }
+    : it));
 }
 
 function toolList() {
@@ -45,11 +64,11 @@ function resultOf(callId, value) {
   return [{ type: "function_call_output", call_id: callId, output: boundText(value === undefined ? null : value) }];
 }
 
-async function call(ctx, body, signal) {
+async function call(ctx, end, body, signal) {
   const f = ctx.fetch || fetch;
-  const res = await f(`${baseUrlOf(ctx)}/responses`, {
+  const res = await f(`${end.baseUrl}/responses`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${keyOf(ctx) || "morse"}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${end.key || "morse"}` },
     body: JSON.stringify(body),
     signal,
   });
@@ -69,6 +88,9 @@ export async function runOpenAI(ctx) {
   const model = ctx.model && modelById(ctx.model) ? ctx.model : DEFAULT_MODEL;
   const m = modelById(model);
   if (m.available === false) throw new Error(`${m.label} isn't available yet. Pick another model in Morse's settings.`);
+  const end = endpointOf(ctx, m);
+  if (!end.key && !end.server) throw new Error(`${m.label} isn't set up on this computer yet (no ${PROVIDERS[m.provider]?.keyEnv || "API key"}). Pick another model.`);
+  const sees = m.vision !== false;
   const all = { ...handlers, ...fileHandlers(workspace) };
   const tools = toolList();
   const instructions = `${briefing}\n\n${skillsText()}`;
@@ -82,10 +104,16 @@ export async function runOpenAI(ctx) {
     if (signal?.aborted) throw new Error("Cancelled.");
     if (credits && !(await credits.canSpend())) throw new Error("You're out of credits. Add credits in Morse's settings to keep going.");
 
-    const res = await call(ctx, {
-      model, instructions, input, tools, store: false,
-      include: ["reasoning.encrypted_content"], parallel_tool_calls: true,
-    }, signal);
+    // OpenAI: nothing stored on its side, so the reasoning comes back encrypted
+    // and goes out again with the next step. Abliteration's Responses API is
+    // stateless and documents only model, input, instructions, tools (and a
+    // few more), so it gets just those, without earlier reasoning items (they
+    // are optional, and one OpenAI encrypted can't be read anywhere else).
+    const sent = sees ? input : withoutPictures(input);
+    const body = end.provider === "openai" || end.server
+      ? { model, instructions, input: sent, tools, store: false, include: ["reasoning.encrypted_content"], parallel_tool_calls: true }
+      : { model, instructions, input: sent.filter((it) => it?.type !== "reasoning"), tools };
+    const res = await call(ctx, end, body, signal);
 
     // Charge for this step as soon as it is known, so a long run can't outspend the balance.
     const u = {

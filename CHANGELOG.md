@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Abliteration's models on credits.** The model menu now lists GLM 5.3
+  (abliterated) (top, Abliteration's Abliterated Large v2) and Abliterated
+  Large Flash (fast) from
+  [abliteration.ai](https://abliteration.ai/), with the GLM mark. They are
+  charged at abliteration.ai's prices with the same 60% margin. Set
+  `ABLITERATION_API_KEY` to use them. See
+  [docs/models-and-credits.md](docs/models-and-credits.md).
 - **A new architecture: a universal shortcut for any app.** Morse no longer
   connects to apps one at a time over the browser's debugging protocol, and you
   no longer open apps "through" Morse. It runs in the background and the shortcut

@@ -11,17 +11,30 @@
 //
 // usage is the provider's own count: { inputTokens, cachedTokens, outputTokens }.
 //
-// Prices are OpenAI's list prices per million tokens for short prompts, taken
-// from third-party price lists in November 2026, not from OpenAI's own page:
-// check them against https://openai.com/api/pricing before charging anyone.
-// The 6.2 releases are priced the same as the 6 / 6.1 releases of their tier.
+// Prices are in US dollars per million tokens.
+// OpenAI: list prices for short prompts, taken from third-party price lists in
+// November 2026, not from OpenAI's own page: check them against
+// https://openai.com/api/pricing before charging anyone. The 6.2 releases are
+// priced the same as the 6 / 6.1 releases of their tier.
+// Abliteration: from https://abliteration.ai/pricing (November 27, 2026).
+// Cached input is 10% of the input price. Cache writes are billed as input.
+//
+// vision: false means the model can't look at pictures. The runner sends a
+// line of text in place of each picture (Abliterated Large v2 answers 400 to
+// an image).
 
 export const MARGIN = 0.6;
 export const CREDIT_USD = 0.01;
 
+// Where each maker's models run. Every one speaks OpenAI's Responses API
+// (POST {baseUrl}/responses, Authorization: Bearer <key>). keyEnv is where the
+// app finds the key until Morse's server holds the keys (MORSE_MODELS_URL).
+// mark is the logo the model menu shows (app/renderer/src/lib/marks.tsx).
 export const PROVIDERS = {
-  openai: { name: "OpenAI" },
-  zai: { name: "Z.ai" },
+  openai: { name: "OpenAI", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", mark: "openai" },
+  // docs.abliteration.ai/api/openai-compatibility. Abliteration has no mark of
+  // its own in the set; Large v2 is GLM-5.3, so the menu shows the GLM mark.
+  abliteration: { name: "Abliteration", baseUrl: "https://api.abliteration.ai/v1", keyEnv: "ABLITERATION_API_KEY", mark: "glm" },
 };
 
 // tier: "top" (best results) or "fast" (quick and cheap). available: false
@@ -31,7 +44,9 @@ export const MODELS = [
   { id: "gpt-6.2-sol", provider: "openai", label: "GPT-6.2 Sol", tier: "top", note: "Great results, lower cost", price: { input: 2, cached: 0.1, output: 10 } },
   { id: "gpt-6.1-terra", provider: "openai", label: "GPT-6.1 Terra", tier: "fast", note: "Fast", price: { input: 1, cached: 0.1, output: 5 } },
   { id: "gpt-6-luna", provider: "openai", label: "GPT-6 Luna", tier: "fast", note: "Fastest, cheapest", price: { input: 0.1, cached: 0.01, output: 0.5 } },
-  { id: "glm-5.3", provider: "zai", label: "GLM 5.3", tier: "top", note: "Not available yet", available: false, price: null },
+  // Abliterated Large v2 is GLM-5.3, text only. Large Flash is DeepSeek V4.1 Flash, and sees pictures.
+  { id: "abliterated-model-large-v2", provider: "abliteration", label: "GLM 5.3 (abliterated)", tier: "top", note: "Strong, lower cost", vision: false, price: { input: 3, cached: 0.3, output: 5 } },
+  { id: "abliterated-model-large-flash", provider: "abliteration", label: "Abliterated Large Flash", tier: "fast", note: "Fast, low cost", price: { input: 1, cached: 0.1, output: 2 } },
 ];
 
 export const DEFAULT_MODEL = "gpt-6.2-sol";
@@ -69,7 +84,7 @@ export function creditPrice(model) {
 export function modelList() {
   return MODELS.map((m) => ({
     id: m.id, provider: m.provider, providerName: PROVIDERS[m.provider]?.name || m.provider,
-    label: m.label, tier: m.tier, note: m.note, available: m.available !== false,
+    mark: PROVIDERS[m.provider]?.mark || null, label: m.label, tier: m.tier, note: m.note, available: m.available !== false,
     credits: creditPrice(m),
   }));
 }
