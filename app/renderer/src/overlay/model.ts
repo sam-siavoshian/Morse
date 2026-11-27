@@ -12,7 +12,7 @@ export interface ModelInfo {
   id: string;
   provider: string;
   providerName: string;
-  /** The logo the menu shows for this model's maker ("openai", "glm"), or null. */
+  /** The logo the menu shows for this model's maker ("openai", "zai"), or null. */
   mark?: string | null;
   label: string;
   tier: "top" | "fast";

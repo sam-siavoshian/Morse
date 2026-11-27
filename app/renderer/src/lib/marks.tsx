@@ -10,17 +10,17 @@ import type { ReactNode } from "react";
 import claudeCode from "../assets/brands/claude-code.svg?inline";
 import codex from "../assets/brands/codex.svg?inline";
 import docker from "../assets/brands/docker.svg?inline";
-import glm from "../assets/brands/glm.svg?inline";
+import zai from "../assets/brands/zai.svg?inline";
 import openai from "../assets/brands/openai.svg?inline";
 
-export type BrandName = "claude-code" | "codex" | "openai" | "docker" | "glm";
+export type BrandName = "claude-code" | "codex" | "openai" | "docker" | "zai";
 
 const MARKS: Record<BrandName, { src: string; invertInDark: boolean }> = {
   "claude-code": { src: claudeCode, invertInDark: false },
   codex: { src: codex, invertInDark: true },
   openai: { src: openai, invertInDark: true },
   docker: { src: docker, invertInDark: false },
-  glm: { src: glm, invertInDark: false },
+  zai: { src: zai, invertInDark: false },
 };
 
 /** A product's own mark, at an icon's size. */
@@ -36,7 +36,7 @@ export function brandFor(text: string | undefined | null): BrandName | null {
   if (/codex/.test(t)) return "codex";
   if (/openai/.test(t)) return "openai";
   if (/docker/.test(t)) return "docker";
-  if (/\bglm\b|abliterat/.test(t)) return "glm";
+  if (/z\.ai|\bglm\b|abliterat/.test(t)) return "zai";
   return null;
 }
 

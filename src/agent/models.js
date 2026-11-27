@@ -32,9 +32,9 @@ export const CREDIT_USD = 0.01;
 // mark is the logo the model menu shows (app/renderer/src/lib/marks.tsx).
 export const PROVIDERS = {
   openai: { name: "OpenAI", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", mark: "openai" },
-  // docs.abliteration.ai/api/openai-compatibility. Abliteration has no mark of
-  // its own in the set; Large v2 is GLM-5.3, so the menu shows the GLM mark.
-  abliteration: { name: "Abliteration", baseUrl: "https://api.abliteration.ai/v1", keyEnv: "ABLITERATION_API_KEY", mark: "glm" },
+  // docs.abliteration.ai/api/openai-compatibility. Large v2 is GLM-5.3, so the
+  // menu shows the mark of GLM's maker, Z.ai.
+  abliteration: { name: "Abliteration", baseUrl: "https://api.abliteration.ai/v1", keyEnv: "ABLITERATION_API_KEY", mark: "zai" },
 };
 
 // tier: "top" (best results) or "fast" (quick and cheap). available: false

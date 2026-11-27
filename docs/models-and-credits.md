@@ -22,7 +22,7 @@ To go back to your own coding agent (Claude Code or Codex), choose it under **Bu
 
 ### Abliteration
 
-[abliteration.ai](https://abliteration.ai/) runs both models behind its copy of OpenAI's Responses API, at `https://api.abliteration.ai/v1` ([docs](https://docs.abliteration.ai/api/openai-compatibility)). Set `ABLITERATION_API_KEY` (an `ak_…` key) in the app's environment. The menu shows the GLM mark for both models.
+[abliteration.ai](https://abliteration.ai/) runs both models behind its copy of OpenAI's Responses API, at `https://api.abliteration.ai/v1` ([docs](https://docs.abliteration.ai/api/openai-compatibility)). Set `ABLITERATION_API_KEY` (an `ak_…` key) in the app's environment. The menu shows the Z.ai logo (the maker of GLM) for both models.
 
 Prices, from [abliteration.ai/pricing](https://abliteration.ai/pricing) on November 27, 2026, in US dollars per million tokens, and what the person pays in credits:
 

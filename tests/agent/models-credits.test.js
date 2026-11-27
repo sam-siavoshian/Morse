@@ -143,14 +143,14 @@ test("detect: usable with a key or a Morse models server, not otherwise", async 
   }
 });
 
-test("Abliteration: big and fast models at abliteration.ai's prices, with the GLM mark", () => {
+test("Abliteration: big and fast models at abliteration.ai's prices, with the Z.ai (GLM) mark", () => {
   const big = modelList().find((m) => m.id === "abliterated-model-large-v2");
   const flash = modelList().find((m) => m.id === "abliterated-model-large-flash");
   assert.equal(big.label, "GLM 5.3 (abliterated)");
   assert.equal(big.tier, "top");
   assert.equal(flash.label, "Abliterated Large Flash");
   assert.equal(flash.tier, "fast");
-  for (const m of [big, flash]) { assert.equal(m.providerName, "Abliteration"); assert.equal(m.mark, "glm"); assert.equal(m.available, true); }
+  for (const m of [big, flash]) { assert.equal(m.providerName, "Abliteration"); assert.equal(m.mark, "zai"); assert.equal(m.available, true); }
   assert.equal(modelList().find((m) => m.id === "gpt-6.2-sol").mark, "openai");
   // $3 in, $0.30 cached, $5 out per million (abliteration.ai/pricing).
   assert.equal(costUsd("abliterated-model-large-v2", { inputTokens: 1_000_000, outputTokens: 1_000_000 }), 8);

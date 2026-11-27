@@ -212,7 +212,7 @@ const credits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionD
 
 /** The mark of whoever makes a model or an agent (a model's mark comes from the service's list). */
 function maker(provider: string, mark?: string | null) {
-  if (mark === "glm" || provider === "abliteration") return <Brand name="glm" />;
+  if (mark === "zai" || provider === "abliteration") return <Brand name="zai" />;
   if (provider === "openai") return <Brand name="openai" />;
   if (provider === "claude-code") return <Brand name="claude-code" />;
   if (provider === "codex") return <Brand name="codex" />;
