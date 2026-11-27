@@ -421,7 +421,7 @@ function installOne(spec) {
     var cleanup = body(log3, emit2, spec, address, kitFor(spec));
     if (typeof cleanup !== "function") {
       if (cleanup && typeof cleanup.detach === "function") { var l = cleanup; cleanup = function () { l.detach(); }; }
-      else throw new Error("advanced script must return a cleanup function");
+      else throw new Error("advanced script must return a cleanup function, but it returned " + (cleanup === undefined ? "nothing" : typeof cleanup) + ": end it with 'return () => { /* detach what it attached */ };' (an Interceptor listener can be returned as it is)");
     }
     installed.set(spec.id, { advanced: true, cleanup: cleanup });
     return;

@@ -56,6 +56,9 @@ try {
   // A body that doesn't compile is refused with which body and why.
   r.syntax = await safe(() => h.native_hook({ target: handler, action: { kind: "observe", onEnter: "emit({" } }));
 
+  // An advanced script that forgets its cleanup says how to end it.
+  r.noCleanup = await safe(() => session.apply({ kind: "native", action: { kind: "advanced", script: "emit({ x: 1 });" } }));
+
   // morse.main runs on the app's main thread (its pid on Linux), from an advanced script on Morse's thread.
   await session.apply({ kind: "native", action: { kind: "advanced", script: "const here = Process.getCurrentThreadId(); morse.main(() => Process.getCurrentThreadId()).then(t => emit({ main: t, pid: Process.id, here }), e => emit({ error: e.message })); return () => {};" } });
   await sleep(800);

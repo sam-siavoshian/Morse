@@ -53,6 +53,7 @@ test("native kit: helpers, hits and errors, the main thread, and a crash reporte
   assert.match(r.bad.lastError, /onEnter: boom abc/);
 
   assert.match(r.syntax.error, /onEnter doesn't compile/);
+  assert.match(r.noCleanup.error, /must return a cleanup function, but it returned nothing: end it with 'return \(\) => \{/);
 
   assert.equal(r.main.length, 1, "morse.main ran once");
   assert.equal(r.main[0].main, r.main[0].pid, "on the main thread");
