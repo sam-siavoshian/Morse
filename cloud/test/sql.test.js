@@ -96,7 +96,9 @@ test("the hosted-models migration: service role only, one charge per step, the a
   if (process.platform === "win32") return t.skip("the throwaway Postgres cluster is set up for macOS and Linux");
   const files = migrations();
   if (!files.some((f) => /accounts_and_credits/.test(f))) return t.skip("the billing migration isn't here: merge the billing branch, or set MORSE_BILLING_MIGRATIONS to its supabase/migrations folder");
-  assert.equal(path.basename(files.at(-1)), OURS, "the hosted-models migration runs last");
+  const names = files.map((f) => path.basename(f));
+  assert.ok(names.includes(OURS), "the hosted-models migration is there");
+  for (const before of names.filter((n) => /accounts_and_credits|abuse_controls/.test(n))) assert.ok(names.indexOf(before) < names.indexOf(OURS), `${before} runs before ${OURS}`);
   const bin = findPg();
   if (!bin) return t.skip("Postgres isn't installed here (set MORSE_PG_BIN to its bin folder)");
   const pg = cluster(bin);
@@ -124,20 +126,20 @@ test("the hosted-models migration: service role only, one charge per step, the a
     fails(who(`select public.charge_credits('${A}', 1, 'm', null, 'x')`), /permission denied/);
   }
 
-  // A new account: 100 starter credits, not suspended, made just now, never paid.
+  // A new account: 250 starter credits, not suspended, made just now, never paid.
   let s = state(A);
-  assert.deepEqual([s.exists, Number(s.balance), s.suspended, s.paid], [true, 100, false, false]);
+  assert.deepEqual([s.exists, Number(s.balance), s.suspended, s.paid], [true, 250, false, false]);
   assert.ok(Date.now() - Date.parse(s.created_at) < 60_000);
   assert.equal(state(NOBODY).exists, false);
 
   // One charge per step id, however often it's sent.
-  assert.deepEqual(charge(A, 12.345, `step:${A}:run1:0`), { balance: 87.65, charged: 12.35, duplicate: false });
-  assert.deepEqual(charge(A, 12.345, `step:${A}:run1:0`), { balance: 87.65, charged: 12.35, duplicate: true });
-  assert.deepEqual(charge(A, 99, `step:${A}:run1:0`), { balance: 87.65, charged: 12.35, duplicate: true });
+  assert.deepEqual(charge(A, 12.345, `step:${A}:run1:0`), { balance: 237.65, charged: 12.35, duplicate: false });
+  assert.deepEqual(charge(A, 12.345, `step:${A}:run1:0`), { balance: 237.65, charged: 12.35, duplicate: true });
+  assert.deepEqual(charge(A, 99, `step:${A}:run1:0`), { balance: 237.65, charged: 12.35, duplicate: true });
   assert.equal(must(`select count(*) from public.credit_ledger where request_id = 'step:${A}:run1:0'`), "1");
   assert.equal(must(`select amount || ' ' || kind || ' ' || model from public.credit_ledger where request_id = 'step:${A}:run1:0'`), "-12.35 run gpt-6-luna");
   // A step that ran is charged even past zero; the server refuses the next one.
-  assert.equal(charge(A, 100, `step:${A}:run1:1`).balance, -12.35);
+  assert.equal(charge(A, 250, `step:${A}:run1:1`).balance, -12.35);
   assert.equal(Number(state(A).balance), -12.35);
   // A free step isn't written; bad calls are refused.
   assert.equal(charge(A, 0, `step:${A}:run1:2`).charged, 0);
@@ -145,7 +147,7 @@ test("the hosted-models migration: service role only, one charge per step, the a
   for (const bad of [[A, -1, "x"], [A, 5001, "y"], [A, 1, ""]]) fails(service(`select public.charge_credits('${bad[0]}', ${bad[1]}, 'm', null, '${bad[2]}')`), /below zero|too large|step id/);
   fails(service(`select public.charge_credits('${A}', 1, 'm', '[1]'::jsonb, 'z')`), /small JSON object/);
   // B's balance is untouched.
-  assert.equal(Number(state(B).balance), 100);
+  assert.equal(Number(state(B).balance), 250);
 
   // Paying shows up; suspension shows up; the user sees their own flag but can't lift it.
   must(`insert into public.credit_ledger (user_id, amount, kind, stripe_ref) values ('${B}', 1000, 'purchase', 'cs_test_9')`);

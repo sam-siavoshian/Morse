@@ -6,6 +6,9 @@ go from the app to OpenAI.
 
 ```
 migrations/…accounts_and_credits.sql   tables, row level security, spend_credits(), the sign-up grant
+migrations/…abuse_controls.sql         free credits once per confirmed inbox, payment page limits
+migrations/…hosted_models.sql          what Morse's server (cloud/) reads and charges
+migrations/…starter_credits_250.sql    the sign-up grant: 250 credits
 functions/create-checkout              the app asks for a Stripe Checkout page (a plan or a pack)
 functions/stripe-webhook               Stripe says what was paid; credits go in the ledger
 functions/billing-portal               Stripe's page to change or cancel a plan
@@ -44,7 +47,7 @@ functions/_shared/plans.js             a copy of src/billing/plans.js (a test ke
    supabase secrets set \
      STRIPE_SECRET_KEY=sk_live_... \
      STRIPE_PRICE_STARTER=price_... STRIPE_PRICE_PRO=price_... \
-     STRIPE_PRICE_PACK_1000=price_... STRIPE_PRICE_PACK_2500=price_... \
+     STRIPE_PRICE_PACK_1000=price_... STRIPE_PRICE_PACK_2600=price_... \
      MORSE_RETURN_URL=https://getmorse.vercel.app/
    ```
 
@@ -126,12 +129,14 @@ account and keeps credits on the computer, as before.
 
 ## What it does
 
-- A new account gets 100 starter credits once its email is confirmed, and
+- A new account gets 250 starter credits once its email is confirmed, and
   only once per inbox: `a.b+x@gmail.com` and `ab@gmail.com` are one inbox, and
   deleting the account and making it again gives nothing. Throwaway email
   domains get none.
 - A pack adds its credits once per Checkout Session. A plan adds its monthly
-  credits once per paid invoice, so each month. Unused credits stay.
+  credits once per paid invoice, so each month. The rule is that unused plan
+  credits carry over one month, up to a month's worth, and pack credits never
+  expire; the cap is not enforced yet (docs/pricing.md), so unused credits stay.
 - Every grant carries its Stripe id, which is unique in the ledger: when
   Stripe sends an event twice, the second does nothing.
 - A user reads only their own rows and can't add, change or delete any. The

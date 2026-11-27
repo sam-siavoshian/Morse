@@ -287,7 +287,7 @@ test("the service: account methods over the socket, and runs charged to the acco
   const got = await client.call("credits.get");
   assert.equal(got.balance, 100); assert.equal(got.account, true);
   assert.deepEqual(Object.keys((await client.call("billing.plans"))).sort(), ["creditUsd", "packs", "plans"]);
-  assert.match((await client.call("billing.checkout", { kind: "pack", key: "pack-2500" })).url, /^https:/);
+  assert.match((await client.call("billing.checkout", { kind: "pack", key: "pack-2600" })).url, /^https:/);
   await client.call("account.signOut");
   assert.equal((await client.call("credits.get")).account, undefined, "signed out: this computer's ledger again");
 });

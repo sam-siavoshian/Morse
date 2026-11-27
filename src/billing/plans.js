@@ -12,8 +12,16 @@
 //     entry names the edge-function secret that holds its id (`priceEnv`),
 //     set with `supabase secrets set STRIPE_PRICE_STARTER=price_...`.
 //
-// No bonus credits: a pack gives exactly what it costs, so every credit keeps
-// the 60% margin set in src/agent/models.js.
+// The owner's prices. Starter and the 1,000 pack give exactly what they cost.
+// Pro and the 2,600 pack give more credits than their price (3,300 for $30,
+// 2,600 for $25): a credit there earns $0.0091 and $0.0096, so the margin on
+// those credits is about 56% and 58% instead of 60% (src/agent/models.js).
+//
+// Plan credits you don't use carry over one month, up to one month's worth;
+// pack credits never expire. NOT ENFORCED YET: the ledger is one balance, so
+// the Stripe webhook can't tell plan credits from pack or starter credits, and
+// grants each paid month in full. Enforcing it needs the ledger to keep plan
+// credits apart (docs/pricing.md).
 //
 // No imports: this file is loaded by Node (the app) and by Deno (the edge
 // functions) as it is.
@@ -21,18 +29,18 @@
 export const CREDIT_USD = 0.01;
 
 /** Credits a new account starts with, granted once, server-side (see the migration). Same as STARTER_CREDITS in credits.js. */
-export const STARTER_CREDITS = 100;
+export const STARTER_CREDITS = 250;
 
 // usd: the monthly price. credits: what each paid month adds to the balance.
 export const PLANS = [
   { key: "starter", name: "Starter", usd: 10, credits: 1000, priceEnv: "STRIPE_PRICE_STARTER" },
-  { key: "pro", name: "Pro", usd: 30, credits: 3000, priceEnv: "STRIPE_PRICE_PRO" },
+  { key: "pro", name: "Pro", usd: 30, credits: 3300, priceEnv: "STRIPE_PRICE_PRO" },
 ];
 
 // usd: the one-off price. credits: what it adds.
 export const PACKS = [
   { key: "pack-1000", name: "1,000 credits", usd: 10, credits: 1000, priceEnv: "STRIPE_PRICE_PACK_1000" },
-  { key: "pack-2500", name: "2,500 credits", usd: 25, credits: 2500, priceEnv: "STRIPE_PRICE_PACK_2500" },
+  { key: "pack-2600", name: "2,600 credits", usd: 25, credits: 2600, priceEnv: "STRIPE_PRICE_PACK_2600" },
 ];
 
 export function planByKey(key) { return PLANS.find((p) => p.key === key) || null; }

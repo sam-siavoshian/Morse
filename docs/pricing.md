@@ -97,41 +97,41 @@ These only hold while the cache works. If nothing were cached, a typical feature
 
 ## Plans and packs
 
-The placeholder sizes in the Stripe work are: Starter $10 a month for 1,000 credits, Pro $30 a month for 3,000, and packs of $10 for 1,000 and $25 for 2,500. That is $0.01 a credit everywhere, the same rate the per-request charge assumes, so every plan keeps the 60% margin on what is used.
+The owner's prices, in `src/billing/plans.js`: Starter $10 a month for 1,000 credits, Pro $30 a month for 3,300, and packs of $10 for 1,000 and $25 for 2,600. Starter and the small pack are $0.01 a credit, the rate the per-request charge assumes, so they keep the 60% margin on what is used. Pro and the big pack carry a small bonus: about 56% and 58%.
 
 What each plan buys:
 
-| Model | Starter, 1,000 credits | Pro, 3,000 credits |
+| Model | Starter, 1,000 credits | Pro, 3,300 credits |
 |---|---|---|
-| GPT-6.2 Astra | about 4 typical features | about 12 |
-| GPT-6.2 Sol (the default) | about 17 | about 51 |
-| GPT-6.1 Terra | about 34 | about 102 |
-| GPT-6 Luna | about 270 | about 820 |
+| GPT-6.2 Astra | about 4 typical features | about 13 |
+| GPT-6.2 Sol (the default) | about 17 | about 56 |
+| GPT-6.1 Terra | about 34 | about 112 |
+| GPT-6 Luna | about 270 | about 900 |
 
 Small requests (hide a button, change a color) cost about a sixth of a typical feature, so a Starter plan on Sol covers about 100 of them.
 
 What Morse keeps on a $10 Starter plan used to the last credit: the tokens cost $4.00, card fees are about $0.59 (Stripe's usual 2.9% + $0.30, not checked here), and Morse keeps about $5.41, or 54%. Credits that go unused cost Morse nothing.
 
-Recommendation:
+Why these sizes:
 
-- **Starter, $10 a month, 1,000 credits.** Keep it. About 17 typical features a month on the default model is a fair amount for one person.
-- **Pro, $30 a month, 3,300 credits.** Add 10% so the bigger plan is worth choosing. Morse still keeps about 52% after card fees if every credit is used ($13.20 in tokens, about $1.17 in fees).
-- **Packs: $10 for 1,000 credits, $25 for 2,600.** Packs should not beat the plans per credit, but the bigger pack can carry a small bonus. Card fees are a smaller share of a $25 charge, so the bonus costs Morse little.
-- **Don't sell a plan below $10.** The $0.30 card fee would take too large a share.
+- **Starter, $10 a month, 1,000 credits.** About 17 typical features a month on the default model is a fair amount for one person.
+- **Pro, $30 a month, 3,300 credits.** 10% more, so the bigger plan is worth choosing. Morse still keeps about 52% after card fees if every credit is used ($13.20 in tokens, about $1.17 in fees).
+- **Packs: $10 for 1,000 credits, $25 for 2,600.** Packs don't beat the plans per credit, but the bigger pack carries a small bonus. Card fees are a smaller share of a $25 charge, so the bonus costs Morse little.
+- **No plan below $10.** The $0.30 card fee would take too large a share.
 
 ## Starter credits
 
-100 starter credits cover one typical feature on GPT-6.2 Sol (about 59 credits) with some left, or about 27 on GPT-6 Luna. They don't cover a big feature on Sol (about 207), and when the balance reaches zero the request stops part way. That is a poor first experience.
+A new account gets **250 starter credits** (`STARTER_CREDITS` in `src/billing/plans.js` and `src/billing/credits.js`, and the sign-up grant in `supabase/migrations/20261129000000_starter_credits_250.sql`). That covers about four typical features or one big one (about 207) on GPT-6.2 Sol, and costs Morse at most $1.00 in tokens per new person. The 100 given before covered one typical feature, and a big one stopped part way. Accounts that already got 100 keep them.
 
-Recommendation: give **250 starter credits** once Morse's server holds the balance. That covers about four typical features or one big one on Sol, and costs Morse at most $1.00 in tokens per new person. Until then, the balance sits in a file on the person's computer, so the number matters less. The code still gives 100 (`STARTER_CREDITS` in `src/billing/credits.js`).
+## Do credits roll over?
 
-## Should credits roll over?
-
-Yes, with a limit:
+The owner's rule:
 
 - **Plan credits roll over for one month**, up to one month's worth. A person who builds little one month and a lot the next isn't punished, and the balance can't grow without end.
 - **Pack credits don't expire** while the account is open. They were paid for in full.
-- Spend the credits that expire first.
+- The credits that expire first are spent first.
+
+**Not enforced yet.** The ledger keeps one balance per person, so the Stripe webhook can't tell plan credits from pack or starter credits, and each paid month is granted in full: today plan credits never expire. Enforcing the cap needs the ledger to keep plan credits apart (a `bucket` on each row, spends taken from plan credits first) and an expiry row before each month's grant.
 
 Rolling over costs Morse nothing in tokens: a credit costs the same to serve whenever it is used, and the margin is the same. What it changes is how much prepaid, unused credit Morse holds on its books.
 

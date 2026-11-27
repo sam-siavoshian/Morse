@@ -18,7 +18,7 @@ export const PRICING = {
   // What 1 credit is worth, in dollars.
   creditValue: 0.01,
   // Credits a new install starts with. Set to 0 to hide the line.
-  startingCredits: 100,
+  startingCredits: 250,
   plans: [
     {
       id: "starter",
@@ -31,14 +31,14 @@ export const PRICING = {
       id: "pro",
       name: "Pro",
       price: 30,
-      credits: 3000,
+      credits: 3300,
       blurb: "For building often, or with the top models.",
       featured: true,
     },
   ],
   packs: [
     { id: "pack-1000", price: 10, credits: 1000 },
-    { id: "pack-2500", price: 25, credits: 2500 },
+    { id: "pack-2600", price: 25, credits: 2600 },
   ],
 };
 

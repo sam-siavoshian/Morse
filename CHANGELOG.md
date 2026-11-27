@@ -7,6 +7,9 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **New prices.** Starter is $10 a month for 1,000 credits and Pro $30 a month
+  for 3,300. Packs are $10 for 1,000 credits and $25 for 2,600. A new account
+  starts with 250 free credits, up from 100.
 - **Morse builds with its own models only.** Every feature is built by
   Morse's models (OpenAI's), through Morse's server once you're signed in.
   Settings no longer has "Built by" or a model choice: pick the model in the

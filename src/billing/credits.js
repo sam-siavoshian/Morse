@@ -17,8 +17,8 @@ import path from "node:path";
 import { paths } from "../shared/paths.js";
 import { creditsFor, modelById } from "../agent/models.js";
 
-// New installs start with this many credits ($1 at 1 credit = $0.01).
-export const STARTER_CREDITS = 100;
+// New installs start with this many credits ($2.50 at 1 credit = $0.01).
+export const STARTER_CREDITS = 250;
 const HISTORY = 50;
 const round = (v) => Math.round(v * 100) / 100;
 

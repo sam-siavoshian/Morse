@@ -106,13 +106,13 @@ Morse is not responsible for other companies' services, or for outages or change
 
 ### Free credits
 
-New accounts get 100 free credits. Free and promotional credits have no cash value, can't be refunded or transferred, and Morse may set limits on them, such as one free grant per person.
+New accounts get 250 free credits. Free and promotional credits have no cash value, can't be refunded or transferred, and Morse may set limits on them, such as one free grant per person.
 
 ### Monthly plans
 
 - A monthly plan renews each month and charges your payment method at the start of each period until you cancel.
 - Each plan includes the credits shown when you choose it.
-- Plan credits that you don't use in a month: [PLAN CREDIT ROLLOVER: choose "carry over to the next month while the plan stays active" or "expire at the end of each monthly period"].
+- Plan credits that you don't use in a month carry over to the next month, up to one month's worth of your plan's credits, while the plan stays active. Plan credits older than that expire.
 
 ### Credit packs
 

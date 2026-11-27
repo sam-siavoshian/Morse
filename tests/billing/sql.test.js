@@ -99,16 +99,16 @@ test("the migration on Postgres: RLS, spend_credits, the sign-up grant, one gran
   const as = (uid, sql) => `begin; set local role authenticated; set local request.jwt.claim.sub = '${uid}'; ${sql}; commit;`;
   const anon = (sql) => `begin; set local role anon; ${sql}; commit;`;
 
-  // Sign-up: a profile and, once the email is confirmed, 100 starter credits, once.
+  // Sign-up: a profile and, once the email is confirmed, 250 starter credits, once.
   must(`insert into auth.users (id, email, email_confirmed_at) values ('${A}', 'a@example.com', now()), ('${B}', 'b@example.com', now())`);
   assert.equal(must(`select count(*) from public.profiles`), "2");
-  assert.equal(must(`select amount || ' ' || kind || ' ' || stripe_ref from public.credit_ledger where user_id = '${A}'`), `100.00 grant starter:${A}`);
+  assert.equal(must(`select amount || ' ' || kind || ' ' || stripe_ref from public.credit_ledger where user_id = '${A}'`), `250.00 grant starter:${A}`);
   fails(`insert into public.credit_ledger (user_id, amount, kind, stripe_ref) values ('${A}', 100, 'grant', 'starter:${A}')`, /duplicate key|unique/);
 
   // Each user reads only their own rows; the view and the summary agree.
   assert.equal(must(as(A, "select count(*) from public.credit_ledger")), "1");
   assert.equal(must(as(A, "select string_agg(user_id::text, ',') from public.credit_balances")), A);
-  assert.equal(must(as(A, "select (public.account_summary() ->> 'balance')")), "100.00");
+  assert.equal(must(as(A, "select (public.account_summary() ->> 'balance')")), "250.00");
   assert.equal(must(as(B, `select count(*) from public.credit_ledger where user_id = '${A}'`)), "0");
   assert.equal(must(as(A, `select count(*) from public.profiles`)), "1");
 
@@ -127,14 +127,14 @@ test("the migration on Postgres: RLS, spend_credits, the sign-up grant, one gran
   for (const bad of ["0", "-5", "null", "5001"]) fails(as(A, `select public.spend_credits(${bad}, 'gpt-6-luna', null)`), /above zero|too large/);
   fails(as(A, `select public.spend_credits(1, 'm', '[1,2]'::jsonb)`), /small JSON object/);
   fails(`select public.spend_credits(1, 'm', null)`, /Sign in/);
-  assert.equal(must(as(A, `select public.spend_credits(30.004, 'gpt-6-luna', '{"inputTokens": 10}'::jsonb)`)), "70.00");
+  assert.equal(must(as(A, `select public.spend_credits(30.004, 'gpt-6-luna', '{"inputTokens": 10}'::jsonb)`)), "220.00");
   assert.equal(must(`select amount || ' ' || kind || ' ' || model || ' ' || (usage ->> 'inputTokens') from public.credit_ledger where user_id = '${A}' and kind = 'run'`), "-30.00 run gpt-6-luna 10");
   assert.equal(must(as(A, "select public.account_summary() ->> 'spent'")), "30.00");
   // The step that crosses zero goes through; the next is refused.
-  assert.equal(must(as(A, `select public.spend_credits(80, 'gpt-6-luna', null)`)), "-10.00");
+  assert.equal(must(as(A, `select public.spend_credits(230, 'gpt-6-luna', null)`)), "-10.00");
   fails(as(A, `select public.spend_credits(1, 'gpt-6-luna', null)`), /out_of_credits/);
   // B's credits are B's.
-  assert.equal(must(as(B, "select public.account_summary() ->> 'balance'")), "100.00");
+  assert.equal(must(as(B, "select public.account_summary() ->> 'balance'")), "250.00");
 
   // The webhook (service role): one grant per Stripe id, and the plan shows in the summary.
   must(`insert into public.credit_ledger (user_id, amount, kind, note, stripe_ref) values ('${A}', 1000, 'purchase', '1,000 credits', 'cs_test_1') on conflict (stripe_ref) do nothing`);

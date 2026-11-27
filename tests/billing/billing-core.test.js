@@ -13,7 +13,7 @@ import { STARTER_CREDITS as LEDGER_STARTER } from "../../src/billing/credits.js"
 import { CREDIT_USD as MODELS_CREDIT_USD } from "../../src/agent/models.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const ENV = { STRIPE_PRICE_STARTER: "price_starter", STRIPE_PRICE_PRO: "price_pro", STRIPE_PRICE_PACK_1000: "price_p1000", STRIPE_PRICE_PACK_2500: "price_p2500" };
+const ENV = { STRIPE_PRICE_STARTER: "price_starter", STRIPE_PRICE_PRO: "price_pro", STRIPE_PRICE_PACK_1000: "price_p1000", STRIPE_PRICE_PACK_2600: "price_p2600" };
 const USER = "00000000-0000-4000-8000-000000000001";
 
 function fakeDb() {
@@ -43,17 +43,23 @@ const invoice = (id, over = {}) => ({
   data: { object: { id, customer: "cus_1", amount_paid: 3000, billing_reason: "subscription_cycle", lines: { data: [{ price: { id: "price_pro" } }] }, ...over } },
 });
 
-test("one config: plans, packs and starter credits, no bonus credits, mirrored for the edge functions", () => {
+test("one config: the owner's plans, packs and starter credits, mirrored for the edge functions", () => {
   assert.equal(readFileSync(path.join(ROOT, "supabase/functions/_shared/plans.js"), "utf8"), readFileSync(path.join(ROOT, "src/billing/plans.js"), "utf8"),
     "supabase/functions/_shared/plans.js must be a copy of src/billing/plans.js");
   assert.equal(STARTER_CREDITS, LEDGER_STARTER);
   assert.equal(CREDIT_USD, MODELS_CREDIT_USD);
+  assert.equal(STARTER_CREDITS, 250);
+  assert.deepEqual(PLANS.map((p) => [p.key, p.usd, p.credits]), [["starter", 10, 1000], ["pro", 30, 3300]]);
+  assert.deepEqual(PACKS.map((p) => [p.key, p.usd, p.credits]), [["pack-1000", 10, 1000], ["pack-2600", 25, 2600]]);
   for (const o of [...PLANS, ...PACKS]) {
-    assert.equal(o.credits, Math.round(o.usd / CREDIT_USD), `${o.key}: credits are exactly what was paid for`);
+    const paidFor = Math.round(o.usd / CREDIT_USD);
+    // At most 10% more credits than paid for, so every credit keeps a margin above 50% (models.js MARGIN is 60%).
+    assert.ok(o.credits >= paidFor && o.credits <= paidFor * 1.1, `${o.key}: ${o.credits} credits for $${o.usd}`);
     assert.match(o.priceEnv, /^STRIPE_PRICE_[A-Z0-9_]+$/);
   }
-  const sql = readFileSync(path.join(ROOT, "supabase/migrations/20261127000000_accounts_and_credits.sql"), "utf8");
-  assert.match(sql, new RegExp(`values \\(new\\.id, ${STARTER_CREDITS}, 'grant'`), "the sign-up trigger grants STARTER_CREDITS");
+  // The newest migration that sets the starter grant says STARTER_CREDITS; the applied ones stay as they were.
+  const sql = readFileSync(path.join(ROOT, "supabase/migrations/20261129000000_starter_credits_250.sql"), "utf8");
+  assert.match(sql, new RegExp(`select ${STARTER_CREDITS}::numeric`), "the sign-up grant is STARTER_CREDITS");
   assert.deepEqual(Object.keys(catalog()), ["plans", "packs", "creditUsd"]);
 });
 
@@ -66,8 +72,8 @@ test("a pack purchase grants its credits once, even when Stripe sends the event 
   assert.equal((await handleEvent({ ...checkout(), type: "checkout.session.async_payment_succeeded" }, { db, prices })).action, "duplicate");
   assert.equal(total(db), 1000);
   // Another purchase is another Checkout Session.
-  await handleEvent(checkout({ id: "cs_test_2", metadata: { user_id: USER, kind: "pack", key: "pack-2500" } }), { db, prices });
-  assert.equal(total(db), 3500);
+  await handleEvent(checkout({ id: "cs_test_2", metadata: { user_id: USER, kind: "pack", key: "pack-2600" } }), { db, prices });
+  assert.equal(total(db), 3600);
 });
 
 test("checkout events that aren't a paid pack grant nothing", async () => {
@@ -87,7 +93,7 @@ test("invoice.paid grants the plan's credits each period, once per invoice", asy
   assert.equal((await handleEvent(invoice("in_1", { billing_reason: "subscription_create" }), { db, prices })).action, "granted");
   assert.equal((await handleEvent(invoice("in_1"), { db, prices })).action, "duplicate");
   assert.equal((await handleEvent(invoice("in_2"), { db, prices })).action, "granted");
-  assert.deepEqual(db.ledger.map((l) => [l.stripe_ref, l.amount, l.kind]), [["in_1", 3000, "subscription"], ["in_2", 3000, "subscription"]]);
+  assert.deepEqual(db.ledger.map((l) => [l.stripe_ref, l.amount, l.kind]), [["in_1", 3300, "subscription"], ["in_2", 3300, "subscription"]]);
   // Newer Stripe API versions put the price under pricing.price_details.
   await handleEvent(invoice("in_3", { lines: { data: [{ pricing: { price_details: { price: "price_starter" } } }] } }), { db, prices });
   assert.equal(db.ledger.at(-1).amount, 1000);
