@@ -53,8 +53,8 @@ function chromiumExe() {
 }
 
 // Start an app the way the person would; the test gets its TargetContext from the pid.
-async function launch(t, file, args, { ready }) {
-  const child = spawn(file, args, { stdio: "ignore", detached: false });
+async function launch(t, file, args, { ready, env }) {
+  const child = spawn(file, args, { stdio: "ignore", detached: false, env: env ? { ...process.env, ...env } : process.env });
   t.after(() => { try { child.kill("SIGKILL"); } catch {} });
   const ok = await waitFor(async () => {
     const r = await ax.readTree({ pid: child.pid, platform: "linux" });
@@ -182,7 +182,14 @@ test("ui adapter, live: a GTK text editor's menu and text", async (t) => {
   const why = await desktopReason();
   if (why) return t.skip(why);
   if (!has("mousepad")) return t.skip("mousepad not installed (apt install mousepad)");
-  const { target } = await launch(t, "mousepad", ["--disable-server"], { ready: (tree) => ax.findNodes(tree, "", { role: "text" }).length > 0 });
+  // Its own settings and session folders, as Chromium gets its own profile: the
+  // test ends mousepad with SIGKILL, and a mousepad that finds the session it
+  // left behind opens a "restore the previous session?" question, not the editor.
+  const home = mkdtempSync(path.join(os.tmpdir(), "morse-ui-mousepad-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { GSETTINGS_BACKEND: "memory" };
+  for (const v of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) env[v] = path.join(home, v.toLowerCase());
+  const { target } = await launch(t, "mousepad", ["--disable-server"], { env, ready: (tree) => ax.findNodes(tree, "", { role: "text" }).length > 0 });
   const session = await ui.attach(target);
   t.after(() => session.detach());
   const text = async () => (await session.inspect({ what: "find", text: "", role: "text" })).matches[0]?.value ?? "";
