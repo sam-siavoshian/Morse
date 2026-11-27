@@ -95,13 +95,21 @@ function appPid() {
 }
 const appWindow = () => sh("xdotool", ["search", "--onlyvisible", "--class", APP]).trim().split(/\s+/).filter(Boolean).pop() || null;
 function startApp() { start(APP_EXE, [FILE], { env: appEnv(), detached: true }); }
+// The watcher treats an app closed within 20 s of a kept mod being applied as a
+// crash the mod caused (twice, and it stops applying it): never close it that
+// soon, and wait for the watcher to say it re-applied the mod. See run.mjs.
+let appliedAt = 0;
 async function restartApp() {
+  const wait = appliedAt + 25_000 - Date.now();
+  if (wait > 0) await sleep(wait);
   const p = appPid(); if (p) { try { process.kill(p, "SIGTERM"); } catch {} }
   await until("mousepad to close", () => !appPid(), 15000).catch(() => {});
+  const since = Date.now();
   startApp();
   const pid = await until(APP, () => appPid());
   await until("its window", () => appWindow(), 30000);
-  await sleep(9000); // the watcher re-applies the kept mod (Frida attach)
+  await until("the watcher to re-apply the kept mod", () => appliedAt >= since, 40000).catch(() => log("the watcher didn't say it re-applied the mod"));
+  await sleep(1500);
   log("restartApp pid", pid);
   return pid;
 }
@@ -119,6 +127,10 @@ async function personSaves() {
   return true;
 }
 
+// What the feature keeps about the file: every row that names it, by table. A
+// save is recorded when this changes (a new row, or a row's count or time
+// updated), so a log table and a per-file counter both count.
+const snapshot = (needle) => JSON.stringify(Object.entries(featureRows(needle).all).map(([k, rows]) => [k, rows.filter((r) => JSON.stringify(r).includes(needle))]));
 function featureRows(needle) {
   const dir = path.join(HOME, "backend", "data", "db");
   let n = 0; const all = {};
@@ -159,6 +171,7 @@ async function main() {
   let sid = null;
   const waiters = new Set();
   client.on((method, params) => {
+    if (method === "mods.changed" && params?.type === "mod.applied") { appliedAt = Date.now(); log("watcher applied", params.modId); }
     if (method !== "session.event" || params.sessionId !== sid) return;
     const ev = params.event;
     events.push(ev);
@@ -199,6 +212,7 @@ async function main() {
   check("the preview has a backend part and a native part", preview.parts.some((p) => p.kind === "backend") && preview.parts.some((p) => p.kind === "native"), JSON.stringify(preview.parts.map((p) => p.kind)));
 
   const kept = await client.call("session.keep", { sessionId: sid });
+  appliedAt = Date.now(); // the watcher takes the kept mod over on the running app
   log("kept", kept.id);
   await sleep(1500);
   // The authoritative check: restart Mousepad on the file (the watcher re-applies
@@ -208,16 +222,18 @@ async function main() {
   let logged = 0;
   for (let attempt = 1; attempt <= 3 && logged < 2; attempt++) {
     await restartApp();
-    const before = featureRows(name).n;
-    await personSaves(); await personSaves();
-    await sleep(1500);
-    logged = featureRows(name).n - before;
-    log(`attempt ${attempt}: ${logged} new row(s) naming ${name}`);
+    logged = 0;
+    for (let i = 0; i < 2; i++) {
+      const before = snapshot(name);
+      await personSaves();
+      if (await until("the save in the data", () => snapshot(name) !== before, 8000, 500).catch(() => false)) logged++;
+    }
+    log(`attempt ${attempt}: ${logged} of 2 saves recorded for ${name}`);
   }
   const data = featureRows(name);
   state.data = data.all; saveState();
   log("feature data", JSON.stringify(data.all).slice(0, 800));
-  check("after a restart, each Ctrl+S in Mousepad stores a row naming the file (native hook → morse.backend → data)", logged >= 2, `${logged} new rows`);
+  check("after a restart, each Ctrl+S in Mousepad is recorded for the file in the feature's data (native hook → morse.backend → data)", logged >= 2, `${logged} of 2 saves`);
 }
 
 let code = 1;
