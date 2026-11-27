@@ -164,6 +164,7 @@ and inlined into the pages at build time (never fetched at runtime):
 | `docker.svg` | Docker | simple-icons 16.38.1, `docker` (from docker.com's media resources) | CC0 1.0 (the mark is Docker's trademark) |
 | `openai.svg` | OpenAI | [lobe-icons](https://github.com/lobehub/lobe-icons) `@lobehub/icons-static-svg` 1.106.0, `openai` | MIT (the mark is OpenAI's trademark) |
 | `codex.svg` | Codex | lobe-icons `@lobehub/icons-static-svg` 1.106.0, `codex` | MIT (the mark is OpenAI's trademark) |
+| `glm.svg` | GLM (shown for GLM models and Abliteration's models, which are built on GLM) | lobe-icons `@lobehub/icons-static-svg` 1.106.0, `chatglm-color` | MIT (the mark is Zhipu AI's trademark) |
 
 The two black marks turn white in dark mode (the kit's `LogoTile invertInDark`).
 The app Morse is over shows its own icon: `main.js` reads it from the app's
