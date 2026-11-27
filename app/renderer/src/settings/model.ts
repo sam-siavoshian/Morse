@@ -16,6 +16,8 @@ export interface Settings {
   startAtLogin?: boolean;
   loginSet?: boolean;
   reduceMotion?: boolean;
+  /** "Share usage and crash reports": on unless set to false. */
+  telemetry?: boolean;
 }
 
 /** A feature's state, as the Morse Backend's supervisor names it (backend/src/supervisor.js). */

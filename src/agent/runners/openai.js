@@ -5,7 +5,10 @@
 //
 // runOpenAI(ctx) -> Promise<{ input, summary, usage }>
 //   input     the whole conversation in Responses form (for the next turn)
-//   usage     { model, inputTokens, cachedTokens, outputTokens, credits }
+//   usage     { model, inputTokens, cachedTokens, outputTokens, credits, steps }
+//             (an error thrown after the first step carries it too, as err.usage,
+//             since those steps were charged; running out of credits is
+//             err.code "out_of_credits")
 //   ctx: { handlers, workspace, briefing, request, images, history?, model?,
 //          credits?, apiKey?, baseUrl?, fetch?, signal?, emit, maxSteps? }
 //
@@ -72,64 +75,73 @@ export async function runOpenAI(ctx) {
   const all = { ...handlers, ...fileHandlers(workspace) };
   const tools = toolList();
   const instructions = `${briefing}\n\n${skillsText()}`;
-  const usage = { model, inputTokens: 0, cachedTokens: 0, outputTokens: 0, credits: 0 };
-
-  const input = [...history];
-  const first = images.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.base64}` }));
-  input.push({ role: "user", content: [...first, { type: "input_text", text: request }] });
-
-  for (let step = 0; step < maxSteps; step++) {
-    if (signal?.aborted) throw new Error("Cancelled.");
-    if (credits && !(await credits.canSpend())) throw new Error("You're out of credits. Add credits in Morse's settings to keep going.");
-
-    const res = await call(ctx, {
-      model, instructions, input, tools, store: false,
-      include: ["reasoning.encrypted_content"], parallel_tool_calls: true,
-    }, signal);
-
-    // Charge for this step as soon as it is known, so a long run can't outspend the balance.
-    const u = {
-      inputTokens: res.usage?.input_tokens || 0,
-      cachedTokens: res.usage?.input_tokens_details?.cached_tokens || 0,
-      outputTokens: res.usage?.output_tokens || 0,
-    };
-    usage.inputTokens += u.inputTokens; usage.cachedTokens += u.cachedTokens; usage.outputTokens += u.outputTokens;
-    if (credits) {
-      const { charged } = await credits.charge({ model, usage: u });
-      usage.credits = Math.round((usage.credits + charged) * 100) / 100;
-    }
-
-    const output = Array.isArray(res.output) ? res.output : [];
-    input.push(...output);
-    const calls = output.filter((o) => o.type === "function_call");
-    if (!calls.length) {
-      if (res.status === "incomplete") throw new Error("The model ran out of room for its reply.");
-      const summary = output.filter((o) => o.type === "message")
-        .flatMap((o) => o.content || []).filter((c) => c.type === "output_text").map((c) => c.text).join("").trim();
-      return { input, summary, usage };
-    }
-
-    for (const c of calls) {
-      let args = {};
-      try { args = c.arguments ? JSON.parse(c.arguments) : {}; } catch {}
-      c._args = args;
-      emit({ type: "tool", name: c.name, input: args });
-    }
-    const results = await Promise.all(calls.map(async (c) => {
-      try {
-        const fn = Object.hasOwn(all, c.name) ? all[c.name] : null;
-        if (!fn) throw new ToolError(`Unknown tool: ${c.name}`);
-        return resultOf(c.call_id, await fn(c._args || {}));
-      } catch (e) {
-        return [{ type: "function_call_output", call_id: c.call_id, output: `Error: ${e?.message || String(e)}` }];
-      }
-    }));
-    for (const c of calls) delete c._args;
-    // Results first, then any pictures they carried (a user turn can't sit between a call and its result).
-    const flat = results.flat();
-    input.push(...flat.filter((r) => r.type === "function_call_output"), ...flat.filter((r) => r.role === "user"));
+  const usage = { model, inputTokens: 0, cachedTokens: 0, outputTokens: 0, credits: 0, steps: 0 };
+  try {
+    return await loop();
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    if (usage.steps && !err.usage) err.usage = { ...usage };
+    throw err;
   }
-  throw new Error(`The agent used all ${maxSteps} steps without finishing.`);
+
+  async function loop() {
+    const input = [...history];
+    const first = images.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.base64}` }));
+    input.push({ role: "user", content: [...first, { type: "input_text", text: request }] });
+
+    for (let step = 0; step < maxSteps; step++) {
+      if (signal?.aborted) throw new Error("Cancelled.");
+      if (credits && !(await credits.canSpend())) throw Object.assign(new Error("You're out of credits. Add credits in Morse's settings to keep going."), { code: "out_of_credits" });
+
+      const res = await call(ctx, {
+        model, instructions, input, tools, store: false,
+        include: ["reasoning.encrypted_content"], parallel_tool_calls: true,
+      }, signal);
+
+      // Charge for this step as soon as it is known, so a long run can't outspend the balance.
+      const u = {
+        inputTokens: res.usage?.input_tokens || 0,
+        cachedTokens: res.usage?.input_tokens_details?.cached_tokens || 0,
+        outputTokens: res.usage?.output_tokens || 0,
+      };
+      usage.inputTokens += u.inputTokens; usage.cachedTokens += u.cachedTokens; usage.outputTokens += u.outputTokens; usage.steps++;
+      if (credits) {
+        const { charged } = await credits.charge({ model, usage: u });
+        usage.credits = Math.round((usage.credits + charged) * 100) / 100;
+      }
+
+      const output = Array.isArray(res.output) ? res.output : [];
+      input.push(...output);
+      const calls = output.filter((o) => o.type === "function_call");
+      if (!calls.length) {
+        if (res.status === "incomplete") throw new Error("The model ran out of room for its reply.");
+        const summary = output.filter((o) => o.type === "message")
+          .flatMap((o) => o.content || []).filter((c) => c.type === "output_text").map((c) => c.text).join("").trim();
+        return { input, summary, usage };
+      }
+
+      for (const c of calls) {
+        let args = {};
+        try { args = c.arguments ? JSON.parse(c.arguments) : {}; } catch {}
+        c._args = args;
+        emit({ type: "tool", name: c.name, input: args });
+      }
+      const results = await Promise.all(calls.map(async (c) => {
+        try {
+          const fn = Object.hasOwn(all, c.name) ? all[c.name] : null;
+          if (!fn) throw new ToolError(`Unknown tool: ${c.name}`);
+          return resultOf(c.call_id, await fn(c._args || {}));
+        } catch (e) {
+          return [{ type: "function_call_output", call_id: c.call_id, output: `Error: ${e?.message || String(e)}` }];
+        }
+      }));
+      for (const c of calls) delete c._args;
+      // Results first, then any pictures they carried (a user turn can't sit between a call and its result).
+      const flat = results.flat();
+      input.push(...flat.filter((r) => r.type === "function_call_output"), ...flat.filter((r) => r.role === "user"));
+    }
+    throw new Error(`The agent used all ${maxSteps} steps without finishing.`);
+  }
 }
 
 export default { name, detect, runOpenAI, DEFAULT_MODEL };

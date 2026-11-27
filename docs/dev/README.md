@@ -10,6 +10,8 @@ version.
 - [Testing](testing.md): how the tests are laid out, and what runs for real.
 - [The program capability](program-capability.md): how a saved feature lists
   and opens the browser's tabs through Morse, safely.
+- [Analytics](analytics.md): the usage and crash reports Morse sends to
+  PostHog, what each event carries, and ready-made cost and margin queries.
 - [backend/README.md](../../backend/README.md): writing a Morse Backend
   feature.
 - [app/README.md](../../app/README.md): the desktop app and its pages.

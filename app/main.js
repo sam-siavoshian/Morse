@@ -7,6 +7,12 @@
 // One overlay session at a time: the shortcut opens a session on the frontmost
 // app; closing the overlay (Esc, the shortcut again, Keep) closes it, which
 // puts back any change the person didn't keep.
+//
+// Usage and crash reports (src/telemetry): the shell sends app_opened, the
+// model picked in the overlay's model menu, and its own crashes (the main
+// process, and a page's renderer going away). The pages send nothing
+// themselves: what they report comes here over IPC first. The service sends
+// the rest. Both follow the "Share usage and crash reports" setting.
 
 import { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, clipboard, session as electronSession, screen, protocol } from "electron";
 import path from "node:path";
@@ -15,6 +21,8 @@ import { fileURLToPath } from "node:url";
 import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createClient, ping } from "../src/service/client.js";
+import { createSettings } from "../src/service/settings.js";
+import { createTelemetry, noopTelemetry } from "../src/telemetry/index.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(HERE, "preload.cjs");
@@ -29,6 +37,25 @@ registerScheme({ protocol });
 let overlay = null, tray = null, settingsWin = null, client = null, ownService = null, parts = null;
 let current = null;          // { sessionId, target } of the open overlay session
 let hotkey = "", hotkeyOk = true, quitting = false;
+let telemetry = noopTelemetry();
+
+// Crash reports. The monitor sees an uncaught exception without changing what
+// Electron does with it (its dialog). An unhandled rejection Electron only
+// warns about; it still does, after the report.
+process.on("uncaughtExceptionMonitor", (e) => {
+  telemetry.exception(e, { crash_kind: "uncaught_exception", process_type: "main", fatal: true });
+  telemetry.flush();
+});
+process.on("unhandledRejection", (e) => {
+  telemetry.exception(e, { crash_kind: "unhandled_rejection", process_type: "main" });
+  process.emitWarning(e?.stack || String(e), "UnhandledPromiseRejectionWarning");
+});
+app.on("render-process-gone", (_e, _contents, details) => {
+  if (!details || details.reason === "clean-exit") return;
+  log("renderer gone", details.reason, details.exitCode);
+  const err = Object.assign(new Error(`A Morse page's renderer went away (${details.reason})`), { name: "RenderProcessGone", stack: "" });
+  telemetry.exception(err, { crash_kind: "render_process_gone", process_type: "renderer", reason: details.reason, exit_code: details.exitCode, fatal: true });
+});
 
 app.on("second-instance", () => toggleOverlay());
 app.on("window-all-closed", () => {}); // the tray keeps Morse running
@@ -83,6 +110,7 @@ function onNotification(method, params) {
     refreshTray();
     if (current) sendMods();
   } else if (method === "settings.changed") {
+    telemetry.setEnabled(params?.telemetry !== false);
     syncHotkey(); applyLoginItem(params); refreshSettings(params);
   } else if (method === "ui.overlay") {
     // An overlay part the ui adapter wants drawn over an app, moved, or removed:
@@ -230,7 +258,12 @@ function wireIpc() {
     const next = await client.call("settings.set", patch && typeof patch === "object" ? patch : {});
     return next;
   });
-  ipcMain.on("settings:set", (_e, patch) => { quiet("settings.set", patch && typeof patch === "object" ? patch : {}); });
+  ipcMain.on("settings:set", (e, patch) => {
+    const p = patch && typeof patch === "object" ? patch : {};
+    // The overlay's model menu: which model (or the person's own agent) was picked.
+    if (fromOverlay(e) && (typeof p.model === "string" || typeof p.agent === "string")) telemetry.capture("model_picked", { model: p.model, runner: p.agent });
+    quiet("settings.set", p);
+  });
   ipcMain.on("settings:ready", () => refreshSettings());
   ipcMain.on("tray:action", async (e, { action, id } = {}) => {
     try {
@@ -341,10 +374,16 @@ async function quit() {
   parts?.destroy();
   try { if (ownService) await ownService.stop(); } catch {}
   client?.close();
+  await telemetry.shutdown(2000).catch(() => {});
   app.quit();
 }
 
 app.whenReady().then(async () => {
+  // The switch is read from the settings file, so a report never goes out
+  // before Morse knows whether the person shares them.
+  const prefs = await createSettings().load().catch(() => ({}));
+  telemetry = createTelemetry({ source: "shell", enabled: prefs.telemetry !== false, log });
+  telemetry.capture("app_opened");
   serveScheme(electronSession.defaultSession);
   electronSession.defaultSession.setPermissionRequestHandler((_wc, _p, done) => done(false));
   wireIpc();

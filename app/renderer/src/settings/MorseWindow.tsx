@@ -10,7 +10,7 @@ import {
 } from "@sam/design-system";
 import { ScreenHeader, WorkspacePageContainer } from "@sam/design-system/patterns";
 import {
-  AccessibilityIcon, AppWindowIcon, BlocksIcon, BrainIcon, CheckIcon, CloudOffIcon, CpuIcon, DatabaseIcon, EllipsisIcon, GlobeIcon,
+  AccessibilityIcon, ActivityIcon, AppWindowIcon, BlocksIcon, BrainIcon, CheckIcon, CloudOffIcon, CpuIcon, DatabaseIcon, EllipsisIcon, GlobeIcon,
   HammerIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, MessageSquareTextIcon, MicIcon, MicOffIcon, PlayIcon, PowerIcon, RefreshCwIcon,
   ServerIcon, SparklesIcon, SquareIcon, Trash2Icon,
 } from "lucide-react";
@@ -289,6 +289,12 @@ function SettingsPage({ settings, save }: { settings: Settings | null; save: Sav
           media={<Icon><AccessibilityIcon /></Icon>}
           title="Reduce motion"
           control={<Switch checked={!!settings.reduceMotion} aria-label="Reduce motion" onCheckedChange={(on) => save({ reduceMotion: on })} />}
+        />
+        <ListRow
+          media={<Icon><ActivityIcon /></Icon>}
+          title="Share usage and crash reports"
+          description="Counts and crashes only. Never what you ask for or what’s in your apps."
+          control={<Switch checked={settings.telemetry !== false} aria-label="Share usage and crash reports" onCheckedChange={(on) => save({ telemetry: on })} />}
         />
       </ListGroup>
     </>

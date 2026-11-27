@@ -19,6 +19,8 @@ import { createWatcher } from "./watcher.js";
 import { createAttachments } from "./attach.js";
 import { doctor as runDoctor } from "./doctor.js";
 import { RpcError, RPC } from "./errors.js";
+import { noopTelemetry, appFacts } from "../telemetry/index.js";
+import { VALUE_SETTINGS } from "../telemetry/schema.js";
 
 export const VERSION = "2.0.0";
 
@@ -48,6 +50,7 @@ export async function createService({
   sweepInterval = 60_000,
   sessionIdleMs,
   startedAt = Date.now(),
+  telemetry = noopTelemetry(),   // src/telemetry; startDaemon passes the real one
 } = {}) {
   const comp = composition || (await realComposition({ settings, log }));
   const subscribers = new Set();
@@ -66,7 +69,7 @@ export async function createService({
   });
   const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
   const sessions = createSessionManager({
-    comp, settings, credits, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
+    comp, settings, credits, log, workRoot, watcher, attachments, idleMs: sessionIdleMs, telemetry,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
     notify: broadcast,
   });
@@ -121,11 +124,11 @@ export async function createService({
     async "mods.remove"(p) {
       const id = str(p, "id");
       const mod = await comp.mods.get(id).catch(() => null);
+      const removedFeatures = [];
       await comp.mods.remove(id);
       modsChanged("removed", id);
       const features = (m) => (m?.parts || []).filter((x) => x?.kind === "backend" && x.feature).map((x) => x.feature);
       const mine = [...new Set(features(mod))];
-      const removedFeatures = [];
       if (mine.length) {
         const rest = await comp.mods.list().catch(() => null);
         const used = new Set((rest || []).flatMap(features));
@@ -134,6 +137,7 @@ export async function createService({
           try { await comp.backend.removeFeature(f); removedFeatures.push(f); } catch (e) { log("remove feature", f, e?.message || e); }
         }
       }
+      telemetry.capture("feature_removed", { ...(mod?.match ? appFacts(mod.match) : {}), scope: "change", backend_features_removed: removedFeatures.length });
       return { ok: true, removedFeatures };
     },
     "mods.export": (p) => comp.mods.export(str(p, "id")),
@@ -149,7 +153,11 @@ export async function createService({
     async "backend.start"() { const r = await comp.backend.ensureRunning(); return { url: r.url, mode: r.mode, port: r.port }; },
     async "backend.stop"() { await comp.backend.stop(); return { ok: true }; },
     "backend.features": () => comp.backend.features(),
-    async "backend.removeFeature"(p) { await comp.backend.removeFeature(str(p, "id")); return { ok: true }; },
+    async "backend.removeFeature"(p) {
+      await comp.backend.removeFeature(str(p, "id"));
+      telemetry.capture("feature_removed", { scope: "server_feature", backend_features_removed: 1 });
+      return { ok: true };
+    },
 
     // Overlay parts on screen now (a shell that starts or reconnects draws them),
     // and a click on one of their elements, reported by the shell.
@@ -161,7 +169,20 @@ export async function createService({
     },
 
     "settings.get": () => settings.resolved(),
-    async "settings.set"(p) { const next = await settings.set(p); broadcast("settings.changed", next); return next; },
+    async "settings.set"(p) {
+      const before = await settings.load().catch(() => ({}));
+      const next = await settings.set(p);
+      // The switch applies at once: off, and this change is the last thing
+      // that isn't sent. Each other change reports which setting it was (and
+      // the value only for the model, the runner and the switch).
+      telemetry.setEnabled(next.telemetry !== false);
+      for (const key of Object.keys(p || {})) {
+        if (!(key in next) || before[key] === next[key]) continue;
+        telemetry.capture("settings_changed", { setting: key, ...(VALUE_SETTINGS.has(key) && { value: next[key] }) });
+      }
+      broadcast("settings.changed", next);
+      return next;
+    },
 
     doctor: () => runDoctor({ comp, settings }),
 

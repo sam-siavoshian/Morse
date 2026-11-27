@@ -112,6 +112,11 @@ const WINDOW = [
   ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
   ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
   ["window-settings", "Settings: shortcut, built by, model, voice to text, server, sign in, motion", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-settings-sharing", "Settings, at the foot: Share usage and crash reports, on by default", async (w) => {
+    await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button");
+    await w.webContents.executeJavaScript(`document.querySelector('[role=switch][aria-label="Share usage and crash reports"]')?.scrollIntoView({ block: "end" })`);
+    await sleep(300);
+  }],
 ];
 
 // ---------------------------------------------------------------- driving

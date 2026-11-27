@@ -8,12 +8,14 @@ import path from "node:path";
 import { paths } from "../shared/paths.js";
 import { isMain } from "../shared/is-main.js";
 import { createService, VERSION } from "./service.js";
+import { createSettings } from "./settings.js";
+import { createTelemetry } from "../telemetry/index.js";
 
 export { createService, VERSION };
 
 const LOG_MAX = 5 * 1024 * 1024;
 
-export async function startDaemon({ composition, log } = {}) {
+export async function startDaemon({ composition, log, telemetry } = {}) {
   await fs.mkdir(paths.logs, { recursive: true, mode: 0o700 }).catch(() => {});
   const logFile = path.join(paths.logs, "service.log");
   // One generation of rotation keeps the log from growing without bound.
@@ -25,7 +27,12 @@ export async function startDaemon({ composition, log } = {}) {
     if (process.env.MORSE_DEBUG) console.error("[morse]", ...a);
   });
 
-  const service = await createService({ composition, log: logger });
+  // Usage and crash reports follow the person's switch from the first event.
+  const settings = createSettings();
+  const s = await settings.load();
+  const tel = telemetry || createTelemetry({ source: "service", enabled: s.telemetry !== false, log: logger });
+
+  const service = await createService({ composition, log: logger, settings, telemetry: tel });
   await service.start();
 
   let stopping = false;
@@ -33,13 +40,22 @@ export async function startDaemon({ composition, log } = {}) {
     if (stopping) return; stopping = true;
     logger(`shutting down (${why})`);
     try { await service.stop(); } catch (e) { logger("shutdown error", e?.message || e); }
+    await tel.shutdown(2000).catch(() => {});
     process.exit(code);
   };
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => shutdown(sig));
   // After an uncaught exception the process state is unknown: put the apps
   // back as they were and exit; the login item restarts the daemon.
-  process.on("uncaughtException", (e) => { logger("uncaught", e?.stack || e?.message || String(e)); shutdown("uncaught exception", 1); });
-  process.on("unhandledRejection", (e) => { logger("unhandledRejection", e?.stack || e?.message || String(e)); });
+  // Both are also sent as crash reports, scrubbed (src/telemetry/scrub.js).
+  process.on("uncaughtException", (e) => {
+    logger("uncaught", e?.stack || e?.message || String(e));
+    tel.exception(e, { crash_kind: "uncaught_exception", process_type: "service", fatal: true });
+    shutdown("uncaught exception", 1);
+  });
+  process.on("unhandledRejection", (e) => {
+    logger("unhandledRejection", e?.stack || e?.message || String(e));
+    tel.exception(e, { crash_kind: "unhandled_rejection", process_type: "service" });
+  });
 
   return service;
 }
