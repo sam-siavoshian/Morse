@@ -1,0 +1,227 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Morse's hosted models: one Lambda behind a Function URL that runs the model
+  side of the agent's loop, holds the OpenAI key, charges credits in Supabase,
+  and keeps the limits. DynamoDB (on demand) holds the rate counters, run slots
+  and step answers. See cloud/README.md.
+
+Parameters:
+  SupabaseUrl:
+    Type: String
+    Description: The Supabase project's URL, https://<ref>.supabase.co
+    AllowedPattern: "^https://[^/]+$"
+  JwtMode:
+    Type: String
+    Default: jwks
+    AllowedValues: [jwks, secret]
+    Description: >-
+      How sign-ins are checked: jwks (the project's signing keys, public) or
+      secret (the project's JWT secret, in Parameter Store as <SsmPrefix>supabase-jwt-secret).
+  SsmPrefix:
+    Type: String
+    Default: /morse/
+    AllowedPattern: "^/[A-Za-z0-9_/-]+/$"
+    Description: Where the secrets are in Parameter Store (SecureString).
+  AlertEmail:
+    Type: String
+    Description: Who gets the budget and alarm emails.
+  MonthlyAwsBudgetUsd:
+    Type: Number
+    Default: 25
+    Description: AWS's own bill a month (OpenAI is billed separately) before the budget emails.
+  GlobalDailyUsd:
+    Type: Number
+    Default: 300
+    Description: OpenAI spend a day across all users. Past it, every step is refused until midnight UTC.
+  MemorySize:
+    Type: Number
+    Default: 256
+    MinValue: 128
+    MaxValue: 1024
+    Description: The function's memory in MB. It mostly waits on OpenAI; 256 is plenty.
+  ReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      The most steps running at once, across everyone (0 = no cap beyond the
+      account's own). A cap also limits Lambda's bill; set it above your busiest hour.
+
+Conditions:
+  HasReservedConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
+
+Resources:
+  # Rate counters, run slots and step answers. Every item has a ttl; on-demand
+  # billing, so an idle month costs nothing.
+  StateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  # Ids, counts and errors only (cloud/src/log.js); kept two weeks.
+  StepLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-model-step
+      RetentionInDays: 14
+
+  ModelStep:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-model-step
+      Description: One model step for Morse's app (cloud/src/handler.js)
+      CodeUri: .build/
+      Handler: cloud/src/lambda.handler
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      MemorySize: !Ref MemorySize
+      Timeout: 900
+      ReservedConcurrentExecutions: !If [HasReservedConcurrency, !Ref ReservedConcurrency, !Ref AWS::NoValue]
+      LoggingConfig:
+        LogGroup: !Ref StepLogs
+        LogFormat: Text
+      Environment:
+        Variables:
+          MORSE_TABLE: !Ref StateTable
+          MORSE_SSM_PREFIX: !Ref SsmPrefix
+          SUPABASE_URL: !Ref SupabaseUrl
+          MORSE_JWT_MODE: !Ref JwtMode
+          MORSE_LIMITS: !Sub '{"global":{"dailyUsd":${GlobalDailyUsd}}}'
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !GetAtt StateTable.Arn
+            - Effect: Allow
+              Action: ssm:GetParameters
+              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}*
+      # Buffered: a step's answer comes back whole. The app shows progress from
+      # the tool calls, which only arrive when a step ends anyway.
+      FunctionUrlConfig:
+        AuthType: NONE
+        InvokeMode: BUFFERED
+
+  Alerts:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  # Server errors (5xx answers and crashes) as a share of steps, over 15 minutes.
+  ErrorRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: More than 5% of Morse's model steps are failing on the server.
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 5
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+      Metrics:
+        - Id: rate
+          Expression: "100 * (FILL(errors, 0) + FILL(crashes, 0)) / (FILL(steps, 0) + FILL(errors, 0) + 1)"
+          Label: Server errors, percent of steps
+        - Id: errors
+          ReturnData: false
+          MetricStat:
+            Metric: { Namespace: Morse, MetricName: ServerErrors }
+            Period: 300
+            Stat: Sum
+        - Id: steps
+          ReturnData: false
+          MetricStat:
+            Metric: { Namespace: Morse, MetricName: Steps }
+            Period: 300
+            Stat: Sum
+        - Id: crashes
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref ModelStep
+            Period: 300
+            Stat: Sum
+
+  # A step ran and cost Morse money but couldn't be charged to the account.
+  ChargeFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A model step couldn't be charged to the person's credits (see the charge_failed log lines).
+      Namespace: Morse
+      MetricName: ChargeFailures
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  # The daily ceiling was reached: every step is refused until midnight UTC.
+  SpendCeilingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Today's OpenAI spend reached the daily ceiling; Morse's models are refusing steps.
+      Namespace: Morse
+      MetricName: CostUsd
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      Threshold: !Ref GlobalDailyUsd
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  # AWS's own bill (Lambda, DynamoDB, logs). OpenAI is billed by OpenAI: set a
+  # usage limit there too.
+  AwsBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub ${AWS::StackName}-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyAwsBudgetUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  MorseCloudUrl:
+    Description: Point the app at this with MORSE_CLOUD_URL.
+    Value: !GetAtt ModelStepUrl.FunctionUrl
+  StateTableName:
+    Value: !Ref StateTable
+  FunctionName:
+    Value: !Ref ModelStep

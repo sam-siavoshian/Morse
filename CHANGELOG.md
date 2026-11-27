@@ -23,6 +23,12 @@ version number with the date when you cut a release.
   can now reach only its own files and what Morse gives it: no other files, no
   programs, and no websites except the ones it lists. A listed name that leads
   back to your computer or your home network is refused.
+- **Morse's server for Morse's models (not online yet).** Signed in to your
+  Morse account, each step of a request goes to Morse's server, which runs the
+  model with its own key, takes the step's credits from your account once
+  (even if the step is sent again), and keeps limits so one request can't run
+  away with your credits. The tools still run on your computer. How to put it
+  online on AWS, and what it costs, is in `cloud/README.md`.
 - **Reopening an app keeps what it was showing.** When Morse reopens an app
   once to change it, a browser on macOS now comes back on the page it was
   showing, not a new tab. On Windows, Morse waits for the app's helper

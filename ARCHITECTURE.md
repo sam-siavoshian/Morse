@@ -224,6 +224,16 @@ the user already has (Claude Code, Codex; an API fallback) as a subprocess:
   shown in the overlay), `ask_user`.
 - Runner emits events: `progress`, `tool`, `preview`, `question`, `done`,
   `error`. Cancel kills the subprocess and reverts any unsaved preview.
+- **Morse's models** (the `openai` runner, on credits) run the tool loop in
+  process (`runners/loop.js`). Signed in to a Morse account with
+  `MORSE_CLOUD_URL` set, each model step goes to Morse's hosted server
+  (`runners/cloud.js` → `cloud/`, AWS Lambda): the app sends the conversation
+  and the target's facts, the server builds the instructions itself from
+  `instructions.js` (briefing + skills, the same files), adds the tool list,
+  calls OpenAI with its own key, charges the account in Supabase once per step
+  id, and keeps the limits (`cloud/src/config.js`). Tools always run on the
+  person's computer. Without an account, `OPENAI_API_KEY` runs the model calls
+  locally (`runners/openai.js`, development).
 
 ### Service API (`src/service`)
 

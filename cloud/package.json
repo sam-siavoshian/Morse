@@ -1,0 +1,17 @@
+{
+  "name": "morse-cloud",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Morse's hosted models: the server side of the agent's loop, on AWS Lambda.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:live": "MORSE_LIVE_OPENAI=1 node --test test/live.test.js",
+    "build": "node scripts/build.js",
+    "dev": "node src/local.js",
+    "deploy": "node scripts/build.js && sam deploy --guided"
+  }
+}

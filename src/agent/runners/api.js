@@ -14,7 +14,7 @@
 
 import path from "node:path";
 import { promises as fs } from "node:fs";
-import { TOOL_DEFS, resultText } from "../tools.js";
+import { TOOL_DEFS, FILE_TOOLS, resultText } from "../tools.js";
 import { inWorkspace, ToolError } from "../bridge.js";
 import { skillsText } from "../skills/index.js";
 import { limiter, TOO_MANY_CALLS } from "../limits.js";
@@ -28,23 +28,9 @@ export async function detect({ apiKey = process.env.ANTHROPIC_API_KEY } = {}) {
   return { name, installed: true, signedIn: ok, reason: ok ? null : "Set ANTHROPIC_API_KEY to use the API fallback." };
 }
 
-export const FILE_TOOLS = [
-  {
-    name: "workspace_list",
-    description: "List files under a folder of your workspace (default: its root).",
-    inputSchema: { type: "object", properties: { dir: { type: "string" } }, additionalProperties: false },
-  },
-  {
-    name: "workspace_read",
-    description: "Read a text file from your workspace.",
-    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
-  },
-  {
-    name: "workspace_write",
-    description: "Create or replace a text file in your workspace (folders are created). Use it to write backend feature folders.",
-    inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"], additionalProperties: false },
-  },
-];
+// The file tools are defined in tools.js (the hosted server lists them too);
+// their handlers, which touch the disk, stay here.
+export { FILE_TOOLS };
 
 export function fileHandlers(workspace) {
   return {

@@ -14,7 +14,9 @@
 //   backend { deployFeature, call, logs } | null
 //   reaMcpConfig({ cwd })         the REA MCP server entry, or absent
 //   ask({ question, choices })    asks the person; resolves with the answer
-//   model?, runner?               the person's settings ("claude-code" | "codex" | "api")
+//   model?, runner?               the person's settings ("claude-code" | "codex" | "api" | "openai")
+//   account?, cloudUrl?           the Morse account and Morse's server: with both (or
+//                                 MORSE_CLOUD_URL), "openai" runs through the server (runners/cloud.js)
 //
 // Events: ready · progress { line } · tool { name, label } · preview { handle, mod, parts }
 //         · saved { mod } · done { summary } · error { message } · exit { code, reason }
@@ -39,6 +41,8 @@ import claudeCode from "./runners/claude-code.js";
 import codex from "./runners/codex.js";
 import api from "./runners/api.js";
 import openai from "./runners/openai.js";
+import cloud from "./runners/cloud.js";
+import { briefingContext } from "./instructions.js";
 
 export { buildBriefing } from "./briefing.js";
 export { createToolHandlers, startBridgeServer } from "./bridge.js";
@@ -56,8 +60,20 @@ export async function detectAgents(opts = {}) {
 // The person's choice wins ("openai" is Morse's own models, on credits: the
 // app's "Use Morse's models" switch). Otherwise Claude Code, then the API key. Codex is
 // never picked on its own: it always has a shell (see runners/codex.js).
-async function chooseRunner(preferred, opts = {}) {
+//
+// Morse's models run through Morse's server when the person is signed in to
+// their Morse account and the server is set up (MORSE_CLOUD_URL): the server
+// holds the OpenAI key and charges the account. Without that, an
+// OPENAI_API_KEY on this computer runs them locally (development).
+async function chooseRunner(preferred, opts = {}, deps = {}) {
   const usable = (d) => d.installed && d.signedIn;
+  if (preferred === "openai") {
+    const c = await cloud.detect({ url: deps.cloudUrl, account: deps.account });
+    if (usable(c)) return { name: "openai", info: c, cloud: true };
+    const o = await openai.detect(opts.openai);
+    if (usable(o)) return { name: "openai", info: o };
+    throw new Error(c.installed ? c.reason : o.reason);
+  }
   if (preferred) {
     const r = RUNNERS[preferred];
     if (!r) throw new Error(`Unknown agent "${preferred}".`);
@@ -120,7 +136,7 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
   const stateFile = `${workspace}.agent.json`; // beside the workspace, out of the agent's reach
   const state = await readJson(stateFile) || { history: [] };
 
-  const chosen = await chooseRunner(runner || deps.runner || state.runner, deps.detectOpts);
+  const chosen = await chooseRunner(runner || deps.runner || state.runner, deps.detectOpts, deps);
   if (signal.aborted) throw new Error("Cancelled.");
   model ??= deps.model;
 
@@ -138,6 +154,20 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
   const toolEvent = (e) => (e.type === "tool" ? toolLabel(e) : e);
   const out = (e) => { const x = toolEvent(e); if (x) emit(x); };
   const saveState = (extra) => writeJson(stateFile, { ...state, ...extra, runner: chosen.name, history: [...state.history, request].slice(-20) });
+
+  if (chosen.name === "openai" && chosen.cloud) {
+    emit({ type: "ready", runner: "openai", model: model || openai.DEFAULT_MODEL, via: "cloud" });
+    // The server builds the instructions from these facts; the app sends no instructions.
+    const { input, summary, usage } = await cloud.runCloud({
+      handlers, workspace, request, images, history: state.runner === "openai" ? state.input || [] : [],
+      context: briefingContext({ target: deps.target, dossier: deps.dossier, mods: savedMods }),
+      model, signal, emit: out, account: deps.account, url: deps.cloudUrl, fetch: deps.fetch, ...deps.limits,
+    });
+    await saveState({ input });
+    emit({ type: "done", summary, usage });
+    emit({ type: "exit", code: 0, reason: null });
+    return null;
+  }
 
   if (chosen.name === "openai") {
     emit({ type: "ready", runner: "openai", model: model || openai.DEFAULT_MODEL });

@@ -44,6 +44,8 @@ export async function createService({
   workRoot = paths.work,
   settings = createSettings(),
   credits = createCredits(),        // the ledger on this computer, used while signed out
+  // The Morse account: signed in, runs on Morse's models are charged to it, and
+  // with MORSE_CLOUD_URL set they run through Morse's server (runners/cloud.js).
   account = createAccount(),
   log = () => {},
   watchInterval = 4000,
@@ -71,7 +73,7 @@ export async function createService({
   });
   const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
   const sessions = createSessionManager({
-    comp, settings, credits: ledger, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
+    comp, settings, credits: ledger, account, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
     notify: broadcast,
   });
