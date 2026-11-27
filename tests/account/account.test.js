@@ -143,7 +143,7 @@ test("credits on the account: get, charge through spend_credits, and out of cred
   assert.ok(fake.calls.length >= before);
 
   // Spend it all: the step that crosses zero is charged, the next is refused.
-  const big = { inputTokens: 1_000_000, outputTokens: 100_000 };   // about 3,750 credits: one huge step
+  const big = { inputTokens: 250_000, outputTokens: 100_000 };   // about 1,500 credits: one huge step, under the long-context line
   await credits.charge({ model: "gpt-6.2-astra", usage: big });
   assert.ok(fake.balance("ada@example.com") < 0);
   assert.equal(await credits.canSpend(), false);
