@@ -5,9 +5,18 @@
 //
 // runOpenAI(ctx) -> Promise<{ input, summary, usage }>
 //   input     the whole conversation in Responses form (for the next turn)
-//   usage     { model, inputTokens, cachedTokens, outputTokens, credits }
+//   usage     { model, inputTokens, cachedTokens, cacheWriteTokens, outputTokens, credits }
 //   ctx: { handlers, workspace, briefing, request, images, history?, model?,
 //          credits?, apiKey?, baseUrl?, fetch?, signal?, emit, maxSteps? }
+//
+// Caching: every step resends the tools, Morse's instructions and the whole
+// conversation so far, and OpenAI caches the repeated prefix on its own (cache
+// reads cost a tenth of input, writes 1.25x). The instructions go first in
+// `input` as a developer message, not in the top-level `instructions` field:
+// models from GPT-6.2 on put top-level instructions after the input and bill
+// them uncached on every step (OpenAI's prompt caching guide; measured on
+// gpt-6.2-sol, ~7,700 of ~13,000 tokens per step missed the cache that way).
+// The developer message is added per request and never saved in `input`.
 //
 // Where the key comes from: OPENAI_API_KEY today. When Morse's server holds
 // the key and the balance, MORSE_MODELS_URL points this runner at it instead
@@ -71,8 +80,8 @@ export async function runOpenAI(ctx) {
   if (m.available === false) throw new Error(`${m.label} isn't available yet. Pick another model in Morse's settings.`);
   const all = { ...handlers, ...fileHandlers(workspace) };
   const tools = toolList();
-  const instructions = `${briefing}\n\n${skillsText()}`;
-  const usage = { model, inputTokens: 0, cachedTokens: 0, outputTokens: 0, credits: 0 };
+  const instructions = { role: "developer", content: [{ type: "input_text", text: `${briefing}\n\n${skillsText()}` }] };
+  const usage = { model, inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, credits: 0 };
 
   const input = [...history];
   const first = images.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.base64}` }));
@@ -83,7 +92,7 @@ export async function runOpenAI(ctx) {
     if (credits && !(await credits.canSpend())) throw new Error("You're out of credits. Add credits in Morse's settings to keep going.");
 
     const res = await call(ctx, {
-      model, instructions, input, tools, store: false,
+      model, input: [instructions, ...input], tools, store: false,
       include: ["reasoning.encrypted_content"], parallel_tool_calls: true,
     }, signal);
 
@@ -91,9 +100,11 @@ export async function runOpenAI(ctx) {
     const u = {
       inputTokens: res.usage?.input_tokens || 0,
       cachedTokens: res.usage?.input_tokens_details?.cached_tokens || 0,
+      cacheWriteTokens: res.usage?.input_tokens_details?.cache_write_tokens || 0,
       outputTokens: res.usage?.output_tokens || 0,
     };
-    usage.inputTokens += u.inputTokens; usage.cachedTokens += u.cachedTokens; usage.outputTokens += u.outputTokens;
+    usage.inputTokens += u.inputTokens; usage.cachedTokens += u.cachedTokens; usage.cacheWriteTokens += u.cacheWriteTokens;
+    usage.outputTokens += u.outputTokens;
     if (credits) {
       const { charged } = await credits.charge({ model, usage: u });
       usage.credits = Math.round((usage.credits + charged) * 100) / 100;

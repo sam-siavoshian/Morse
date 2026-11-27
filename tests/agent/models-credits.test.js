@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
-import { MODELS, MARGIN, CREDIT_USD, costUsd, creditsFor, creditPrice, modelList, modelById, DEFAULT_MODEL } from "../../src/agent/models.js";
+import { MODELS, MARGIN, CREDIT_USD, LONG_CONTEXT, costUsd, creditsFor, creditPrice, modelList, modelById, DEFAULT_MODEL } from "../../src/agent/models.js";
 import { createCredits } from "../../src/billing/credits.js";
 import { runOpenAI, detect } from "../../src/agent/runners/openai.js";
 
@@ -27,19 +27,50 @@ test("the list: OpenAI's top and fast models, GLM listed but not available", () 
 
 test("a 60% margin: the person pays 2.5x our cost and we keep 60% of it", () => {
   assert.equal(MARGIN, 0.6);
-  const usage = { inputTokens: 1_000_000, outputTokens: 1_000_000 };
-  const cost = costUsd("gpt-6.2-sol", usage);                 // $2 + $10
-  assert.equal(cost, 12);
+  const usage = { inputTokens: 100_000, outputTokens: 100_000 };
+  const cost = costUsd("gpt-6.2-sol", usage);                 // $0.20 + $1.00
+  assert.ok(Math.abs(cost - 1.2) < 1e-12);
   const credits = creditsFor("gpt-6.2-sol", usage);
+  assert.equal(credits, 300);
   const paid = credits * CREDIT_USD;
-  assert.equal(paid, 30);                                      // 12 / 0.4
+  assert.equal(paid, 3);                                       // 1.20 / 0.4
   assert.ok(Math.abs((paid - cost) / paid - 0.6) < 1e-9);
-  assert.deepEqual(creditPrice("gpt-6.2-astra"), { input: 2500, output: 12500 });
+  assert.deepEqual(creditPrice("gpt-6.2-astra"), { input: 2000, cached: 100, output: 10000 });
+});
+
+test("prices match OpenAI's Standard price list (checked 2026-11-27)", () => {
+  const p = Object.fromEntries(MODELS.filter((m) => m.price).map((m) => [m.id, m.price]));
+  assert.deepEqual(p["gpt-6.2-astra"], { input: 8, cached: 0.4, write: 10, output: 40, long: { input: 16, cached: 0.8, write: 20, output: 60 } });
+  assert.deepEqual(p["gpt-6.2-sol"], { input: 2, cached: 0.1, write: 2.5, output: 10, long: { input: 4, cached: 0.2, write: 5, output: 15 } });
+  assert.deepEqual(p["gpt-6.1-terra"], { input: 1, cached: 0.05, write: 1.25, output: 5, long: { input: 2, cached: 0.1, write: 2.5, output: 7.5 } });
+  assert.deepEqual(p["gpt-6-luna"], { input: 0.1, cached: 0.01, write: 0.125, output: 0.5, long: { input: 0.2, cached: 0.02, write: 0.25, output: 0.75 } });
+  for (const x of Object.values(p)) {
+    assert.equal(x.write, x.input * 1.25);                      // 30-minute cache writes
+    assert.ok(x.cached > 0 && x.cached <= x.input / 10);
+    assert.deepEqual(x.long, { input: x.input * 2, cached: x.cached * 2, write: x.write * 2, output: x.output * 1.5 });
+  }
+});
+
+test("cache writes cost 1.25x input; reads, writes and plain input don't overlap", () => {
+  // 10,000 input: 6,000 read from cache, 3,000 written, 1,000 plain; 100 output.
+  const usd = costUsd("gpt-6.2-sol", { inputTokens: 10_000, cachedTokens: 6_000, cacheWriteTokens: 3_000, outputTokens: 100 });
+  assert.ok(Math.abs(usd - (1000 * 2 + 6000 * 0.1 + 3000 * 2.5 + 100 * 10) / 1e6) < 1e-12);
+  // Counts that add up to more than the input never charge more than the input.
+  const capped = costUsd("gpt-6.2-sol", { inputTokens: 1000, cachedTokens: 800, cacheWriteTokens: 900, outputTokens: 0 });
+  assert.ok(Math.abs(capped - (800 * 0.1 + 200 * 2.5) / 1e6) < 1e-12);
+});
+
+test("a request over 272K input tokens is charged at the long-context rates", () => {
+  assert.equal(LONG_CONTEXT, 272_000);
+  const at = costUsd("gpt-6.2-sol", { inputTokens: 272_000, outputTokens: 1000 });
+  assert.ok(Math.abs(at - (272_000 * 2 + 1000 * 10) / 1e6) < 1e-12);
+  const over = costUsd("gpt-6.2-sol", { inputTokens: 272_001, cachedTokens: 200_000, outputTokens: 1000 });
+  assert.ok(Math.abs(over - (72_001 * 4 + 200_000 * 0.2 + 1000 * 15) / 1e6) < 1e-12);
 });
 
 test("cached input is charged at the cached price, and rounding is up", () => {
   const a = costUsd("gpt-6.2-astra", { inputTokens: 1000, cachedTokens: 1000, outputTokens: 0 });
-  assert.equal(a, 0.001);
+  assert.equal(a, 0.0004);
   assert.equal(creditsFor("gpt-6-luna", { inputTokens: 1, outputTokens: 0 }), 0.01);   // never charges zero for real use
   assert.equal(creditsFor("gpt-6-luna", { inputTokens: 0, outputTokens: 0 }), 0);
 });
@@ -79,7 +110,7 @@ test("runOpenAI: calls a tool, sends the result back, charges each step, returns
   const credits = createCredits({ file: path.join(dir, "c.json"), starter: 100 });
   const { f, seen } = fakeResponses([
     { status: "completed", usage: { input_tokens: 1000, output_tokens: 100 }, output: [{ type: "function_call", call_id: "c1", name: "report", arguments: JSON.stringify({ line: "Looking" }) }] },
-    { status: "completed", usage: { input_tokens: 2000, input_tokens_details: { cached_tokens: 1000 }, output_tokens: 50 }, output: [{ type: "message", content: [{ type: "output_text", text: "Done. Added the button." }] }] },
+    { status: "completed", usage: { input_tokens: 2000, input_tokens_details: { cached_tokens: 1000, cache_write_tokens: 900 }, output_tokens: 50 }, output: [{ type: "message", content: [{ type: "output_text", text: "Done. Added the button." }] }] },
   ]);
   const events = [];
   const calls = [];
@@ -93,13 +124,22 @@ test("runOpenAI: calls a tool, sends the result back, charges each step, returns
   assert.equal(seen.length, 2);
   assert.equal(seen[0].url, "https://models.example/v1/responses");
   assert.equal(seen[0].body.model, "gpt-6.2-sol");
-  assert.match(seen[0].body.instructions, /^BRIEF/);
+  // Instructions lead the input as a developer message (GPT-6.2 bills top-level
+  // instructions uncached), the same on every step, and never saved in the history.
+  assert.equal(seen[0].body.instructions, undefined);
+  assert.equal(seen[0].body.input[0].role, "developer");
+  assert.match(seen[0].body.input[0].content[0].text, /^BRIEF/);
+  assert.deepEqual(seen[1].body.input[0], seen[0].body.input[0]);
+  assert.deepEqual(seen[1].body.input.slice(1, seen[0].body.input.length), seen[0].body.input.slice(1));
+  assert.deepEqual(JSON.stringify(seen[1].body.tools), JSON.stringify(seen[0].body.tools));
+  assert.ok(!res.input.some((i) => i.role === "developer"));
   assert.equal(seen[0].body.store, false);
   assert.ok(seen[0].body.tools.some((t) => t.type === "function" && t.name === "workspace_write"));
   const back = seen[1].body.input.find((i) => i.type === "function_call_output");
   assert.equal(back.call_id, "c1");
   assert.equal(res.usage.inputTokens, 3000);
   assert.equal(res.usage.cachedTokens, 1000);
+  assert.equal(res.usage.cacheWriteTokens, 900);
   assert.equal(res.usage.outputTokens, 150);
   const bal = (await credits.get()).balance;
   assert.equal(Math.round((100 - bal) * 100) / 100, res.usage.credits);
