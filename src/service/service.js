@@ -1,0 +1,281 @@
+// The Morse service: one daemon per user. JSON-RPC 2.0 over the local socket,
+// newline-delimited, with notifications pushed to subscribers. It owns the
+// sessions, the process watcher, the settings and the doctor. The CLI and the
+// desktop shell are both thin clients of the methods here.
+//
+// Notifications: session.event · mods.changed · settings.changed ·
+// target.changed · account.changed · ui.overlay (an overlay part for the shell to draw or remove)
+// · ui.click (the person clicked an element of one, and what it did).
+
+import { paths } from "../shared/paths.js";
+import { listen } from "./transport.js";
+import { createPeer } from "./jsonrpc.js";
+import { realComposition } from "./compose.js";
+import { createSettings } from "./settings.js";
+import { createCredits } from "../billing/credits.js";
+import { createAccount, accountCredits, accountMethods } from "../account/index.js";
+import { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } from "../agent/models.js";
+import { createSessionManager } from "./sessions.js";
+import { createWatcher } from "./watcher.js";
+import { createAttachments } from "./attach.js";
+import { doctor as runDoctor } from "./doctor.js";
+import { RpcError, RPC } from "./errors.js";
+import { noopTelemetry, appFacts } from "../telemetry/index.js";
+import { VALUE_SETTINGS } from "../telemetry/schema.js";
+import { VERSION } from "./version.js";
+
+export { VERSION };
+
+const str = (p, k, { optional = false } = {}) => {
+  const v = p?.[k];
+  if (v == null && optional) return undefined;
+  if (typeof v !== "string" || !v) throw new RpcError(`${k} is required (a string)`, RPC.invalidParams);
+  return v;
+};
+const bool = (p, k) => {
+  if (typeof p?.[k] !== "boolean") throw new RpcError(`${k} is required (true or false)`, RPC.invalidParams);
+  return p[k];
+};
+const withTimeout = (p, ms, what, log) => {
+  let t;
+  return Promise.race([p, new Promise((r) => { t = setTimeout(() => { log("shutdown", `${what} took over ${ms} ms; going on`); r(); }, ms); })]).finally(() => clearTimeout(t));
+};
+
+export async function createService({
+  composition = null,
+  socketPath = paths.socket,
+  workRoot = paths.work,
+  settings = createSettings(),
+  credits = createCredits(),        // the ledger on this computer, used while signed out
+  // The Morse account: signed in, runs on Morse's models are charged to it, and
+  // with MORSE_CLOUD_URL set they run through Morse's server (runners/cloud.js).
+  account = createAccount(),
+  log = () => {},
+  watchInterval = 4000,
+  sweepInterval = 60_000,
+  sessionIdleMs,
+  startedAt = Date.now(),
+  telemetry = noopTelemetry(),   // src/telemetry; startDaemon passes the real one
+  // What `shutdown` does once it has answered: the daemon (index.js) stops and
+  // exits; in-process (tests, the shell's MORSE_FAKE) it just stops.
+  onShutdown = null,
+} = {}) {
+  const comp = composition || (await realComposition({ settings, log }));
+  // Runs on Morse's models are charged to the account when signed in, to the
+  // ledger on this computer otherwise. Decided here, and only here.
+  const ledger = accountCredits({ account, local: credits });
+  const subscribers = new Set();
+  const connections = new Set();
+  let listener = null;
+  let sweeper = null;
+
+  function broadcast(method, params) {
+    for (const peer of subscribers) { try { peer.notify(method, params); } catch {} }
+  }
+
+  const attachments = createAttachments({
+    comp, log,
+    onOverlay: (payload) => broadcast("ui.overlay", payload),
+    onClick: (event) => broadcast("ui.click", event),
+  });
+  const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
+  const sessions = createSessionManager({
+    comp, settings, credits: ledger, account, log, workRoot, watcher, attachments, idleMs: sessionIdleMs, telemetry,
+    emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
+    notify: broadcast,
+  });
+
+  const modsChanged = (type, modId) => { watcher.invalidate(); watcher.kick(); broadcast("mods.changed", { type, modId }); };
+  const session = (p) => sessions.get(str(p, "sessionId"));
+
+  const methods = {
+    async status() {
+      const s = await settings.resolved();
+      return {
+        version: VERSION, pid: process.pid,
+        uptimeMs: Date.now() - startedAt,
+        sessions: sessions.count(),
+        // Sessions in the middle of something: a request running, a question
+        // waiting, or a change on the app not kept or undone yet. An update
+        // waits while this is above 0.
+        working: sessions.working(),
+        hotkey: s.effectiveHotkey,
+        model: s.model,
+        watching: watcher.tracked,
+        memoryMb: Math.round(process.memoryUsage().rss / 1e6),
+      };
+    },
+
+    // Morse's models and the person's credits.
+    "models.list": () => ({ models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD }),
+    "credits.get": () => ledger.get(),
+
+    // The Morse account (sign in by email code) and paying for credits.
+    ...accountMethods({ account, credits: ledger, broadcast: (m, p) => broadcast(m, p), log, telemetry }),
+
+    "targets.frontmost": () => comp.targets.frontmost(),
+    "targets.list": () => comp.targets.list(),
+
+    "session.open": (p) => sessions.open({ pid: p.pid }),
+    "session.request": (p) => session(p).request(p),
+    "session.cancel": (p) => session(p).cancel(),
+    "session.answer": (p) => session(p).answer(p),
+    "session.keep": (p) => session(p).keep(p),
+    "session.undo": (p) => session(p).undo(),
+    "session.close": (p) => sessions.close(str(p, "sessionId")),
+    "session.list": () => sessions.list(),
+
+    "mods.list": () => comp.mods.list(),
+    async "mods.save"(p) {
+      const mod = p.mod;
+      if (!mod || typeof mod !== "object") throw new RpcError("mod is required", RPC.invalidParams);
+      const m = await comp.mods.save(mod);
+      modsChanged("saved", m.id);
+      return m;
+    },
+    async "mods.toggle"(p) { const m = await comp.mods.setActive(str(p, "id"), bool(p, "active")); modsChanged("toggled", m.id); return m; },
+    // Removing a kept change takes all of it away: its parts come off the app
+    // (the watcher reverts them), and the Morse Backend features it brought,
+    // with their data, go too, unless another saved mod still uses them. The
+    // bar's confirmation says so. Undo of a preview does the same
+    // (sessions.js removeNewFeatures).
+    async "mods.remove"(p) {
+      const id = str(p, "id");
+      const mod = await comp.mods.get(id).catch(() => null);
+      const removedFeatures = [];
+      await comp.mods.remove(id);
+      modsChanged("removed", id);
+      const features = (m) => (m?.parts || []).filter((x) => x?.kind === "backend" && x.feature).map((x) => x.feature);
+      const mine = [...new Set(features(mod))];
+      if (mine.length) {
+        const rest = await comp.mods.list().catch(() => null);
+        const used = new Set((rest || []).flatMap(features));
+        for (const f of mine) {
+          if (!rest || used.has(f)) continue; // can't tell, or still in use: keep it
+          try { await comp.backend.removeFeature(f); removedFeatures.push(f); } catch (e) { log("remove feature", f, e?.message || e); }
+        }
+      }
+      telemetry.capture("feature_removed", { ...(mod?.match ? appFacts(mod.match) : {}), scope: "change", backend_features_removed: removedFeatures.length });
+      return { ok: true, removedFeatures };
+    },
+    "mods.export": (p) => comp.mods.export(str(p, "id")),
+    async "mods.import"(p) {
+      if (p.payload == null) throw new RpcError("payload is required (the exported mod)", RPC.invalidParams);
+      const m = await comp.mods.import(p.payload);
+      modsChanged("imported", m.id);
+      return m;
+    },
+
+    "backend.status": () => comp.backend.status(),
+    // The bearer token stays in the daemon; clients get where it runs.
+    async "backend.start"() { const r = await comp.backend.ensureRunning(); return { url: r.url, mode: r.mode, port: r.port }; },
+    async "backend.stop"() { await comp.backend.stop(); return { ok: true }; },
+    "backend.features": () => comp.backend.features(),
+    async "backend.removeFeature"(p) {
+      await comp.backend.removeFeature(str(p, "id"));
+      telemetry.capture("feature_removed", { scope: "server_feature", backend_features_removed: 1 });
+      return { ok: true };
+    },
+
+    // Overlay parts on screen now (a shell that starts or reconnects draws them),
+    // and a click on one of their elements, reported by the shell.
+    "ui.overlays": () => attachments.overlays(),
+    async "ui.click"(p) {
+      const id = str(p, "id"), key = str(p, "key");
+      try { return await attachments.click(id, key); }
+      catch (e) { throw new RpcError(e?.message || String(e), e?.code === "gone" ? RPC.invalidParams : RPC.app); }
+    },
+
+    "settings.get": () => settings.resolved(),
+    async "settings.set"(p) {
+      const before = await settings.load().catch(() => ({}));
+      const next = await settings.set(p);
+      // The switch applies at once: off, and this change is the last thing
+      // that isn't sent. Each other change reports which setting it was (and
+      // the value only for the model, the runner and the switch).
+      telemetry.setEnabled(next.telemetry !== false);
+      for (const key of Object.keys(p || {})) {
+        if (!(key in next) || before[key] === next[key]) continue;
+        telemetry.capture("settings_changed", { setting: key, ...(VALUE_SETTINGS.has(key) && { value: next[key] }) });
+      }
+      broadcast("settings.changed", next);
+      return next;
+    },
+
+    doctor: () => runDoctor({ comp, settings }),
+
+    // Stop this service: the desktop app asks before an update installs, and
+    // when it finds a service of another version running. `ifIdle` refuses
+    // (RPC.busy) while a session is working, so an update never cuts a request
+    // short. `reason: "update"` also stops the Morse Backend, whose server is
+    // part of this version's files (the new service starts it again when a
+    // feature needs it). The reply goes out before the service stops.
+    shutdown(p = {}) {
+      if (p.ifIdle === true && sessions.working() > 0) throw new RpcError("Morse is working on a request", RPC.busy);
+      const reason = typeof p.reason === "string" ? p.reason.slice(0, 40) : "asked";
+      log("shutdown requested", reason);
+      setTimeout(async () => {
+        if (reason === "update") await withTimeout(Promise.resolve(comp.backend?.stop?.()).catch((e) => log("backend stop", e?.message || e)), 8000, "stopping the Morse Backend", log);
+        if (onShutdown) onShutdown(reason); else stop().catch((e) => log("shutdown", e?.message || e));
+      }, 20).unref?.();
+      return { ok: true, version: VERSION };
+    },
+
+    subscribe(_p, _msg, ctx) { subscribers.add(ctx.peer); return { ok: true }; },
+    unsubscribe(_p, _msg, ctx) { subscribers.delete(ctx.peer); return { ok: true }; },
+  };
+
+  function onConnection(sock) {
+    connections.add(sock);
+    const ctx = { peer: null };
+    const bound = Object.fromEntries(Object.entries(methods).map(([k, fn]) => [k, (params, msg) => fn(params, msg, ctx)]));
+    const peer = createPeer({
+      send: (line) => { if (!sock.destroyed) sock.write(line); },
+      methods: bound,
+      onError: (e) => log("conn", e?.message || e),
+      onProtocolError: (e) => { log("conn", e?.message || e); sock.destroy(); },
+    });
+    ctx.peer = peer;
+    sock.on("data", (d) => peer.feed(d));
+    sock.on("close", () => { connections.delete(sock); subscribers.delete(peer); peer.close(); });
+    sock.on("error", () => {});
+  }
+
+  async function start() {
+    listener = await listen(socketPath, onConnection, { log, privateDir: paths.home });
+    watcher.start();
+    sweeper = setInterval(() => sessions.sweep().catch((e) => log("sweep", e?.message || e)), sweepInterval);
+    sweeper.unref?.();
+    // Still signed in from last time: the usage reports go under the account.
+    account?.status?.().then((s) => { if (s?.signedIn && s.userId) telemetry.identify?.(s.userId); }).catch(() => {});
+    log("service up", socketPath);
+    return { socketPath };
+  }
+
+  // Clean shutdown: stop taking connections, revert every unsaved preview and
+  // every applied mod, detach every adapter session, close the socket. Each
+  // step is bounded so a wedged adapter can't keep the daemon from exiting.
+  let stopping = null;
+  function stop() {
+    stopping ??= (async () => {
+      clearInterval(sweeper);
+      await withTimeout(sessions.closeAll(), 8000, "closing sessions", log);
+      await withTimeout(watcher.stop(), 8000, "reverting mods", log);
+      for (const s of connections) { try { s.destroy(); } catch {} }
+      connections.clear(); subscribers.clear();
+      if (listener) await listener.close();
+      log("service down");
+    })();
+    return stopping;
+  }
+
+  return {
+    start, stop, methods, sessions, watcher, attachments, settings, comp, broadcast, socketPath,
+    // Call a method in-process, the way a connection would.
+    call(method, params = {}, ctx = { peer: null }) {
+      const fn = Object.hasOwn(methods, method) ? methods[method] : null;
+      if (!fn) throw new RpcError(`Unknown method: ${method}`, RPC.methodNotFound);
+      return fn(params, { method }, ctx);
+    },
+  };
+}

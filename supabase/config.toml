@@ -1,0 +1,28 @@
+# Supabase CLI settings for Morse's project. `supabase init` would write many
+# more; the CLI uses its defaults for anything not set here.
+project_id = "morse"
+
+[auth.email]
+# Sign-in is a code typed into Morse, not a link.
+otp_length = 6
+otp_expiry = 600
+# One code per address per minute.
+max_frequency = "60s"
+
+# Supabase Auth's own limits (the same fields are under Authentication, Rate
+# Limits in the dashboard; set them there for the hosted project too).
+[auth.rate_limit]
+# Emails sent per hour, for the whole project. Needs your own SMTP sender to go
+# above Supabase's built-in few an hour.
+email_sent = 60
+# Sign-in and sign-up requests (asking for a code) per 5 minutes, per IP.
+sign_in_sign_ups = 20
+# Code checks per 5 minutes, per IP: a 6-digit code can't be guessed in time.
+token_verifications = 20
+# Session refreshes per 5 minutes, per IP.
+token_refresh = 150
+
+# Stripe calls this one. It has no Supabase JWT; the function checks Stripe's
+# signature instead.
+[functions.stripe-webhook]
+verify_jwt = false

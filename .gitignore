@@ -27,3 +27,7 @@ docs/launch/*.webm
 docs/launch/*.gif
 # The README's Obsidian timer stays. It is a short clip, not a launch film.
 !docs/launch/readme-obsidian-ask.gif
+
+# The PostHog project key a release build writes (src/telemetry). Not committed:
+# config/telemetry.example.json shows its shape.
+/config/telemetry.json

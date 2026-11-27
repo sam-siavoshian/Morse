@@ -1,0 +1,54 @@
+{
+  "morse": 2,
+  "id": "mod_9eec1f0544bc",
+  "title": "Keep a running log of every calculation I do here, and tota…",
+  "request": "Keep a running log of every calculation I do here, and total them.",
+  "createdAt": "2026-11-26T09:38:56.290Z",
+  "match": {
+    "id": "exe:8050dc8df45e1f0e",
+    "name": "galculator",
+    "kind": "native"
+  },
+  "parts": [
+    {
+      "kind": "backend",
+      "feature": "calc-log",
+      "dir": "/tmp/claude-0/-home-user/1e4c8387-399f-5d62-a4f8-89de3e978fdc/scratchpad/e2e-native/run1/home/work/smwxcy3h70/calc-log"
+    },
+    {
+      "kind": "native",
+      "target": {
+        "kind": "export",
+        "symbol": "on_operation_button_clicked"
+      },
+      "action": {
+        "kind": "observe",
+        "onEnter": "var G = globalThis.__calcLog || (globalThis.__calcLog = { tokens: [], tv: null });\nif (!G.nf) {\n  var F = function (n, r, a) { var p = Module.getGlobalExportByName(n); return new NativeFunction(p, r, a); };\n  G.nf = { label: F('gtk_button_get_label','pointer',['pointer']), top: F('gtk_widget_get_toplevel','pointer',['pointer']), kids: F('gtk_container_get_children','pointer',['pointer']), isa: F('g_type_check_instance_is_a','int',['pointer','size_t']), tvType: F('gtk_text_view_get_type','size_t',[]), ctType: F('gtk_container_get_type','size_t',[]), buf: F('gtk_text_view_get_buffer','pointer',['pointer']), start: F('gtk_text_buffer_get_start_iter','void',['pointer','pointer']), end: F('gtk_text_buffer_get_end_iter','void',['pointer','pointer']), text: F('gtk_text_buffer_get_text','pointer',['pointer','pointer','pointer','int']), gfree: F('g_free','void',['pointer']) };\n  G.find = function (w) { var n = G.nf; if (n.isa(w, n.tvType())) return w; if (!n.isa(w, n.ctType())) return null; var l = n.kids(w); while (!l.isNull()) { var r = G.find(l.readPointer()); if (r) return r; l = l.add(8).readPointer(); } return null; };\n  G.display = function (btn) { var n = G.nf; if (!G.tv) G.tv = G.find(n.top(btn)); if (!G.tv) return null; var b = n.buf(G.tv), s = Memory.alloc(80), e = Memory.alloc(80); n.start(b, s); n.end(b, e); var p = n.text(b, s, e, 0); if (p.isNull()) return null; var t = p.readUtf8String(); n.gfree(p); var lines = t.split('\\n').map(function (x) { return x.trim(); }).filter(function (x) { return x.length; }); return lines.length ? lines[lines.length - 1] : null; };\n  G.label = function (btn) { var p = G.nf.label(btn); return p.isNull() ? '' : p.readUtf8String(); };\n  G.isOp = function (t) { return t === '+' || t === '-' || t === '*' || t === '/' || t === 'x'; };\n}\ntry {\n  var btn = args[0]; var L = G.label(btn); var v = G.display(btn);\n  this.L = L; this.eq = false; this.expr = '';\n  emit({ click: L, display: v, tokens: G.tokens.slice() });\n  var last = G.tokens.length ? G.tokens[G.tokens.length - 1] : null;\n  if (L === '=') {\n    if (G.tokens.length && G.isOp(last)) G.tokens.push(v);\n    this.eq = true; this.expr = G.tokens.join(' ');\n  } else if (G.isOp(L)) {\n    if (!G.tokens.length || G.isOp(last)) G.tokens.push(v);\n    G.tokens.push(L);\n  } else if (L) {\n    if (!G.tokens.length || G.isOp(last)) G.tokens.push(L + '(' + v + ')');\n    else G.tokens[G.tokens.length - 1] = L + '(' + G.tokens[G.tokens.length - 1] + ')';\n  }\n} catch (e) { emit({ err: String(e) }); }",
+        "onLeave": "var G = globalThis.__calcLog;\ntry {\n  if (this.eq) {\n    var expr = this.expr; G.tokens = [];\n    var res = G.display(G.tv);\n    emit({ done: expr, result: res });\n    if (expr && res !== null) {\n      morse.backend('calc-log').post('/entries', { expression: expr, result: res }).then(function (r) { emit({ saved: r.ok, body: r.body }); }, function (e) { emit({ err: String(e) }); });\n    }\n  }\n} catch (e) { emit({ err: String(e) }); }"
+      }
+    },
+    {
+      "kind": "native",
+      "target": {
+        "kind": "export",
+        "symbol": "all_clear"
+      },
+      "action": {
+        "kind": "observe",
+        "onEnter": "if (globalThis.__calcLog) globalThis.__calcLog.tokens = [];"
+      }
+    },
+    {
+      "kind": "native",
+      "target": {
+        "kind": "export",
+        "symbol": "clear"
+      },
+      "action": {
+        "kind": "observe",
+        "onEnter": "if (globalThis.__calcLog) globalThis.__calcLog.tokens = [];"
+      }
+    }
+  ],
+  "active": false
+}

@@ -1,7 +1,0 @@
-Edit the headline, hide the ads, turn on dark mode. No model connected. Open the page again and the change is still there.
-
-- Edit text renames the headline and saves it as the mod "Direct edits".
-- Page tools hide the ad slots and the popup, then Dark mode inverts the page. Both save themselves.
-- Quit and open the page again. The three mods are already on.
-
-Download Morse: https://getmorse.vercel.app/

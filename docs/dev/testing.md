@@ -1,296 +1,180 @@
 # Testing
 
 ```bash
-npm ci
-npm run check      # build, node --check on every JS file, the runtime bundle
-npm test           # everything that runs headless (Playwright, installed globally, for the browser tests)
-npm run test:ui    # the tests that need a display (real windows), under xvfb-run if there's no $DISPLAY
-DISPLAY=:99 npm test   # everything, on a virtual display
+npm test
 ```
 
-CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs all
-three on every push and pull request.
+That runs the whole suite with `node --test`, one folder per `src/` area:
 
-## `npm run check`
+```
+tests/targets/    discovery, classification, header/plist/asar parsing (fixtures)
+tests/rea/        ReaClient over a fake MCP server, dossier build/load, provisioning
+tests/adapters/   the adapter registry, boundaries, web discovery, live web/native/ui
+tests/mods/       mod v2 schema, store, apply/revert, safe start, migrate
+tests/agent/      briefing, the `morse` MCP server, the runners
+tests/backend/    the Morse Backend server, manager, transcribe, Docker, lyrics example
+tests/service/    the JSON-RPC service, the CLI, unit tests
+tests/app/        the desktop shell plumbing
+tests/integration/ end-to-end over the real service
+```
 
-[`scripts/check.js`](../../scripts/check.js) builds, then runs cheap checks
-that need no extra dependencies, and lists every problem:
+`npm test` first checks free disk space (`tests/helpers/disk.js`). Browser
+profiles and app copies are big, and a full disk makes Chromium crash in ways
+that look like real failures. So the run stops if the temp folder has less
+than 2 GB free (change it with `MORSE_TEST_MIN_FREE_GB`). Each test has a
+5-minute limit, so a stuck test fails instead of blocking the run.
 
-1. every JS file parses (`node --check`)
-2. the runtime bundle: `runtime/src/*.js` are concatenated into one scope, so
-   no two files (or the core modules inlined with them) may declare the same
-   top-level name, and the bundle must parse
-   ([`scripts/bundle-check.js`](../../scripts/bundle-check.js), also run by
-   `tests/bundle.test.js`)
-3. axe-core (test-only) isn't in the built runtime
+CI runs `npm test` on Linux (`.github/workflows/ci.yml`, with Xvfb and
+Chromium) and on real macOS and Windows runners (`.github/workflows/platforms.yml`,
+one run per commit, never cancelled by the next push). See "macOS and Windows" below.
 
-## `npm test`
+## What runs for real, and what skips
 
-`node --test tests/*.test.js`. Unit tests for the parser, every model
-provider (a fake `claude` and `codex` on PATH from
-[`tests/fake-clis.js`](../../tests/fake-clis.js), fake Anthropic and OpenAI
-servers speaking their streaming protocols, the Anthropic one through the
-official SDK), the engine,
-share links, fuses, voice, the Edit tools, and browser tests of the kit and
-the UI in real Chromium.
+Most tests use fixtures and fakes, so they run anywhere, including Linux CI
+with no display and no optional dependencies. Tests that need something real
+**skip with a reason** when it isn't there:
 
-A few tests read the repo itself:
+| Test | Needs | Skip reason when absent |
+|---|---|---|
+| `adapters/native-live.test.js` | the `frida` module and a C compiler | "frida not installed" / "no C compiler" |
+| `adapters/web-live.test.js` | Playwright/Chromium | "playwright/Chromium not available" |
+| `adapters/ui-live.test.js` | an X11 desktop with an accessibility bus, xdotool, pyatspi; Chromium, galculator, mousepad | "no X display" / "xdotool not installed" / "no python3 with pyatspi" / "accessibility bus not ready" / "galculator not installed" … |
+| `rea/real.test.js` | REA resolvable, and `demo/electron-app` | "REA not available" / "demo/electron-app missing" |
+| `backend/docker.test.js` | a Docker daemon | "docker daemon not available" |
+| `targets/real.test.js` | a platform/`/proc` | skips on the wrong platform, or cleanly when `/proc`/`ps` are absent |
+| `platform/macos.test.js`, `platform/windows.test.js` | that OS | "macOS only" / "Windows only"; on the OS, only what it withholds (see "macOS and Windows") |
 
-- `tests/bundle.test.js`: no duplicate top-level names in the runtime.
-- `tests/hardening.test.js`: every window listener goes through `listen()`,
-  and every key handler checks `isTrusted`.
-- `tests/words.test.js`: no developer jargon in what people read (the
-  runtime, the Morse app, the share page, the website, and the user
-  pages in `docs/`). See [docs/WRITING.md](../WRITING.md).
-- `tests/a11y-morse.test.js`: Morse's own UI with the keyboard alone and a
-  screen reader: axe-core (vendored in `demo/vendor/`, test-only) on the key
-  states, the core flows without a mouse, what is
-  announced during a generation, forced colors and 320px. `npm run ui` runs
-  axe on every catalog state. See [Accessibility](accessibility.md).
-- `tests/docs.test.js`: every relative link and image in the README and
-  `docs/` exists, every `#anchor` matches a heading, every page is listed in
-  [docs/README.md](../README.md), and the README stays short.
-
-Tests that need a display (real app windows) skip on
-`noDisplay`; `npm run test:ui` ([`scripts/test-ui.js`](../../scripts/test-ui.js))
-builds and runs just those, on the current display or under `xvfb-run`.
-
-On a busy machine, rerun a failing file alone
-(`DISPLAY=:99 node --test tests/<file>.test.js`) to tell a flake from a real
-failure. Every test has a 5-minute limit, so a hung test fails instead of
-blocking the run.
+On a machine with none of these, `npm test` checks the logic of every area
+and skips the live tests. With Frida, Chromium, REA or Docker, those run for
+real too.
 
 ## Test helpers
 
+New tests use `tests/helpers/`:
+
+- `home.js` — import it first: each test file gets its own `MORSE_HOME` (never
+  your `~/.morse`), set before any service module reads it, plus a `tempDir()`
+  for scratch folders removed when the process ends, however it ends.
+- `disk.js` — the free-disk guard described above.
+
 Tests are safe to run in parallel, several checkouts at once included: each
-test file gets its own `MORSE_HOME` (never your `~/.morse`), every server and
-debugging port is picked by the OS, and tests wait on real conditions rather
-than sleeping. New tests use [`tests/helpers/`](../../tests/helpers/):
+file has its own home, servers and ports are picked by the OS, and tests wait
+on real conditions rather than sleeping.
 
-| Helper | What it gives you |
-|---|---|
-| `home.js` | Import it first: the test process's own `MORSE_HOME`, set before any daemon module reads it, and `tempDir()` for scratch folders (homes, browser profiles, app copies) removed when the process ends, however it ends |
-| `disk.js` | Free disk: `npm test` stops at once when the temp folder's disk has under 2 GB free, and each test file warns |
-| `net.js` | Ports picked by the OS, never fixed |
-| `wait.js` | `waitFor(fn, { what })`: polls until a condition holds, with a generous timeout and a useful error; `waitForStatus`, `waitForReady` and `settle` for the runtime |
-| `browser.js` | The globally installed Playwright, skip reasons (`noDisplay`), and launching Chromium with a startup timeout that survives a busy machine |
-| `keys.js` | The platform's default hotkeys in Playwright's key syntax, and a reliable tap of Open Morse |
-| `demo-server.js` | The demo sites on free ports, routed to their usual addresses in a Playwright context |
+## End to end with the real AI
 
-`MORSE_TEST_TIMEOUT_SCALE=2` doubles every timeout on a slow machine.
+`demo/e2e-real/run.mjs` runs one feature start to finish on Morse's models
+(`OPENAI_API_KEY`): a desktop session, Chromium started as a person starts it,
+the service, the desktop shell and the bar, the Morse Backend. It checks the
+result itself and writes screenshots. It costs a real run on the models, so it
+isn't part of `npm test`. `demo/e2e-native/run.mjs` does the same on a native
+app.
+What it found: [demo/e2e-real/README.md](../../demo/e2e-real/README.md).
 
-### Temp folders and disk
+## The ui path on Linux
 
-A test leaves nothing in the temp folder: make every scratch folder, browser
-profile and home with `tempDir()`, never `fs.mkdtemp`. They're removed when
-the test process exits, also after a failure, a timeout, Ctrl+C or SIGTERM,
-and a browser or app still running from one of them is stopped first so it
-can't write into it again. Browser profiles and Electron apps are big, and a
-full disk makes Chromium crash ("Target crashed") in ways that look like real
-failures, so `npm test` checks for 2 GB free before it starts
-(`MORSE_TEST_MIN_FREE_GB` changes that; 0 skips it). The packaged Electron
-apps of [`tests/electron.test.js`](../../tests/electron.test.js) aren't copied
-per run: they're built once into `~/.cache/morse/tunes`, next to the Electron
-runtime, and shared. To check a run left nothing behind, give it a temp
-folder of its own:
+The ui adapter (`src/adapters/ui/`) reads any app's controls through AT-SPI2,
+presses and types through it and X11, and the desktop shell draws a mod's
+parts over the app (`app/parts.js`). To run it for real on a Linux machine with
+no desktop (CI, a container), give it one: an X server, a session D-Bus, the
+accessibility bus with accessibility on, a window manager, and a compositor
+(so the parts' transparent edges look as they do on a real desktop).
+
+Install (Ubuntu 24.04; as root or with sudo):
 
 ```bash
-T=$(mktemp -d) && TMPDIR=$T DISPLAY=:99 npm test; ls -A $T   # empty
+apt-get install -y xvfb xdotool x11-utils imagemagick dbus-x11 openbox xcompmgr \
+  at-spi2-core python3-pyatspi gir1.2-atspi-2.0 \
+  galculator mousepad          # two GTK apps the live tests drive
 ```
 
-### The real Electron app
+`python3-pyatspi` goes into the system Python (`/usr/bin/python3.N`). When the
+first `python3` on `PATH` is another one, Morse finds the system one by itself
+(`atspiPython` in `src/adapters/ui/ax.js`); `MORSE_PYTHON` points it at a
+specific one.
 
-[`tests/electron.test.js`](../../tests/electron.test.js) runs the desktop
-flow on a real Electron runtime when one and a display are there, and skips
-with a message otherwise:
+Start the desktop session (keep this shell, or write the variables to a file
+and `source` it in others):
 
 ```bash
-npm install --prefix ~/.cache/morse/electron electron
-node ~/.cache/morse/electron/node_modules/electron/install.js   # only if dist/ is missing
-DISPLAY=:99 node --test tests/electron.test.js
+export DISPLAY=:99
+Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp &
+until xdpyinfo >/dev/null 2>&1; do sleep 0.1; done
+eval "$(dbus-launch --sh-syntax)"                      # the session bus
+/usr/libexec/at-spi-bus-launcher --launch-immediately &  # the accessibility bus
+sleep 0.5
+# Accessibility on, as turning on a screen reader does; apps then publish their controls.
+dbus-send --session --dest=org.a11y.Bus --print-reply /org/a11y/bus \
+  org.freedesktop.DBus.Properties.Set string:org.a11y.Status string:IsEnabled variant:boolean:true
+openbox &                                              # a window manager: focus, the active window
+xcompmgr &                                             # a compositor: real transparency
 ```
 
-Morse Desktop has two test files.
-[`tests/desktop-app.test.js`](../../tests/desktop-app.test.js) needs nothing
-extra: it covers the IPC handlers over the service with a fake daemon, the
-preload's exposed API, `morse://` links, the Linux desktop files and the icon.
-[`tests/desktop-app-ui.test.js`](../../tests/desktop-app-ui.test.js) drives the
-real app with Playwright's `_electron`, with the same runtime and display as
-above. It lists Tunes, opens it with Morse, disconnects, connects again,
-answers the restart question, closes the window and quits. Its app list is
-only Tunes (`MORSE_DESKTOP_SCAN=0` and `apps` in `desktop.json`). That flow
-runs with `MORSE_PIPE=0` (a debugging port, so the test can look inside
-Tunes). A second test does the same on the private pipe, where nothing but
-Morse can look inside, and checks there is no port, Connect needs no restart
-and Tunes outlives Morse.
+Check it with `morse doctor` (or `npm run doctor`): on Linux it lists the
+screen, xdotool, app controls (pyatspi), the accessibility bus and whether
+accessibility is on, and screenshots, each with what to install when it is
+missing. It only reads; it never turns accessibility on for you.
 
-The private pipe ([architecture](architecture.md#the-private-pipe)):
-[`tests/pipe.test.js`](../../tests/pipe.test.js) needs no Electron. A stand-in
-app ([`tests/helpers/fake-pipe-app.js`](../../tests/helpers/fake-pipe-app.js))
-speaks CDP on fds 3 and 4, records the flags its fd 3 came with (Chromium
-needs it blocking) and whether it ever read an end of file (Electron 12+ quit
-then), so the tests cover the framing, flat sessions, the launch, Morse being
-killed, the fallback to a port, the connector and `--watch`. The pipe tests in
-`tests/electron.test.js` do it on real Electron, looking inside over the same
-pipe with a session of their own.
+Chromium-based apps (Chromium, Chrome, Electron apps) publish their whole UI
+when accessibility is on; started by hand, give them
+`--force-renderer-accessibility` too. As root, Chromium also needs
+`--no-sandbox`. Playwright's Chromium is at
+`$PLAYWRIGHT_BROWSERS_PATH/chromium-*/chrome-linux64/chrome`.
 
-Multi-window edge cases (crashes, kill and restart, `--restart`) are tested
-against a fake Chromium app ([`demo/fake-app.js`](../../demo/fake-app.js),
-[`tests/desktop.test.js`](../../tests/desktop.test.js)).
-
-## Soak tests
-
-Long, heavy use, measured over time: the desktop connector with windows, crashes and stop/attach cycles, 50
-mods on a streaming page, and service worker restarts
-([`demo/soak/`](../../demo/soak/), results in
-[docs/perf/soak.md](../perf/soak.md)).
+Then, in that shell:
 
 ```bash
-DISPLAY=:99 npm run test:soak   # the short versions (a few minutes), not part of npm test
+node --test tests/adapters/ui-live.test.js   # Chromium, galculator, mousepad, for real
+(cd app && npm run build:ui)                 # once, if app/ui is out of date
+node app/parts-demo.mjs                      # daemon + shell + Chromium: a drawn button opens a tab
+npm test                                     # everything, the live ui tests included
 ```
 
-`tests/soak.test.js` (in `npm test`) pins each leak the long runs found.
+`ui-live.test.js` reads Chromium's toolbar and tab strip, presses New Tab and a
+page button, types into a field, sends ctrl+w, checks a password field's value
+never appears in the tree and that setValue and type refuse it, clicks an
+overlay part whose button opens a tab, and captures the window; it presses a
+GTK calculator's buttons and reads its display; and it fills, types into,
+reverts and opens a menu in a GTK text editor. `parts-demo.mjs` is described
+in `app/README.md` ("Parts over an app").
 
-## Evals
+What isn't covered here: Wayland-only sessions (other apps' windows are
+hidden there; Morse says so). The macOS and Windows paths run for real on
+their own CI runners (next section).
 
-[`evals/`](../../evals/README.md) measures how often Morse does what people
-ask: 55 realistic requests on 6 demo apps, sent through the real pipeline
-with Claude Code and checked in the page. Run it after changing the prompt,
-the context builder or the engine:
+## macOS and Windows
 
-```bash
-node evals/run.js                  # train split, Claude Code, Automatic (sonnet, then opus)
-node evals/run.js --split test     # held-out cases: only for final reports
-```
+`tests/platform/macos.test.js` and `tests/platform/windows.test.js` run only
+on their own OS (they skip elsewhere, so `npm test` stays the same command
+everywhere). The Platforms workflow runs `npm test` on `macos-latest` and
+`windows-latest`. What they drive, with apps that ship with the OS:
 
-[`evals/show-once.js`](../../evals/show-once.js) checks Show me once the same
-way. Take this and Bring here: without a model,
-[`tests/take-ui.test.js`](../../tests/take-ui.test.js) runs
-the whole flow on two demo apps with the demo model.
+| | macOS (GitHub's macOS 26 arm64 runner) | Windows (Windows Server 2025 runner) |
+|---|---|---|
+| targets | classify TextEdit, Calculator, Safari (bundle, codesign facts, SIP status); a running Calculator through fromPid / list / find; a program compiled here, plain and with the hardened runtime | classify Notepad (signed PE), MSBuild (.NET), csc (native); Notepad and a WinForms program compiled with csc through fromPid / list; frontmost |
+| ui | TextEdit through System Events (JXA): tree, setValue, type, key (cmd+a), bounds | Notepad: tree, setValue, type, key (ctrl+a, Escape), a menu opened (checked with FindWindow), bounds, capture; WinForms: fill a box, press a button, read the label |
+| service | the unix socket (0600 in a 0700 folder), one daemon per home; the LaunchAgent plist (plutil) | the named pipe (one per Morse home), one daemon per home |
+| web | Playwright's Chromium (Chrome for Testing.app) from its pid alone | Microsoft Edge from its pid alone |
+| native | Frida attach to a running program compiled here | not run (the test programs are built with cc, as on Unix) |
 
-## The UI catalog and review
+What the runners don't allow, so those tests skip with the reason:
 
-`npm run ui` builds the runtime, drives it through every state of every part
-of the UI ([`demo/ui-catalog.js`](../../demo/ui-catalog.js)), saves one
-screenshot per state in a dark and a light host, at desktop and phone width,
-and on hostile host pages, audits each one, and writes a contact sheet
-beside the shots. The sheet is not committed. `node
-demo/contrast.js` checks every color token pair. The checklist is
-[docs/ui/CHECKLIST.md](../ui/CHECKLIST.md). Verdicts and notes live in
-`docs/ui/review.json`. See
-[Adding a feature](adding-a-feature.md#the-ui-review-loop).
+- macOS: Frida can't instrument any process as the runner user (spawn and
+  attach both time out). Morse doesn't escalate. On a Mac where Frida works,
+  the same test proves attach, replace and revert.
+- GitHub's macOS runners run with SIP off. Morse reads that (`signing.sipEnabled`)
+  and still leaves system apps alone.
+- System Events works on the runners (the image allows Accessibility for the
+  runner's tools). On a person's Mac, Morse needs the Accessibility permission
+  for System Events / osascript; nothing here grants it.
 
-## Screenshots
+Windows notes that shaped the code:
 
-Every screenshot in [`docs/screenshots/`](../screenshots/) is made by a
-script in `demo/`, with the real desktop connector.
-[`docs/screenshots/REVIEW.md`](../screenshots/REVIEW.md) lists each one, the
-script that makes it, and whether it was checked and passed.
-
-```bash
-DISPLAY=:99 npm run screenshots    # shoot-desktop
-DISPLAY=:99 node demo/shoot-desktop-app.js   # Morse Desktop (167-175): Tunes for real, Claude Code checked for real if installed
-```
-
-The scripts start what they need themselves: the demo sites on free ports
-(shown to the browser at their usual addresses, 127.0.0.1:8787–8790, so other
-runs on those ports don't matter). They press the platform's
-Open Morse key (Ctrl+Shift+Space off macOS, from
-[`tests/helpers/keys.js`](../../tests/helpers/keys.js)) and start as someone
-who has used Morse before, with no first-run guide. They wait for the bar
-to say it is open and that something was picked before they type, so a slow
-machine makes them slower, not wrong. Shared pieces are in
-[`demo/helper.js`](../../demo/helper.js).
-
-They replay pre-written replies ([`core/demo.js`](../../core/demo.js)) so they
-come out the same every time. For a real model, run `demo/shoot-desktop.js`
-with `MORSE_PROVIDER=claude-code MORSE_MODEL=sonnet
-SHOTS=docs/screenshots/claude-code`; with `SHOTS` set it also keeps the steps
-between the pictures the docs use. They need Xvfb, Chromium through
-Playwright and ffmpeg. On a busy machine, rerun a script if a picture caught
-something half drawn.
-
-Each feature has its own script: `shoot-bar.js` (voice, shortcuts, settings,
-from [`demo/bar-playground.html`](../../demo/bar-playground.html)),
-`shoot-godmode.js` (Edit tools and Page tools), `shoot-iterate.js`
-(follow-ups, History, Fix it), `shoot-ask.js`, `shoot-control.js`,
-`shoot-gallery.js`, `shoot-a11y.js`, `shoot-show-once.js`, `shoot-heal.js`,
-`shoot-onboarding.js` and `shoot-first-run.js` (first run), `shoot-electron.js`
-(the real Electron app, with real X input: `FIRST=126` and a real model for
-126–127), `shoot-apps.js` (`morse apps` and `morse status`, rendered from the
-macOS fixture tree in [`demo/fake-installs.js`](../../demo/fake-installs.js))
-and `shoot-site.js` (the website and share page, into
-[`docs/site/`](../site/)). `shoot-style.js` and `shoot-packs.js` make
-150–166. The pictures of real apps and sites (147–156) come from
-`demo/try-real-app.js` and `demo/try-real-sites.js`, and 231–241 (changes
-to what an app does, with and without its profile) from
-[`demo/try-app-logic.js`](../../demo/try-app-logic.js), which also writes the
-numbers in [App profiles](rea.md#measurements). The launch videos are made by
-`demo/record-launch.js`. See the
-[launch kit](../launch/README.md).
-
-Every picture up to 146 was retaken on October 24, 2026, after the
-plain-words pass (Save, Change, Edit tools, no local models). The launch video and its poster
-frames (`docs/launch/`) are older: they come from real Claude Code runs and
-still show the bar before the plain-words pass in places, until the video is
-recorded again.
-
-## What was verified and how
-
-- **Verified end to end** (in a Linux container, Chromium 153): the desktop connector
-  via `morse launch` → CDP attach → inject → generate → self-repair → save →
-  full app restart → mods re-applied. Share link → install in a second
-  browser profile. Userscript export running standalone. Clip recording to
-  GIF and MP4.
-- **The main screenshots replay pre-written replies** from
-  [`core/demo.js`](../../core/demo.js), a test fixture. The same desktop flow
-  was also run with **real Claude Code** (`claude` on the Claude
-  subscription, model `haiku`), last run on
-  October 24, 2026. The step shots from that run are not in the tree. It built a working sleep timer (a "Sleep" picker under
-  the player) on the first try in about 19 s, and made the album covers
-  bigger with rounder corners in about 17 s. An earlier run's covers change
-  targeted `img` elements the demo app doesn't have and did nothing visible:
-  a small fast model guessing at markup.
-- **The demo video** was recorded from real runs: Claude Code (haiku) wrote
-  the sleep timer and the word count with no edits
-  The film is not in the tree ([launch kit](../launch/README.md)).
-- **Codex** isn't installed in the container, so it is only tested against a
-  fake `codex` that prints both of its JSON output formats. **The Anthropic
-  and OpenAI APIs** are tested against fake servers speaking their streaming
-  protocols, not against the real endpoints.
-- **A real Electron app** (Electron 45 on Linux):
-  [`demo/electron-app`](../../demo/electron-app), a small music app with a
-  native menu, a sandboxed preload with context isolation, an `app://` UI, a
-  `<webview>` and a second `file://` window, packaged the way apps ship
-  (unpacked and as `app.asar`). Verified with real X keyboard and mouse
-  input: `morse apps` finds it, `morse launch` → hotkey → point → change
-  (test model, and once real Claude Code haiku) → Save → quit with the app's
-  Ctrl+Q → `morse launch` again, mod back → Mods panel → second window and
-  webview get Morse → `morse status` → `morse stop`; `morse attach --port` to
-  a copy running as a normal user with Chromium's sandbox fully on. And the
-  same app with its fuses locked down. Details:
-  [Desktop apps](../desktop.md#how-this-was-tested).
-- **Describe this picture**: checked once with real Claude Code (haiku) on
-  the demo site's chart, about 6 s.
-- **Show me once**: [`evals/show-once.js`](../../evals/show-once.js) with
-  real Claude Code (haiku), 10 of 12 runs for “do this to every unread
-  email”, every run for a shortcut.
-- **Evals**: 55 cases on 6 demo apps with Claude Code haiku, 3 runs each:
-  122/123 on the train split, 41/42 held out
-  ([results](../../evals/README.md#results)).
-- **macOS and Windows, from Linux only:**
-  [`tests/platforms.test.js`](../../tests/platforms.test.js) checks the code
-  for both against fake install trees ([`demo/fake-installs.js`](../../demo/fake-installs.js))
-  written in the real formats: binary `Info.plist`s (and one made by
-  Python's plistlib), `app.asar`, universal Mach-O fuse wires, `.lnk`
-  shortcuts (and one made by pylnk3, with only an item list). Fake process
-  tables and fake `osascript` / `taskkill` runners cover `--restart`;
-  `morse apps` has a snapshot per platform in
-  [`tests/snapshots/`](../../tests/snapshots/) (`UPDATE_SNAPSHOTS=1` rewrites
-  them). Hashing every fixture file before and after shows nothing Morse
-  does to find, read or plan a launch changes an app's files.
-- **Not tested:** real Slack, Discord, VS Code or Spotify installs. macOS and
-  Windows on real hardware (permission prompts, Gatekeeper, real Squirrel
-  hand-offs, PowerShell's process list, the firewall, terminal colors);
-  Wayland. [Checking a Mac or Windows PC](platform-testing.md) is the
-  15-minute check to run there.
+- On Windows Server 2025 / Windows 11 24H2 the managed UI Automation client
+  can fail to load its Win32 proxies (classic controls read as bare panes).
+  `src/adapters/ui/win-uia.js` falls back to MSAA (IAccessible) for those, and
+  presses a Win32 control through MSAA when its UIA pattern refuses.
+- The runner's Docker daemon runs Windows containers, so the Morse Backend runs
+  as a process there (the backend image is a Linux image).
+- Chromium's network-service sandbox fails on the runner; the tests that start
+  their own Chromium pass `--disable-features=NetworkServiceSandbox` there.

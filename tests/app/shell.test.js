@@ -1,0 +1,130 @@
+// The desktop shell's main-process side: where the overlay goes, the shortcut,
+// and the bridge between Morse's pages and the shell.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+import { overlayBoundsFor, acceleratorFor } from "../../app/shell.js";
+
+const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
+
+const display = (id, x, scaleFactor = 1) => ({ id, scaleFactor, bounds: { x, y: 0, width: 1920, height: 1080 }, workArea: { x, y: 25, width: 1920, height: 1055 } });
+function fakeScreen({ displays = [display(1, 0)], cursor = { x: 10, y: 10 } } = {}) {
+  return {
+    getAllDisplays: () => displays,
+    getPrimaryDisplay: () => displays[0],
+    getCursorScreenPoint: () => cursor,
+    getDisplayNearestPoint: (p) => displays.find((d) => p.x >= d.bounds.x && p.x < d.bounds.x + d.bounds.width) || displays[0],
+    getDisplayMatching: (r) => displays.find((d) => r.x >= d.bounds.x && r.x < d.bounds.x + d.bounds.width) || displays[0],
+    screenToDipRect: (_w, r) => ({ x: r.x / 2, y: r.y / 2, width: r.width / 2, height: r.height / 2 }),
+  };
+}
+
+test("the overlay sits at the bottom centre of the target app's window, no bigger than it needs", () => {
+  const b = { x: 100, y: 80, width: 1200, height: 800 };
+  const r = overlayBoundsFor({ screen: fakeScreen() }, { bounds: b }, { platform: "darwin" });
+  assert.deepEqual(r.anchor, b);
+  assert.deepEqual(r.bounds, { x: 320, y: 216, width: 760, height: 640 });
+  // A small window: the box shrinks to fit inside it.
+  const small = overlayBoundsFor({ screen: fakeScreen() }, { bounds: { x: 0, y: 30, width: 500, height: 400 } }, { platform: "darwin" });
+  assert.deepEqual(small.bounds, { x: 24, y: 86, width: 452, height: 320 });
+  // A window hanging off the screen: the box stays on the work area.
+  const off = overlayBoundsFor({ screen: fakeScreen() }, { bounds: { x: 1700, y: 600, width: 900, height: 900 } }, { platform: "darwin" });
+  assert.ok(off.bounds.x + off.bounds.width <= 1920 && off.bounds.y + off.bounds.height <= 1080, JSON.stringify(off.bounds));
+});
+
+test("without bounds, the overlay goes on the display the pointer is on, not the primary", () => {
+  const screen = fakeScreen({ displays: [display(1, 0), display(2, 1920)], cursor: { x: 2500, y: 300 } });
+  const r = overlayBoundsFor({ screen }, null);
+  assert.equal(r.display.id, 2);
+  assert.deepEqual(r.anchor, { x: 1920, y: 25, width: 1920, height: 1055 });
+  assert.equal(r.bounds.x, 1920 + (1920 - 760) / 2);
+});
+
+test("physical-pixel window bounds become DIPs: X11 by the display's scale, Windows by screenToDipRect", () => {
+  const screen = fakeScreen({ displays: [display(1, 0, 2)] });
+  const px = { x: 200, y: 100, width: 2400, height: 1600 };
+  assert.deepEqual(overlayBoundsFor({ screen }, { bounds: px }, { platform: "linux" }).anchor, { x: 100, y: 50, width: 1200, height: 800 });
+  assert.deepEqual(overlayBoundsFor({ screen }, { bounds: px }, { platform: "win32" }).anchor, { x: 100, y: 50, width: 1200, height: 800 });
+});
+
+test("settings hotkeys become Electron accelerators", () => {
+  assert.equal(acceleratorFor("Ctrl+Shift+Space", "linux"), "Control+Shift+Space");
+  assert.equal(acceleratorFor("Alt+Space", "darwin"), "Alt+Space");
+  assert.equal(acceleratorFor("Meta+KeyK", "darwin"), "Command+K");
+  assert.equal(acceleratorFor("Meta+Digit5", "win32"), "Super+5");
+});
+
+// Run preload.cjs against a stand-in electron and read what it exposes.
+async function loadPreload() {
+  const src = await fs.readFile(path.join(APP, "preload.cjs"), "utf8");
+  let exposed = null;
+  const sent = [], invoked = [];
+  const electron = {
+    contextBridge: { exposeInMainWorld: (name, api) => { exposed = { name, api }; } },
+    ipcRenderer: { on() {}, removeListener() {}, send: (c, p) => sent.push([c, p]), invoke: async (c, p) => { invoked.push([c, p]); return "ok"; } },
+  };
+  vm.runInNewContext(src, { require: (m) => { assert.equal(m, "electron"); return electron; }, process: { platform: "linux" } });
+  const sets = Object.fromEntries([...src.matchAll(/const (FROM_MAIN|TO_MAIN|INVOKE) = new Set\(\[([\s\S]*?)\]\)/g)].map(([, k, v]) => [k, new Set([...v.matchAll(/"([^"]+)"/g)].map((m) => m[1]))]));
+  return { exposed, sent, invoked, sets, src };
+}
+
+test("the preload bridge exposes three functions and the platform, and blocks every other channel", async () => {
+  const { exposed, sent, invoked } = await loadPreload();
+  assert.equal(exposed.name, "morse");
+  assert.deepEqual(Object.keys(exposed.api).sort(), ["invoke", "on", "platform", "send"]);
+  exposed.api.send("morse:submit", { text: "x" });
+  exposed.api.send("anything:else", {});
+  assert.deepEqual(sent, [["morse:submit", { text: "x" }]]);
+  assert.equal(typeof exposed.api.on("not-a-channel", () => {}), "function");
+  await assert.rejects(exposed.api.invoke("morse:submit"), /blocked/);
+  assert.equal(await exposed.api.invoke("settings:set", { model: "auto" }), "ok");
+  assert.deepEqual(invoked, [["settings:set", { model: "auto" }]]);
+});
+
+test("main.js only listens on channels the preload lets pages send, and only sends ones pages may receive", async () => {
+  const { sets } = await loadPreload();
+  const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
+  const parts = await fs.readFile(path.join(APP, "parts.js"), "utf8");
+  const listened = [...main.matchAll(/(?:onOverlay|onSettings|onSettingsHandle|onUi|ipcMain\.on|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
+  const sentOut = [...(main + parts).matchAll(/(?:webContents|sender)\.send\("([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(sentOut.includes("morse:parts") && sentOut.includes("parts:result"), "the parts windows get their parts and click results");
+  assert.ok(listened.length >= 10 && sentOut.length >= 5);
+  for (const c of listened) assert.ok(sets.TO_MAIN.has(c), `main listens on ${c}, which no page can send`);
+  for (const c of sentOut) assert.ok(sets.FROM_MAIN.has(c), `main sends ${c}, which no page can receive`);
+  // Every channel a page may send has a listener.
+  for (const c of sets.TO_MAIN) assert.ok(listened.includes(c), `nothing in main handles ${c}`);
+});
+
+test("windows Morse opens keep Node out of its pages", async () => {
+  const shell = await fs.readFile(path.join(APP, "shell.js"), "utf8");
+  const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
+  const parts = await fs.readFile(path.join(APP, "parts.js"), "utf8");
+  assert.match(parts, /webPreferences:/);
+  for (const src of [shell, main, parts]) {
+    for (const m of src.matchAll(/webPreferences:\s*\{([^}]*)\}/g)) {
+      assert.match(m[1], /contextIsolation:\s*true/);
+      assert.match(m[1], /sandbox:\s*true/);
+      assert.doesNotMatch(m[1], /nodeIntegration:\s*true/);
+    }
+  }
+  assert.match(main, /setWindowOpenHandler\(\(\) => \(\{ action: "deny" \}\)\)/);
+  assert.match(main, /will-navigate/);
+});
+
+test("every IPC listener in main.js checks which of Morse's windows sent it", async () => {
+  const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
+  // Raw ipcMain listeners are allowed only for the parts windows, each checking its sender.
+  for (const m of main.matchAll(/ipcMain\.(?:on|handle)\("([^"]+)",\s*([^\n]*)/g)) {
+    if (/=> \{ if \((fromOverlay|fromSettings)\(e\)/.test(m[2]) || /if \(!fromSettings\(e\)\)/.test(m[2])) continue; // the helpers themselves
+    assert.match(m[1], /^parts:/, `${m[1]} is wired straight to ipcMain; use onOverlay or onSettings so other windows can't send it`);
+    if (m[1] !== "parts:ready") assert.match(m[2], /isPartsWindow\(e\.sender\)/, m[1]);
+  }
+  assert.match(main, /const fromSettings = \(e\) => settingsWin && !settingsWin\.isDestroyed\(\) && e\.sender === settingsWin\.webContents/);
+  for (const c of ["settings:set", "settings:ready", "tray:action"]) assert.match(main, new RegExp(`onSettings(Handle)?\\("${c}"`), c);
+  assert.match(main, /onUi\("settings:set"/, "the overlay's model menu may set settings; the parts windows may not");
+  assert.match(main, /const onUi = \(channel, fn\) => ipcMain\.on\(channel, \(e, p\) => \{ if \(fromSettings\(e\) \|\| fromOverlay\(e\)\)/);
+  assert.match(main, /will-attach-webview/);
+});

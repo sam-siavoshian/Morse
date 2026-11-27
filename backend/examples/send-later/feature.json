@@ -1,0 +1,19 @@
+{
+  "id": "send-later",
+  "title": "Send Later",
+  "description": "Schedule a chat message to be sent later. The client part queues it here; the backend stores it in its database and schedules a job; when the time comes it pushes the message back to the client part, which sends it through the app itself and confirms. Nothing here talks to the chat service: permissions.hosts is empty.",
+  "handler": "handler.js",
+  "routes": [
+    { "method": "POST", "path": "/messages", "handler": "create" },
+    { "method": "GET", "path": "/messages", "handler": "list" },
+    { "method": "PATCH", "path": "/messages/:id", "handler": "update" },
+    { "method": "DELETE", "path": "/messages/:id", "handler": "cancel" },
+    { "method": "POST", "path": "/messages/:id/sent", "handler": "markSent" },
+    { "method": "GET", "path": "/due", "handler": "due" }
+  ],
+  "jobs": ["deliver", "sweep"],
+  "schedules": [{ "job": "sweep", "every": "5m" }],
+  "database": { "migrations": "migrations" },
+  "permissions": { "hosts": [], "secrets": [], "capabilities": [] },
+  "limits": { "bodyBytes": 65536, "timeoutMs": 10000, "memoryMb": 64 }
+}

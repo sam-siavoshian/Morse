@@ -1,0 +1,280 @@
+// compose.js — the one place src/service meets the other areas.
+//
+// Each wrapper below turns one area's real exports into the small shape the
+// daemon uses. Nothing else in src/service imports src/targets, src/rea,
+// src/adapters, src/mods, src/agent or src/backend. Tests build the same shape
+// from fakes, or wrap a real module with these same functions.
+//
+// The shape (every method may be async):
+//
+//   targets   frontmost() / fromPid(pid) -> TargetContext, or throw RpcError{ data: { hint } }
+//             list() -> TargetContext[]
+//             processes() -> [{ pid, ppid, exe, cmd }]   one cheap process listing
+//             relaunch(target, { exe, args }, { ready(t) }) -> the new TargetContext
+//   rea       ensureRea() -> { ok, version?, reason? }
+//             loadDossier(target) -> Dossier|null
+//             buildDossier(target, { signal }) -> Dossier   (signal: the session closed)
+//   adapters  get(name) -> { probe(target) -> { ok, reason, needsRelaunch?, relaunch? },
+//                            attach(target) -> AdapterSession }
+//   mods      list() get(id) forTarget(target) matches(mod, target) isSafeToApply(mod)
+//             create({ target, request, title, parts }) -> Mod (unsaved)
+//             save(mod) setActive(id, on) remove(id) export(id)->string import(payload)
+//             apply(mod, sessions, backend) -> tx      (throws when any part fails)
+//             revert(tx, sessions) -> { ok, failures }
+//             noteCrash(id) -> Mod   noteClean(id)
+//   agent     runAgent({ request, attachments?, deps, signal, model? }) -> AgentRun,
+//             returned at once: an async iterable of events (ready, progress, tool,
+//             preview, saved, done, error, exit; setup failures arrive as error)
+//             plus cancel(). One run per request; src/agent keeps the
+//             conversation in <deps.workspace>.agent.json. deps is built by
+//             sessions.js agentDeps(): sessionId, workspace, target, dossier,
+//             sessions {web, native, ui}, mods {list, preview, revert, save},
+//             backend, ask({ question, choices }).
+//   backend   ensureRunning() status() stop() deployFeature(dir) removeFeature(id) features()
+//             call(feature, path, init) -> { status, body }   logs(feature)
+//             forMods: the { ensureRunning, deployFeature(idOrDir) } a mod's backend part needs
+
+import { promises as fs, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { RpcError, RPC } from "./errors.js";
+
+// ---------------------------------------------------------------- targets
+// The real functions answer a miss with { error, hint }; the daemon throws it
+// so the overlay can say why (e.g. "install xdotool").
+export function wrapTargets(m) {
+  const must = (r) => {
+    if (r && !r.error) return r;
+    throw new RpcError(r?.error || "Couldn't find that app", RPC.app, r?.hint ? { hint: r.hint } : undefined);
+  };
+  const host = m.createHost();
+  return {
+    frontmost: async () => must(await m.frontmost()),
+    fromPid: async (pid) => must(await m.fromPid(pid)),
+    list: async () => m.list(),
+    processes: async () => host.process.listProcesses(),
+    // Whether a process still runs (one of another user still counts as running).
+    alive: (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } },
+    // Whether a process belongs to this desktop session (the watcher applies
+    // kept mods only there): on Linux, the X display it shows on.
+    sameSession: (pid) => sameDisplay(pid),
+    relaunch: (target, spec, opts) => relaunch(target, spec, { ...opts, fromPid: async (pid) => must(await m.fromPid(pid)) }),
+  };
+}
+
+// On Linux, false when the process shows on another X display than Morse's
+// own; true when either has none, or elsewhere.
+export function sameDisplay(pid, { platform = process.platform, env = process.env, read = (f) => readFileSync(f, "utf8") } = {}) {
+  if (platform !== "linux" || !env.DISPLAY) return true;
+  let theirs;
+  try { theirs = read(`/proc/${pid}/environ`).split("\0").find((l) => l.startsWith("DISPLAY="))?.slice(8); } catch { return true; }
+  if (!theirs) return true;
+  const norm = (d) => String(d).replace(/^(localhost|127\.0\.0\.1|unix)(?=:)/, "").replace(/\.\d+$/, "");
+  return norm(theirs) === norm(env.DISPLAY);
+}
+
+// Ask the app to quit, as closing its window would. On Windows SIGTERM is a
+// hard kill; taskkill without /F asks the app to close instead (a program
+// with no window can't be asked, and is left running).
+export function askToQuit(pid) {
+  if (process.platform === "win32") spawn("taskkill", ["/PID", String(pid)], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+  else { try { process.kill(pid, "SIGTERM"); } catch {} }
+}
+
+// Close a running app and start it again with new arguments (the web
+// adapter's one-time offer). Waits for the old process to go and for the new
+// one to be `ready`. The app's files are never touched.
+export async function relaunch(target, { exe, args = [] } = {}, { ready = async () => true, fromPid, closeMs = 10_000, helpersMs = 5_000, upMs = 20_000, log = () => {}, close = askToQuit } = {}) {
+  if (!exe) throw new RpcError("Morse doesn't know how to reopen this app", RPC.unsupported);
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+  const until = async (ms, fn) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      let v = null;
+      try { v = await fn(); } catch {}
+      if (v) return v;
+      if (Date.now() > end) return null;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  };
+  close(target.pid);
+  if (!(await until(closeMs, () => !alive(target.pid)))) throw new RpcError(`${target.name} didn't close. Close it yourself, then ask again.`, RPC.app);
+  // Its helper processes (a browser's network service, GPU, renderers) can
+  // outlive the main one for a moment, still holding the profile's files. A
+  // new instance started then shares the profile with them: on Windows its
+  // network service fails, restarts, and the page it was opened with never
+  // loads (the tab keeps its address and has no document). Give them a few
+  // seconds to go; one still there after that (or a pid reused) doesn't stop the reopen.
+  const helpers = (target.pids || []).filter((p) => p !== target.pid);
+  if (helpers.length && !(await until(helpersMs, () => !helpers.some(alive)))) log("relaunch", `helpers still running: ${helpers.filter(alive).join(" ")}`);
+  const child = spawn(exe, args, { detached: true, stdio: "ignore" });
+  child.on("error", (e) => log("relaunch", e?.message || e));
+  child.unref();
+  const next = await until(upMs, async () => {
+    if (!child.pid) return null;
+    const t = await fromPid(child.pid);
+    return (await ready(t)) ? t : null;
+  });
+  if (next) return next;
+  // It didn't work. Never leave the person without their app: when the new
+  // process is gone, open the app again as it was (its own arguments, without
+  // Morse's port). Either way the error carries the process now running, so
+  // the session follows it instead of the one Morse closed.
+  const running = child.pid && alive(child.pid);
+  let current = running ? await fromPid(child.pid).catch(() => null) : null;
+  if (!running) {
+    const plain = args.filter((a) => !/^--remote-debugging-port=/.test(a));
+    const again = spawn(exe, plain, { detached: true, stdio: "ignore" });
+    again.on("error", (e) => log("relaunch", e?.message || e));
+    again.unref();
+    current = await until(upMs, async () => (again.pid && alive(again.pid) ? fromPid(again.pid) : null));
+  }
+  throw new RpcError(running
+    ? `${target.name} reopened, but Morse still can't reach it.`
+    : `${target.name} didn't start with a debugging port, so Morse opened it again as it was. Try the ui or native tools.`,
+  RPC.unsupported, current ? { target: current } : undefined);
+}
+
+// ---------------------------------------------------------------- rea
+export function wrapRea(m) {
+  return {
+    async ensureRea() {
+      const r = await m.ensureRea();
+      return { ok: !!r.available, version: r.version || undefined, reason: r.available ? undefined : (r.diagnostics?.[0] || "REA is not available") };
+    },
+    loadDossier: (target) => m.loadDossier(target),
+    buildDossier: (target, { signal } = {}) => m.buildDossier(target, { signal }),
+  };
+}
+
+// ---------------------------------------------------------------- adapters
+export function wrapAdapters(m) {
+  return { get: (name) => m.adapters[name] || null };
+}
+
+// ---------------------------------------------------------------- mods
+export function wrapMods(m, { store = m.createStore(), log = () => {} } = {}) {
+  const bad = (msg) => new RpcError(msg, RPC.invalidParams);
+  const must = async (id) => {
+    const mod = await store.get(id);
+    if (!mod) throw new RpcError(`No mod ${id}`, RPC.app);
+    return mod;
+  };
+  const check = (mod) => {
+    if (m.isV1(mod)) mod = m.migrateMod(mod);
+    const v = m.validateMod(mod);
+    if (!v.ok) throw bad(`That isn't a valid mod: ${[...v.errors, ...v.partErrors.map((p) => `part ${p.index}: ${p.errors.join(", ")}`)].join("; ")}`);
+    return mod;
+  };
+  const list = async () => {
+    const { mods, skipped } = await store.list();
+    for (const s of skipped) log("mods: skipped unreadable", s.file, s.error);
+    return mods;
+  };
+  return {
+    list,
+    get: (id) => store.get(id),
+    matches: (mod, target) => m.modMatches(mod, target),
+    forTarget: async (target) => m.modsForTarget(await list(), target),
+    isSafeToApply: (mod) => m.isSafeToApply(mod),
+    create: ({ target, request, title, parts }) => m.createMod({ request, title, parts, match: m.matchFor(target), active: false }),
+    save: (mod) => store.save(check(mod)),
+    async setActive(id, on) {
+      let mod = { ...(await must(id)), active: !!on };
+      if (on) mod = m.clearSafeStart(mod);
+      return store.save(mod);
+    },
+    async remove(id) { await must(id); await store.remove(id); },
+    async export(id) { return m.exportMod(await must(id)); },
+    async import(payload) {
+      const r = m.importMod(payload);
+      if (!r.ok) throw bad(r.error);
+      return store.save(r.mod);
+    },
+    async apply(mod, sessions, backend) {
+      const tx = await m.applyMod(mod, sessions, { backend });
+      if (!tx.ok) throw new RpcError(tx.error || "Couldn't apply the change", RPC.app);
+      return tx;
+    },
+    revert: (tx, sessions) => m.revertTransaction(tx, sessions),
+    async noteCrash(id) { const mod = await store.get(id); return mod ? store.save(m.recordCrash(mod)) : null; },
+    async noteClean(id) { const mod = await store.get(id); return mod ? store.save(m.recordClean(mod)) : null; },
+  };
+}
+
+// ---------------------------------------------------------------- backend
+// settings: the service settings; backendMode picks docker / a Node process, or
+// turns the backend off.
+export function wrapBackend(m, { settings = null } = {}) {
+  const mode = async () => (settings ? (await settings.resolved()).backendMode : "auto");
+  const ensureRunning = async () => {
+    const want = await mode();
+    if (want === "off") throw new RpcError("The Morse Backend is turned off in Settings.", RPC.unsupported);
+    return m.ensureRunning(want === "docker" ? { mode: "docker" } : want === "node" ? { mode: "process", docker: false } : {});
+  };
+  const deployFeature = async (dir) => {
+    await ensureRunning();
+    const r = await m.deployFeature(dir);
+    if (!r.ok) throw new RpcError(`The feature wasn't deployed: ${(r.errors || ["invalid feature"]).join("; ")}`, RPC.app);
+    return r;
+  };
+  return {
+    ensureRunning,
+    status: () => m.status(),
+    stop: () => m.stop(),
+    deployFeature,
+    setSecrets: (values) => (typeof m.setSecrets === "function" ? m.setSecrets(values) : { changed: false }),
+    removeFeature: async (id) => { await ensureRunning(); return m.removeFeature(id); },
+    features: async () => ((await m.status()).running ? m.listFeatures() : []),
+    logs: async (feature) => { await ensureRunning(); return m.logs(feature); },
+    // The manager answers { ok, status, headers (a plain object), body (already
+    // parsed: JSON, text, or a note for binary) }; the agent gets status,
+    // content type and body. A fetch Response (an older manager) is read too.
+    async call(feature, path, { method = "GET", body, headers = {} } = {}) {
+      await ensureRunning();
+      const init = { method, headers: { ...headers } };
+      if (body !== undefined) {
+        init.body = typeof body === "string" ? body : JSON.stringify(body);
+        if (typeof body !== "string") init.headers["content-type"] ||= "application/json";
+      }
+      const res = await m.call(feature, path, init);
+      if (typeof res?.headers?.get === "function" && typeof res.text === "function") {
+        const type = res.headers.get("content-type") || "";
+        const text = await res.text();
+        let parsed = text;
+        if (/json/.test(type)) { try { parsed = JSON.parse(text); } catch {} }
+        return { ok: res.ok ?? res.status < 400, status: res.status, contentType: type, body: parsed };
+      }
+      const h = Object.fromEntries(Object.entries(res?.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+      return { ok: res?.ok ?? res?.status < 400, status: res?.status, contentType: h["content-type"] || "", body: res?.body ?? null };
+    },
+    // A mod's backend part names a feature id. src/mods asks the manager to
+    // deploy `part.dir || part.feature`; the manager only deploys folders, so an
+    // id is accepted when that feature is already deployed.
+    forMods: {
+      ensureRunning,
+      async deployFeature(idOrDir) {
+        if (typeof idOrDir === "string" && await fs.stat(idOrDir).then((s) => s.isDirectory(), () => false)) return deployFeature(idOrDir);
+        await ensureRunning();
+        const have = await m.listFeatures();
+        if (have.some((f) => (f.id || f) === idOrDir)) return { id: idOrDir };
+        throw new Error(`the Morse Backend has no feature "${idOrDir}"; deploy it first`);
+      },
+    },
+  };
+}
+
+// ---------------------------------------------------------------- all of it
+export async function realComposition({ settings = null, log = () => {} } = {}) {
+  const [targets, rea, adapters, mods, agent, backend] = await Promise.all([
+    import("../targets/index.js"), import("../rea/index.js"), import("../adapters/index.js"),
+    import("../mods/index.js"), import("../agent/index.js"), import("../backend/index.js"),
+  ]);
+  return {
+    targets: wrapTargets(targets),
+    rea: wrapRea(rea),
+    adapters: wrapAdapters(adapters),
+    mods: wrapMods(mods, { log }),
+    agent: { runAgent: agent.runAgent },
+    backend: wrapBackend(backend, { settings }),
+  };
+}

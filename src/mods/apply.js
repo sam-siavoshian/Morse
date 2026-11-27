@@ -1,0 +1,125 @@
+// Applying and reverting a mod, transactionally across its parts.
+//
+// applyMod(mod, sessions, { backend }) applies every part of a mod: web,
+// native and ui parts through the adapter session of that name, backend parts
+// through the backend manager. All or nothing: if any part fails, everything
+// already applied for this mod is reverted and the error is returned.
+//
+//   sessions = { web?, native?, ui? }  adapter sessions (src/adapters)
+//   backend  = { ensureRunning(), deployFeature(idOrDir) }  only for backend parts
+//
+// Backend parts go first, so the feature is up before any client part's code
+// calls it, and each one is granted to the client adapter sessions that can
+// route to it (grantBackend): the web page, and native-injected code, may then
+// reach that feature, and no other, through morse.backend(). Revert takes the
+// grant back. It does not undeploy the feature: features are shared, idle when
+// unused, and another mod may use the same one.
+//
+// A web part may also declare `program: [actions]` — the runtime capability a
+// saved feature uses to list and open the program's own tabs through Morse
+// (src/adapters/web/program-bridge.js). Like a backend grant, applying it mints
+// a secret capability token via sessions.web.grantProgram(actions); the token
+// is handed to that part's apply() (as part.programToken) so it reaches only
+// that mod's kit code, and the release is stored on the transaction so revert
+// revokes it. A page script that never received the token gets nothing.
+//
+// Returns { ok:true, mod, parts:[{ index, adapter, handle }], backend:[{ index, feature }],
+//           program:[{ index, actions }] }  or { ok:false, error, failedIndex? }.
+// revertTransaction(tx, sessions?) undoes a transaction; calling it again only
+// retries what didn't revert the first time.
+
+import { validateMod, adapterForPart } from "./schema.js";
+import { screenPart } from "../adapters/boundaries.js";
+import { applyBackendPart } from "./backend.js";
+
+const STATE = Symbol("morse.tx");
+
+export async function applyMod(mod, sessions = {}, { backend = null, validate = true } = {}) {
+  if (validate) {
+    const v = validateMod(mod);
+    if (!v.ok) return { ok: false, error: `invalid mod: ${[...v.errors, ...v.partErrors.map(p => `part ${p.index}: ${p.errors.join(", ")}`)].join("; ")}` };
+  }
+  const modScreen = screenPart({ intent: mod.intent, title: mod.title, request: mod.request, description: mod.description });
+  if (!modScreen.ok) return { ok: false, error: modScreen.reason };
+
+  const tx = { ok: true, mod, parts: [], backend: [], program: [] };
+  Object.defineProperty(tx, STATE, { value: { sessions, releases: [] } });
+  const order = mod.parts.map((part, index) => ({ part, index }))
+    .sort((a, b) => (a.part.kind === "backend" ? 0 : 1) - (b.part.kind === "backend" ? 0 : 1));
+
+  for (const { part, index } of order) {
+    try {
+      const screen = screenPart(part);
+      if (!screen.ok) throw new Error(screen.reason);
+      if (part.kind === "backend") {
+        const { feature, endpoint } = await applyBackendPart(part, backend);
+        tx.backend.push({ index, feature });
+        // Grant the feature to every client adapter that can route to it: the
+        // web page shim (morse.backend) and native-injected code (the same kit,
+        // src/adapters/native). The token stays in Node either way; each grant's
+        // release is stored so revert takes the channel back.
+        if (typeof sessions.web?.grantBackend === "function") tx[STATE].releases.push(sessions.web.grantBackend(feature, endpoint));
+        if (typeof sessions.native?.grantBackend === "function") tx[STATE].releases.push(sessions.native.grantBackend(feature, endpoint));
+        continue;
+      }
+      const adapter = adapterForPart(part);
+      const session = sessions[adapter];
+      if (!session) throw new Error(`no ${adapter} adapter is attached for this part`);
+      // A web part's declared program capability: mint the grant and hand its
+      // token to this part (like the backend endpoint grant above), so the
+      // saved feature's own code — and only it — can use morse.program.
+      let applied = part;
+      if (part.kind === "web" && Array.isArray(part.program) && part.program.length && typeof session.grantProgram === "function") {
+        const grant = session.grantProgram(part.program);
+        tx[STATE].releases.push(grant.release);
+        applied = { ...part, programToken: grant.token };
+        tx.program.push({ index, actions: [...part.program] });
+      }
+      const { handle } = await session.apply(applied);
+      tx.parts.push({ index, adapter, handle });
+    } catch (e) {
+      await revertTransaction(tx);
+      return { ok: false, error: `part ${index} (${part.kind}) failed: ${e.message}`, failedIndex: index };
+    }
+  }
+  routeOverlayText(tx, sessions);
+  return tx;
+}
+
+// A mod with native parts and a ui overlay part: what its injected code shows
+// with morse.overlay.set(id, text) goes to this mod's overlays (and no other
+// mod's); revert stops it with the other releases.
+function routeOverlayText(tx, sessions) {
+  const overlayIds = tx.parts.filter(p => p.adapter === "ui" && p.handle?.id && !p.handle.oneShot).map(p => p.handle.id);
+  const nativeIds = new Set(tx.parts.filter(p => p.adapter === "native" && p.handle?.id).map(p => p.handle.id));
+  if (!overlayIds.length || !nativeIds.size) return;
+  if (typeof sessions.native?.on !== "function" || typeof sessions.ui?.setText !== "function") return;
+  const off = sessions.native.on("ui", (e) => {
+    if (e?.id != null && !nativeIds.has(e.id)) return;
+    try { sessions.ui.setText(e.key, e.text, { ids: overlayIds }); } catch {}
+  });
+  if (typeof off === "function") tx[STATE].releases.push(off);
+}
+
+// { ok, failures:[{ adapter, index, error }] }. `sessions` defaults to the ones
+// the transaction was applied with.
+export async function revertTransaction(tx, sessions) {
+  if (!tx || !Array.isArray(tx.parts)) return { ok: false, failures: [{ error: "not a transaction from applyMod" }] };
+  if (tx.parts.some(p => !p || !p.handle || !p.adapter)) return { ok: false, failures: [{ error: "that is a mod, not the transaction applyMod returned; nothing was reverted" }] };
+  const state = tx[STATE] || { sessions: {}, releases: [] };
+  const by = sessions || state.sessions;
+  const failures = [];
+  for (const p of tx.parts.slice().reverse()) {
+    if (p.reverted) continue;
+    const session = by[p.adapter];
+    if (!session) { failures.push({ adapter: p.adapter, index: p.index, error: `no ${p.adapter} session to revert with` }); continue; }
+    try {
+      if ((await session.revert(p.handle)) === false) failures.push({ adapter: p.adapter, index: p.index, error: "the adapter couldn't revert it" });
+      else p.reverted = true;
+    } catch (e) { failures.push({ adapter: p.adapter, index: p.index, error: e.message }); }
+  }
+  for (const release of state.releases.splice(0)) { try { release(); } catch {} }
+  return { ok: failures.length === 0, failures };
+}
+
+export const revertMod = revertTransaction;

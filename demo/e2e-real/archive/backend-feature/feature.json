@@ -1,0 +1,13 @@
+{
+  "id": "daybook-archive",
+  "title": "Daybook Archive",
+  "description": "Keeps every entry written in Daybook and searches them.",
+  "handler": "handler.js",
+  "routes": [
+    { "method": "POST", "path": "/sync", "handler": "sync" },
+    { "method": "GET", "path": "/search", "handler": "search" },
+    { "method": "DELETE", "path": "/entry/:id", "handler": "remove" }
+  ],
+  "database": { "migrations": "migrations" },
+  "permissions": { "hosts": [], "secrets": [], "capabilities": [] }
+}

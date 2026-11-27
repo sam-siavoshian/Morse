@@ -1,182 +1,89 @@
 # The Morse app
 
-Morse is where you start hacking your apps. Connect your AI, open an app,
-and tell it what to add or rip out. Your saved mods live here, grouped by
-app. Read them, edit them or turn them off. No terminal needed.
+The Morse app gives you the shortcut, the bar that opens over your apps, and
+a window for settings. It puts an icon in your menu bar or tray.
 
-A mod is a change you saved. Morse brings it back every time you open that
-site or app.
+To open it, from the `morse` folder:
 
-![The Morse app: your apps, each with its own icon, with Visual Studio Code connected](screenshots/167-desktop-app-apps.webp)
+```bash
+cd app
+npm install                   # first time only
+npm start
+```
 
-## Get it
+It starts Morse in the background if it isn't running yet.
 
-One download for each kind of computer. They are preview builds of the
-newest Morse, made again every time `main` changes (the
-[preview release](https://github.com/sam-siavoshian/RRAA/releases/tag/preview)
-has every file and its SHA-256):
+## The bar
 
-| Computer | Download | The first time |
+Press **⌥Space** on macOS, or **Ctrl+Shift+Space** on Windows and Linux. A bar
+opens at the bottom of the app in front. Type the feature you want.
+
+![The Morse bar over an app](screenshots/v2/overlay-bar-light.png)
+
+While Morse works, the bar shows each step.
+
+![Morse working on a feature](screenshots/v2/overlay-working-light.png)
+
+It may stop to ask you something. Answer, or allow or deny the step.
+
+| A question | Asking before a step |
+|---|---|
+| ![Morse asks a question](screenshots/v2/overlay-question-light.png) | ![Morse asks before a step](screenshots/v2/overlay-permission-feature-light.png) |
+
+When it's done, try the feature in the app. Then choose **Keep**,
+**Change** or **Undo**. If something goes wrong, the bar says what
+happened and what to try.
+
+| Ready to try | Something went wrong |
+|---|---|
+| ![The feature, ready to keep or undo](screenshots/v2/overlay-preview-light.png) | ![An error message](screenshots/v2/overlay-error-light.png) |
+
+The bar follows your computer's light or dark mode.
+
+## Buttons Morse adds to an app
+
+A feature can add its own buttons and panels to an app. Morse draws them over
+the app's window, and they move with it. Clicking one uses the app's own
+controls. Here, a **New tab** button and a small panel added to a browser:
+
+| Over the app | After a click: a new tab |
+|---|---|
+| ![A New tab button and a Tabs panel over a browser window](screenshots/v2/parts-chromium-light.png) | ![The browser with the new tab the button opened](screenshots/v2/parts-chromium-clicked-light.png) |
+
+Everywhere else, your clicks go to the app as usual. On Linux, the buttons
+hide while the app is behind another window. So far this has been tried on
+Linux only, not yet on macOS or Windows.
+
+## The Morse window
+
+Click the menu bar or tray icon to open it. It has three pages:
+
+| Welcome | Features | Settings |
 |---|---|---|
-| **Mac** with Apple silicon (M1 and later) | [Morse-mac-arm64.dmg](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-mac-arm64.dmg) | Open the dmg and drag Morse to Applications. |
-| **Mac** with Intel | [Morse-mac-x64.dmg](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-mac-x64.dmg) | The same. |
-| **Windows** | [Morse-Setup.exe](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-Setup.exe) | Open it. It installs Morse for you only, with no admin question. |
-| **Linux** | [Morse-linux-x86_64.AppImage](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-linux-x86_64.AppImage) | Make it runnable: right-click it, Properties, Permissions, turn on “Allow executing file as program”. Then open it. |
+| ![The first-run page](screenshots/v2/window-welcome-light.png) | ![The Features page](screenshots/v2/window-backend-light.png) | ![Settings](screenshots/v2/window-settings-light.png) |
 
-Downloaded in a browser, Morse isn't signed yet, so your computer warns you once:
-
-- **Mac:** open Morse. When macOS says it can't check it, open System
-  Settings, Privacy & Security, scroll down and click **Open Anyway**. (On
-  macOS 14 and older: right-click Morse in Applications and choose Open.)
-- **Windows:** when SmartScreen says “Windows protected your PC”, click
-  **More info**, then **Run anyway**.
-
-Working on Morse itself? `npm run desktop` opens it from the Morse folder.
-
-## The first time
-
-Morse's name forms out of dots, with a short sound, then **Begin**. Four
-steps follow, each with one thing on it; **Enter** goes on, and **Skip** is
-always at the top:
-
-1. **Your AI writes the changes.** Morse uses Claude Code (or Codex): it finds
-   the one on this computer by itself and checks that it answers. If it finds
-   neither, paste an API key there instead.
-2. **Apps open with Morse.** Open an app as you usually do and Morse opens it,
-   including one it finds later. The switch is **Always open with Morse**, the
-   same one at the bottom of the sidebar. Turn it off to open apps yourself.
-   On a Mac, allow Morse when macOS asks.
-3. **Three moves, in any app:** press the shortcut, point at something, say
-   what you want.
-4. **Pick an app to change**, each with **Open with Morse**. Click one, and
-   you're done. Browsers are in the list too, for websites.
-
-![The welcome: Morse's name, then Begin](screenshots/176-desktop-app-welcome.webp)
-![How it works: open Morse, point at something, say what you want](screenshots/177-desktop-app-how.webp)
-
-The first run follows [Zephium](https://github.com/zephium-browser/zephium)'s:
-the dots that form the name (`desktop-app/ui/formation.js`) and the sound
-(`desktop-app/ui/sounds/intro.m4a`) are Zephium's, under the Mozilla Public
-License 2.0, which those two files keep.
-
-## Your apps
-
-The Morse app shows the apps Morse can connect to. Each one says whether it's open, and whether Morse is connected
-to it.
-
-- **Open with Morse** opens the app with Morse connected. Then, in the app,
-  press **Ctrl+Shift+Space** (**⌥Space** on a Mac), point at something and
-  say what to change.
-- **Disconnect** takes Morse off the app. The app keeps running, and your mods
-  come off until next time.
-- **Always open with Morse** (at the bottom of the sidebar, on unless you turn
-  it off): an app you open the usual way, from the Dock, Finder or the Start
-  menu, is quit and opened again with Morse a moment later. An app Morse finds
-  later is treated the same way. You don't press **Open with Morse** once per
-  app. An app that was already open when Morse started is left alone. The
-  first-run screen has this same switch. For this, Morse opens at login, in
-  the menu bar or tray.
-- **Connect** shows up for an app that is open and ready for Morse, like
-  after you disconnected. Morse connects without a restart.
-- **Add an app…** lets you choose the file of an app Morse didn't find.
-
-Morse can only connect to an app when the app starts. If the app is already
-open, Morse asks first. Choose **Always restart**, and it won't ask again for
-that app.
-
-![“Visual Studio Code is open. Restart it with Morse?”](screenshots/168-desktop-app-restart.webp)
-
-Morse never changes an app's files. It opens the app again with one extra
-setting, so it can connect.
-
-## Model
-
-Morse has no model of its own. It uses one you already have: Claude Code,
-Codex or an API key. **Change…** shows what's on this computer and suggests
-one. Each choice says **Ready** or **Not
-installed**. **How to install** shows the one command to run. **Look again**
-finds it once it's there. **Check** asks the model a short question to
-make sure it answers.
-
-![Model: Claude Code answered, and the choices: Claude Code ready, Codex not installed, an API key](screenshots/169-desktop-app-model.webp)
-
-The marks of Claude, OpenAI and Anthropic only name the service you choose.
-Where they come from: `desktop-app/ui/icons/NOTICE`.
-
-## Websites
-
-Chrome, Edge, Brave, Arc and Vivaldi are in your apps, with **Open with
-Morse** like any app. Each opens in a window of its own with a Morse
-profile: since Chrome 136, browsers don't let any program control your
-everyday profile. Sign in to your sites in that window once; after that,
-every site there works with Morse, and your mods for a site come back each
-time you open it. Your everyday browser window is left alone.
-
-Safari and Firefox give Morse no way in.
-
-## Mods
-
-This lists your mods, app by app. Each has a switch to turn it on or off. A
-mod you turn off stays saved.
-
-The **Mods on** switch at the bottom left turns every mod off at once, in
-every app. Click it again to turn them back on.
-
-![Mods, app by app, with their switches](screenshots/172-desktop-app-mods.webp)
-
-## Checks
-
-Under **Model**, **Run checks** shows what Morse found on this computer and
-asks your model a short question. A row marked **!**
-says what to do.
-
-![Checks: what Morse found, and the model answered](screenshots/173-desktop-app-checks.webp)
-
-## In the tray or menu bar
-
-Closing the window keeps Morse running, with its mark in the tray (Windows and
-Linux) or the menu bar (Mac). Click it for:
-
-- **Open Morse**: the window again.
-- **Open an app with Morse**: your apps. Click a connected one to disconnect it.
-- **Turn all mods off**: the off switch.
-- **Quit Morse**: Morse leaves every app it connected (they keep running).
-
-On Linux, some desktops don't show tray icons. Open the Morse app again, and
-its window comes back.
-
-With **Always open with Morse** on (at the bottom left, on unless you turn it
-off), the Morse app opens when you log in, in the tray, without the window.
-
-![The Morse app in light mode](screenshots/174-desktop-app-light.webp)
+- **Welcome:** shown the first time.
+- **Features:** the server, every feature it runs, and the data each one keeps.
+  See [The Morse server](morse-backend.md).
+- **Settings:** which AI tool and model to use, how the server runs,
+  voice to text, starting Morse when you sign in, and less motion. At the
+  bottom: the version of Morse, and its update.
 
 ## Updates
 
-Morse updates itself. It checks for a newer version when it starts and every
-4 hours, and downloads it in the background. It checks the download against
-the release's list of checksums before it uses it. The new version goes in
-automatically after you finish your change and close the editing bar. Connected
-apps alone do not delay it. Morse saves the verified download across restarts,
-stops its connections cleanly, installs the update and opens again. Your other
-apps stay open; reconnect them to Morse afterward. **Later** postpones installation
-until you quit Morse. You don't need to download anything again.
+Morse checks for a new version now and then, and downloads it in the
+background. When it's ready, Morse tells you once. It installs when you quit
+Morse, or choose **Restart to update** in Settings or the tray menu. If Morse
+is working on a feature, it waits until it's done.
 
-**Check for updates** in Settings looks now. It says whether you're up to date,
-or that an update is available. **Download update** downloads that version,
-checks it, replaces this copy and opens Morse again. If the download or the
-install can't finish, Morse says so and keeps this version.
+![Settings with an update ready](screenshots/v2/window-settings-update-ready-light.png)
 
-## For developers: the morse command
-
-The `morse` command is Morse for a terminal, for developers. It and the
-Morse app are the same Morse, with the same folder (`~/.morse`), the same
-model and the same mods. `morse status` lists the apps the Morse app connected.
-`morse stop <app>` disconnects them. Apps you opened with `morse launch` show
-as connected in the Morse app too.
+Settings are kept in `~/.morse/settings.json`. The `morse` command uses the
+same ones.
 
 ## Safety
 
-- The window only shows Morse's own page. It never loads anything from the
-  internet, and web pages can't control it.
-- Morse never changes an app's files, and asks before it restarts an app.
-- To see what Morse sends to your model, and when, read [Privacy and safety](privacy-and-safety.md).
+- The Morse window only shows Morse's own pages. It loads nothing from the
+  internet.
+- Morse never edits an app's files.
+- What Morse sends, and when: see the [privacy policy](legal/privacy.md).

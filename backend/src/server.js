@@ -1,0 +1,239 @@
+// The Morse Backend HTTP server: loopback + token on every request (auth.js),
+// the management API, the per-feature event feed, and routing to features.
+// The same code runs as `node backend/server.js` and inside the Docker image.
+//
+//   GET    /health                     { ok, version, pid, uptimeMs, features, transcribe }
+//   GET    /features                   every feature with state, routes, jobs, limits, lastError
+//   PUT    /features/:id[?dryRun=1]    deploy { files } (dryRun: validate only)
+//   DELETE /features/:id               unload; delete its code and all its data
+//   GET    /features/:id/logs[?limit]  recent log lines
+//   GET    /features/:id/jobs[?state]  its jobs
+//   GET    /f/:id/_morse/events        pushes from ctx.push: long-poll JSON, or SSE
+//   ANY    /f/:id/<path>               the feature's own routes
+
+import http from "node:http";
+import { promises as fs } from "node:fs";
+import { Registry } from "./registry.js";
+import { Scheduler } from "./scheduler.js";
+import { ServerDb } from "./store.js";
+import { guard } from "./auth.js";
+import { transcribeStatus } from "./transcribe.js";
+import { RESERVED_SEGMENT } from "./manifest.js";
+
+export const VERSION = "2.1.0";
+const MGMT_BODY_CAP = 32 * 1024 * 1024;
+const MAX_WAIT_MS = 30_000;
+const SSE_HEARTBEAT_MS = 15_000;
+// Headers never forwarded to a feature: the token is the server's, not the feature's.
+const STRIP_REQ_HEADERS = new Set(["authorization", "proxy-authorization"]);
+
+export async function createServer(config) {
+  const log = config.log || (() => {});
+  await fs.mkdir(config.featuresDir, { recursive: true });
+  const db = new ServerDb(config.dataDir);
+  const waiters = new Map(); // feature id -> Set<fn(event)>
+  const notify = (id, ev) => { for (const fn of waiters.get(id) || []) fn(ev); };
+  const listen = (id, fn) => {
+    if (!waiters.has(id)) waiters.set(id, new Set());
+    waiters.get(id).add(fn);
+    return () => { waiters.get(id)?.delete(fn); };
+  };
+  let scheduler;
+  const registry = new Registry({
+    featuresDir: config.featuresDir, dataDir: config.dataDir, db,
+    secrets: config.secrets, transcribeCfg: config.transcribeCfg, env: config.env, log, lookup: config.lookup,
+    onPush: notify, onJobsChanged: () => scheduler?.wake(),
+  });
+  scheduler = new Scheduler({ db, registry, log, retryBaseMs: config.jobRetryBaseMs });
+  await registry.loadAll();
+  scheduler.start();
+  const startedAt = Date.now();
+
+  const server = http.createServer((req, res) => {
+    res.on("error", () => {});
+    handle(req, res).catch((e) => {
+      log(`request failed: ${e?.stack || e}`);
+      if (!res.headersSent) sendJson(res, 500, { error: String(e?.message || e) });
+      else res.destroy();
+    });
+  });
+
+  async function handle(req, res) {
+    const denied = guard(req, config.token);
+    if (denied) { req.resume(); return sendJson(res, denied.status, { error: denied.error }); }
+    const url = new URL(req.url, "http://127.0.0.1");
+    const parts = url.pathname.split("/").filter(Boolean);
+    const q = url.searchParams;
+
+    if (req.method === "GET" && url.pathname === "/health") {
+      return sendJson(res, 200, {
+        ok: true, version: VERSION, pid: process.pid, uptimeMs: Date.now() - startedAt,
+        features: registry.list().map((f) => ({ id: f.id, state: f.state })),
+        transcribe: await transcribeStatus(config.transcribeCfg, config.env),
+      });
+    }
+    if (req.method === "GET" && url.pathname === "/features") return sendJson(res, 200, { features: registry.list() });
+
+    if (parts[0] === "features" && parts[1]) {
+      const id = parts[1];
+      const sup = registry.get(id);
+      if (parts.length === 2 && req.method === "PUT") {
+        let bundle;
+        try { bundle = JSON.parse((await readBody(req, MGMT_BODY_CAP)).toString("utf8")); }
+        catch (e) { return sendJson(res, e.status || 400, { ok: false, errors: [e.status ? e.message : "body must be JSON"] }); }
+        if (q.get("dryRun") === "1") {
+          const v = registry.validate(id, bundle);
+          return sendJson(res, v.ok ? 200 : 422, { ok: v.ok, errors: v.errors, permissions: v.permissions });
+        }
+        const out = await registry.deploy(id, bundle);
+        return sendJson(res, out.ok ? 200 : 422, out);
+      }
+      if (parts.length === 2 && req.method === "DELETE") {
+        const ok = await registry.remove(id);
+        return sendJson(res, ok ? 200 : 404, { ok, id });
+      }
+      if (parts.length === 3 && req.method === "GET" && (parts[2] === "logs" || parts[2] === "jobs")) {
+        if (!sup) return sendJson(res, 404, { error: `no feature "${id}"` });
+        const limit = Math.max(1, Math.min(500, Number(q.get("limit")) || 100));
+        if (parts[2] === "logs") return sendJson(res, 200, { id, logs: sup.logs.slice(-limit) });
+        return sendJson(res, 200, { id, jobs: db.listJobs(id, { state: q.get("state"), limit }) });
+      }
+      return sendJson(res, 404, { error: "not found" });
+    }
+
+    if (parts[0] === "f" && parts[1]) {
+      const id = parts[1];
+      const sup = registry.get(id);
+      if (!sup) { req.resume(); return sendJson(res, 404, { error: `no feature "${id}"` }); }
+      if (parts[2] === RESERVED_SEGMENT) {
+        if (parts[3] === "events" && parts.length === 4 && req.method === "GET") return events(req, res, id, q);
+        return sendJson(res, 404, { error: "not found" });
+      }
+      return forward(req, res, sup, "/" + parts.slice(2).join("/"), q);
+    }
+    return sendJson(res, 404, { error: "not found" });
+  }
+
+  async function forward(req, res, sup, subPath, q) {
+    let body;
+    try { body = await readBody(req, sup.manifest.limits.bodyBytes); }
+    catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+    const headers = {};
+    for (const [k, v] of Object.entries(req.headers)) if (!STRIP_REQ_HEADERS.has(k)) headers[k] = Array.isArray(v) ? v.join(", ") : v;
+    const ab = body.length ? body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) : null;
+    const sink = makeSink(res);
+    const { rid, done } = sup.dispatch({ method: req.method, path: subPath, query: Object.fromEntries(q), headers, body: ab }, sink);
+    res.on("close", () => { if (!res.writableFinished && rid != null) sup.cancel(rid); });
+    try { await done; }
+    catch (e) { if (!sink.sent) sendJson(res, e.httpStatus || 500, { error: String(e?.message || e) }); }
+  }
+
+  // Pushes from ctx.push. JSON long-poll by default (works through any
+  // request/response client, including the web adapter's bridge); SSE when the
+  // client asks for text/event-stream.
+  //   ?since=<seq>|latest  resume after this seq (default 0: every retained event)
+  //   ?wait=<ms>           long-poll: wait up to this long for a new event (max 30000)
+  //   ?channel=a,b         only these channels
+  function events(req, res, id, q) {
+    const channels = q.get("channel") ? q.get("channel").split(",").filter(Boolean) : null;
+    const lastEventId = req.headers["last-event-id"];
+    const sinceRaw = q.get("since") ?? lastEventId ?? "0";
+    let since = sinceRaw === "latest" ? db.eventHead(id) : Math.max(0, Math.floor(Number(sinceRaw) || 0));
+
+    if (String(req.headers.accept || "").includes("text/event-stream")) {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no" });
+      res.write("retry: 2000\n\n");
+      const flush = () => {
+        for (;;) {
+          const { events: evs, last } = db.events(id, since, channels);
+          for (const ev of evs) res.write(`id: ${ev.seq}\nevent: ${ev.channel}\ndata: ${JSON.stringify({ ...ev })}\n\n`);
+          if (last === since) return;
+          since = last;
+        }
+      };
+      flush();
+      const off = listen(id, () => flush());
+      const beat = setInterval(() => res.write(": keep-alive\n\n"), SSE_HEARTBEAT_MS);
+      res.on("close", () => { off(); clearInterval(beat); });
+      return;
+    }
+
+    const wait = Math.max(0, Math.min(MAX_WAIT_MS, Number(q.get("wait")) || 0));
+    const answer = () => { const r = db.events(id, since, channels); sendJson(res, 200, { events: r.events, next: r.last }); };
+    const first = db.events(id, since, channels);
+    if (first.events.length || !wait) return sendJson(res, 200, { events: first.events, next: first.last });
+    since = first.last;
+    let off = null, timer = null;
+    const finish = () => { if (res.writableEnded) return; off(); clearTimeout(timer); answer(); };
+    off = listen(id, (ev) => { if (!channels || channels.includes(ev.channel)) finish(); });
+    timer = setTimeout(finish, wait);
+    res.on("close", () => { off(); clearTimeout(timer); });
+  }
+
+  function listenOn() {
+    return new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(config.port, config.host, () => { server.off("error", reject); resolve(server.address()); });
+    });
+  }
+  async function close() {
+    const jobs = scheduler.stop();
+    await registry.stopAll();
+    await jobs;
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(() => r()));
+    db.close();
+  }
+
+  return { server, registry, db, scheduler, listen: listenOn, close, config };
+}
+
+// Bridges the supervisor's response calls onto the Node response.
+function makeSink(res) {
+  const sink = {
+    sent: false,
+    head(status, headers) { res.writeHead(status, clean(headers)); sink.sent = true; res.flushHeaders(); },
+    chunk(buf) { if (!sink.sent) { res.writeHead(200); sink.sent = true; } res.write(buf); },
+    end() { if (!sink.sent) { res.writeHead(204); sink.sent = true; } res.end(); },
+    full(status, headers, body) {
+      const h = clean(headers);
+      if (body) h["content-length"] = body.length;
+      res.writeHead(status, h); sink.sent = true; res.end(body || undefined);
+    },
+    // The response had started and cannot be completed: cut it off.
+    abort() { res.destroy(); },
+  };
+  return sink;
+}
+function clean(h) {
+  const o = {};
+  for (const [k, v] of Object.entries(h && typeof h === "object" ? h : {})) {
+    const key = String(k).toLowerCase();
+    if (key === "content-length" || key === "transfer-encoding" || key === "connection") continue;
+    o[key] = String(v);
+  }
+  return o;
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const tooBig = () => Object.assign(new Error(`body exceeds this endpoint's limit of ${limit} bytes`), { status: 413 });
+    if (Number(req.headers["content-length"]) > limit) { req.resume(); return reject(tooBig()); }
+    const chunks = []; let total = 0, over = false;
+    req.on("data", (c) => {
+      if (over) return;
+      total += c.length;
+      if (total > limit) { over = true; chunks.length = 0; reject(tooBig()); }
+      else chunks.push(c);
+    });
+    req.on("end", () => { if (!over) resolve(Buffer.concat(chunks)); });
+    req.on("error", (e) => { if (!over) reject(e); });
+  });
+}
+
+function sendJson(res, status, obj) {
+  if (res.headersSent || res.destroyed) return;
+  const body = Buffer.from(JSON.stringify(obj));
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": body.length });
+  res.end(body);
+}

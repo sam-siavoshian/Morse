@@ -1,0 +1,126 @@
+// The native adapter: a write path into a process the user owns, through Frida.
+//
+//   probe(target)        -> { ok, reason }
+//   attach(target, opts) -> session
+//   session: inspect(query), apply(part) -> { handle }, revert(handle),
+//            grantBackend(feature, endpoint) -> release, detach(), on(event, fn)
+//            events: detached, error, mod, tap, output, ui (overlay text from
+//            injected code: { id, key, text }; src/mods/apply.js routes it)
+//
+// grantBackend lets this mod's injected code reach one Morse Backend feature
+// through morse.backend() (backend-bridge.js); the token stays in the Node host.
+//
+// inspect: query.what = modules | module | exports | imports | ranges | read |
+//          scan | objc-classes | objc-methods (see agent.js), and events: what
+//          the hooks and calls reported (their emit/log/results), kept here in
+//          a bounded buffer: { since?, id?, limit? } → { events, next };
+//          and hooks: every installed hook with how often it ran and its
+//          last error ({ hooks:[{ id, kind, hits, errors, lastError }] }).
+//          No screenshots here.
+// apply:   one native part (observe | replace | advanced | call on export |
+//          signature | offset). Each hook is try/caught in the target and
+//          revertible. A call's immediate result comes back as `result`.
+// input:   write to the stdin of a process this adapter spawned (tests).
+// detach:  reverts every hook and leaves the process running, as found.
+
+import { EventEmitter } from "node:events";
+import { assess, screenPart } from "../boundaries.js";
+import { NativeFridaSession, loadFrida, fridaMissingMessage } from "./session.js";
+import { validateNativePart } from "./schema.js";
+import { toFridaPattern } from "./sigscan.js";
+
+// Signatures go to Frida in its own syntax.
+const fridaTarget = t => (t && t.kind === "signature" ? { ...t, pattern: toFridaPattern(t.pattern) } : t || null);
+
+export const name = "native";
+
+export async function probe(target) {
+  if (!target || typeof target !== "object") return { ok: false, reason: "no target" };
+  const verdict = assess(target);
+  if (!verdict.gate.ok) return { ok: false, reason: verdict.gate.reason };
+  if (!verdict.attachable) return { ok: false, reason: verdict.text };
+  if (!(await loadFrida())) return { ok: false, reason: fridaMissingMessage() };
+  return { ok: true, reason: verdict.restrictions.length ? verdict.text : "a process you own that Frida can attach to" };
+}
+
+// opts.spawn ({ program, argv? }): start that program under Frida instead of
+// attaching to target.pid (tests; containers that refuse attach-to-running).
+// A spawned process is Morse's own child, so the target gate doesn't apply to
+// it, and detach() ends it.
+export async function attach(target, opts = {}) {
+  if (!opts.spawn) {
+    const verdict = assess(target);
+    if (!verdict.gate.ok) throw new Error(`native adapter refused: ${verdict.gate.reason}`);
+    if (!verdict.attachable) throw new Error(`native adapter can't attach: ${verdict.text}`);
+  }
+
+  const fsess = new NativeFridaSession(target, opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {});
+  const emitter = new EventEmitter();
+  for (const ev of ["mod", "tap", "output", "error", "ui"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });
+  fsess.on("detached", e => { emitter.emit("detached", e); emitter.removeAllListeners(); });
+
+  // What hooks and calls report, for the agent to read back (native_events).
+  const events = [];
+  let eventSeq = 0;
+  const EVENTS_MAX = 1000;
+  const record = (type, e) => {
+    events.push({ seq: ++eventSeq, time: Date.now(), type, id: e.id ?? null, ...(type === "tap" ? { data: e.data } : { level: e.level, message: e.message }) });
+    if (events.length > EVENTS_MAX) events.splice(0, events.length - EVENTS_MAX);
+  };
+  fsess.on("tap", e => record("tap", e));
+  fsess.on("mod", e => record("log", e));
+
+  const res = await fsess.attach({ spawn: opts.spawn || null });
+  if (!res.ok) throw new Error(res.diagnostics || res.reason || "attach failed");
+
+  let seq = 0;
+  return {
+    name,
+    target,
+    get pid() { return fsess.pid; },
+
+    async inspect(query = {}) {
+      if (query.what === "events") {
+        const since = Number(query.since) || 0, limit = Math.max(1, Math.min(Number(query.limit) || 100, 500));
+        const sel = events.filter(e => e.seq > since && (!query.id || e.id === query.id));
+        const out = sel.slice(0, limit);
+        return { events: out, next: out.length ? out[out.length - 1].seq : since, more: sel.length > out.length, dropped: eventSeq > events.length && since < events[0]?.seq - 1 };
+      }
+      if (query.what === "hooks") return { hooks: await fsess.status() };
+      if ((query.what || "") === "screenshot") throw Object.assign(new Error("the native adapter can't take screenshots; use the web or ui adapter"), { code: "unavailable" });
+      return fsess.inspect(query.what === "scan" && query.pattern ? { ...query, pattern: toFridaPattern(query.pattern) } : query);
+    },
+
+    async apply(part) {
+      const screen = screenPart(part);
+      if (!screen.ok) throw new Error(screen.reason);
+      const v = validateNativePart(part);
+      if (!v.ok) throw new Error(`invalid native part: ${v.errors.join("; ")}`);
+      const id = typeof part.id === "string" && part.id ? part.id : `native-${++seq}-${Date.now().toString(36)}`;
+      const [r] = await fsess.apply([{ id, target: fridaTarget(part.target), action: part.action }]);
+      if (!r || r.status !== "applied") throw new Error(r?.error || "the process wouldn't take that hook");
+      return { handle: { adapter: name, id }, ...(r.result && { result: r.result }), ...(r.pending && { pending: true }) };
+    },
+
+    async revert(handle) {
+      if (!handle?.id) return false;
+      return fsess.revert(handle.id);
+    },
+
+    // stdin of a process this adapter spawned.
+    input: data => fsess.input(data),
+
+    // Let this mod's injected code reach one Morse Backend feature (a backend
+    // part). src/mods/apply.js calls this for a native part's granted feature,
+    // exactly as it does sessions.web.grantBackend; the release is stored on the
+    // mod's transaction so revert takes the channel back. The token never leaves
+    // Node; the injected script reaches only features granted here.
+    grantBackend: (feature, endpoint) => fsess.grantBackend(feature, endpoint),
+
+    detach: () => fsess.detach(),
+
+    on(event, fn) { emitter.on(event, fn); return () => emitter.off(event, fn); },
+  };
+}
+
+export default { name, probe, attach };

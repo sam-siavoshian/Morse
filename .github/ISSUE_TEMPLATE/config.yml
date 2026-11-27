@@ -1,7 +1,5 @@
-# Blank issues stay on: Morse's "Submit to the gallery" opens a prefilled new issue
-# (core/gallery.js submitIssue) and needs the plain new-issue page.
 blank_issues_enabled: true
 contact_links:
-  - name: Privacy policy
-    url: https://getmorse.vercel.app/site/privacy.html
+  - name: Privacy
+    url: https://github.com/sam-siavoshian/Morse/blob/main/docs/privacy.md
     about: What leaves your computer when you use Morse, and to whom.

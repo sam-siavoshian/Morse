@@ -1,0 +1,310 @@
+// Screenshot harness. Runs the real shell pieces (shell.js: the morse-app://
+// scheme, its CSP, the overlay window; preload.cjs: the bridge) with the built
+// renderer in app/ui, drives every state of the overlay and every page of the
+// Morse window through the same IPC channels main.js uses, and writes each in
+// light and dark at deviceScaleFactor 2 into docs/screenshots/v2/.
+//
+// The overlay is captured over a real app window: Excalidraw (excalidraw.com,
+// open source) in an Electron window, so this needs the network. The overlay
+// window is transparent; its capture keeps the alpha, and the two are layered
+// exactly as the desktop does it.
+//
+//   cd app && npm run build:ui
+//   xvfb-run -a -s "-screen 0 3000x2000x24" npx electron shots.js     (add --no-sandbox as root)
+//   MORSE_SHOTS=overlay-preview npx electron shots.js                  (only the names that contain it)
+
+import { app, BrowserWindow, ipcMain, nativeTheme, protocol, session as electronSession } from "electron";
+import path from "node:path";
+import { promises as fs } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, OVERLAY_SIZE, SETTINGS_URL } from "./shell.js";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PRELOAD = path.join(HERE, "preload.cjs");
+const OUT = path.join(HERE, "..", "docs", "screenshots", "v2");
+const APP_URL = process.env.MORSE_SHOTS_APP || "https://excalidraw.com/";
+const W = 1200, H = 760;              // the target app's window, in CSS pixels
+const SW = 720, SH = 600;             // the Morse window (main.js opens it at this size)
+const ONLY = process.env.MORSE_SHOTS || "";
+
+app.commandLine.appendSwitch("force-device-scale-factor", "2");
+app.disableHardwareAcceleration();
+registerScheme({ protocol });
+app.on("window-all-closed", () => {}); // windows come and go between shots; the run quits itself
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const written = [];
+
+// ---------------------------------------------------------------- sample data
+// Morse's models, exactly as the service lists them.
+const { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } = await import("../src/agent/models.js");
+const CATALOG = { models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD };
+const MODEL_SETTINGS_ = () => ({ ...SETTINGS, model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } });
+// The Morse account, as account.status and billing.plans send it.
+const { catalog: planCatalog } = await import("../src/billing/plans.js");
+const OFFERS = planCatalog();
+const SIGNED_OUT = { account: { configured: true, signedIn: false, balance: 87.4, source: "local" }, offers: OFFERS };
+const SIGNED_IN = { account: { configured: true, signedIn: true, email: "ada@example.com", plan: "pro", planName: "Pro", status: "active", renews: "2026-12-27T00:00:00Z", balance: 2412.5, source: "account" }, offers: OFFERS };
+const SIGNED_IN_NO_PLAN = { account: { ...SIGNED_IN.account, plan: null, planName: null, renews: null, balance: 46 }, offers: OFFERS };
+// Every example is a full feature: a part in the app, a part on the Morse
+// Backend, and storage. Nothing here is theming.
+
+const HOTKEY = "Ctrl+Shift+Space";
+const TARGET = { name: "Excalidraw", kind: "browser" }; // .icon: the app's own icon, read from the page below as main.js reads it from the app
+const CAPS = { web: { ok: true }, native: { ok: false }, ui: { ok: true } };
+const SETTINGS = { effectiveHotkey: HOTKEY, hotkey: "", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: true, loginSet: true, reduceMotion: false };
+const MODEL_SETTINGS = MODEL_SETTINGS_();
+const REQUEST = "Keep every board I draw and let me search old ones by what’s written on them";
+
+const MODS = [
+  { id: "m1", title: "Board archive", request: "Keep every board I draw and let me search old ones", active: true, parts: [{ kind: "web" }, { kind: "backend", feature: "board-archive" }] },
+  { id: "m2", title: "Share to my own server", request: "Share a board as a link that my own server hosts, not theirs", active: true, parts: [{ kind: "web" }, { kind: "backend", feature: "board-share" }] },
+  { id: "m3", title: "Weekly board digest", request: "Every Friday, email me what changed on my boards", active: false, parts: [{ kind: "web" }, { kind: "backend", feature: "board-digest" }] },
+];
+
+const FEATURES = [
+  { id: "board-archive", title: "Board archive", app: "Excalidraw", description: "Saves each board and searches their text", state: "running", stored: "38 MB", permissions: { hosts: [], secrets: [], capabilities: ["kv", "blob"] } },
+  { id: "lyrics", title: "Synced lyrics", app: "Spotify", description: "Turns a song’s audio into timed lines", state: "idle", stored: "4 MB", permissions: { hosts: [], secrets: [], capabilities: ["transcribe", "kv"] } },
+  { id: "scheduled", title: "Scheduled messages", app: "Slack", description: "Sends the messages you schedule, on time", state: "disabled", stored: "120 kB", permissions: { hosts: ["slack.com"], secrets: ["SLACK_TOKEN"], capabilities: ["jobs", "kv"] } },
+  { id: "chat-archive", title: "Conversation archive", app: "Signal", description: "Keeps every conversation, searchable", state: "off", stored: "210 MB", permissions: { hosts: [], secrets: [], capabilities: ["kv", "blob"] } },
+];
+
+const ev = (event) => ({ event });
+const WORKING = [
+  { type: "progress", line: "Thinking", step: "read" },
+  { type: "tool", name: "dossier", label: "Reading how Excalidraw saves a board" },
+  { type: "tool", name: "backend_deploy_feature", label: "Building the board archive server" },
+  { type: "progress", line: "Making room for your boards", step: "storage" },
+];
+const PREVIEW = {
+  type: "preview",
+  summary: "Every board saves as you draw. Find old ones by their words.",
+  mod: { title: "Board archive", parts: [
+    { kind: "web", title: "In Excalidraw", summary: "A Boards button on the toolbar." },
+    { kind: "backend", feature: "board-archive", title: "Server", summary: "Saves each board and searches its words." },
+    { kind: "backend", storage: true, title: "Saved data", summary: "Your boards, on this computer." },
+  ] },
+};
+
+// ---------------------------------------------------------------- the states
+
+const OVERLAY = [
+  ["overlay-bar", "The overlay over Excalidraw: say the feature you want", async (o) => { await open(o); }],
+  ["overlay-models", "Morse's models: the model menu at the foot of the composer, and the credits left", async (o) => { await open(o, { settings: MODEL_SETTINGS }); }],
+  ["overlay-models-open", "The model menu open: top and fast models with their maker's mark (Z.ai's, GLM's maker, for Abliteration)", async (o) => { await open(o, { settings: MODEL_SETTINGS }); await openSelect(o.win, "Model"); }],
+  ["overlay-models-abliteration", "GLM 5.3 (abliterated) chosen: the Z.ai mark on the menu, the credits left", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, model: "abliterated-model-large-v2" } }); }],
+  ["overlay-bar-typed", "A request typed with the keyboard, ready to send", async (o) => { await open(o); await type(o.win, REQUEST); }],
+  ["overlay-working", "Building it: the step it's on, across the app, the server and storage", async (o) => { await open(o); await type(o.win, REQUEST); await key(o.win, "Return"); await events(o, WORKING); await sleep(1200); }],
+  ["overlay-question", "Morse asks a question with choices", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
+  ["overlay-question-text", "Morse asks a question you answer in words", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q2", question: "What should search look at besides the text on a board?" }]); }],
+  ["overlay-permission-feature", "A feature asks for what it needs: saved data, a site, a key", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p1", permission: { kind: "feature", feature: "Board archive", storage: "Up to 500 MB for your boards.", hosts: ["api.openai.com"], secrets: ["OpenAI API key"] } }]); }],
+  ["overlay-permission-reopen", "Morse asks to reopen the app once", async (o) => { await open(o); await events(o, [WORKING[0], { type: "permission", id: "p2", permission: { kind: "relaunch" } }]); }],
+  ["overlay-preview", "The new feature to try: Keep, Change, Undo, and its parts", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); }],
+  ["overlay-change", "Change: the next request refines the new feature", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); await click(o.win, "Change"); }],
+  ["overlay-error", "It didn't work: what went wrong and Try again", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 3), { type: "error", message: "Couldn’t wire the archive into Excalidraw", hint: "Excalidraw changed how it saves while Morse worked. Try again.", details: "web_eval: TypeError: Cannot read properties of undefined (reading 'getSceneElements')\n    at board-archive/client.js:41:18" }]); }],
+  ["overlay-offline", "Morse's service isn't answering yet", async (o) => { await open(o, { sessionId: null }); }],
+  ["overlay-done", "Finished with nothing to keep: a quiet word in the bar", async (o) => { await open(o); await type(o.win, "Tell me which of my boards I haven’t opened this year"); await key(o.win, "Return"); await events(o, [WORKING[0], WORKING[1], { type: "done", summary: "Done. 4 boards haven’t been opened this year: they’re listed in Excalidraw’s Open dialog" }]); }],
+  ["overlay-undone", "After Undo: the app is as it was", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); await click(o.win, "Undo"); o.win.webContents.send("session.event", ev({ type: "reverted" })); await sleep(500); }],
+  ["overlay-mods", "Features in this app: on or off, share, remove", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); }],
+  ["overlay-mods-remove", "Removing a mod asks first", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); await click(o.win, "More for Board archive"); await sleep(300); await click(o.win, "Remove", "[role=menuitem]"); }],
+  ["overlay-mods-empty", "No features in this app yet", async (o) => { await open(o, { mods: [] }); await click(o.win, "Features in Excalidraw"); }],
+  ["overlay-add-credits", "Credits are low: the label at the composer's foot becomes Add credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 4.2, spent: 95.8 } } }); }],
+];
+
+const WINDOW = [
+  ["window-welcome", "First run: how Morse works, start at login", async (w) => { await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); }],
+  ["window-backend", "Features: the server, running, and every feature it runs", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); }],
+  ["window-backend-remove", "Removing a feature asks first", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); await click(w, "More for Scheduled messages"); await sleep(300); await click(w, "Remove", "[role=menuitem]"); }],
+  ["window-backend-off", "The server is off: features wait", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: false }, features: FEATURES.slice(0, 2) }); }],
+  ["window-backend-empty", "No features yet", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true }, features: [] }); }],
+  ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
+  ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
+  ["window-settings", "Settings: shortcut, voice to text, server, sign in, motion, reports", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-account-signed-out", "Account, signed out: an email for the sign-in code, and the credits on this computer", async (w) => { await accountPage(w, SIGNED_OUT); }],
+  ["window-account-code-sent", "Account: the code was sent; type it to sign in", async (w) => { await accountPage(w, SIGNED_OUT); await fill(w, "Email", "ada@example.com"); await click(w, "Send code"); }],
+  ["window-account-signed-in", "Account, signed in: the plan, the credits left, Buy credits and Manage plan", async (w) => { await accountPage(w, SIGNED_IN); }],
+  ["window-account-buy", "Account with no plan: Buy credits opens the packs", async (w) => { await accountPage(w, SIGNED_IN_NO_PLAN); await click(w, "Buy credits"); await sleep(400); }],
+  ["window-settings-sharing", "Settings, at the foot: Share usage and crash reports, on by default", async (w) => {
+    await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button");
+    await w.webContents.executeJavaScript(`document.querySelector('[role=switch][aria-label="Share usage and crash reports"]')?.scrollIntoView({ block: "end" })`);
+    await sleep(300);
+  }],
+  ["window-settings-update-ready", "Settings: an update is downloaded and ready, Restart to update", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.3", state: "ready", next: "2.0.4", percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.3"); }],
+  ["window-settings-update-current", "Settings: Morse is up to date", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.3", state: "up-to-date", next: null, percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.3"); }],
+];
+
+// ---------------------------------------------------------------- driving
+
+const sent = [];
+ipcMain.on("morse:submit", (_e, p) => sent.push(["morse:submit", p]));
+// The overlay window follows its card's height, keeping its bottom edge (main.js).
+let overlayWin = null;
+ipcMain.on("morse:size", (_e, { height }) => {
+  sent.push(["morse:size", { height }]);
+  if (!overlayWin || overlayWin.isDestroyed() || !Number.isFinite(height)) return;
+  const b = overlayWin.getBounds();
+  const h = Math.max(120, Math.min(Math.round(height), OVERLAY_SIZE.height));
+  if (h !== b.height) overlayWin.setBounds({ ...b, y: b.y + b.height - h, height: h });
+});
+for (const ch of ["morse:answer", "morse:keep", "morse:undo", "morse:cancel", "morse:close", "morse:mod", "morse:interactive", "tray:action", "settings:ready", "morse:ready", "morse:settings", "update:restart", "update:check"]) ipcMain.on(ch, (_e, p) => sent.push([ch, p]));
+let settingsNow = { ...SETTINGS };
+ipcMain.handle("settings:set", (_e, patch) => (settingsNow = { ...settingsNow, ...patch }));
+// The Account page, as main.js answers it: each action is { ok }, and the state follows on account:state.
+let accountNow = SIGNED_OUT;
+ipcMain.handle("account:action", (e, p) => {
+  sent.push(["account:action", p]);
+  setTimeout(() => { if (!e.sender.isDestroyed()) e.sender.send("account:state", accountNow); }, 50);
+  return p?.action === "sendCode" ? { ok: true, email: p.email } : { ok: true };
+});
+
+// As main.js does: morse:open, then this app's mods.
+async function open(o, { mods = [], ...extra } = {}) {
+  o.win.webContents.send("morse:open", { target: TARGET, capabilities: CAPS, settings: SETTINGS, sessionId: "shot", ...extra });
+  o.win.webContents.send("morse:mods", { mods });
+  await sleep(500);
+}
+// A kit Select opens on a pointer press, not a click.
+async function openSelect(win, name) {
+  if (await win.webContents.executeJavaScript(`!!document.querySelector("[data-slot=menu-trigger][aria-label=${JSON.stringify(name).slice(1,-1)}]")`)) return click(win, name, "[data-slot=menu-trigger]");
+  const ok = await win.webContents.executeJavaScript(`(() => {
+    const el = document.querySelector('[aria-label=${JSON.stringify(name)}]');
+    if (!el) return false;
+    const o = { bubbles: true, cancelable: true, pointerType: "mouse", button: 0, isPrimary: true };
+    el.dispatchEvent(new PointerEvent("pointerdown", o)); el.dispatchEvent(new MouseEvent("mousedown", o));
+    el.dispatchEvent(new PointerEvent("pointerup", o)); el.dispatchEvent(new MouseEvent("mouseup", o)); el.click();
+    return true; })()`);
+  if (!ok) throw new Error(`no select named "${name}"`);
+  await sleep(900);
+}
+async function events(o, list) { for (const e of list) { o.win.webContents.send("session.event", ev(e)); await sleep(90); } await sleep(700); }
+async function settingsState(w, s) { settingsNow = { ...s }; w.webContents.send("settings:state", s); await sleep(500); }
+async function updateState(w, u) { w.webContents.send("update:state", u); await sleep(300); }
+// Scroll the row with this title into view (the Morse window scrolls; the capture is what is on screen).
+async function reveal(win, title) {
+  await win.webContents.executeJavaScript(`[...document.querySelectorAll("h3")].find((h) => h.textContent.trim() === ${JSON.stringify(title)})?.scrollIntoView({ block: "end" })`);
+  await sleep(300);
+}
+async function backendState(w, v) { w.webContents.send("morse:state", v); await sleep(600); }
+async function accountPage(w, view) {
+  accountNow = view;
+  await settingsState(w, SETTINGS);
+  await click(w, "Account", "[role=radio],[role=tab],button");
+  w.webContents.send("account:state", view);
+  await sleep(600);
+}
+// Type into a field named `name`, as a person would.
+async function fill(win, name, text) {
+  const ok = await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('[aria-label=${JSON.stringify(name)}]'); if (!el) return false; el.focus(); return true; })()`);
+  if (!ok) throw new Error(`no field named "${name}"`);
+  await type(win, text);
+}
+async function type(win, text) { win.webContents.insertText(text); await sleep(250); }
+async function key(win, keyCode) {
+  win.webContents.sendInputEvent({ type: "keyDown", keyCode });
+  win.webContents.sendInputEvent({ type: "char", keyCode: keyCode === "Return" ? "\r" : keyCode });
+  win.webContents.sendInputEvent({ type: "keyUp", keyCode });
+  await sleep(250);
+}
+// Press a control by its accessible name, as a person would (the page has no test hooks).
+async function click(win, name, selector = "button,[role=menuitem],[role=radio]") {
+  const ok = await win.webContents.executeJavaScript(`(() => {
+    const want = ${JSON.stringify(name)};
+    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => (b.getAttribute("aria-label") || b.textContent || "").trim() === want);
+    if (!el) return false; el.click(); return true; })()`);
+  if (!ok) throw new Error(`no control named "${name}"`);
+  await sleep(500);
+}
+// Let every animation finish so a shot shows the resting state.
+async function settle(win) {
+  await win.webContents.executeJavaScript(`Promise.race([
+    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming?.().iterations !== Infinity).map(a => a.finished.catch(() => {}))),
+    new Promise(r => setTimeout(r, 1500)),
+  ]).then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))`);
+}
+
+// ---------------------------------------------------------------- capture
+
+let compositor = null;
+async function layer(bottom, top, at) {
+  if (!compositor) {
+    compositor = new BrowserWindow({ show: false, width: 200, height: 200, webPreferences: { offscreen: true, contextIsolation: true } });
+    await compositor.loadURL("data:text/html,<canvas></canvas>");
+  }
+  const png = await compositor.webContents.executeJavaScript(`(async () => {
+    const load = (src) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; });
+    const [a, b] = await Promise.all([load(${JSON.stringify(bottom.toDataURL())}), load(${JSON.stringify(top.toDataURL())})]);
+    const c = document.querySelector("canvas"); c.width = a.width; c.height = a.height;
+    const g = c.getContext("2d"); g.drawImage(a, 0, 0); const k = a.width / ${W}; g.drawImage(b, ${JSON.stringify(at)}.x * k, ${JSON.stringify(at)}.y * k, ${JSON.stringify(at)}.width * k, ${JSON.stringify(at)}.height * k);
+    return c.toDataURL("image/png"); })()`);
+  return Buffer.from(png.split(",")[1], "base64");
+}
+
+async function save(name, what, buf) {
+  const file = `${name}.png`;
+  await fs.writeFile(path.join(OUT, file), buf);
+  written.push([file, what]);
+  console.log(`  ${file}`);
+}
+
+async function run() {
+  await fs.mkdir(OUT, { recursive: true });
+  serveScheme(electronSession.defaultSession);
+
+  for (const theme of ["light", "dark"]) {
+    nativeTheme.themeSource = theme;
+
+    // The real app the overlay is opened over.
+    const target = new BrowserWindow({ x: 0, y: 0, width: W, height: H, show: true, frame: false, webPreferences: { partition: `persist:target-${theme}` } });
+    await target.webContents.session.clearStorageData();
+    await target.loadURL(APP_URL);
+    await target.webContents.executeJavaScript(`try { localStorage.setItem("excalidraw-theme", ${JSON.stringify(theme)}) } catch {}`);
+    await target.reload();
+    await sleep(4500);
+    const backdrop = await target.webContents.capturePage();
+    // The app's own icon, as main.js gets it from the app's bundle or executable: here, the page's.
+    TARGET.icon ||= await target.webContents.executeJavaScript(`(async () => {
+      const link = document.querySelector("link[rel~=icon][type='image/svg+xml'], link[rel~=icon]");
+      if (!link) return undefined;
+      const blob = await (await fetch(link.href)).blob();
+      return await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); });
+    })()`).catch(() => undefined);
+
+    if (OVERLAY.some(([n]) => n.includes(ONLY))) {
+      for (const [name, what, act] of OVERLAY) {
+        if (!name.includes(ONLY)) continue;
+        const win = (overlayWin = createOverlayWindow({ BrowserWindow }, { preload: PRELOAD }));
+        // Where main.js puts it: a box at the foot of the app's window.
+        const work = { x: 0, y: 0, width: W, height: H };
+        const screen = { getDisplayMatching: () => ({ workArea: work }), getPrimaryDisplay: () => ({ workArea: work }), getAllDisplays: () => [] };
+        win.setBounds(overlayBoundsFor({ screen }, { bounds: work }, { platform: "darwin" }).bounds);
+        await new Promise((r) => win.webContents.once("did-finish-load", r));
+        win.show(); win.focus();
+        await sleep(300);
+        await act({ win });
+        await settle(win);
+        await sleep(200);
+        await save(`${name}-${theme}`, what, await layer(backdrop, await win.webContents.capturePage(), win.getBounds()));
+        win.destroy();
+      }
+    }
+    target.destroy();
+
+    for (const [name, what, act] of WINDOW) {
+      if (!name.includes(ONLY)) continue;
+      const w = new BrowserWindow({ width: SW, height: SH, useContentSize: true, show: true, frame: false, resizable: false, webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true } });
+      await w.loadURL(SETTINGS_URL);
+      await sleep(300);
+      await act(w);
+      await settle(w);
+      await save(`${name}-${theme}`, what, (await w.webContents.capturePage()).toPNG());
+      w.destroy();
+    }
+  }
+
+  const calls = [...new Set(sent.map(([c]) => c))].sort();
+  console.log(`\nIPC the pages sent: ${calls.join(", ")}`);
+  console.log(`Wrote ${written.length} files to ${OUT}`);
+  app.quit();
+}
+
+app.whenReady().then(run).catch((e) => { console.error(e); app.exit(1); });

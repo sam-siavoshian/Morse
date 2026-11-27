@@ -1,0 +1,12 @@
+{
+  "name": "morse-backend",
+  "version": "2.1.0",
+  "private": true,
+  "description": "The Morse Backend: a small local server that hosts the supplementary, user-requested features a mod needs. Zero runtime dependencies.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js"
+  }
+}

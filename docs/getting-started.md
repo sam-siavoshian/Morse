@@ -1,115 +1,77 @@
 # Getting started
 
-The company shipped its version. Build yours. Open an app with Morse, say
-what to rip out or build in, and watch the change. Save it as a mod to keep
-your version the next time you open the app.
+## What you need
 
-Morse is one app. You don't need a terminal, Node or anything else.
+- A Mac, Windows or Linux computer.
+- A Morse account. You sign in with your email, and a new account starts with
+  free credits. Morse builds features with its own AI models, paid for with
+  credits ([Models and credits](models-and-credits.md)).
 
-## 1. Get Morse
+## 1. Install Morse
 
-Download Morse for your computer:
-[Mac (Apple silicon)](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-mac-arm64.dmg) ·
-[Mac (Intel)](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-mac-x64.dmg) ·
-[Windows](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-Setup.exe) ·
-[Linux](https://github.com/sam-siavoshian/RRAA/releases/download/preview/Morse-linux-x86_64.AppImage).
-Downloaded in a browser, your computer may warn you once, because Morse isn't
-signed yet. [The Morse app](desktop-app.md#get-it) says what to click.
+Download Morse for your computer from the website's download page and open it.
+Morse puts an icon in your menu bar or tray and runs quietly in the
+background. It updates itself.
 
-## 2. The first run
+## 2. Sign in
 
-Morse's name forms out of dots, then **Begin**. Three short steps follow:
-the AI Morse found by itself (Claude Code or Codex, checked that it answers;
-paste an API key if it found neither), how it works, and an app to try.
-[Models and setup](models.md) explains each AI.
+Open Settings from the icon, choose **Account**, type your email, then the
+6-digit code Morse sends you.
 
-![How it works: open Morse, point at something, say what you want](screenshots/177-desktop-app-how.webp)
+## 3. Build your first feature
 
-## 3. Open an app or a browser with Morse
+1. Open the app you want to change.
+2. Press **⌥Space** on macOS, or **Ctrl+Shift+Space** on Windows and Linux.
+3. A bar appears at the bottom of the app. Describe the feature you want.
+4. Watch Morse work. It may ask you a question or ask before a step.
+5. Try the feature. Then choose **Keep**, **Change** or **Undo**.
 
-Click **Open with Morse** next to an app. Then, in that app, press
-**Ctrl+Shift+Space** (**⌥Space** on a Mac). Point at something and say what
-to change. Click **Save** to keep it.
+![The Morse bar over an app](screenshots/v2/overlay-bar-light.png)
 
-If the app is already open, Morse asks to restart it: Morse can only connect
-when the app starts. Which apps work, and which can't: [Desktop apps](desktop.md).
+A feature you keep is saved. Morse adds it back each time you open that app.
 
-**Websites:** open Chrome, Edge, Brave, Arc or Vivaldi the same way, with
-**Open with Morse**. You stay signed in to everything: browsers don't let any
-program control your everyday profile, so Morse opens the browser on a copy of
-it with all your sign-ins, tabs and extensions, and brings in new sign-ins
-each time. Your everyday profile is only read, never changed.
+## Or use the terminal
 
-![The bar in Visual Studio Code, with the guide: point, describe, save](screenshots/320-vscode-ask.webp)
+Morse also has a `morse` command. `morse doctor` lists what works on this
+computer and what to do next ([Troubleshooting](troubleshooting.md#what-morse-doctor-checks)).
 
-**Always open with Morse** is on unless you turn it off: an app with mods
-that you open from the Dock, Finder or the Start menu opens again with Morse
-a moment later, so your mods are always there.
 
-## Using the bar
+```bash
+morse do "add a word count to this note" --app Notes
+```
 
-- **⌥⇧M** (Alt+Shift+M) opens the Mods panel. Turn mods on and off, share,
-  change or delete them there.
-- Small changes don't need the model. Point at something and use the Edit
-  tools next to it. Or open Page tools in the bar for dark mode, bigger text
-  and more. See [Edit tools and Page tools](edit-and-page-tools.md).
-- The first time, a short guide in the bar shows you each step.
+Without `--app`, Morse changes the app in front. `morse apps` lists the apps
+it can change.
 
-## Shortcuts
+## Commands
 
-These are the defaults. Change any of them in Settings, in the bar.
+| Command | What it does |
+|---|---|
+| `morse` | Shows whether Morse is running |
+| `morse start` / `morse stop` | Starts or stops Morse in the background |
+| `morse do "<what you want>"` | Builds a feature in an app |
+| `morse apps` | Lists open apps Morse can change |
+| `morse mods` | Lists your saved features ([more](features.md)) |
+| `morse backend` | Shows the Morse server ([more](morse-backend.md)) |
+| `morse doctor` | Checks what works on this computer |
+| `morse install-login-item` | Starts Morse when you log in (`--remove` to stop) |
 
-| What | macOS | Windows and Linux |
-|---|---|---|
-| Open Morse (tap), talk (hold) | ⌥Space | Ctrl+Shift+Space |
-| Mods panel | ⌥⇧M | Alt+Shift+M |
-| Show the Edit tools | ⌥⇧G | Alt+Shift+G |
-| Turn every mod on this page off, and back on | ⌥⇧0 | Alt+Shift+0 |
+`morse install-login-item` starts Morse in the background. For the shortcut,
+open the Morse app too.
 
-In the bar, press **F1** to see example sentences, and **?** to see all your
-shortcuts.
+## Ideas to try
 
-## Using Morse with the keyboard or a screen reader
+These are ideas, not finished results.
 
-Everything in Morse works without a mouse.
+| App | Ask Morse |
+|---|---|
+| Spotify | "Add synced lyrics to songs that don't have any." |
+| Slack | "Let me schedule a message to send later." |
+| Microsoft Teams | "Give every meeting a summary and a list of to-dos." |
+| Apple Notes | "Show related notes next to the one I'm reading." |
 
-- **Choose a part of the page with keys.** Open Morse, then press
-  **⌥↓** (macOS) or **Alt+↓** (Windows and Linux). **↑** and **↓** move
-  through the page's sections, headings, links, buttons, fields and
-  pictures. The same frame shows as with the mouse. **←** picks the bigger
-  part around it and **→** goes back. **Enter** chooses it. **Esc** stops.
-- **Tab** moves through the bar, the Edit tools and anything open in it. In
-  menus, **↑** and **↓** move, **Home** and **End** jump to the ends, and
-  typing the first letters of an item goes to it.
-- **Esc** always closes the top thing first: a menu, a sheet, a window, then
-  the bar. Focus goes back to where you were.
-- In the **Mods panel**, **↑** and **↓** move between mods, **Space** turns
-  one on or off, **Enter** changes it, and **Tab** reaches its buttons and
-  **Install a mod…**.
-- **Show me** (after you ask where something is): **⌥↓** or **Alt+↓** moves
-  to the part of the page for that step. Then you use it yourself.
-- With **Show me once**, do the task with the keyboard as usual. Press the
-  Open Morse shortcut when you're done.
+Apps built like web pages inside (Slack, Discord, VS Code, Spotify) are the
+easiest for Morse. Others can work too, but some are protected by your
+computer's security. Then Morse tells you and stops.
 
-Screen readers hear a few short messages: when Morse starts working, when
-the first change shows, when it's done (or what went wrong), and each
-message that pops up at the bottom of the page. The code Morse writes is
-never read out. Morse also works with Windows High Contrast, with zoom up to
-200%, and on narrow windows.
-
-## Where Morse can't run
-
-- Safari and Firefox: they give Morse no way in. Use Chrome, Edge, Brave, Arc
-  or Vivaldi for websites.
-- A browser's own pages (new tab, settings) and PDFs in its PDF viewer.
-- Desktop apps that aren't built from web pages, like Finder or System
-  Settings. See [Desktop apps](desktop.md#which-apps-cant-work-and-why).
-
-When something doesn't work, see [Troubleshooting](troubleshooting.md). It
-lists the messages Morse shows and what to do about each one.
-
-## For developers
-
-The `morse` command does what the app does, from a terminal:
-`morse launch obsidian`, `morse launch chrome`. The
-[developer guide](dev/README.md#set-up-a-checkout) sets it up.
+Something not working? See [Troubleshooting](troubleshooting.md).

@@ -1,0 +1,138 @@
+// Shared shell plumbing: the private URL scheme that serves the UI, the overlay
+// window (frameless, transparent, always-on-top, click-through), and a small
+// client to the Morse service. Both main.js (the real shell) and shots.js (the
+// screenshot harness) build on this so they render the exact same overlay.
+
+import path from "node:path";
+import { promises as fs } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(HERE, "..");
+export const SCHEME = "morse-app";
+export const OVERLAY_URL = `${SCHEME}://ui/overlay.html`;
+export const SETTINGS_URL = `${SCHEME}://ui/settings.html`;
+export const PARTS_URL = `${SCHEME}://ui/parts.html`;
+
+// Only these files exist under the scheme. tokens.css comes from design/.
+function fileFor(pathname) {
+  if (pathname === "/tokens.css") return [path.join(ROOT, "design", "tokens.css"), "text/css"];
+  const name = pathname.replace(/^\//, "");
+  const allow = {
+    "overlay.html": "text/html", "overlay.css": "text/css", "overlay.js": "text/javascript",
+    "settings.html": "text/html", "settings.css": "text/css", "settings.js": "text/javascript",
+    "parts.html": "text/html", "parts.css": "text/css", "parts.js": "text/javascript",
+  };
+  if (allow[name]) return [path.join(HERE, "ui", name), allow[name]];
+  return null;
+}
+
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'";
+
+export function registerScheme(electron) {
+  electron.protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+}
+
+export function serveScheme(session) {
+  session.protocol.handle(SCHEME, async (req) => {
+    const u = new URL(req.url);
+    if (req.method !== "GET" || u.host !== "ui") return new Response("Not found", { status: 404 });
+    const hit = fileFor(u.pathname);
+    if (!hit) return new Response("Not found", { status: 404 });
+    try {
+      const body = await fs.readFile(hit[0]);
+      return new Response(body, { headers: { "content-type": `${hit[1]}; charset=utf-8`, "content-security-policy": CSP, "cache-control": "no-store" } });
+    } catch { return new Response("Not found", { status: 404 }); }
+  });
+}
+
+// A frameless, transparent, always-on-top overlay window, pre-created hidden so
+// the bar paints in well under 100 ms on the hotkey.
+export function createOverlayWindow(electron, { preload }) {
+  const win = new electron.BrowserWindow({
+    show: false, frame: false, transparent: true, backgroundColor: "#00000000",
+    resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
+    skipTaskbar: true, hasShadow: false, focusable: true, acceptFirstMouse: true,
+    webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false, backgroundThrottling: false },
+  });
+  win.removeMenu?.();
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+  // The window is only as big as the overlay (see overlayBoundsFor), so the app
+  // keeps every click outside it. On macOS and Windows its transparent margin
+  // passes clicks through too (the renderer turns input on as the pointer
+  // enters the card); Linux can't forward pointer moves to a click-through
+  // window, so there it simply takes input.
+  setClickThrough(win, true);
+  win.loadURL(OVERLAY_URL);
+  return win;
+}
+
+export function setClickThrough(win, on, platform = process.platform) {
+  if (platform === "linux") win.setIgnoreMouseEvents(false);
+  else win.setIgnoreMouseEvents(on, { forward: true });
+}
+
+export const OVERLAY_SIZE = { width: 760, height: 640, margin: 24 };
+
+// Where the overlay window goes: a box at the bottom centre of the target
+// app's window when its bounds are known, else of the work area of the display
+// the pointer is on (where the person is working), not always the primary.
+// The box never covers more of the app than the overlay needs: a window-sized
+// transparent layer would take the app's clicks on Linux and paint it black
+// where no compositor draws transparency. Returns { bounds, display, anchor }
+// (anchor: the rectangle the box sits in).
+//
+// Window bounds come from the targets area in the OS's own units: physical
+// pixels on Windows and X11, points on macOS. Electron places windows in DIPs,
+// so Windows bounds go through screenToDipRect and X11 bounds are divided by
+// the scale factor of the display they are on.
+export function overlayBoundsFor(electron, targetWindow, { platform = process.platform } = {}) {
+  const screen = electron.screen;
+  let b = targetWindow?.bounds;
+  if (b && b.width > 0 && b.height > 0) {
+    if (platform === "win32" && screen.screenToDipRect) b = screen.screenToDipRect(null, b);
+    else if (platform === "linux") {
+      const scale = (screen.getAllDisplays?.() || []).find((d) => {
+        const f = d.scaleFactor || 1, r = d.bounds;
+        return b.x >= r.x * f && b.x < (r.x + r.width) * f && b.y >= r.y * f && b.y < (r.y + r.height) * f;
+      })?.scaleFactor || 1;
+      if (scale !== 1) b = { x: Math.round(b.x / scale), y: Math.round(b.y / scale), width: Math.round(b.width / scale), height: Math.round(b.height / scale) };
+    }
+    const display = screen.getDisplayMatching(b) || screen.getPrimaryDisplay();
+    return { bounds: boxIn(b, display.workArea), display, anchor: b };
+  }
+  const point = screen.getCursorScreenPoint?.();
+  const d = (point && screen.getDisplayNearestPoint?.(point)) || screen.getPrimaryDisplay();
+  return { bounds: boxIn(d.workArea, d.workArea), display: d, anchor: d.workArea };
+}
+
+// The overlay's box at the bottom centre of `r`, kept on the visible work area.
+function boxIn(r, work = r) {
+  const { width: W, height: H, margin } = OVERLAY_SIZE;
+  const width = Math.min(W, Math.max(320, r.width - margin * 2));
+  const height = Math.min(H, Math.max(240, Math.round(r.height * 0.8)));
+  let x = Math.round(r.x + (r.width - width) / 2);
+  let y = Math.round(r.y + r.height - height - margin);
+  x = Math.max(work.x, Math.min(x, work.x + work.width - width));
+  y = Math.max(work.y, Math.min(y, work.y + work.height - height));
+  return { x, y, width, height };
+}
+
+// A settings hotkey ("Ctrl+Shift+Space", "Alt+KeyM") as an Electron accelerator.
+export function acceleratorFor(combo, platform = process.platform) {
+  const map = { Ctrl: "Control", Alt: "Alt", Shift: "Shift", Meta: platform === "darwin" ? "Command" : "Super" };
+  return String(combo || "").split("+").map((p) => map[p] || p.replace(/^Key/, "").replace(/^Digit/, "")).join("+");
+}
+
+// Spawn the real daemon (used by the shell when no service is running).
+// Inside Electron, process.execPath is the Electron binary: ELECTRON_RUN_AS_NODE
+// makes it a plain Node for the daemon (no second Electron app, no Dock icon).
+export function spawnDaemon() {
+  const daemon = path.join(ROOT, "src", "service", "index.js");
+  const env = { ...process.env, ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: "1" }) };
+  const child = spawn(process.execPath, [daemon], { detached: true, stdio: "ignore", env });
+  child.unref();
+  return child;
+}

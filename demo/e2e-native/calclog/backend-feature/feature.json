@@ -1,0 +1,13 @@
+{
+  "id": "calc-log",
+  "title": "Calculation Log",
+  "handler": "handler.js",
+  "routes": [
+    { "method": "POST", "path": "/entries", "handler": "add" },
+    { "method": "GET", "path": "/entries", "handler": "list" },
+    { "method": "GET", "path": "/summary", "handler": "summary" },
+    { "method": "POST", "path": "/clear", "handler": "clear" }
+  ],
+  "database": { "migrations": "migrations" },
+  "permissions": { "hosts": [], "secrets": [], "capabilities": [] }
+}

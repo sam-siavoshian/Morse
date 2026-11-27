@@ -1,0 +1,35 @@
+{
+  "id": "lyrics",
+  "title": "Synced Lyrics",
+  "description": "Adds time-synced lyrics to a track that has none. The client part captures the audio the user is already playing and posts it in chunks with their position in the track; this feature transcribes exactly those bytes into timed lines and keeps them per track. It never fetches audio from anywhere: permissions.hosts is empty.",
+  "handler": "handler.js",
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/transcribe",
+      "handler": "transcribe"
+    },
+    {
+      "method": "GET",
+      "path": "/lyrics/:track",
+      "handler": "getLyrics"
+    },
+    {
+      "method": "DELETE",
+      "path": "/lyrics/:track",
+      "handler": "clear"
+    }
+  ],
+  "permissions": {
+    "hosts": [],
+    "secrets": [],
+    "capabilities": [
+      "transcribe"
+    ]
+  },
+  "limits": {
+    "bodyBytes": 26214400,
+    "timeoutMs": 120000,
+    "memoryMb": 256
+  }
+}

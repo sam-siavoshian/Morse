@@ -1,0 +1,5 @@
+# The build context is backend/; the image needs only server.js, package.json and src/.
+examples
+README.md
+Dockerfile
+.dockerignore

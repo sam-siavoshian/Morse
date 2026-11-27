@@ -1,0 +1,14 @@
+{
+  "id": "hello",
+  "title": "Hello",
+  "description": "A trivial feature used in tests and as a template: echo, a counter backed by ctx.kv, and the request shape.",
+  "handler": "handler.js",
+  "routes": [
+    { "method": "GET", "path": "/ping", "handler": "ping" },
+    { "method": "POST", "path": "/echo", "handler": "echo" },
+    { "method": "GET", "path": "/count", "handler": "count" },
+    { "method": "GET", "path": "/hello/:name", "handler": "greet" }
+  ],
+  "permissions": { "hosts": [], "secrets": [], "capabilities": [] },
+  "limits": { "bodyBytes": 1048576, "timeoutMs": 5000, "memoryMb": 64 }
+}

@@ -1,29 +1,28 @@
-# Ships a version when its tag is pushed. Make the tag with
-#   npm run release -- patch|minor|major|x.y.z   (scripts/release.js)
-#   git push --follow-tags origin main
-# docs/dev/releasing.md has the one-time setup and every step.
-#
-#   verify   the tag matches package.json, CHANGELOG.md has its section,
-#            npm ci, npm run check, npm test (the headless tests, as in ci.yml)
-#   build    the npm package, installed and tried once, and the release
-#            notes from CHANGELOG.md
-#   npm      npm publish --provenance, only when the NPM_TOKEN secret is set
-#   release  the GitHub release: the notes, the npm package and,
-#            when .github/workflows/release-desktop.yml exists, the Morse
-#            Desktop downloads that workflow builds for the same tag
-#
-# Run by hand from the Actions tab (workflow_dispatch), it is a dry run: the
-# same checks and files, `npm publish --dry-run`, and no release; the files
-# are kept as the run's artifacts.
 name: Release
+
+# Builds the Morse app for macOS, Windows and Linux, and uploads the packages
+# and the latest*.yml files the app checks for updates to the update feed.
+# Runs on a version tag (v2.0.1) or by hand, never on a pull request.
+# docs/dev/releasing.md says how to cut a release and what to set up.
+#
+# Settings (repository Settings → Secrets and variables → Actions):
+#   variables  MORSE_UPDATE_URL   the feed: the https:// folder the app reads
+#              FEED_S3_BUCKET, FEED_S3_PREFIX, FEED_S3_ENDPOINT, FEED_S3_REGION
+#   secrets    FEED_S3_ACCESS_KEY_ID, FEED_S3_SECRET_ACCESS_KEY   write access to the feed
+#              MAC_CSC_LINK, MAC_CSC_KEY_PASSWORD                  Developer ID Application certificate
+#              APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID  notarization
+#              WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD                  Windows code signing certificate
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
   workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload to the update feed (off: build only, the packages stay on the run)"
+        type: boolean
+        default: false
 
-# Read only by default; each job asks for what it needs. Actions are pinned to
-# a commit (a tag can be moved); the comment says which release it is.
 permissions:
   contents: read
 
@@ -31,255 +30,115 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  PLAYWRIGHT_VERSION: "1.63.0" # the same as ci.yml
-  DRY_RUN: ${{ github.event_name != 'push' && '1' || '' }}
-
 jobs:
-  verify:
-    name: Check and test
+  check:
+    name: Versions agree
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false # nothing here pushes; gh uses GH_TOKEN
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-          cache: npm
-      - name: The tag, package.json and CHANGELOG.md agree
-        id: version
-        shell: bash
-        run: |
-          VERSION=$(node -p 'require("./package.json").version')
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if [ -z "$DRY_RUN" ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME but package.json says $VERSION. Make tags with npm run release."
-            exit 1
-          fi
-          node scripts/release.js notes "$VERSION" > /dev/null || {
-            echo "::error::CHANGELOG.md has no section for $VERSION. npm run release adds it."
-            exit 1
-          }
-          echo "Releasing $VERSION${DRY_RUN:+ (dry run)}"
-      - run: npm ci
-      - run: npm run check
-      - name: Cache Playwright browsers
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
-      - name: Install Playwright (global) and Chromium
-        run: |
-          npm install -g "playwright@${PLAYWRIGHT_VERSION}"
-          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
-          playwright install --with-deps chromium
-      - name: npm test
-        shell: bash
-        run: npm test 2>&1 | tee test.log
-      - name: Upload test log
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: test-log
-          path: test.log
-          if-no-files-found: ignore
-
-  build:
-    name: npm package
-    needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      VERSION: ${{ needs.verify.outputs.version }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false # nothing here pushes; gh uses GH_TOKEN
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: npm package
-        shell: bash
-        run: |
-          mkdir -p out
-          npm pack --pack-destination out
-          ls -l out
-      - name: Install the package and try it
-        shell: bash
-        run: |
-          PREFIX=$(mktemp -d)
-          npm install -g --prefix "$PREFIX" "./out/morse-cli-$VERSION.tgz"
-          export PATH="$PREFIX/bin:$PATH" MORSE_HOME=$(mktemp -d) MORSE_NO_UPDATE_CHECK=1
-          test "$(morse --version)" = "$VERSION"
-          # (output saved first: grep -q stops reading early, and pipefail would count that)
-          HELP=$(morse help); SETUP=$(morse setup --help)
-          grep -q "morse launch" <<< "$HELP"
-          grep -q "morse setup --use claude-code" <<< "$SETUP"
-          echo "morse $VERSION works from the package"
-      - name: Release notes
-        shell: bash
-        run: |
-          node scripts/release.js notes "$VERSION" > out/notes.md
-          test -s out/notes.md || { echo "::error::No release notes for $VERSION in CHANGELOG.md."; exit 1; }
-          # The store zip is no longer packed. Hash the npm package, and a zip if one is there.
-          (
-            cd out
-            shopt -s nullglob
-            files=(*.tgz *.zip)
-            if [ ${#files[@]} -eq 0 ]; then
-              echo "::error::No package to checksum." >&2
-              exit 1
-            fi
-            sha256sum "${files[@]}"
-          ) > out/SHA256SUMS
-          cat out/notes.md out/SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: release
-          path: out/
-          if-no-files-found: error
-
-  npm:
-    name: Publish to npm
-    needs: [verify, build]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write # --provenance: npm shows which workflow run built the package
-    outputs:
-      published: ${{ steps.publish.outputs.published }}
-    env:
-      VERSION: ${{ needs.verify.outputs.version }}
-      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' && '1' || '' }}
-    steps:
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: release
-          path: out
-      - name: npm publish
-        id: publish
+      - uses: actions/checkout@v4
+      - id: v
+        name: app/package.json, src/service/version.js and the tag say the same version
         shell: bash
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }} # .npmrc from setup-node reads it
+          FEED: ${{ vars.MORSE_UPDATE_URL }}
         run: |
-          TAG=latest
-          case "$VERSION" in *-*) TAG=next ;; esac # 1.0.0-beta.1 doesn't become what npm install gets
-          if [ -n "$DRY_RUN" ]; then
-            npm publish "out/morse-cli-$VERSION.tgz" --dry-run --access public --tag "$TAG"
-            echo "::notice::Dry run: npm publish --dry-run only."
-          elif [ -z "$HAS_NPM_TOKEN" ]; then
-            echo "::notice title=npm skipped::No NPM_TOKEN secret, so morse-cli $VERSION was not published to npm. Add the secret (docs/dev/releasing.md) and re-run this job."
-          elif [ "$(npm view "morse-cli@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
-            echo "::notice::morse-cli $VERSION is already on npm."
-            echo "published=1" >> "$GITHUB_OUTPUT"
-          else
-            npm publish "out/morse-cli-$VERSION.tgz" --provenance --access public --tag "$TAG"
-            echo "published=1" >> "$GITHUB_OUTPUT"
-          fi
+          app=$(node -p "require('./app/package.json').version")
+          svc=$(node --input-type=module -e "import('./src/service/version.js').then(m => console.log(m.VERSION))")
+          echo "app $app, service $svc, ref $GITHUB_REF_NAME"
+          [ "$app" = "$svc" ] || { echo "::error::app/package.json ($app) and src/service/version.js ($svc) differ"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$app" ]; then echo "::error::tag $GITHUB_REF_NAME isn't v$app"; exit 1; fi
+          case "$FEED" in https://*) ;; *) echo "::error::set the MORSE_UPDATE_URL variable to the feed's https:// address"; exit 1;; esac
+          echo "version=$app" >> "$GITHUB_OUTPUT"
 
-  release:
-    name: GitHub release
-    needs: [verify, build, npm]
-    runs-on: ubuntu-latest
-    timeout-minutes: 90 # waits for the Morse Desktop builds
-    permissions:
-      contents: write # the release
-      actions: read # the Morse Desktop run and its files
-    env:
-      VERSION: ${{ needs.verify.outputs.version }}
-      TAG: ${{ github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
-      NPM_PUBLISHED: ${{ needs.npm.outputs.published }}
+  build:
+    name: Build (${{ matrix.os }})
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          persist-credentials: false # nothing here pushes; gh uses GH_TOKEN
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install the packaging tools
+        run: npm ci
+        working-directory: app
+      # app/ui (the built pages) is committed, so the private design kit isn't needed here.
+      - name: Package
+        working-directory: app
+        shell: bash
+        env:
+          MORSE_UPDATE_URL: ${{ vars.MORSE_UPDATE_URL }}
+          GH_TOKEN: ""                       # electron-builder never publishes; scripts/upload-feed.mjs does
+          # macOS: signing and notarization. Empty secrets leave the package unsigned.
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Windows: signing.
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
+        run: npm run dist
+      - uses: actions/upload-artifact@v4
         with:
-          name: release
-          path: out
-      - name: Morse Desktop downloads
-        shell: bash
-        run: |
-          mkdir -p desktop
-          if [ ! -f .github/workflows/release-desktop.yml ]; then
-            echo "No release-desktop.yml at this tag: the release has no Morse Desktop downloads."
-            exit 0
-          fi
-          if [ -n "$DRY_RUN" ]; then
-            echo "Dry run: not waiting for Morse Desktop (it runs on tags)."
-            exit 0
-          fi
-          # The tag started release-desktop.yml too. Wait for it, then take its files.
-          RUN=""
-          for i in $(seq 1 20); do
-            RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release-desktop.yml --event push --limit 20 --json databaseId,headSha \
-              --jq "[.[] | select(.headSha == \"$GITHUB_SHA\")][0].databaseId // empty")
-            [ -n "$RUN" ] && break
-            sleep 15
-          done
-          if [ -z "$RUN" ]; then
-            echo "::warning::No Morse Desktop run for $TAG: the release has no desktop downloads."
-            exit 0
-          fi
-          gh run watch "$RUN" --repo "$GITHUB_REPOSITORY" --interval 60 --exit-status > /dev/null \
-            || echo "::warning::The Morse Desktop run failed: https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN. Attaching whatever it built."
-          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --pattern "morse-desktop-*" --dir desktop || true
-          find desktop -type f -exec mv {} out/ \;
-          ls -l out
-      - name: Notes
-        shell: bash
-        run: |
-          {
-            cat out/notes.md
-            echo
-            echo "### Get it"
-            echo
-            if [ -n "$NPM_PUBLISHED" ]; then echo "- The \`morse\` command: \`npm install -g morse-cli@$VERSION\`"; fi
-            ls out | grep -qiE '\.(AppImage|dmg|exe)$' && echo "- Morse: the \`.AppImage\` (Linux), \`.dmg\` (macOS) and \`.exe\` (Windows) below"
-            echo
-            echo "SHA-256:"
-            echo
-            echo '```'
-            (cd out && sha256sum $(ls | grep -vE '^(notes\.md|SHA256SUMS)$'))
-            echo '```'
-          } > notes-full.md
-          cat notes-full.md
-      - name: Make or update the release
-        shell: bash
-        run: |
-          FILES=$(ls out/* | grep -vE '/(notes\.md|SHA256SUMS)$')
-          PRE=""
-          case "$VERSION" in *-*) PRE="--prerelease" ;; esac
-          if [ -n "$DRY_RUN" ]; then
-            echo "Dry run. Would release Morse $VERSION ($TAG) with:"
-            echo "$FILES"
-            exit 0
-          fi
-          # release-desktop.yml may have made a draft for this tag already.
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Morse $VERSION" --notes-file notes-full.md $PRE \
-              || gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
-          fi
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Morse $VERSION" --notes-file notes-full.md $PRE
-          gh release upload "$TAG" $FILES --repo "$GITHUB_REPOSITORY" --clobber
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
-          echo "::notice title=Released::https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG."
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: env.DRY_RUN == '1'
-        with:
-          name: dry-run-release
+          name: morse-${{ needs.check.outputs.version }}-${{ runner.os }}
           path: |
-            out/
-            notes-full.md
+            app/dist/release/*.dmg
+            app/dist/release/*.zip
+            app/dist/release/*.exe
+            app/dist/release/*.AppImage
+            app/dist/release/*.blockmap
+            app/dist/release/latest*.yml
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Upload to the update feed
+    needs: [check, build]
+    if: github.event_name == 'push' || inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Add required reviewers to this environment (Settings → Environments) to approve each release by hand.
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: morse-${{ needs.check.outputs.version }}-*
+          path: release
+          merge-multiple: true
+      - name: Upload (packages first, latest*.yml last)
+        env:
+          FEED_S3_BUCKET: ${{ vars.FEED_S3_BUCKET }}
+          FEED_S3_PREFIX: ${{ vars.FEED_S3_PREFIX }}
+          FEED_S3_ENDPOINT: ${{ vars.FEED_S3_ENDPOINT }}
+          AWS_REGION: ${{ vars.FEED_S3_REGION || 'auto' }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.FEED_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.FEED_S3_SECRET_ACCESS_KEY }}
+        run: |
+          ls -la release
+          node app/scripts/upload-feed.mjs release
+      - name: Check the feed answers with this version
+        env:
+          FEED: ${{ vars.MORSE_UPDATE_URL }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          for f in latest.yml latest-mac.yml latest-linux.yml; do
+            got=$(curl -fsSL "${FEED%/}/$f" | sed -n 's/^version: //p')
+            echo "$f: $got"
+            [ "$got" = "$VERSION" ] || { echo "::error::$f says $got, not $VERSION"; exit 1; }
+          done

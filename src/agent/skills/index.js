@@ -1,0 +1,60 @@
+// The skills Morse gives the model, and the one place they are read from.
+//
+// A "skill" is a self-contained teaching document (a Markdown file beside this
+// one) that the agent reads when it needs that knowledge: the Morse Backend,
+// native code, and the program capability. They ride in the model's
+// instructions after the briefing (instructions.js instructionsText, and the
+// local runner's developer message), each under a "SKILL:" heading the
+// briefing points at. Add a skill here and every runner, and Morse's server,
+// picks it up.
+
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+
+const DIR = fileURLToPath(new URL(".", import.meta.url));
+
+// The catalogue. `when` is the one-line trigger the briefing shows.
+export const SKILLS = [
+  {
+    id: "morse-backend",
+    title: "the Morse Backend",
+    file: "morse-backend.md",
+    when: "the feature needs a server, storage, background work or pushes",
+  },
+  {
+    id: "morse-native",
+    title: "changing a native app's running code",
+    file: "morse-native.md",
+    when: "the feature hooks, calls or replaces functions in a native program",
+  },
+  {
+    id: "morse-program",
+    title: "the program capability (tabs)",
+    file: "morse-program.md",
+    when: "the feature must list, open, close or focus the program's own tabs at runtime",
+  },
+];
+
+// How the briefing points at one skill: by its heading in the instructions.
+export function skillRef(id) {
+  const s = SKILLS.find((x) => x.id === id);
+  return `the "SKILL: ${s ? s.title : id}" section below`;
+}
+
+export function skillPath(skill) {
+  return path.join(DIR, skill.file);
+}
+
+export function readSkill(skill) {
+  return readFileSync(skillPath(skill), "utf8");
+}
+
+// Every skill as one block of text, for the end of the model's instructions.
+export function skillsText() {
+  return SKILLS
+    .map((s) => `===== SKILL: ${s.title} =====\n\n${readSkill(s)}`)
+    .join("\n\n");
+}
+
+export default { SKILLS, skillRef, skillPath, readSkill, skillsText };

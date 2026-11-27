@@ -1,0 +1,841 @@
+// Sessions: one per time the person opens Morse over an app.
+//
+// A session holds the target, its dossier (loaded or built in the background
+// from the moment the overlay opens), the adapter sessions it attached (lazily,
+// the first time the agent needs one), the agent run for the request being
+// worked on, and at most ONE live preview. Each request is one runAgent run in
+// the session's workspace; src/agent carries the conversation across them. It turns the agent's raw event
+// stream into the events the overlay draws, and it owns keep / undo / cancel.
+//
+// Invariants:
+//   - At most one preview is applied per session. A new preview replaces the
+//     old one; it never stacks on it.
+//   - After cancel, close or keep, nothing the old agent run does can change
+//     the app: every capability handed to the agent checks its generation.
+//   - Closing a session (or the service) reverts its unsaved preview and every
+//     exploratory hook, and lets go of its adapter attachments (shared with
+//     the watcher; the last one out detaches).
+//   - A kept mod is handed to the watcher, which owns it from then on, so it
+//     outlives this session and is not applied twice.
+//
+// Usage reports (src/telemetry): overlay_opened, request_sent, and one
+// run_finished per request once its outcome is known: kept, undone, failed,
+// cancelled, no_change (finished without a change), revised (the person asked
+// for a change to it) or abandoned (closed without Keep or Undo). Only coarse
+// facts go: never the request, the app's name, its window or anything in it.
+
+import path from "node:path";
+import { promises as fs } from "node:fs";
+import { paths } from "../shared/paths.js";
+import { RpcError, RPC } from "./errors.js";
+import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/index.js";
+
+// ---------------------------------------------------------------- feature permissions
+// What a Morse Backend feature asks for in feature.json permissions: the sites
+// it connects to and the secrets it uses. The first deploy that asks for any
+// asks the person first, with the overlay's permission prompt; what they
+// allowed is kept per feature (~/.morse/backend/granted.json, 0600), so a
+// later deploy that asks for nothing new goes ahead, and one that asks for
+// more asks again, for the new ones only.
+const grantsFile = () => path.join(paths.backend, "granted.json");
+async function readGrants() {
+  try { const v = JSON.parse(await fs.readFile(grantsFile(), "utf8")); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
+async function saveGrant(id, { hosts, secrets }) {
+  const all = await readGrants();
+  const was = all[id] || {};
+  all[id] = { hosts: [...new Set([...(was.hosts || []), ...hosts])], secrets: [...new Set([...(was.secrets || []), ...secrets])] };
+  await fs.mkdir(paths.backend, { recursive: true, mode: 0o700 });
+  const tmp = `${grantsFile()}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(all, null, 2), { mode: 0o600 });
+  await fs.rename(tmp, grantsFile());
+}
+/** The id, title, hosts and secrets a feature folder's feature.json asks for (the backend checks the rest). */
+export async function featureAsks(dir) {
+  let m = {};
+  try { m = JSON.parse(await fs.readFile(path.join(String(dir), "feature.json"), "utf8")) || {}; } catch {}
+  const list = (v, f) => [...new Set((Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && x.trim()).map(f))].slice(0, 32);
+  return {
+    id: typeof m.id === "string" && m.id ? m.id : path.basename(String(dir)),
+    title: typeof m.title === "string" && m.title.trim() ? oneLine(m.title, 80) : null,
+    hosts: list(m.permissions?.hosts, (h) => h.trim().toLowerCase()),
+    secrets: list(m.permissions?.secrets, (s) => s.trim().toLowerCase()),
+  };
+}
+
+const ADAPTER_FOR = { web: "web", native: "native", ui: "ui" };
+const MAX_REQUEST = 4000;
+
+// Plain words for the overlay, by tool. null: the tool shows itself another way
+// (report posts its own line; ask_user becomes a question).
+const TOOL_LABELS = {
+  target_info: "Looking at the app",
+  dossier: "Reading what Morse learned about this app",
+  web_inspect: "Looking at the page",
+  web_eval: "Trying something in the page",
+  native_inspect: "Looking inside the app",
+  native_hook: "Watching what the app does",
+  ui_tree: "Reading the app's controls",
+  ui_act: "Using the app's controls",
+  screenshot: "Looking at the screen",
+  backend_deploy_feature: "Setting up the Morse Backend",
+  backend_call: "Testing the Morse Backend",
+  backend_logs: "Reading the Morse Backend's log",
+  mod_preview: "Showing you the change",
+  mod_revert: "Taking the change back",
+  mod_save: "Naming the change",
+  report: null,
+  ask_user: null,
+  Read: "Reading its notes",
+  Write: "Writing code",
+  Edit: "Writing code",
+};
+export function toolLabel(name) {
+  const n = String(name || "");
+  if (n.startsWith("mcp__rea__")) return "Studying how the app works";
+  const bare = n.replace(/^mcp__morse__/, "");
+  return bare in TOOL_LABELS ? TOOL_LABELS[bare] : "Working";
+}
+
+// One line of text for the overlay: no control characters, bounded.
+export function oneLine(s, max = 200) {
+  const t = String(s ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  return t.length > max ? t.slice(0, max - 1).trimEnd() + "…" : t;
+}
+// The agent's final words for a turn, as a summary: the last paragraph.
+function summaryOf(text) {
+  const paras = String(text || "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  return oneLine(paras.pop() || "", 280);
+}
+// A mod title from the request it came from.
+export function titleFrom(request) {
+  const t = oneLine(request, 60);
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : "Change";
+}
+
+let counter = 0;
+const newId = () => `s${Date.now().toString(36)}${(counter++).toString(36)}`;
+
+export function createSessionManager({
+  comp, settings, credits = null, account = null, emit, notify = () => {}, log = () => {}, workRoot = paths.work, watcher = null, attachments,
+  idleMs = 30 * 60_000, dossierWaitMs = 20_000, telemetry = noopTelemetry(),
+}) {
+  const sessions = new Map();
+
+  async function open({ pid } = {}) {
+    if (pid != null && (!Number.isInteger(pid) || pid <= 0)) throw new RpcError("pid must be a positive integer", RPC.invalidParams);
+    let target;
+    try {
+      target = pid != null ? await comp.targets.fromPid(pid) : await comp.targets.frontmost();
+    } catch (e) {
+      telemetry.capture("overlay_opened", { ok: false, error_category: errorCategory(e) });
+      throw e;
+    }
+    const session = new Session({ target, comp, settings, credits, account, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry });
+    sessions.set(session.id, session);
+    session.beginDossier();
+    const mods = await comp.mods.forTarget(target).catch(() => []);
+    const caps = target.capabilities || {};
+    telemetry.capture("overlay_opened", { ...appFacts(target), ok: true, web_ok: !!caps.web?.ok, native_ok: !!caps.native?.ok, ui_ok: !!caps.ui?.ok, saved_changes: mods.length });
+    return { sessionId: session.id, target, capabilities: target.capabilities, mods };
+  }
+
+  function get(id) {
+    const s = sessions.get(id);
+    if (!s) throw new RpcError(`No session ${id}`, RPC.noSession);
+    s.lastUsed = Date.now();
+    return s;
+  }
+
+  async function close(id) {
+    const s = sessions.get(id);
+    if (!s) return { ok: true };
+    sessions.delete(id);
+    await s.dispose();
+    return { ok: true };
+  }
+
+  // Sessions the person walked away from: closed after idleMs with no turn
+  // running and nothing waiting on them.
+  async function sweep(now = Date.now()) {
+    for (const [id, s] of sessions) if (!s.busy && now - s.lastUsed > idleMs) await close(id).catch((e) => log("sweep", e?.message || e));
+  }
+
+  async function closeAll() {
+    const all = [...sessions.keys()];
+    await Promise.all(all.map((id) => close(id).catch((e) => log("close", id, e?.message || e))));
+  }
+
+  return {
+    open, get, close, sweep, closeAll,
+    has: (id) => sessions.has(id),
+    list: () => [...sessions.values()].map((s) => s.info()),
+    count: () => sessions.size,
+    // In the middle of something: a turn running, a prompt waiting on the
+    // person, or a change on the app that is neither kept nor undone.
+    working: () => [...sessions.values()].filter((s) => s.busy || s.preview).length,
+  };
+}
+
+class Session {
+  constructor({ target, comp, settings, credits = null, account = null, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry = noopTelemetry() }) {
+    this.attachments = attachments;
+    this.telemetry = telemetry;
+    this.run = null;                // the request being worked on, for run_finished (see track*)
+    this.id = newId();
+    this.target = target;
+    this.comp = comp;
+    this.settings = settings;
+    this.credits = credits;          // Morse's models charge their runs here (run locally)
+    this.account = account;          // the Morse account: Morse's models run through Morse's server
+    this._emit = (event) => emit(this.id, event);
+    this.notify = notify;
+    this.log = log;
+    this.watcher = watcher;
+    this.dossierWaitMs = dossierWaitMs;
+    this.workspace = path.join(workRoot, this.id);
+    this.state = "idle";
+    this.lastUsed = Date.now();
+
+    this.dossier = null;
+    this._dossierP = null;
+    this._life = new AbortController();  // aborted when the session closes
+    this._adapters = new Map();     // name -> Promise<{ session, release }>
+    this._probes = [];              // exploratory hooks outside the preview: { sess, handle }
+    this._prompts = new Map();      // id -> { kind: "permission"|"question", resolve, withSecrets? }
+    this.preview = null;            // { id, mod, tx, sessions }
+    this._previews = 0;
+    this._kept = [];                // kept previews the watcher couldn't take over yet; reverted on close
+    this._features = new Set();     // Morse Backend features this session's agent deployed new; removed unless kept
+
+    this.agent = null;              // the runAgent run working on the current request
+    this._abort = null;
+    this.gen = 0;                   // bumped on cancel / keep / close: stale agent calls are refused
+    this.turn = false;              // a request is being worked on
+    this.history = [];              // { text, at }
+    this._notes = [];               // what the person did since the agent last heard from us
+    this._lastLabel = "";
+    this._promptSeq = 0;
+    this._turns = 0;
+    this._refused = new Set();      // adapters whose permission the person refused
+    this._reopened = new Set();     // adapters the person let Morse reopen the app for
+    this._closed = false;
+  }
+
+  get busy() { return this.turn || this._prompts.size > 0; }
+
+  info() {
+    return { id: this.id, target: { id: this.target.id, name: this.target.name, pid: this.target.pid }, state: this.state,
+      requests: this.history.length, hasPreview: !!this.preview, preview: this.preview ? { title: this.preview.mod.title } : null };
+  }
+
+  emit(event) {
+    // A prompt waiting on the person stays the session's state while the agent
+    // keeps reporting work (it calls tools in parallel).
+    const waiting = this._prompts?.size && (event.type === "progress" || event.type === "tool");
+    if (!waiting) this.state = nextState(this.state, event);
+    this.lastUsed = Date.now();
+    this._emit(event);
+  }
+
+  // ---------------------------------------------------------------- dossier
+  beginDossier() {
+    this._dossierP = (async () => {
+      try {
+        // Closing the session stops a REA pass still running for it.
+        this.dossier = (await this.comp.rea.loadDossier(this.target)) || (await this.comp.rea.buildDossier(this.target, { signal: this._life.signal }));
+      } catch (e) {
+        this.log("dossier", this.target.name, e?.message || e); // the agent can still dig in with the inspect tools
+      }
+      return this.dossier;
+    })();
+  }
+
+  // Wait for the dossier, but never longer than dossierWaitMs: the agent can
+  // ask REA itself.
+  async waitDossier() {
+    if (this.dossier || !this._dossierP) return this.dossier;
+    let timer;
+    const settled = await Promise.race([
+      this._dossierP.then(() => true),
+      new Promise((r) => { timer = setTimeout(() => r(false), this.dossierWaitMs); timer.unref?.(); }),
+    ]);
+    clearTimeout(timer);
+    if (!settled) this.log("dossier", "still building; starting without it");
+    return this.dossier;
+  }
+
+  // ---------------------------------------------------------------- adapters
+  // The adapter session for `name`, attached the first time it is asked for.
+  adapter(name) {
+    // An adapter attached to a process that has since exited is no use: follow
+    // the reopened app first (or say it is gone).
+    if (!this.appAlive()) return this.followApp().then(() => this.adapter(name));
+    if (!this._adapters.has(name)) {
+      const p = this._attach(name);
+      this._adapters.set(name, p);
+      p.catch(() => { if (this._adapters.get(name) === p) this._adapters.delete(name); });
+    }
+    return this._adapters.get(name).then((lease) => lease.session);
+  }
+
+  async _attach(name) {
+    const adapter = this.comp.adapters.get(name);
+    if (!adapter) throw new RpcError(`Morse has no ${name} adapter`, RPC.unsupported);
+    await this.followApp();
+    let probe = await adapter.probe(this.target);
+    if (!probe.ok && probe.needsRelaunch && probe.relaunch) {
+      const refused = new RpcError(`The person chose not to reopen ${this.target.name}, so Morse can't change its page. Try the ui or native tools.`, RPC.permission);
+      // A no stands for the rest of the session: don't ask again.
+      if (this._refused.has(name)) throw refused;
+      if (!(await this.askPermission({ kind: "relaunch", app: this.target.name, message: probe.reason, again: true }))) { this._refused.add(name); throw refused; }
+      this._reopened.add(name);
+      this.emit({ type: "progress", line: `Reopening ${oneLine(this.target.name, 60)}` });
+      await this.relaunch(probe.relaunch, adapter);
+      probe = await adapter.probe(this.target);
+    }
+    if (!probe.ok) throw new RpcError(probe.reason || `Can't reach this app through ${name}`, RPC.unsupported);
+    if (this._closed) throw new RpcError("This session is closed", RPC.noSession);
+    // Shared with the watcher and other sessions on this app (see attach.js).
+    const lease = await this.attachments.acquire(this.target, name);
+    if (this._closed) { await lease.release(); throw new RpcError("This session is closed", RPC.noSession); }
+    const offs = [];
+    const on = (ev, fn) => { const off = lease.session.on?.(ev, fn); if (typeof off === "function") offs.push(off); };
+    on("detached", () => this._adapters.delete(name));
+    // ui overlays reach the shell from the attachment pool (attach.js), whoever applied them.
+    return { session: lease.session, release: async () => { offs.forEach((f) => f()); await lease.release(); } };
+  }
+
+  // Is the app's process still running? (The targets area answers; without a
+  // way to tell, it is taken to be.)
+  appAlive() {
+    if (!Number.isInteger(this.target?.pid) || typeof this.comp.targets?.alive !== "function") return true;
+    try { return this.comp.targets.alive(this.target.pid) !== false; } catch { return true; }
+  }
+
+  // When the app's process is gone (it was closed, or a change crashed it) and
+  // the person has opened it again, the session follows the new process of the
+  // same executable, as it does after a relaunch. Adapters still attached to
+  // the old process are dropped. With no new process, say so plainly.
+  async followApp() {
+    const old = this.target;
+    if (this.appAlive()) return false;
+    const alive = (pid) => this.comp.targets.alive(pid);
+    let next = null;
+    try {
+      const running = typeof this.comp.targets.list === "function" ? await this.comp.targets.list() : [];
+      // The same app, in this desktop session (not one showing on another display).
+      const here = (pid) => typeof this.comp.targets.sameSession !== "function" || this.comp.targets.sameSession(pid) !== false;
+      const same = (running || []).find((t) => t && t.pid !== old.pid && ((old.exe && t.exe === old.exe) || (old.id && t.id === old.id)) && here(t.pid));
+      if (same) next = typeof this.comp.targets.fromPid === "function" ? await this.comp.targets.fromPid(same.pid).catch(() => same) : same;
+    } catch {}
+    if (!next || !Number.isInteger(next.pid) || !alive(next.pid)) {
+      throw new RpcError(`${old.name || "The app"} is not running any more (process ${old.pid} exited${this.preview || this._probes.length ? "; a native change Morse made to it may have crashed it" : ""}). Ask the person to open it again (ask_user), then carry on: Morse follows the new process by itself.`, RPC.unsupported);
+    }
+    for (const [name, p] of [...this._adapters]) {
+      this._adapters.delete(name);
+      p.then((lease) => lease.release()).catch(() => {});
+    }
+    this._probes = [];
+    if (this.preview) { this.preview = null; this.log("follow", "the previewed process is gone; the preview went with it"); }
+    this.target = next;
+    this.notify("target.changed", { sessionId: this.id, target: next });
+    this.emit({ type: "progress", line: `Following the reopened ${oneLine(next.name || "app", 60)}` });
+    return true;
+  }
+
+  // The one-time relaunch the web adapter offers when a running app exposes no
+  // debugging endpoint, done only after the person said yes: the targets area
+  // closes the app and starts it again with the adapter's arguments, and the
+  // session follows the new process.
+  async relaunch(spec, adapter) {
+    let next;
+    try {
+      next = await this.comp.targets.relaunch(this.target, spec, { ready: async (t) => (await adapter.probe(t)).ok });
+    } catch (e) {
+      // The app Morse closed is gone either way: follow whatever runs now.
+      if (e?.data?.target) { this.target = e.data.target; this.notify("target.changed", { sessionId: this.id, target: this.target }); }
+      throw e;
+    }
+    this.target = next;
+    this.notify("target.changed", { sessionId: this.id, target: next });
+  }
+
+  // ---------------------------------------------------------------- prompts
+  prompt(kind, event, extra = {}) {
+    const id = `${kind[0]}${this.id}.${++this._promptSeq}`;
+    return new Promise((resolve) => {
+      this._prompts.set(id, { kind, resolve, ...extra });
+      this.emit({ ...event, id });
+    });
+  }
+  askPermission(permission) { return this.prompt("permission", { type: "permission", permission }).then((v) => v === true); }
+  // A feature's permission prompt: { grant, secrets } (the values the person typed for the secrets it named).
+  askFeature(permission) {
+    return this.prompt("permission", { type: "permission", permission }, { secretNames: permission.secrets || [] })
+      .then((v) => (v && typeof v === "object" ? v : { grant: v === true, secrets: {} }));
+  }
+  ask({ question, choices } = {}) {
+    return this.prompt("question", {
+      type: "question", question: oneLine(question, 400),
+      ...(Array.isArray(choices) && choices.length && { choices: choices.slice(0, 8).map((c) => oneLine(c, 80)) }),
+    });
+  }
+
+  // { id, grant, secrets? } answers a permission; { id, answer } answers a
+  // question. Without an id, the oldest prompt waiting. secrets: the values
+  // for a feature's secrets, only the names its prompt asked for.
+  answer({ id, grant, answer, secrets } = {}) {
+    if (id != null && typeof id !== "string") throw new RpcError("id must be a string", RPC.invalidParams);
+    const key = id ?? this._prompts.keys().next().value;
+    const slot = key != null && this._prompts.get(key);
+    if (!slot) throw new RpcError("No question is waiting", RPC.app);
+    this._prompts.delete(key);
+    this.state = "working";
+    if (slot.kind === "permission" && slot.secretNames) {
+      const typed = {};
+      if (grant === true && secrets && typeof secrets === "object") {
+        for (const name of slot.secretNames) if (typeof secrets[name] === "string" && secrets[name].trim()) typed[name] = secrets[name].trim().slice(0, 8192);
+      }
+      slot.resolve({ grant: grant === true, secrets: typed });
+    } else if (slot.kind === "permission") slot.resolve(grant === true);
+    else slot.resolve(answer == null ? "" : oneLine(answer, 2000));
+    return { ok: true };
+  }
+
+  // ---------------------------------------------------------------- what the agent gets
+  // `deps` for runAgent. Each capability is bound to the generation it was
+  // made in; after cancel / keep / close it refuses to act.
+  agentDeps(request) {
+    const gen = this.gen;
+    const live = () => {
+      if (gen !== this.gen || this._closed) throw new RpcError("This request was stopped", RPC.cancelled);
+    };
+    const web = async () => { live(); return this.adapter("web"); };
+    const native = async () => { live(); return this.adapter("native"); };
+    const ui = async () => { live(); return this.adapter("ui"); };
+    const track = (sess, res) => { if (res?.handle) this._probes.push({ sess, handle: res.handle }); return res; };
+
+    return {
+      sessionId: this.id,
+      workspace: this.workspace,
+      credits: this.credits,
+      account: this.account,
+      target: this.target,
+      // After a reopen the app is a new process; one that exited says so.
+      currentTarget: async () => {
+        try { await this.followApp(); }
+        catch (e) { return { ...this.target, running: false, note: e?.message || String(e) }; }
+        return this.target;
+      },
+      dossier: this.dossier,
+      currentDossier: () => this.dossier,  // the pass may finish after the run started
+      ask: (q) => { live(); return this.ask(q); },
+      sessions: {
+        web: {
+          inspect: async (q) => (await web()).inspect(q || {}),   // { what?, selector?, at?, fields? }: the adapter reads it
+          eval: async (expression) => (await web()).inspect({ what: "eval", expression: String(expression) }),
+        },
+        native: {
+          inspect: async (q) => (await native()).inspect(nativeQuery(q)),
+          hook: async (spec) => { const s = await native(); return track(s, await s.apply({ kind: "native", target: spec.target, action: spec.action })); },
+        },
+        ui: {
+          tree: async (q = {}) => uiTree(await ui(), q),
+          act: async ({ kind, path: where, value } = {}) => {
+            const s = await ui();
+            return track(s, await s.apply({ kind: "ui", automation: { kind, path: where, ...(value !== undefined && { value }) } }));
+          },
+          // The page itself when the web adapter is attached (a real capture);
+          // otherwise the ui adapter, which says why when it can't.
+          screenshot: async () => {
+            const s = this._adapters.has("web") ? await web() : await ui();
+            try { return await s.inspect({ what: "screenshot" }); }
+            catch (e) { throw new RpcError(e?.reason || e?.message || "No screenshot is available for this app", RPC.unsupported); }
+          },
+        },
+      },
+      mods: {
+        list: async () => (await this.comp.mods.forTarget(this.target).catch(() => [])).map((m) => ({ id: m.id, title: m.title, request: m.request, active: m.active !== false, parts: m.parts })),
+        preview: async (parts) => { live(); return this.applyPreview(parts, { request, gen }); },
+        revert: async (handle) => {
+          live();
+          if (!this.preview || (handle != null && handle !== this.preview.id)) return { ok: true, reverted: false };
+          await this.revertPreview();
+          this.emit({ type: "progress", line: "Took the change back" });
+          return { ok: true, reverted: true };
+        },
+        // The person keeps a change, not the agent: mod_save names the live
+        // preview and leaves Keep to them.
+        save: async ({ title, parts } = {}) => {
+          live();
+          if (Array.isArray(parts) && parts.length && !this.preview) await this.applyPreview(parts, { request, gen });
+          if (!this.preview) throw new RpcError("Preview the change with mod_preview first; the person keeps it from the preview.", RPC.app);
+          if (title) this.preview.mod = { ...this.preview.mod, title: oneLine(title, 80) };
+          this.emit({ type: "preview", mod: this.preview.mod });
+          return { handle: this.preview.id, title: this.preview.mod.title, saved: false,
+            note: "The person now sees it with Keep, Change it and Undo. It is saved when they press Keep." };
+        },
+      },
+      backend: {
+        deployFeature: async (dir) => {
+          live();
+          // Sites and secrets it hasn't been allowed yet: ask the person first.
+          const asks = await featureAsks(dir);
+          const had = (await readGrants())[asks.id] || {};
+          const hosts = asks.hosts.filter((h) => !(had.hosts || []).includes(h));
+          const secrets = asks.secrets.filter((s) => !(had.secrets || []).includes(s));
+          if (hosts.length || secrets.length) {
+            const r = await this.askFeature({ kind: "feature", feature: asks.title || asks.id, hosts, secrets });
+            live();
+            if (!r.grant) {
+              throw new RpcError(`The person didn't allow ${asks.title || asks.id} to ${[hosts.length && `connect to ${hosts.join(", ")}`, secrets.length && `use ${secrets.join(", ")}`].filter(Boolean).join(" or ")}. Build it without that, or say plainly what is missing.`, RPC.permission);
+            }
+            if (Object.keys(r.secrets).length && typeof this.comp.backend.setSecrets === "function") await this.comp.backend.setSecrets(r.secrets);
+            await saveGrant(asks.id, { hosts, secrets });
+          }
+          const before = new Set(((await this.comp.backend.features?.().catch(() => null)) || []).map((f) => f?.id || f));
+          const r = await this.comp.backend.deployFeature(dir);
+          const id = r?.id || path.basename(String(dir));
+          if (!before.has(id)) this._features.add(id);
+          return r;
+        },
+        call: ({ feature, path: p = "/", method, body, headers } = {}) => { live(); return this.comp.backend.call(feature, p, { method, body, headers }); },
+        logs: (args = {}) => this.comp.backend.logs(typeof args === "string" ? args : args.feature),
+      },
+    };
+  }
+
+  async sessionsFor(parts) {
+    const out = {};
+    for (const part of parts || []) {
+      const name = ADAPTER_FOR[part?.kind];
+      if (name && !out[name]) out[name] = await this.adapter(name);
+    }
+    return out;
+  }
+
+  // Apply parts as THE live preview, replacing any earlier one.
+  async applyPreview(parts, { request, gen }) {
+    if (!Array.isArray(parts) || !parts.length) throw new RpcError("A preview needs at least one part", RPC.invalidParams);
+    const sessions = await this.sessionsFor(parts);
+    const mod = this.comp.mods.create({ target: this.target, request, title: titleFrom(request), parts });
+    // Exploratory hooks were for finding the change; the preview is the change.
+    await this.revertProbes();
+    if (this.preview) await this.revertPreview();
+    const tx = await this.comp.mods.apply(mod, sessions, this.comp.backend.forMods);
+    if (gen !== this.gen || this._closed) {
+      await this.comp.mods.revert(tx, sessions).catch(() => {});
+      throw new RpcError("This request was stopped", RPC.cancelled);
+    }
+    this.preview = { id: `${this.id}.${++this._previews}`, mod, tx, sessions };
+    this.emit({ type: "preview", mod });
+    return { handle: this.preview.id, mod: { id: mod.id, title: mod.title, parts: mod.parts } };
+  }
+
+  async revertPreview() {
+    const p = this.preview;
+    if (!p) return { ok: true };
+    this.preview = null;
+    const r = await this.comp.mods.revert(p.tx, p.sessions).catch((e) => ({ ok: false, failures: [{ error: e?.message || String(e) }] }));
+    if (!r.ok) this.log("revert", p.mod.id, JSON.stringify(r.failures));
+    return r;
+  }
+
+  async revertProbes() {
+    const probes = this._probes.splice(0);
+    for (const { sess, handle } of probes.reverse()) { try { await sess.revert(handle); } catch (e) { this.log("revert probe", e?.message || e); } }
+  }
+
+  // ---------------------------------------------------------------- requests
+  async request({ text, attachments } = {}) {
+    if (typeof text !== "string" || !text.trim()) throw new RpcError("Say what you'd like changed", RPC.invalidParams);
+    if (text.length > MAX_REQUEST) throw new RpcError(`That request is too long (over ${MAX_REQUEST} characters)`, RPC.invalidParams);
+    if (attachments !== undefined && !Array.isArray(attachments)) throw new RpcError("attachments must be a list", RPC.invalidParams);
+    if (this.turn) throw new RpcError("Morse is still working on the last request", RPC.busy);
+    this.turn = true;
+    const turnId = ++this._turns;
+    this.history.push({ text, at: Date.now() });
+    // A request while a change is on screen asks for a change to it.
+    if (this.run?.ended) this.finishRun("revised");
+    const s0 = await this.settings.resolved().catch(() => ({}));
+    this.run = { turn: turnId, startedAt: Date.now(), runner: "openai", model: s0.model || "auto", toolCalls: 0, usage: null, ended: null };
+    this.telemetry.capture("request_sent", { ...appFacts(this.target), runner: this.run.runner, model: this.run.model, turn: turnId,
+      attachments: Array.isArray(attachments) ? attachments.length : 0, has_preview: !!this.preview });
+    this._lastLabel = "";
+    this.emit({ type: "progress", line: "Thinking" });
+
+    if (!this.dossier) {
+      this.emit({ type: "progress", line: "Learning how this app works" });
+      await this.waitDossier();
+    }
+    if (!this.turn || this._closed) return { ok: false, cancelled: true };   // cancelled while waiting
+
+    try {
+      // The last run saves its conversation as it ends; let it, so this one resumes it.
+      if (this._lastRun) await Promise.race([this._lastRun, new Promise((r) => setTimeout(r, 5000).unref?.())]);
+      if (!this.turn || this._closed) return { ok: false, cancelled: true };
+      // What the person did since the agent last heard from this session.
+      const notes = this._notes.splice(0);
+      const s = await this.settings.resolved();
+      await fs.mkdir(this.workspace, { recursive: true });
+      const abort = new AbortController();
+      this._abort = abort;
+      const agent = this.comp.agent.runAgent({
+        request: [...notes, text].join("\n\n"), attachments, signal: abort.signal, deps: this.agentDeps(text),
+        model: s.model && s.model !== "auto" ? s.model : undefined,
+      });
+      this.agent = agent;
+      this._lastRun = this.pump(agent, turnId);
+    } catch (e) {
+      this.runFailed({ message: e?.message || String(e) });
+      this.endTurn({ type: "error", message: oneLine(e?.message || e, 300) });
+      return { ok: false, error: e?.message || String(e) };
+    }
+    return { ok: true };
+  }
+
+  endTurn(event) {
+    this.turn = false;
+    this.emit(event);
+  }
+
+  // Forward one run's events. Only that run's own turn can be ended from here:
+  // a follow-up may already have started while this stream was closing.
+  async pump(agent, turnId) {
+    const mine = () => this.agent === agent && this.turn && this._turns === turnId;
+    try {
+      for await (const ev of agent) {
+        if (this.agent !== agent) break;
+        if (this._turns === turnId) this.forward(ev);   // a closing run's stragglers don't touch the next turn
+      }
+    } catch (e) {
+      if (mine()) { this.runFailed({ message: e?.message || String(e) }); this.endTurn({ type: "error", message: oneLine(e?.message || e, 300) }); }
+    } finally {
+      if (mine()) { this.runFailed({ message: "The agent stopped before it finished." }); this.endTurn({ type: "error", message: "The agent stopped before it finished." }); }
+      if (this.agent === agent) { this.agent = null; this._abort = null; }
+    }
+  }
+
+  // Raw agent events -> overlay events.
+  forward(ev) {
+    if (!ev || typeof ev.type !== "string") return;
+    switch (ev.type) {
+      case "progress": {
+        if (ev.partial) return;                       // token deltas; the turn's text arrives with done
+        const line = oneLine(ev.line ?? ev.text);
+        if (line) this.emit({ type: "progress", line });
+        return;
+      }
+      case "ready":
+        if (this.run && !this.run.ended) {
+          if (typeof ev.runner === "string") this.run.runner = ev.runner;
+          if (ev.model != null) this.run.model = ev.model;
+        }
+        return;
+      case "tool": {
+        if (this.run && !this.run.ended) this.run.toolCalls++;
+        const label = ev.label ? oneLine(ev.label, 80) : toolLabel(ev.name);
+        if (!label || label === this._lastLabel) return;
+        this._lastLabel = label;
+        this.emit({ type: "tool", name: String(ev.name).replace(/^mcp__\w+?__/, ""), label });
+        return;
+      }
+      case "done": {
+        if (!this.turn) return;
+        const summary = summaryOf(ev.summary ?? ev.turn);
+        const usage = ev.usage && typeof ev.usage === "object" ? { usage: ev.usage } : {};
+        this.runEnded(ev.usage);
+        // A change to keep or undo: its outcome comes with the person's choice.
+        if (!this.preview) this.finishRun("no_change");
+        this.endTurn(this.preview ? { type: "done", summary, mod: this.preview.mod, ...usage } : { type: "done", summary, ...usage });
+        return;
+      }
+      case "error":
+        if (!this.turn) return;
+        this.runFailed(ev);
+        this.endTurn({ type: "error", message: oneLine(ev.message || "The agent hit an error", 300),
+          ...(ev.hint ? { hint: oneLine(ev.hint) } : /Sign in to your Morse account/i.test(ev.message || "") && { hint: "Open Settings, Account, to sign in." }) });
+        return;
+      default:
+        return;                                       // preview/saved come from this session's own deps; ready/exit are plumbing
+    }
+  }
+
+  // Stop the agent for good and refuse anything its old run still tries.
+  async stopAgent() {
+    this.gen++;
+    const agent = this.agent;
+    this.agent = null;
+    this._abort?.abort();
+    this._abort = null;
+    if (agent) { try { await agent.cancel?.(); } catch (e) { this.log("cancel", e?.message || e); } }
+    for (const { kind, resolve } of this._prompts.values()) resolve(kind === "permission" ? false : "");
+    this._prompts.clear();
+  }
+
+  async cancel() {
+    this.turn = false;
+    this.finishRun("cancelled");
+    await this.stopAgent();
+    await this.revertPreview();
+    await this.revertProbes();
+    await this.removeNewFeatures();
+    this.emit({ type: "cancelled" });
+    return { ok: true };
+  }
+
+  // ---------------------------------------------------------------- usage reports
+  // The agent finished working on this request (its outcome may still wait on
+  // the person).
+  runEnded(usage) {
+    const r = this.run;
+    if (!r || r.ended) return;
+    r.ended = Date.now();
+    if (usage && typeof usage === "object") r.usage = usage;
+  }
+
+  runFailed(ev = {}) {
+    const r = this.run;
+    if (!r || r.ended) return;
+    this.runEnded(ev.usage);
+    const category = errorCategory(ev);
+    if (category === "out_of_credits") this.telemetry.capture("credits_ran_out", { ...appFacts(this.target), runner: r.runner, model: r.model });
+    this.finishRun(category === "cancelled" ? "cancelled" : "failed", category);
+  }
+
+  // One run_finished per request, with what it cost and what it brought in.
+  finishRun(outcome, category) {
+    const r = this.run;
+    if (!r) return;
+    this.run = null;
+    const ended = r.ended || Date.now();
+    const usage = r.usage || {};
+    const model = usage.model || r.model;
+    this.telemetry.capture("run_finished", {
+      ...appFacts(this.target), outcome, runner: r.runner, model,
+      ...runCost({ runner: r.runner, model, usage }),
+      duration_ms: Math.max(0, ended - r.startedAt),
+      steps: Number.isFinite(usage.steps) ? usage.steps : Number.isFinite(usage.turns) ? usage.turns : undefined,
+      tool_calls: r.toolCalls, turn: r.turn,
+      ...(outcome === "failed" && { error_category: category || "other" }),
+    });
+  }
+
+  // ---------------------------------------------------------------- keep / undo
+  async keep({ title } = {}) {
+    if (!this.preview) throw new RpcError("There's no change to keep", RPC.app);
+    if (title != null && typeof title !== "string") throw new RpcError("title must be a string", RPC.invalidParams);
+    // The person let Morse reopen the app to reach it; a kept change that
+    // needs that path is reopened the same way when they start the app again
+    // (the watcher, once per start). The prompt said so (permission.again).
+    const reopen = (this.preview.mod.parts || []).some((p) => this._reopened.has(ADAPTER_FOR[p?.kind]));
+    // A backend part's `dir` is the feature folder in this session's workspace,
+    // which goes when the session closes; the feature is deployed by now, and a
+    // saved mod names it by id.
+    const parts = (this.preview.mod.parts || []).map((p) => (p?.kind === "backend" ? (({ dir, ...rest }) => rest)(p) : p));
+    const mod = { ...this.preview.mod, parts, ...(title && { title: oneLine(title, 80) }), ...(reopen && { reopen: true }), active: true };
+    const saved = await this.comp.mods.save(mod);
+    for (const p of saved.parts || []) if (p?.kind === "backend") this._features.delete(p.feature);
+    this.turn = false;
+    await this.stopAgent();
+    // The watcher applies the kept mod with its own adapter sessions and owns it
+    // from now on. Only then is the preview taken down, so the app never
+    // flickers. If the watcher can't, the preview stays until this session
+    // closes and the watcher retries on its next pass.
+    let adopted = false;
+    if (this.watcher) {
+      try { adopted = await this.watcher.adopt(this.target, saved); } catch (e) { this.log("adopt", e?.message || e); }
+    }
+    if (adopted) await this.revertPreview();
+    else { this._kept.push(this.preview); this.preview = null; }
+    await this.revertProbes();
+    const kinds = (k) => (saved.parts || []).filter((p) => p?.kind === k).length;
+    this.telemetry.capture("change_kept", { ...appFacts(this.target), runner: this.run?.runner, model: this.run?.model,
+      web_parts: kinds("web"), native_parts: kinds("native"), ui_parts: kinds("ui"), backend_parts: kinds("backend") });
+    this.finishRun("kept");
+    this.emit({ type: "kept", mod: saved });
+    return saved;
+  }
+
+  // The Morse Backend features this session's agent deployed new, for a change
+  // the person did not keep: removed with their data, so Undo (or closing
+  // without Keep) leaves the person's server as it was. A feature a saved mod
+  // uses is never removed. Returns the ids removed.
+  async removeNewFeatures() {
+    if (!this._features.size) return [];
+    const saved = await this.comp.mods.list().catch(() => null);
+    if (!saved) return [];  // can't tell what is in use: keep everything
+    const used = new Set(saved.flatMap((m) => (m.parts || []).filter((p) => p?.kind === "backend").map((p) => p.feature)));
+    const removed = [];
+    for (const id of [...this._features]) {
+      this._features.delete(id);
+      if (used.has(id)) continue;
+      try { await this.comp.backend.removeFeature(id); removed.push(id); } catch (e) { this.log("remove feature", id, e?.message || e); }
+    }
+    return removed;
+  }
+
+  async undo() {
+    if (!this.preview) return { ok: true, reverted: false };
+    const mod = this.preview.mod;
+    const r = await this.revertPreview();
+    const removed = await this.removeNewFeatures();
+    this._notes.push(`(The person undid your change "${mod.title}"; it is no longer applied.${removed.length ? ` The Morse Backend feature${removed.length > 1 ? "s" : ""} you deployed for it (${removed.join(", ")}) and ${removed.length > 1 ? "their" : "its"} data were removed; deploy again if you need ${removed.length > 1 ? "them" : "it"}.` : ""})`);
+    this.telemetry.capture("change_undone", { ...appFacts(this.target), runner: this.run?.runner, model: this.run?.model });
+    this.finishRun("undone");
+    this.emit({ type: "reverted", ...(r.ok ? {} : { warning: "Part of the change couldn't be taken back. Restart the app to clear it." }) });
+    return { ok: true, reverted: true };
+  }
+
+  async dispose() {
+    if (this._closed) return;
+    this.finishRun(this.run?.ended ? "abandoned" : "cancelled");
+    this.turn = false;
+    await this.stopAgent();
+    this._closed = true;
+    this._life.abort();
+    await this.revertPreview();
+    for (const k of this._kept.splice(0)) await this.comp.mods.revert(k.tx, k.sessions).catch((e) => this.log("revert kept", e?.message || e));
+    await this.revertProbes();
+    await this.removeNewFeatures();
+    const all = await Promise.allSettled([...this._adapters.values()]);
+    this._adapters.clear();
+    for (const r of all) if (r.status === "fulfilled") await r.value.release();
+    await fs.rm(this.workspace, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(`${this.workspace}.agent.json`, { force: true }).catch(() => {}); // src/agent's conversation state
+  }
+}
+
+// The overlay cares about the latest state; this keeps `session.state` honest.
+function nextState(prev, event) {
+  switch (event.type) {
+    case "progress": case "tool": return "working";
+    case "question": return "question";
+    case "permission": return "permission";
+    case "preview": return "preview";
+    case "done": return event.mod ? "preview" : "done";
+    case "error": return "error";
+    case "cancelled": case "reverted": case "kept": return "idle";
+    default: return prev;
+  }
+}
+
+// ---------------------------------------------------------------- tool → adapter queries
+// native_inspect { symbol, module, address, read } -> the native adapter's query.
+export function nativeQuery(q = {}) {
+  if (q.what) return q;
+  if (q.read === "memory" || (q.address && !q.read)) return { what: "read", address: q.address, length: q.length };
+  if (q.read === "exports" || q.module) return { what: "exports", module: q.module, ...(q.symbol && { filter: q.symbol }) };
+  return { what: "modules" };
+}
+
+// ui_tree { role, query, depth } -> the ui adapter's tree or find.
+export async function uiTree(sess, q = {}) {
+  if (q.what) return sess.inspect(q);
+  if (q.query || q.role) return sess.inspect({ what: "find", text: q.query || q.role });
+  const r = await sess.inspect({ what: "tree" });
+  const depth = Number.isInteger(q.depth) && q.depth > 0 ? q.depth : 6;
+  const trim = (n, d) => (n && typeof n === "object" ? { ...n, children: d >= depth ? undefined : (n.children || []).map((c) => trim(c, d + 1)) } : n);
+  return r?.tree ? { ...r, tree: trim(r.tree, 0) } : r;
+}
