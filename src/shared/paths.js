@@ -23,5 +23,6 @@ export const paths = {
   backendFeatures: path.join(HOME, "backend", "features"),
   settings: path.join(HOME, "settings.json"),
   credits: path.join(HOME, "credits.json"),
+  account: path.join(HOME, "account.json"),     // the Morse account's session (0600)
   logs: path.join(HOME, "logs"),
 };

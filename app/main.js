@@ -8,7 +8,7 @@
 // app; closing the overlay (Esc, the shortcut again, Keep) closes it, which
 // puts back any change the person didn't keep.
 
-import { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, clipboard, session as electronSession, screen, protocol } from "electron";
+import { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, clipboard, session as electronSession, screen, protocol, shell } from "electron";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -84,6 +84,8 @@ function onNotification(method, params) {
     if (current) sendMods();
   } else if (method === "settings.changed") {
     syncHotkey(); applyLoginItem(params); refreshSettings(params);
+  } else if (method === "account.changed") {
+    sendAccount(params);
   } else if (method === "ui.overlay") {
     // An overlay part the ui adapter wants drawn over an app, moved, or removed:
     // the parts layer draws it in a window of its own over that app (parts.js).
@@ -198,7 +200,7 @@ function wireIpc() {
   });
   onOverlay("morse:undo", () => { if (sid()) quiet("session.undo", { sessionId: sid() }); });
   onOverlay("morse:close", () => hideOverlay());
-  onOverlay("morse:settings", () => openSettings());
+  onOverlay("morse:settings", ({ page }) => openSettings(page === "account" ? "account" : undefined));
   onOverlay("morse:interactive", ({ on }) => setClickThrough(overlay, !on));
   onOverlay("morse:ready", () => {});
   // The parts windows: a click on a part goes to the service, which does what
@@ -231,7 +233,25 @@ function wireIpc() {
     return next;
   });
   ipcMain.on("settings:set", (_e, patch) => { quiet("settings.set", patch && typeof patch === "object" ? patch : {}); });
-  ipcMain.on("settings:ready", () => refreshSettings());
+  ipcMain.on("settings:ready", () => { refreshSettings(); sendAccount(); });
+  // The Morse account, from the Morse window: each action is one service call;
+  // a Stripe page it returns opens in the browser. The answer is { ok, ... } or { error }.
+  ipcMain.handle("account:action", async (e, p = {}) => {
+    if (!settingsWin || e.sender !== settingsWin.webContents) return { error: "blocked" };
+    const { action } = p || {};
+    try {
+      let r;
+      if (action === "sendCode") r = await client.call("account.sendCode", { email: str(p.email, 320) || "" });
+      else if (action === "verify") r = await client.call("account.verify", { email: str(p.email, 320) || "", code: str(p.code, 20) || "" });
+      else if (action === "signOut") r = await client.call("account.signOut");
+      else if (action === "checkout") { r = await client.call("billing.checkout", { kind: str(p.kind, 10), key: str(p.key, 60) }); openHttps(r?.url); }
+      else if (action === "portal") { r = await client.call("billing.portal"); openHttps(r?.url); }
+      else if (action === "status") r = {};
+      else return { error: "unsupported" };
+      sendAccount();
+      return { ok: true, ...(r && typeof r === "object" ? r : {}) };
+    } catch (err) { return { error: err?.message || String(err) }; }
+  });
   ipcMain.on("tray:action", async (e, { action, id } = {}) => {
     try {
       if (action === "backend.start") await call("backend.start");
@@ -316,17 +336,31 @@ async function buildTrayMenu() {
 async function refreshTray() { if (tray && !tray.isDestroyed()) tray.setContextMenu(await buildTrayMenu()); }
 
 // ---- the Morse window --------------------------------------------------------
-function openSettings() {
-  if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.show(); settingsWin.focus(); return; }
+function openSettings(page) {
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    if (page) settingsWin.webContents.send("settings:page", { page });
+    settingsWin.show(); settingsWin.focus(); return;
+  }
   settingsWin = new BrowserWindow({
     width: 720, height: 600, resizable: false, title: "Morse", show: false,
     backgroundColor: "#0b0b0c", autoHideMenuBar: true,
     webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false },
   });
   settingsWin.removeMenu?.();
-  settingsWin.loadURL(SETTINGS_URL);
+  settingsWin.loadURL(page ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
   settingsWin.once("ready-to-show", () => settingsWin.show());
+  settingsWin.on("focus", () => sendAccount()); // back from paying in the browser: the new balance
   settingsWin.on("closed", () => (settingsWin = null));
+}
+// The account's state and what's for sale, for the Morse window's Account page.
+async function sendAccount(status) {
+  if (!settingsWin || settingsWin.isDestroyed()) return;
+  const [account, offers] = await Promise.all([status ? status : quiet("account.status"), quiet("billing.plans")]);
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("account:state", { account: account || null, offers: offers || null });
+}
+// Stripe's pages open in the person's browser, and only https ones.
+function openHttps(url) {
+  try { if (new URL(url).protocol === "https:") shell.openExternal(url); } catch {}
 }
 async function refreshSettings(next) {
   if (!settingsWin || settingsWin.isDestroyed()) return;

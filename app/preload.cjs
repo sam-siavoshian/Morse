@@ -17,10 +17,12 @@
 //   morse:render    { state, data }  screenshot harness only
 //   morse:state     { backend: { running, mode }, features }      the Morse Backend (Morse window)
 //   settings:state  settings         the current settings (Morse window)
+//   settings:page   { page }         show this page of the Morse window ("account")
+//   account:state   { account, offers }   the Morse account (account.status) and the plans and packs (billing.plans)
 //   tray:state      reserved
 // To the shell (window.morse.send):
 //   morse:submit { text } · morse:answer { id, answer } | { id, grant } · morse:keep { title? }
-//   morse:undo · morse:cancel · morse:close · morse:settings · morse:interactive { on }
+//   morse:undo · morse:cancel · morse:close · morse:settings { page? } · morse:interactive { on }
 //   morse:mod { action: "toggle"|"remove"|"share", id } · morse:ready
 //   morse:size { height }   the card's height in CSS px; the window shrinks to it
 //   tray:action { action: "backend.status"|"backend.start"|"backend.stop"|"feature.remove", id? }
@@ -28,18 +30,21 @@
 //   parts:click { id, key }  the person clicked element `key` of part `id` · parts:ready
 //   parts:shape { rects }    where the parts window has something drawn (CSS px); it takes clicks only there
 // window.morse.invoke("settings:set", patch) resolves with the new settings.
+// window.morse.invoke("account:action", { action: "sendCode", email } | { action: "verify", email, code }
+//   | { action: "signOut" } | { action: "checkout", kind, key } | { action: "portal" } | { action: "status" })
+//   resolves with { ok, ... } or { error }; checkout and portal open Stripe's page in the browser.
 const { contextBridge, ipcRenderer } = require("electron");
 
 const FROM_MAIN = new Set([
   "morse:open", "session.event", "morse:mods", "morse:show-mods", "morse:hide", "morse:parts",
-  "morse:render", "morse:state", "tray:state", "settings:state", "parts:result",
+  "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state",
 ]);
 const TO_MAIN = new Set([
   "morse:submit", "morse:cancel", "morse:answer", "morse:keep", "morse:undo",
   "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size",
-  "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape",
+  "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "account:action",
 ]);
-const INVOKE = new Set(["settings:set"]);
+const INVOKE = new Set(["settings:set", "account:action"]);
 
 contextBridge.exposeInMainWorld("morse", {
   platform: process.platform,

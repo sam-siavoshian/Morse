@@ -5,7 +5,11 @@ This page is checked against Morse's code. If they ever disagree,
 
 ## In short
 
-- There's no Morse account, and Morse runs no servers of its own.
+- A Morse account is optional. It's only for buying credits for Morse's
+  models. If you sign in, Morse's account service (hosted on Supabase) keeps
+  your email, your credits, and for each request the model used and how much
+  of it, never what you asked. Stripe handles paying, and Morse never sees your
+  card. Signed out, nothing goes there.
 - Morse sends nothing to the people who make Morse. No tracking, no ads, no
   crash reports.
 - Your saved features, their data and the Morse server stay on your computer.

@@ -7,10 +7,10 @@
 //   await credits.charge({ model, usage, note? }) -> { charged, balance }
 //   await credits.grant(amount, note)   -> { balance }   (a purchase, a refund, the starter credits)
 //
-// This ledger is the app's side only. Anyone can edit a file on their own
-// computer, so once Morse sells credits the balance that counts lives on
-// Morse's server, which also holds the OpenAI key and does the charging; this
-// file then mirrors it. Until that server exists, this is where credits live.
+// This is the ledger used while signed out. Signed in to a Morse account, runs
+// are charged to the account instead (src/account/credits.js picks). Anyone
+// can edit a file on their own computer, so only the account's credits are
+// ones Morse sells.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
