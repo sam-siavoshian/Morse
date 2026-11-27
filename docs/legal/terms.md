@@ -180,7 +180,7 @@ You must not:
 
 Morse and its licensors keep all rights in the app, the service, Morse's name and logos. These terms don't give you any of them except the licence above.
 
-Some parts of the app are open-source software from other people, under their own licences. Those licences apply to those parts, and nothing here limits your rights under them.
+Some parts of the app are other people's software, under their own licences. Those licences apply to those parts, and nothing here limits your rights under them.
 
 ## 13. Updates
 

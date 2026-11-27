@@ -142,7 +142,7 @@ test("the legal pages render the Markdown in docs/legal", async () => {
     const { title } = renderMarkdown(md);
     if (title) assert.ok(html[`${name}/index.html`].includes(`<h1>${title.replace(/&/g, "&amp;")}</h1>`), `${name} page lacks its heading`);
     const firstPara = md.split("\n\n").find(b => b.trim() && !b.startsWith("#"));
-    const words = firstPara.replace(/[*_`[\]()]/g, "").split(/\s+/).slice(0, 4).join(" ");
+    const words = firstPara.replace(/^>\s*/gm, "").replace(/[*_`[\]()]/g, "").split(/\s+/).slice(0, 4).join(" ");
     assert.ok(visibleText(html[`${name}/index.html`]).replace(/\s+/g, " ").includes(words), `${name} page lacks "${words}"`);
   }
 });
