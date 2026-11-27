@@ -35,7 +35,9 @@ To share from the terminal:
 morse mods export k3x9qa1b2c > lyrics.morse.json
 ```
 
-The other person adds it with `morse mods import lyrics.morse.json`.
+The other person adds it with `morse mods import lyrics.morse.json`. It
+arrives turned off. Nothing in it runs until they turn it on with
+`morse mods on <id>`.
 
 ## Before you add a shared feature
 

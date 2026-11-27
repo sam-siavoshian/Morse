@@ -11,7 +11,8 @@
 // createMorseServer with an injected `call(tool, args, signal)`.
 
 import { fileURLToPath } from "node:url";
-import { TOOL_DEFS, toolDef } from "./tools.js";
+import { readFileSync } from "node:fs";
+import { TOOL_DEFS, toolDef, resultText } from "./tools.js";
 import { toMcpResult, bridgeCall, ToolError } from "./bridge.js";
 
 export const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -45,10 +46,10 @@ export async function handleRpc(msg, { call, signal } = {}) {
       const name = params?.name;
       if (!toolDef(name)) return err(-32602, `Unknown tool: ${name}`);
       try {
-        return ok(toMcpResult(await call(name, params?.arguments || {}, signal)));
+        return ok(toMcpResult(await call(name, params?.arguments || {}, signal), name));
       } catch (e) {
         // A failed tool is a result the model reads and recovers from.
-        const text = e instanceof ToolError ? e.message : `Tool error: ${e?.message || e}`;
+        const text = resultText(name, e instanceof ToolError ? e.message : `Tool error: ${e?.message || e}`, { error: true });
         return ok({ content: [{ type: "text", text }], isError: true });
       }
     }
@@ -96,9 +97,14 @@ export function createMorseServer({ call, input = process.stdin, output = proces
 
 export async function main() {
   const socketPath = process.env.MORSE_BRIDGE_SOCKET;
-  const token = process.env.MORSE_BRIDGE_TOKEN;
+  // The token comes in a file Morse wrote (MORSE_BRIDGE_TOKEN_FILE), so it is
+  // never on a command line; MORSE_BRIDGE_TOKEN is kept for tests and hand runs.
+  let token = process.env.MORSE_BRIDGE_TOKEN;
+  if (!token && process.env.MORSE_BRIDGE_TOKEN_FILE) {
+    try { token = readFileSync(process.env.MORSE_BRIDGE_TOKEN_FILE, "utf8").trim(); } catch {}
+  }
   if (!socketPath || !token) {
-    process.stderr.write("morse mcp-server: MORSE_BRIDGE_SOCKET and MORSE_BRIDGE_TOKEN must be set\n");
+    process.stderr.write("morse mcp-server: MORSE_BRIDGE_SOCKET and MORSE_BRIDGE_TOKEN_FILE (or MORSE_BRIDGE_TOKEN) must be set\n");
     process.exit(2);
   }
   const srv = createMorseServer({ call: (tool, args, signal) => bridgeCall({ socketPath, token }, tool, args, signal) });

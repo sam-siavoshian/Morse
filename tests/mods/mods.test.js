@@ -237,3 +237,11 @@ test("backend part: a dir that is gone falls back to the deployed feature id", a
   assert.equal(r.feature, "archive");
   await assert.rejects(applyBackendPart({ kind: "backend", feature: "other", dir: "/gone/x" }, backend), /not deployed/);
 });
+
+test("an imported feature arrives turned off: its code runs only after the person turns it on", () => {
+  const json = exportMod({ ...webMod(), active: true });
+  const back = importMod(json);
+  assert.equal(back.ok, true);
+  assert.equal(back.mod.active, false);
+  assert.equal(importMod({ ...webMod(), active: true, reopen: true }).mod.reopen, undefined, "a shared file can't ask to reopen the app");
+});

@@ -71,7 +71,7 @@ async function ensureToken() {
   const file = path.join(paths.backend, "token");
   try { const t = (await fs.readFile(file, "utf8")).trim(); if (t) return t; } catch {}
   const t = crypto.randomBytes(32).toString("hex");
-  await fs.mkdir(paths.backend, { recursive: true });
+  await fs.mkdir(paths.backend, { recursive: true, mode: 0o700 });
   await fs.writeFile(file, t, { mode: 0o600 });
   await fs.chmod(file, 0o600).catch(() => {});
   return t;
@@ -171,8 +171,8 @@ async function startProcess(tok, s) {
   };
   if (!env.NODE_USE_ENV_PROXY && (e.HTTPS_PROXY || e.https_proxy)) env.NODE_USE_ENV_PROXY = "1";
   // Logs go to a file, not a pipe: the backend keeps running if the service restarts.
-  await fs.mkdir(paths.logs, { recursive: true });
-  const logFd = openSync(path.join(paths.logs, "backend.log"), "a");
+  await fs.mkdir(paths.logs, { recursive: true, mode: 0o700 });
+  const logFd = openSync(path.join(paths.logs, "backend.log"), "a", 0o600);
   let child;
   try {
     child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SERVER_ENTRY], { env, stdio: ["ignore", "pipe", logFd], windowsHide: true });
@@ -394,6 +394,7 @@ async function writeState(s) {
   const { _child, ...persist } = s;
   await fs.mkdir(paths.backend, { recursive: true });
   await fs.writeFile(stateFile(), JSON.stringify(persist), { mode: 0o600 });
+  await fs.chmod(stateFile(), 0o600).catch(() => {}); // it holds the token, even if an older file was looser
 }
 async function readState() { try { return JSON.parse(await fs.readFile(stateFile(), "utf8")); } catch { return null; } }
 function publicState() { return { url: state.url, token: state.token, port: state.port, mode: state.mode, pid: state.pid || null }; }

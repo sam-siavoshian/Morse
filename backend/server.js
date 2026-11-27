@@ -7,6 +7,9 @@
 import { loadConfig } from "./src/config.js";
 import { createServer, VERSION } from "./src/server.js";
 
+// Feature databases, blobs and code are the person's data: 0600 files, 0700 folders.
+if (process.platform !== "win32") process.umask(0o077);
+
 const config = loadConfig(process.env);
 config.log = (line) => process.stderr.write(`[morse-backend] ${line}\n`);
 

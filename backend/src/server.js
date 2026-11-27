@@ -41,7 +41,7 @@ export async function createServer(config) {
   let scheduler;
   const registry = new Registry({
     featuresDir: config.featuresDir, dataDir: config.dataDir, db,
-    secrets: config.secrets, transcribeCfg: config.transcribeCfg, env: config.env, log,
+    secrets: config.secrets, transcribeCfg: config.transcribeCfg, env: config.env, log, lookup: config.lookup,
     onPush: notify, onJobsChanged: () => scheduler?.wake(),
   });
   scheduler = new Scheduler({ db, registry, log, retryBaseMs: config.jobRetryBaseMs });

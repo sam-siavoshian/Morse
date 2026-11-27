@@ -228,7 +228,10 @@ the user already has (Claude Code, Codex; an API fallback) as a subprocess:
 ### Service API (`src/service`)
 
 One daemon per user, JSON-RPC 2.0 over a local socket
-(`~/.morse/service.sock`, a named pipe on Windows), 0600. Methods:
+(`~/.morse/service.sock`, a named pipe on Windows), 0600. Each connection
+first proves, both ways, that it holds a key only this user can read
+(`service.sock.key`, 0600; see `src/service/transport.js`), so another account
+can't use a Windows pipe or pose as one. Methods:
 
 `status` · `targets.frontmost` · `targets.list` · `session.open {pid?}` ·
 `session.request {sessionId, text, attachments?}` · `session.cancel` ·

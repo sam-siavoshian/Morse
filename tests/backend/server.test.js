@@ -162,12 +162,15 @@ test("one feature's crash does not disturb another; repeated crashes disable it"
 });
 
 test("hostile worker messages and bad response headers do not take the server down", async () => {
-  const src = `import { parentPort } from "node:worker_threads";
-    export function junk(q,r){ parentPort.postMessage(null); parentPort.postMessage({ type: "res-head", rid: 999, headers: null }); parentPort.postMessage({ type: "host-call", cid: 1, op: "kv.get", args: null }); r.json({ ok: 1 }); }
-    export function hdr(q,r){ r.json({ ok: 1 }, 200, { "x-bad": "a\\r\\nset-cookie: x=1" }); }
+  // A feature can no longer reach its worker's message port (the sandbox
+  // refuses node:worker_threads), so forged messages can't be sent at all.
+  const forged = await S.deploy("hostile-port", bundle("hostile-port", { routes: [route("GET", "/junk", "junk")] }, `import { parentPort } from "node:worker_threads";
+    export function junk(q,r){ parentPort.postMessage(null); r.json({ ok: 1 }); }`));
+  assert.equal(forged.ok, false);
+  assert.match(forged.errors.join(" "), /can't use "node:worker_threads"/);
+  const src = `export function hdr(q,r){ r.json({ ok: 1 }, 200, { "x-bad": "a\\r\\nset-cookie: x=1" }); }
     export function status(q,r){ r.json({ ok: 1 }, 99); }`;
-  await S.deploy("hostile", bundle("hostile", { routes: [route("GET", "/junk", "junk"), route("GET", "/hdr", "hdr"), route("GET", "/status", "status")] }, src));
-  assert.equal((await S.call("/f/hostile/junk")).status, 200);
+  await S.deploy("hostile", bundle("hostile", { routes: [route("GET", "/hdr", "hdr"), route("GET", "/status", "status")] }, src));
   assert.equal((await S.call("/f/hostile/hdr")).status, 500);
   assert.equal((await S.call("/f/hostile/status")).status, 500);
   assert.equal((await S.json("/health")).ok, true);
@@ -260,4 +263,13 @@ test("manifest validation reports every problem and loads nothing", async () => 
   assert.equal(out.ok, false);
   for (const re of [/method/, /reserved/, /hostname/, /capability/, /schedules\[0\]/]) assert.match(out.errors.join("\n"), re);
   assert.equal((await S.call("/f/bad/x")).status, 404);
+});
+
+test("the supervisor still shrugs off forged worker messages (defence behind the sandbox)", async () => {
+  await S.deploy("forge", bundle("forge", { routes: [route("GET", "/ok", "ok")] }, "export function ok(q,r){ r.json({ ok: 1 }); }"));
+  assert.equal((await S.call("/f/forge/ok")).status, 200);
+  const w = S.app.registry.get("forge").worker;
+  for (const m of [null, 42, { type: "res-head", rid: 999, headers: null }, { type: "host-call", cid: 1, op: "kv.get", args: null }, { type: "res-full", rid: "x" }]) w.emit("message", m);
+  assert.equal((await S.call("/f/forge/ok")).status, 200);
+  assert.equal((await S.json("/health")).ok, true);
 });

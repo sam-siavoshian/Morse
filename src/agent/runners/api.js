@@ -14,9 +14,10 @@
 
 import path from "node:path";
 import { promises as fs } from "node:fs";
-import { TOOL_DEFS, boundText } from "../tools.js";
+import { TOOL_DEFS, resultText } from "../tools.js";
 import { inWorkspace, ToolError } from "../bridge.js";
 import { skillsText } from "../skills/index.js";
+import { limiter, TOO_MANY_CALLS } from "../limits.js";
 
 export const name = "api";
 export const DEFAULT_MODEL = "claude-opus-5-5";
@@ -80,15 +81,16 @@ export function fileHandlers(workspace) {
   };
 }
 
-function resultContent(value) {
+function resultContent(value, tool) {
   if (value && typeof value === "object" && value.__image) {
     return [{ type: "image", source: { type: "base64", media_type: value.__image.mimeType, data: value.__image.data } }];
   }
-  return [{ type: "text", text: boundText(value === undefined ? null : value) }];
+  return [{ type: "text", text: resultText(tool, value) }];
 }
 
 export async function runApi(ctx) {
-  const { handlers, workspace, briefing, request, images = [], history = [], model = DEFAULT_MODEL, signal, emit, maxSteps = 60 } = ctx;
+  const { handlers, workspace, briefing, request, images = [], history = [], model = DEFAULT_MODEL, signal, emit } = ctx;
+  const limit = limiter({ steps: ctx.maxSteps, toolCalls: ctx.maxToolCalls, perStep: ctx.maxToolCallsPerStep, ms: ctx.maxMs });
   const all = { ...handlers, ...fileHandlers(workspace) };
   const tools = [...TOOL_DEFS, ...FILE_TOOLS].map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }));
   const sdk = ctx.sdk || new (await import("@anthropic-ai/sdk")).default({ apiKey: ctx.apiKey || process.env.ANTHROPIC_API_KEY });
@@ -103,8 +105,9 @@ export async function runApi(ctx) {
   const first = images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.base64 } }));
   messages.push({ role: "user", content: first.length ? [...first, { type: "text", text: request }] : request });
 
-  for (let step = 0; step < maxSteps; step++) {
+  for (;;) {
     if (signal?.aborted) throw new Error("Cancelled.");
+    limit.check();
     const params = { model, max_tokens: 64000, system, tools, messages };
     const msg = typeof sdk.messages.stream === "function"
       ? await sdk.messages.stream(params, { signal }).finalMessage()
@@ -120,18 +123,19 @@ export async function runApi(ctx) {
 
     for (const u of uses) emit({ type: "tool", name: u.name, input: u.input });
     // Parallel calls run together; every result goes back in one message.
-    const results = await Promise.all(uses.map(async (u) => {
+    const allowed = limit.take(uses.length);
+    const results = await Promise.all(uses.map(async (u, i) => {
+      if (i >= allowed) return { type: "tool_result", tool_use_id: u.id, content: [{ type: "text", text: TOO_MANY_CALLS(limit.limits.perStep) }], is_error: true };
       try {
         const fn = Object.hasOwn(all, u.name) ? all[u.name] : null;
         if (!fn) throw new ToolError(`Unknown tool: ${u.name}`);
-        return { type: "tool_result", tool_use_id: u.id, content: resultContent(await fn(u.input || {})) };
+        return { type: "tool_result", tool_use_id: u.id, content: resultContent(await fn(u.input || {}), u.name) };
       } catch (e) {
-        return { type: "tool_result", tool_use_id: u.id, content: [{ type: "text", text: e?.message || String(e) }], is_error: true };
+        return { type: "tool_result", tool_use_id: u.id, content: [{ type: "text", text: resultText(u.name, e?.message || String(e), { error: true }) }], is_error: true };
       }
     }));
     messages.push({ role: "user", content: results });
   }
-  throw new Error(`The agent used all ${maxSteps} steps without finishing.`);
 }
 
 export default { name, detect, runApi, DEFAULT_MODEL };

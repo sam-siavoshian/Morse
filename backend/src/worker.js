@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { buildReq, buildRes, buildCtx, toAb } from "./handler-api.js";
 import { compileRoutes } from "./manifest.js";
+import { lockDown } from "./sandbox.js";
 
 const { id, dir, manifest, dbFile } = workerData;
 const routes = compileRoutes(manifest.routes);
@@ -74,6 +75,9 @@ async function load() {
   try {
     // Code first, then migrations: a deploy whose module does not load never
     // touches the database, so rolling the code back leaves the schema matching.
+    // From here on, imports may reach only the feature's folder and pure
+    // built-ins, and the network only through ctx.fetch (sandbox.js).
+    lockDown({ dir });
     mod = await import(pathToFileURL(path.join(dir, manifest.handler)).href + `?v=${Date.now()}`);
     const missing = [...manifest.routes.map((r) => r.handler), ...manifest.jobs].filter((n) => typeof mod[n] !== "function");
     if (missing.length) throw new Error(`handler module does not export: ${[...new Set(missing)].join(", ")}`);
