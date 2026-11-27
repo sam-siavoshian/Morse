@@ -41,13 +41,12 @@ with no display and no optional dependencies. Tests that need something real
 | `adapters/ui-live.test.js` | an X11 desktop with an accessibility bus, xdotool, pyatspi; Chromium, galculator, mousepad | "no X display" / "xdotool not installed" / "no python3 with pyatspi" / "accessibility bus not ready" / "galculator not installed" … |
 | `rea/real.test.js` | REA resolvable, and `demo/electron-app` | "REA not available" / "demo/electron-app missing" |
 | `backend/docker.test.js` | a Docker daemon | "docker daemon not available" |
-| `integration/e2e.test.js` (real agent) | Claude Code signed in | skipped unless `claudeSignedIn()` |
 | `targets/real.test.js` | a platform/`/proc` | skips on the wrong platform, or cleanly when `/proc`/`ps` are absent |
 | `platform/macos.test.js`, `platform/windows.test.js` | that OS | "macOS only" / "Windows only"; on the OS, only what it withholds (see "macOS and Windows") |
 
 On a machine with none of these, `npm test` checks the logic of every area
-and skips the live tests. With Frida, Chromium, REA, Docker or a signed-in
-agent, those run for real too.
+and skips the live tests. With Frida, Chromium, REA or Docker, those run for
+real too.
 
 ## Test helpers
 
@@ -64,11 +63,12 @@ on real conditions rather than sleeping.
 
 ## End to end with the real AI
 
-`demo/e2e-real/run.mjs` runs one feature start to finish with your signed-in
-Claude Code: a desktop session, Chromium started as a person starts it, the
-service, the desktop shell and the bar, the Morse Backend. It checks the result
-itself and writes screenshots. It costs a real Claude Code run, so it isn't
-part of `npm test`. `MORSE_E2E_REPLAY` replays a recorded run with no model.
+`demo/e2e-real/run.mjs` runs one feature start to finish on Morse's models
+(`OPENAI_API_KEY`): a desktop session, Chromium started as a person starts it,
+the service, the desktop shell and the bar, the Morse Backend. It checks the
+result itself and writes screenshots. It costs a real run on the models, so it
+isn't part of `npm test`. `demo/e2e-native/run.mjs` does the same on a native
+app.
 What it found: [demo/e2e-real/README.md](../../demo/e2e-real/README.md).
 
 ## The ui path on Linux

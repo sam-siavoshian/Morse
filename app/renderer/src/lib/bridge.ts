@@ -4,11 +4,12 @@
 
 export type FromMain =
   | "morse:open" | "session.event" | "morse:mods" | "morse:show-mods" | "morse:hide" | "morse:parts"
-  | "morse:render" | "morse:state" | "tray:state" | "settings:state" | "parts:result";
+  | "morse:render" | "morse:state" | "tray:state" | "settings:state" | "parts:result" | "settings:page" | "account:state" | "update:state";
 export type ToMain =
   | "morse:submit" | "morse:cancel" | "morse:answer" | "morse:keep" | "morse:undo"
   | "morse:close" | "morse:settings" | "morse:interactive" | "morse:mod" | "morse:ready" | "morse:size"
-  | "tray:action" | "settings:set" | "settings:ready" | "parts:click" | "parts:ready" | "parts:shape";
+  | "tray:action" | "settings:set" | "settings:ready" | "parts:click" | "parts:ready" | "parts:shape" | "account:action"
+  | "update:restart" | "update:check";
 
 export interface MorseBridge {
   platform: string;

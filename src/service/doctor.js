@@ -1,4 +1,4 @@
-// `doctor`: what works on this machine and why not. Agents found, REA and its
+// `doctor`: what works on this machine and why not. Morse's models, REA and its
 // analysis providers, Frida, Docker, OS permissions, the Morse folder, the
 // hotkey. Everything takes its inputs as arguments so each platform's answers
 // are testable on this Linux box.
@@ -38,14 +38,11 @@ export async function doctor({ comp = null, settings = null, env = process.env, 
   const hk = settings ? (await settings.resolved()).effectiveHotkey : defaultHotkey();
   row("hotkey", null, `${hk} opens Morse over any app, while the Morse app is open`);
 
-  // Agents
-  const claude = await which("claude", env);
-  const codex = await which("codex", env);
-  row("claude", claude ? true : null, claude || "not installed");
-  row("codex", codex ? true : null, codex || "not installed");
-  if (!claude && !codex && !env.ANTHROPIC_API_KEY && !env.OPENAI_API_KEY)
-    row("agent", false, "None found. Install Claude Code or Codex and sign in, or set ANTHROPIC_API_KEY or OPENAI_API_KEY.");
-  else row("agent", true, `Morse will use ${claude ? "Claude Code" : codex ? "Codex" : "your API key"}`);
+  // Morse's models: through Morse's server once signed in, or (development)
+  // with an OpenAI key on this computer.
+  if (env.OPENAI_API_KEY) row("models", true, "Morse's models run with the OpenAI key on this computer (for development)");
+  else if (env.MORSE_CLOUD_URL) row("models", null, "Morse's models run through Morse's server once you sign in (Settings, Account)");
+  else row("models", false, "Morse's models need Morse's server, which this copy of Morse isn't set up for (MORSE_CLOUD_URL)");
 
   // REA
   if (comp?.rea?.ensureRea) {

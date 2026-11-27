@@ -4,7 +4,7 @@
 // desktop shell are both thin clients of the methods here.
 //
 // Notifications: session.event · mods.changed · settings.changed ·
-// target.changed · ui.overlay (an overlay part for the shell to draw or remove)
+// target.changed · account.changed · ui.overlay (an overlay part for the shell to draw or remove)
 // · ui.click (the person clicked an element of one, and what it did).
 
 import { paths } from "../shared/paths.js";
@@ -13,14 +13,18 @@ import { createPeer } from "./jsonrpc.js";
 import { realComposition } from "./compose.js";
 import { createSettings } from "./settings.js";
 import { createCredits } from "../billing/credits.js";
+import { createAccount, accountCredits, accountMethods } from "../account/index.js";
 import { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } from "../agent/models.js";
 import { createSessionManager } from "./sessions.js";
 import { createWatcher } from "./watcher.js";
 import { createAttachments } from "./attach.js";
 import { doctor as runDoctor } from "./doctor.js";
 import { RpcError, RPC } from "./errors.js";
+import { noopTelemetry, appFacts } from "../telemetry/index.js";
+import { VALUE_SETTINGS } from "../telemetry/schema.js";
+import { VERSION } from "./version.js";
 
-export const VERSION = "2.0.0";
+export { VERSION };
 
 const str = (p, k, { optional = false } = {}) => {
   const v = p?.[k];
@@ -42,14 +46,24 @@ export async function createService({
   socketPath = paths.socket,
   workRoot = paths.work,
   settings = createSettings(),
-  credits = createCredits(),
+  credits = createCredits(),        // the ledger on this computer, used while signed out
+  // The Morse account: signed in, runs on Morse's models are charged to it, and
+  // with MORSE_CLOUD_URL set they run through Morse's server (runners/cloud.js).
+  account = createAccount(),
   log = () => {},
   watchInterval = 4000,
   sweepInterval = 60_000,
   sessionIdleMs,
   startedAt = Date.now(),
+  telemetry = noopTelemetry(),   // src/telemetry; startDaemon passes the real one
+  // What `shutdown` does once it has answered: the daemon (index.js) stops and
+  // exits; in-process (tests, the shell's MORSE_FAKE) it just stops.
+  onShutdown = null,
 } = {}) {
   const comp = composition || (await realComposition({ settings, log }));
+  // Runs on Morse's models are charged to the account when signed in, to the
+  // ledger on this computer otherwise. Decided here, and only here.
+  const ledger = accountCredits({ account, local: credits });
   const subscribers = new Set();
   const connections = new Set();
   let listener = null;
@@ -66,7 +80,7 @@ export async function createService({
   });
   const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
   const sessions = createSessionManager({
-    comp, settings, credits, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
+    comp, settings, credits: ledger, account, log, workRoot, watcher, attachments, idleMs: sessionIdleMs, telemetry,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
     notify: broadcast,
   });
@@ -81,8 +95,12 @@ export async function createService({
         version: VERSION, pid: process.pid,
         uptimeMs: Date.now() - startedAt,
         sessions: sessions.count(),
+        // Sessions in the middle of something: a request running, a question
+        // waiting, or a change on the app not kept or undone yet. An update
+        // waits while this is above 0.
+        working: sessions.working(),
         hotkey: s.effectiveHotkey,
-        agent: s.agent, model: s.model,
+        model: s.model,
         watching: watcher.tracked,
         memoryMb: Math.round(process.memoryUsage().rss / 1e6),
       };
@@ -90,7 +108,10 @@ export async function createService({
 
     // Morse's models and the person's credits.
     "models.list": () => ({ models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD }),
-    "credits.get": () => credits.get(),
+    "credits.get": () => ledger.get(),
+
+    // The Morse account (sign in by email code) and paying for credits.
+    ...accountMethods({ account, credits: ledger, broadcast: (m, p) => broadcast(m, p), log, telemetry }),
 
     "targets.frontmost": () => comp.targets.frontmost(),
     "targets.list": () => comp.targets.list(),
@@ -121,11 +142,11 @@ export async function createService({
     async "mods.remove"(p) {
       const id = str(p, "id");
       const mod = await comp.mods.get(id).catch(() => null);
+      const removedFeatures = [];
       await comp.mods.remove(id);
       modsChanged("removed", id);
       const features = (m) => (m?.parts || []).filter((x) => x?.kind === "backend" && x.feature).map((x) => x.feature);
       const mine = [...new Set(features(mod))];
-      const removedFeatures = [];
       if (mine.length) {
         const rest = await comp.mods.list().catch(() => null);
         const used = new Set((rest || []).flatMap(features));
@@ -134,6 +155,7 @@ export async function createService({
           try { await comp.backend.removeFeature(f); removedFeatures.push(f); } catch (e) { log("remove feature", f, e?.message || e); }
         }
       }
+      telemetry.capture("feature_removed", { ...(mod?.match ? appFacts(mod.match) : {}), scope: "change", backend_features_removed: removedFeatures.length });
       return { ok: true, removedFeatures };
     },
     "mods.export": (p) => comp.mods.export(str(p, "id")),
@@ -149,7 +171,11 @@ export async function createService({
     async "backend.start"() { const r = await comp.backend.ensureRunning(); return { url: r.url, mode: r.mode, port: r.port }; },
     async "backend.stop"() { await comp.backend.stop(); return { ok: true }; },
     "backend.features": () => comp.backend.features(),
-    async "backend.removeFeature"(p) { await comp.backend.removeFeature(str(p, "id")); return { ok: true }; },
+    async "backend.removeFeature"(p) {
+      await comp.backend.removeFeature(str(p, "id"));
+      telemetry.capture("feature_removed", { scope: "server_feature", backend_features_removed: 1 });
+      return { ok: true };
+    },
 
     // Overlay parts on screen now (a shell that starts or reconnects draws them),
     // and a click on one of their elements, reported by the shell.
@@ -161,9 +187,39 @@ export async function createService({
     },
 
     "settings.get": () => settings.resolved(),
-    async "settings.set"(p) { const next = await settings.set(p); broadcast("settings.changed", next); return next; },
+    async "settings.set"(p) {
+      const before = await settings.load().catch(() => ({}));
+      const next = await settings.set(p);
+      // The switch applies at once: off, and this change is the last thing
+      // that isn't sent. Each other change reports which setting it was (and
+      // the value only for the model, the runner and the switch).
+      telemetry.setEnabled(next.telemetry !== false);
+      for (const key of Object.keys(p || {})) {
+        if (!(key in next) || before[key] === next[key]) continue;
+        telemetry.capture("settings_changed", { setting: key, ...(VALUE_SETTINGS.has(key) && { value: next[key] }) });
+      }
+      broadcast("settings.changed", next);
+      return next;
+    },
 
     doctor: () => runDoctor({ comp, settings }),
+
+    // Stop this service: the desktop app asks before an update installs, and
+    // when it finds a service of another version running. `ifIdle` refuses
+    // (RPC.busy) while a session is working, so an update never cuts a request
+    // short. `reason: "update"` also stops the Morse Backend, whose server is
+    // part of this version's files (the new service starts it again when a
+    // feature needs it). The reply goes out before the service stops.
+    shutdown(p = {}) {
+      if (p.ifIdle === true && sessions.working() > 0) throw new RpcError("Morse is working on a request", RPC.busy);
+      const reason = typeof p.reason === "string" ? p.reason.slice(0, 40) : "asked";
+      log("shutdown requested", reason);
+      setTimeout(async () => {
+        if (reason === "update") await withTimeout(Promise.resolve(comp.backend?.stop?.()).catch((e) => log("backend stop", e?.message || e)), 8000, "stopping the Morse Backend", log);
+        if (onShutdown) onShutdown(reason); else stop().catch((e) => log("shutdown", e?.message || e));
+      }, 20).unref?.();
+      return { ok: true, version: VERSION };
+    },
 
     subscribe(_p, _msg, ctx) { subscribers.add(ctx.peer); return { ok: true }; },
     unsubscribe(_p, _msg, ctx) { subscribers.delete(ctx.peer); return { ok: true }; },
@@ -190,6 +246,8 @@ export async function createService({
     watcher.start();
     sweeper = setInterval(() => sessions.sweep().catch((e) => log("sweep", e?.message || e)), sweepInterval);
     sweeper.unref?.();
+    // Still signed in from last time: the usage reports go under the account.
+    account?.status?.().then((s) => { if (s?.signedIn && s.userId) telemetry.identify?.(s.userId); }).catch(() => {});
     log("service up", socketPath);
     return { socketPath };
   }

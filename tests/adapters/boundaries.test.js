@@ -114,3 +114,15 @@ test("probeRestrictions sees the hardened runtime in codesign's stderr (no get-t
     if (old.G === undefined) delete process.env.FAKE_GET_TASK_ALLOW; else process.env.FAKE_GET_TASK_ALLOW = old.G;
   }
 });
+
+test("authorizeTarget: every process of the app must be the person's, not only the main one", async () => {
+  const { authorizeTarget } = await import("../../src/adapters/boundaries.js");
+  const owners = { 100: 501, 101: 501, 102: 0, 103: "gone" };
+  const liveOwner = (pid) => owners[pid] ?? null;
+  const base = { pid: 100, owner: { uid: 501, isCurrentUser: true } };
+  assert.equal(authorizeTarget({ ...base, pids: [100, 101, 103] }, { platform: "linux", uid: 501, liveOwner }).ok, true);
+  const r = authorizeTarget({ ...base, pids: [100, 101, 102] }, { platform: "linux", uid: 501, liveOwner });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /process 102 .*uid 0/);
+  assert.equal(authorizeTarget({ ...base, pids: [100, process.pid] }, { platform: "linux", uid: 501, liveOwner: () => 501 }).ok, false, "never Morse itself");
+});

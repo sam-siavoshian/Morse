@@ -13,6 +13,8 @@ app/
   parts.js                         the parts windows: a feature's buttons and panels over another app
   renderer/                        the pages' source: React 19 + Tailwind 4 + Vite, built from the kit
   ui/                              the built pages (committed): exactly what shell.js serves
+  updater.js, daemon.js            updates: electron-updater, and replacing the service with the app's own version
+  electron-builder.config.cjs      the packages and the update feed; scripts/ stages, releases, uploads
   shots.js                         screenshots of every state into docs/screenshots/v2/
   parts-demo.mjs                   the parts over Chromium, for real, with screenshots (Linux)
 ```
@@ -92,7 +94,7 @@ own licence and notices, instead of a copy here drifting from it.
 From `app/`:
 
 ```bash
-npm install            # Electron
+npm install            # Electron (its program downloads the first time it runs, or now: npx install-electron --no)
 npm run build:ui       # fetch the kit, install the renderer's packages, build into ui/
 npm start              # the shell (it starts the Morse service if none is running)
 npm run check:ui       # sam-design-check (no baseline) and the type check
@@ -148,9 +150,31 @@ shell its height with `morse:size`):
 the first-run welcome (4 steps, start at sign in, Done); **Features** (the
 server, running or off, Start or Stop; every feature it runs with its state,
 app, saved data size, sites and keys, and Remove, which asks first; loading,
-empty and couldn't-load states); **Settings** (Open Morse shortcut, Built by,
-Model, Voice to text, Run the server with, Start Morse when you sign in,
-Reduce motion; each change says "Saved").
+empty and couldn't-load states); **Settings** (Open Morse shortcut, Voice to text,
+Run the server with, Start Morse when you sign in, Reduce motion, Share usage
+and crash reports; each change says "Saved"; and Morse's version with its update:
+Checking…, Downloading…, Up to date with Check now, Update ready with Restart
+to update, Waiting to restart…).
+
+## Packages and updates
+
+```bash
+MORSE_UPDATE_URL=https://… npm run dist     # this OS's package into dist/release/, with latest*.yml
+npm run release                             # the same, then upload to the update feed
+```
+
+The app updates itself from `MORSE_UPDATE_URL`, a plain HTTPS folder
+(electron-builder's `generic` provider; no GitHub releases). It checks a
+minute after start and every 4 hours, downloads in the background, says once
+that an update is ready, and installs it on quit or on Restart to update,
+never while Morse is working. An update also replaces the always-on service:
+the app stops it before installing, and on start replaces any service whose
+version isn't its own. How to cut a release, sign it, and set up the feed:
+[docs/dev/releasing.md](../docs/dev/releasing.md).
+
+| Update ready | Up to date |
+|---|---|
+| ![Settings with an update ready](../docs/screenshots/v2/window-settings-update-ready-light.png) | ![Settings, up to date](../docs/screenshots/v2/window-settings-update-current-light.png) |
 
 ## Icons and product marks
 
@@ -160,10 +184,8 @@ and inlined into the pages at build time (never fetched at runtime):
 
 | File | Mark | Source | Licence |
 |---|---|---|---|
-| `claude-code.svg` | Claude Code | [simple-icons](https://simpleicons.org) 16.38.1, `claudecode` (from code.claude.com) | CC0 1.0 (the mark is Anthropic's trademark) |
 | `docker.svg` | Docker | simple-icons 16.38.1, `docker` (from docker.com's media resources) | CC0 1.0 (the mark is Docker's trademark) |
 | `openai.svg` | OpenAI | [lobe-icons](https://github.com/lobehub/lobe-icons) `@lobehub/icons-static-svg` 1.106.0, `openai` | MIT (the mark is OpenAI's trademark) |
-| `codex.svg` | Codex | lobe-icons `@lobehub/icons-static-svg` 1.106.0, `codex` | MIT (the mark is OpenAI's trademark) |
 | `zai.svg` | Z.ai, the maker of GLM (shown for Abliteration's models: GLM 5.3 (abliterated) is GLM-5.3) | lobe-icons `@lobehub/icons-static-svg` 1.106.0, `zai`, drawn white on Z.ai's black rounded tile | MIT (the mark is Z.ai's trademark) |
 
 The two black marks turn white in dark mode (the kit's `LogoTile invertInDark`).
@@ -173,10 +195,12 @@ bundle (macOS) or executable (Windows) with `app.getFileIcon` and sends it as
 
 ## Known issues
 
-- **Electron 33 crashes on part of the kit.** Its Chromium (130) kills the
-  renderer on a `@keyframes` whose `scale` is a `calc()` (the kit's
-  `ui-menu-in`/`ui-menu-out`: a menu's, a dialog's and a problem card's
-  arrival). The build rewrites those keyframes to `transform: scale(…)`, which
-  draws the same. Drop that step once the shell moves to a newer Electron.
+- **The build still rewrites some of the kit's keyframes.** Electron 33's
+  Chromium (130) stopped a page on a `@keyframes` whose `scale` is a `calc()`
+  (the kit's `ui-menu-in`/`ui-menu-out`: a menu's, a dialog's and a problem
+  card's arrival), so the build rewrites those to `transform: scale(…)`, which
+  draws the same. Electron 45 (Chromium 156) shows the original without
+  trouble; the step and its check in `tests/app/renderer.test.js` can go in a
+  change of their own.
 - On Linux without a compositor the overlay window's transparent edge paints
   black; the card fills the window to keep that edge a few pixels wide.

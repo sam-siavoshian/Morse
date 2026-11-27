@@ -21,6 +21,8 @@
 //          → one accessibility action. setValue is revertible (the previous
 //          value is restored); press, focus, type and key happen once and
 //          revert is a no-op.
+// setText(key, text, { ids? }) → n   new text for an overlay element (by its
+//          id), re-sent to the shell: how a native part shows live values.
 // click(overlayId, key) → { ok, ran } runs the element's onClick steps (ui
 //          automation, the same as above) and emits a "click" event
 //          { id, key, ok, error? } so other parts of the mod can act on it too.
@@ -145,6 +147,27 @@ export async function attach(target, opts = {}) {
       overlays.clear();
       emitter.emit("detached", { reason: "requested" });
       emitter.removeAllListeners();
+    },
+
+    // New text for the element with this key in this session's overlays (only
+    // those in `ids` when given): a native part's morse.overlay.set. A button
+    // or toggle shows it as its label, a panel as its title. Returns how many
+    // elements changed.
+    setText(key, text, { ids = null } = {}) {
+      if (gone) return 0;
+      let n = 0;
+      for (const [id, overlay] of overlays) {
+        if (ids && !ids.includes(id)) continue;
+        const el = elementByKey(overlay, String(key));
+        if (!el) continue;
+        const t = String(text ?? "").slice(0, 2000);
+        if (el.type === "button" || el.type === "toggle") el.label = t;
+        else if (el.type === "panel") el.title = t;
+        else el.text = t;
+        n++;
+        emitter.emit("overlay", overlayPayload(id, overlay, lastBounds, { frontmost: lastFront }));
+      }
+      return n;
     },
 
     // The person clicked an element of one of this session's overlays.

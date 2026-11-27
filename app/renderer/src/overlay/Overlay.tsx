@@ -15,14 +15,14 @@ import {
 import {
   AppWindowIcon, ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ScanSearchIcon, ServerIcon, SettingsIcon,
-  ShieldCheckIcon, SquareCheckIcon, SquareIcon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, SparklesIcon,
+  ShieldCheckIcon, SquareCheckIcon, SquareIcon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
-import { builderPatch, builderValue, initial, reduce, stepStates, type Mod, type ModelInfo, type ModPart, type Permission, type State, type StepId } from "./model";
+import { chosenModel, initial, lowOnCredits, reduce, stepStates, type Mod, type ModelInfo, type ModPart, type Permission, type State, type StepId } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
 
@@ -194,9 +194,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
             <ComposerSurface.ContextStrip className="flex items-center gap-2 pr-3 pb-2 pl-2.5">
               <ModelMenu s={s} dispatch={dispatch} />
               {s.changing ? <Chip variant="soft" tone="sky" icon={<PencilIcon className="size-3" />}>{s.changing.title}</Chip> : null}
-              {s.settings.agent === "openai" && s.settings.credits ? (
-                <span className="ml-auto text-xs text-muted-foreground">{credits(s.settings.credits.balance)}</span>
-              ) : null}
+              {s.settings.credits ? <CreditsLeft balance={s.settings.credits.balance} /> : null}
             </ComposerSurface.ContextStrip>
           ) : null}
         </ComposerSurface.Host>
@@ -210,42 +208,44 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 
 const credits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 2 : 0 }).format(n)} credits`;
 
-/** The mark of whoever makes a model or an agent (a model's mark comes from the service's list). */
+/** The credits left, at the composer's foot; when they're low or gone, the way to add more (Settings, Account). */
+function CreditsLeft({ balance }: { balance: number }) {
+  if (!lowOnCredits({ balance })) return <span className="ml-auto text-xs text-muted-foreground">{credits(balance)}</span>;
+  return (
+    <Button variant="ghost" size="xs" className="ml-auto" aria-label={balance > 0 ? `${credits(balance)} left. Add credits` : "Out of credits. Add credits"}
+      onClick={() => morse.send("morse:settings", { page: "account" })}>
+      <PlusIcon /> Add credits
+    </Button>
+  );
+}
+
+/** The mark of whoever makes a model (a model's mark comes from the service's list). */
 function maker(provider: string, mark?: string | null) {
   if (mark === "zai" || provider === "abliteration") return <Brand name="zai" />;
   if (provider === "openai") return <Brand name="openai" />;
-  if (provider === "claude-code") return <Brand name="claude-code" />;
-  if (provider === "codex") return <Brand name="codex" />;
-  if (provider === "auto") return <SparklesIcon />;
   return <BrainIcon />;
 }
-
-const OWN_AGENTS = [
-  { value: "agent:claude-code", label: "Claude Code", provider: "claude-code" },
-  { value: "agent:codex", label: "Codex", provider: "codex" },
-] as const;
 
 /**
  * Which model builds the next feature, at the foot of the composer: Morse's
  * models, top and fast, each with its maker's mark; one not out yet is
- * crossed out. A choice is saved at once. While the person's own coding agent
- * builds (Settings, "Built by"), the trigger names it.
+ * crossed out. A choice is saved at once. This menu is the only place to
+ * choose the model.
  */
 function ModelMenu({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const st = s.settings;
   const models = st.catalog?.models || [];
   if (!models.length) return null;
-  const value = builderValue(st);
+  const value = `model:${chosenModel(st)}`;
   const pick = (next: string) => {
-    const patch = builderPatch(next, st);
+    if (!next.startsWith("model:")) return;
+    const patch = { model: next.slice(6) };
     dispatch({ type: "settings", patch });
     morse.send("settings:set", patch);
   };
   const line = (icon: ReactNode, label: ReactNode) => <span className="inline-flex items-center gap-2 [&_svg]:size-4">{icon}{label}</span>;
-  const chosenModel = models.find((m) => `model:${m.id}` === value);
-  const chosenAgent = OWN_AGENTS.find((a) => a.value === value);
-  // "Automatic" (Settings' default) shows as your own agent until a model is picked here.
-  const shown = chosenModel ? line(maker(chosenModel.provider, chosenModel.mark), chosenModel.label) : line(maker(chosenAgent?.provider || "auto"), chosenAgent?.label || "Your agent");
+  const current = models.find((m) => `model:${m.id}` === value);
+  const shown = line(maker(current?.provider || "openai", current?.mark), current?.label || "Model");
   const item = (m: ModelInfo) => (
     <MenuRadioItem key={m.id} value={`model:${m.id}`} disabled={!m.available}>
       <span className="flex w-full items-center gap-2 [&_svg]:size-4">

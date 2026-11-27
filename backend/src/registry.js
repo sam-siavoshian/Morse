@@ -7,6 +7,8 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import net from "node:net";
+import dns from "node:dns/promises";
 import { Supervisor } from "./supervisor.js";
 import { validateManifest, ID_RE } from "./manifest.js";
 import { transcribe as runTranscribe } from "./transcribe.js";
@@ -16,7 +18,8 @@ const MAX_REDIRECTS = 5;
 const BLOCKED_REQ_HEADERS = new Set(["host", "content-length", "connection", "transfer-encoding", "proxy-authorization"]);
 
 export class Registry {
-  constructor({ featuresDir, dataDir, db, secrets, transcribeCfg, env, log, onPush, onJobsChanged }) {
+  constructor({ featuresDir, dataDir, db, secrets, transcribeCfg, env, log, onPush, onJobsChanged, lookup }) {
+    this.lookup = lookup || ((host) => dns.lookup(host, { all: true, verbatim: true }));
     this.featuresDir = featuresDir;
     this.dataDir = dataDir;
     this.db = db; // ServerDb
@@ -203,6 +206,7 @@ export class Registry {
       try { u = new URL(u ? res.headers.get("location") : url, u); } catch { throw new Error(`invalid URL: ${url}`); }
       if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`blocked protocol ${u.protocol}`);
       if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts`);
+      await this.#checkAddress(u.hostname.replace(/^\[|\]$/g, ""));
       res = await fetch(u, { method: m, headers: outHeaders, body: b, redirect: "manual", signal });
       if (![301, 302, 303, 307, 308].includes(res.status) || !res.headers.get("location")) break;
       if (hop >= MAX_REDIRECTS) throw new Error("too many redirects");
@@ -213,6 +217,43 @@ export class Registry {
     const hdrs = {}; res.headers.forEach((v, k) => (hdrs[k] = v));
     return { status: res.status, ok: res.ok, headers: hdrs, body: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
   }
+
+  // A declared name must not lead to this computer or its network: a name
+  // that resolves to a loopback, private or link-local address is refused (a
+  // feature that means to reach a local program declares the address itself,
+  // like "127.0.0.1:11434"). Link-local and unspecified addresses (cloud
+  // metadata, 0.0.0.0) are refused even when declared.
+  async #checkAddress(hostname) {
+    if (net.isIP(hostname)) {
+      if (alwaysBlocked(hostname)) throw new Error(`address ${hostname} can't be reached from a feature`);
+      return;
+    }
+    if (hostname === "localhost") return;
+    let addrs;
+    try { addrs = await this.lookup(hostname); } catch (e) { throw new Error(`can't find ${hostname}: ${e.code || e.message}`); }
+    for (const a of Array.isArray(addrs) ? addrs : [addrs]) {
+      const ip = typeof a === "string" ? a : a?.address;
+      if (ip && (alwaysBlocked(ip) || privateAddress(ip))) throw new Error(`host "${hostname}" resolves to ${ip}, an address on this computer or its local network; declare that address itself if the feature should reach it`);
+    }
+  }
+}
+
+const v4 = (ip) => ip.split(".").map(Number);
+function mapped(ip) { const m = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip); return m ? m[1] : null; }
+export function alwaysBlocked(ip) {
+  const x = mapped(ip) || ip;
+  if (net.isIPv4(x)) { const [a, b] = v4(x); return a === 0 || (a === 169 && b === 254); }
+  const l = x.toLowerCase();
+  return l === "::" || /^fe[89ab]/.test(l);
+}
+export function privateAddress(ip) {
+  const x = mapped(ip) || ip;
+  if (net.isIPv4(x)) {
+    const [a, b] = v4(x);
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  const l = x.toLowerCase();
+  return l === "::1" || /^f[cd]/.test(l);
 }
 
 async function readManifest(dir, dirName) {

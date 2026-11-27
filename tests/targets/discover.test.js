@@ -145,17 +145,17 @@ test("isSystemProcess on Windows: services and windowless System32 plumbing drop
 test("find: by name (exact beats prefix), ambiguity, by path whether running or not", () => {
   const procs = [
     { pid: 30, ppid: 1, exe: "/opt/code/code", cmd: "/opt/code/code" },
-    { pid: 31, ppid: 1, exe: "/opt/codex/codex", cmd: "/opt/codex/codex" },
+    { pid: 31, ppid: 1, exe: "/opt/codec/codec", cmd: "/opt/codec/codec" },
     { pid: 32, ppid: 1, exe: "/opt/coder/coder", cmd: "/opt/coder/coder" },
   ];
-  const files = { "/opt/code/code": elf(), "/opt/codex/codex": elf(), "/opt/coder/coder": elf(), "/opt/idle/idle": elf() };
+  const files = { "/opt/code/code": elf(), "/opt/codec/codec": elf(), "/opt/coder/coder": elf(), "/opt/idle/idle": elf() };
   const host = makeHost({ files, procs });
   assert.equal(find("Code", { host }).pid, 30, "an exact name wins over prefixes");
   const amb = find("cod", { host });
   assert.match(amb.error, /matches 3/);
-  assert.deepEqual(amb.candidates.sort(), ["code", "coder", "codex"]);
+  assert.deepEqual(amb.candidates.sort(), ["code", "codec", "coder"]);
   assert.match(find("nonesuch", { host }).error, /no running app/);
-  assert.equal(find("/opt/codex/codex", { host }).pid, 31, "a path to a running app gives the live context");
+  assert.equal(find("/opt/codec/codec", { host }).pid, 31, "a path to a running app gives the live context");
   const idle = find("/opt/idle/idle", { host });
   assert.deepEqual([idle.pid, idle.pids, idle.owner, idle.kind], [null, [], null, "native"]);
   assert.match(find("/opt/missing", { host }).error, /nothing at/);

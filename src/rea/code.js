@@ -157,7 +157,16 @@ export class CodeView {
       return [];
     }
     const r = await this.#rea("search_procedures", { pattern, mode: regex ? "regex" : "literal", case_sensitive: false, detail: "complete" });
-    return arr(r?.normalized_result).filter(p => !p?.procedure?.external).slice(0, limit).map(p => ({ address: p.address, name: p.value, why: { name: pattern } }));
+    // The program's own functions, best match first. Imported library
+    // functions (and the stubs that jump to them) are not code of this
+    // binary: they are listed last, marked, so they never crowd out its own.
+    const rows = arr(r?.normalized_result).filter(p => !p?.procedure?.external && !/^EXTERNAL:/.test(String(p?.address)));
+    const own = [], stubs = [];
+    for (const p of rows) (isImportStub(p) ? stubs : own).push(p);
+    own.sort((a, b) => nameRank(a.value, pattern, regex) - nameRank(b.value, pattern, regex));
+    if (stubs.length && own.length < limit) limits.push(`${stubs.length} match(es) are imported library functions (stubs into another module), listed last with import:true; hook those with {kind:'export', symbol} instead`);
+    return [...own.map(p => ({ address: p.address, name: p.value, why: { name: pattern } })),
+      ...stubs.map(p => ({ address: p.address, name: String(p.value).replace(/^<EXTERNAL>::/, ""), import: true, why: { name: pattern } }))].slice(0, limit);
   }
 
   async #byString(text, { limit }, limits) {
@@ -173,13 +182,22 @@ export class CodeView {
       return this.#functionsAt(refs.map(r => ({ at: r.at, why: { string: byAddr.get(r.target).string, stringAddress: hex(r.target), at: hex(r.at), insn: r.insn } })), limit);
     }
     const r = await this.#rea("search_strings", { pattern: text, mode: "literal", case_sensitive: true, detail: "complete" });
-    const strs = arr(r?.normalized_result).slice(0, 16);
-    if (arr(r?.normalized_result).length > 16) limits.push(`${r.normalized_result.length} strings contain the text; references were read for the first 16`);
+    // The likeliest strings first: equal to the text, then the shortest. Many
+    // strings that merely contain the text are symbol names nothing refers to,
+    // so keep reading until enough code sites are found (bounded).
+    const all = arr(r?.normalized_result).slice().sort((a, b) => (String(b.value) === text) - (String(a.value) === text) || String(a.value).length - String(b.value).length);
     const sites = [];
-    for (const s of strs) {
+    let read = 0, unreferenced = 0;
+    for (const s of all) {
+      if (read >= STRINGS_READ || sites.length >= limit * 4) break;
+      read++;
       const x = await this.#rea("xrefs", { address: s.address });
-      for (const at of arr(x?.normalized_result).slice(0, 32)) sites.push({ at, why: { string: s.value, stringAddress: s.address, at } });
+      const at = arr(x?.normalized_result);
+      if (!at.length) unreferenced++;
+      for (const a of at.slice(0, 32)) sites.push({ at: a, why: { string: s.value, stringAddress: s.address, at: a } });
     }
+    if (all.length > read) limits.push(`${all.length} strings contain the text; references were read for ${read} of them (exact and shortest first)`);
+    if (!sites.length && unreferenced) limits.push(`${unreferenced} matching string(s) have no references from code (symbol names, or data tables): try a longer, more specific text the app shows, or search by \`name\``);
     return this.#functionsAt(sites, limit);
   }
 
@@ -212,7 +230,7 @@ export class CodeView {
       const key = fn?.address ?? `site:${s.at}`;
       const prev = out.get(key);
       if (prev) { prev.sites.push(s.why); continue; }
-      out.set(key, fn ? { ...fn, why: s.why, sites: [s.why] } : { address: null, why: { ...s.why, note: "no function boundary found for this site" }, sites: [s.why] });
+      out.set(key, fn ? { ...fn, why: s.why, sites: [s.why] } : { address: null, why: { ...s.why, note: `no function contains ${s.at}: it is data (a table or structure that holds the string's address), not code. To find the code that uses it, search ref:"${s.at}"` }, sites: [s.why] });
     }
     return [...out.values()].map(f => (f.sites.length === 1 ? (({ sites, ...rest }) => rest)(f) : f));
   }
@@ -342,6 +360,23 @@ export async function codeFor(file, { idleMs = 10 * 60_000, ...opts } = {}) {
 
 export async function closeAllCode() {
   await Promise.all([...shared.values()].map(e => e.view.close()));
+}
+
+// How many matching strings a string search reads references for.
+const STRINGS_READ = 48;
+
+// A stub that only jumps into another module (a PLT entry): REA names it after
+// the import ("<EXTERNAL>::g_free") and marks it a thunk.
+function isImportStub(p) {
+  return /^<EXTERNAL>::/.test(String(p?.value || "")) || (p?.procedure?.thunk && /EXTERNAL/.test(String(p?.procedure?.thunk_target || "")));
+}
+
+// 0 for the name itself, 1 for a name starting with it, 2 for one ending with
+// it, 3 for any other match; then shorter names first.
+export function nameRank(name, pattern, regex = false) {
+  const n = String(name || "").toLowerCase(), q = String(pattern || "").toLowerCase();
+  const base = regex ? 3 : n === q ? 0 : n.startsWith(q) ? 1 : n.endsWith(q) ? 2 : 3;
+  return base * 10000 + Math.min(n.length, 9999);
 }
 
 function envBytes(v) { const n = Number(v); return Number.isFinite(n) && n > 0 ? n * 1048576 : null; }

@@ -7,17 +7,13 @@ import { LogoTile, Select, SelectItem, SelectPopup, SelectTrigger, SelectValue }
 import { AppWindowIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import claudeCode from "../assets/brands/claude-code.svg?inline";
-import codex from "../assets/brands/codex.svg?inline";
 import docker from "../assets/brands/docker.svg?inline";
-import zai from "../assets/brands/zai.svg?inline";
 import openai from "../assets/brands/openai.svg?inline";
+import zai from "../assets/brands/zai.svg?inline";
 
-export type BrandName = "claude-code" | "codex" | "openai" | "docker" | "zai";
+export type BrandName = "openai" | "docker" | "zai";
 
 const MARKS: Record<BrandName, { src: string; invertInDark: boolean }> = {
-  "claude-code": { src: claudeCode, invertInDark: false },
-  codex: { src: codex, invertInDark: true },
   openai: { src: openai, invertInDark: true },
   docker: { src: docker, invertInDark: false },
   zai: { src: zai, invertInDark: false },
@@ -32,8 +28,6 @@ export function Brand({ name, size = "mark" }: { name: BrandName; size?: "mark" 
 /** The mark for a name that is one of these products ("OpenAI API key", "api.openai.com"), else null. */
 export function brandFor(text: string | undefined | null): BrandName | null {
   const t = String(text || "").toLowerCase();
-  if (/claude/.test(t)) return "claude-code";
-  if (/codex/.test(t)) return "codex";
   if (/openai/.test(t)) return "openai";
   if (/docker/.test(t)) return "docker";
   if (/z\.ai|\bglm\b|abliterat/.test(t)) return "zai";

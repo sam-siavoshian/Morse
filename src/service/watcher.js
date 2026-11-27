@@ -33,6 +33,12 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
   const HELPER = /\s(--type=|-contentproc\b|--?utility-sub-type=)/;
   const argv0 = (p) => p.exe || String(p.cmd || "").trim().split(/\s+/)[0];
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+  const sessionOf = new Map();  // pid -> whether it is in this desktop session (a pid's display doesn't change)
+  const inSession = (pid) => {
+    if (typeof comp.targets.sameSession !== "function") return true;
+    if (!sessionOf.has(pid)) { let v = true; try { v = comp.targets.sameSession(pid) !== false; } catch {} sessionOf.set(pid, v); if (sessionOf.size > 4096) sessionOf.delete(sessionOf.keys().next().value); }
+    return sessionOf.get(pid);
+  };
 
   async function wantedMods() {
     modsCache ??= await comp.mods.list().catch((e) => { log("watcher: mods", e?.message || e); return []; });
@@ -85,10 +91,24 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     return out;
   }
 
+  // What a kept mod's native code reports as errors (a body that throws), in
+  // the service log: a kept mod that stopped working after a restart is
+  // otherwise silent. A few lines per mod and instance, not a flood.
+  function logNativeErrors(native, modId, tx) {
+    if (typeof native?.on !== "function") return null;
+    const ids = new Set((tx?.parts || []).filter((p) => p.adapter === "native").map((p) => p.handle?.id));
+    let n = 0;
+    return native.on("mod", (e) => {
+      if (e?.level !== "error" || (e.id && !ids.has(e.id)) || ++n > 20) return;
+      log("watcher:", modId, "native error:", String(e.message || "").slice(0, 300));
+    });
+  }
+
   async function revertOne(entry, modId) {
     const rec = entry.applied.get(modId);
     entry.applied.delete(modId);
     if (!rec) return;
+    try { rec.off?.(); } catch {}
     const r = await comp.mods.revert(rec.tx, rec.sessions).catch((e) => ({ ok: false, failures: [e?.message] }));
     if (!r.ok) log("watcher: revert", modId, JSON.stringify(r.failures));
     emit({ type: "mod.reverted", modId, targetId: entry.target.id });
@@ -122,7 +142,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
       entry.unreachable.delete(mod.id);
       try {
         const tx = await comp.mods.apply(mod, sessions, comp.backend.forMods);
-        entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now() });
+        entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now(), off: logNativeErrors(sessions.native, mod.id, tx) });
         emit({ type: "mod.applied", modId: mod.id, targetId: target.id });
       } catch (e) {
         log("watcher: apply", mod.id, e?.message || e);
@@ -168,7 +188,10 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     // apps they changed the key every pass, so every pass re-listed (and
     // re-classified) everything, slow enough there that a mod toggled off took
     // longer than 10s to come off the page.
-    const mains = procs.filter((p) => !HELPER.test(p.cmd || "") && !(p.exe && isSystemProcess(p.exe, platform, p)));
+    // Only this desktop session's apps: on Linux a process showing on another
+    // X display (another seat, a remote or virtual session) isn't the person's
+    // app in front of them, so a kept mod is not injected into it.
+    const mains = procs.filter((p) => !HELPER.test(p.cmd || "") && !(p.exe && isSystemProcess(p.exe, platform, p)) && inSession(p.pid));
     // Re-list (the costly step) when the set of running executables changes,
     // or when an app with saved mods gains or loses a main process: a new
     // instance of it started.

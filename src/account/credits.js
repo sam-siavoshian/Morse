@@ -1,0 +1,83 @@
+// Credits on the person's Morse account, with the same shape as the local
+// ledger (src/billing/credits.js), and the one place that picks between them.
+//
+//   createRemoteCredits(account)          the balance view + spend_credits()
+//   accountCredits({ account, local })    signed in: the account's credits;
+//                                         signed out: the ledger on this computer
+//
+// Remote: get() reads account_summary() and the last runs; canSpend() asks the
+// balance (or uses the one the last charge returned, if it's fresh); charge()
+// computes the step's cost here (src/agent/models.js) and calls
+// spend_credits(amount, model, usage), which refuses when the balance is
+// already at zero. grant() isn't allowed from the app: credits are added by
+// Stripe's webhook and the sign-up trigger, on the server.
+
+import { creditsFor, modelById } from "../agent/models.js";
+import { AccountError } from "./account.js";
+
+const OUT = "You're out of credits. Add credits in Morse's settings to keep going.";
+const round = (v) => Math.round(Number(v) * 100) / 100;
+const FRESH_MS = 30_000;
+
+export function createRemoteCredits(account, { now = () => Date.now() } = {}) {
+  let known = null; // { balance, at } from the last charge or read
+
+  async function summary() {
+    const s = await account.rpc("account_summary", {});
+    const balance = round(s?.balance ?? 0);
+    known = { balance, at: now() };
+    return { ...s, balance, spent: round(s?.spent ?? 0) };
+  }
+
+  return {
+    remote: true,
+    async get() {
+      const [s, rows] = await Promise.all([
+        summary(),
+        account.select("credit_ledger", "select=amount,kind,model,note,created_at&order=created_at.desc&limit=50").catch(() => []),
+      ]);
+      const history = (Array.isArray(rows) ? rows : []).reverse().map((r) => ({
+        at: Date.parse(r.created_at) || null, kind: r.kind, amount: round(r.amount),
+        ...(r.model ? { model: r.model } : {}), ...(r.note ? { note: r.note } : {}),
+      }));
+      return { balance: s.balance, spent: s.spent, history, account: true };
+    },
+    async canSpend() {
+      if (known && now() - known.at < FRESH_MS) return known.balance > 0;
+      return (await summary()).balance > 0;
+    },
+    async charge({ model, usage } = {}) {
+      if (!modelById(model)) throw new Error(`Unknown model ${model}.`);
+      const charged = creditsFor(model, usage);
+      if (!(charged > 0)) return { charged: 0, balance: known?.balance ?? (await summary()).balance };
+      const u = usage && typeof usage === "object" ? {
+        inputTokens: usage.inputTokens || 0, cachedTokens: usage.cachedTokens || 0, outputTokens: usage.outputTokens || 0,
+      } : null;
+      let balance;
+      try { balance = round(await account.rpc("spend_credits", { amount: charged, model, usage: u })); }
+      catch (e) {
+        if (e instanceof AccountError && /out_of_credits/.test(e.message)) { known = { balance: 0, at: now() }; throw Object.assign(new Error(OUT), { code: "out_of_credits" }); }
+        throw e;
+      }
+      known = { balance, at: now() };
+      return { charged, balance };
+    },
+    async grant() {
+      throw new Error("Credits on your account are added when you buy them, not by the app.");
+    },
+  };
+}
+
+// The one place the choice is made. Every call asks again, so signing in or
+// out takes effect on the next step without restarting anything.
+export function accountCredits({ account, local, remote = account ? createRemoteCredits(account) : null }) {
+  const pick = async () => (account && remote && (await account.signedIn()) ? remote : local);
+  return {
+    async source() { return (await pick()) === local ? "local" : "account"; },
+    async get() { return (await pick()).get(); },
+    async canSpend() { return (await pick()).canSpend(); },
+    async charge(args) { return (await pick()).charge(args); },
+    async grant(amount, note) { return (await pick()).grant(amount, note); },
+    local, remote,
+  };
+}

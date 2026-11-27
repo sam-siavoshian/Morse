@@ -1,25 +1,17 @@
 {
   "name": "morse-cli",
-  "version": "0.3.6",
-  "description": "Add the features your apps are missing. Press a shortcut over any app, describe a feature, and your AI coding tool builds it — on your own computer.",
-  "license": "MIT",
+  "version": "0.3.7",
+  "description": "Add the features your apps are missing. Press a shortcut over any app, describe a feature, and Morse builds it, in the app on your computer.",
+  "license": "UNLICENSED",
+  "private": true,
   "type": "module",
   "homepage": "https://getmorse.vercel.app/",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/sam-siavoshian/Morse.git"
-  },
-  "bugs": {
-    "url": "https://github.com/sam-siavoshian/Morse/issues"
-  },
   "keywords": [
     "morse",
     "reverse-engineering",
     "app-customization",
     "accessibility",
     "interoperability",
-    "claude-code",
-    "codex",
     "mods"
   ],
   "bin": {
@@ -29,6 +21,7 @@
     "src/",
     "backend/",
     "design/tokens.css",
+    "config/telemetry.json",
     "ARCHITECTURE.md",
     "CHANGELOG.md"
   ],
@@ -40,10 +33,11 @@
     "start": "node src/service/cli.js start",
     "doctor": "node src/service/cli.js doctor",
     "desktop": "npm --prefix app start",
-    "test": "node tests/helpers/disk.js && node --test --test-timeout=300000 tests/targets/*.test.js tests/rea/*.test.js tests/adapters/*.test.js tests/mods/*.test.js tests/agent/*.test.js tests/backend/*.test.js tests/service/*.test.js tests/app/*.test.js tests/integration/*.test.js tests/platform/*.test.js"
+    "pages": "node site/build.js",
+    "test": "node tests/helpers/disk.js && node --test --test-timeout=300000 tests/targets/*.test.js tests/rea/*.test.js tests/adapters/*.test.js tests/mods/*.test.js tests/agent/*.test.js tests/backend/*.test.js tests/account/*.test.js tests/billing/*.test.js tests/service/*.test.js tests/telemetry/*.test.js tests/app/*.test.js tests/integration/*.test.js tests/platform/*.test.js tests/site/*.test.js cloud/test/*.test.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.3.0"
+    "posthog-node": "5.21.2"
   },
   "optionalDependencies": {
     "frida": "^17.27.6",

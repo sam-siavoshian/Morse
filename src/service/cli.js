@@ -22,6 +22,7 @@ import { isMain } from "../shared/is-main.js";
 import { createClient, ping } from "./client.js";
 import { paint as P, shown, logo } from "./term.js";
 import { paths } from "../shared/paths.js";
+import { VERSION } from "./version.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON = path.join(HERE, "index.js");
@@ -66,7 +67,7 @@ async function cmdStatus() {
   console.log(logo() + "\n");
   console.log(`  ${P.g("●")} running   ${P.d(`pid ${status.pid} · up ${fmtDuration(status.uptimeMs)}`)}`);
   console.log(`  shortcut  ${P.b(status.hotkey)}`);
-  console.log(`  AI tool   ${status.agent}${status.model && status.model !== "auto" ? ` · ${status.model}` : ""}`);
+  console.log(`  model     ${status.model && status.model !== "auto" ? status.model : "the default"}`);
   console.log(`  working   ${status.sessions} request(s) · watching ${status.watching} app(s)`);
   console.log(P.d(`  memory    ${status.memoryMb} MB`));
 }
@@ -81,8 +82,14 @@ async function cmdStart() {
 async function cmdStop() {
   const { up, status } = await ping();
   if (!up) { console.log("Morse is not running."); return; }
-  try { process.kill(status.pid, "SIGTERM"); }
-  catch (e) { console.error(`Couldn't stop Morse (process ${status.pid}): ${e.message}`); process.exitCode = 1; return; }
+  // Ask it to stop (on Windows a signal can't let it put the apps back first);
+  // a service too old to know `shutdown` gets the signal.
+  const client = createClient();
+  try { await client.call("shutdown", { reason: "morse stop" }); }
+  catch {
+    try { process.kill(status.pid, "SIGTERM"); }
+    catch (e) { console.error(`Couldn't stop Morse (process ${status.pid}): ${e.message}`); process.exitCode = 1; return; }
+  } finally { client.close(); }
   // It puts every app back as it was before it exits; wait for that.
   for (let i = 0; i < 100 && (await ping({ timeout: 300 })).up; i++) await new Promise((r) => setTimeout(r, 100));
   console.log("Morse stopped.");
@@ -178,7 +185,7 @@ async function cmdMods(f) {
     else if (sub === "off") { await client.call("mods.toggle", { id: arg, active: false }); console.log(`Turned off ${arg}.`); }
     else if (sub === "on") { await client.call("mods.toggle", { id: arg, active: true }); console.log(`Turned on ${arg}.`); }
     else if (sub === "export") console.log(await client.call("mods.export", { id: arg }));
-    else if (sub === "import") { const payload = await fs.readFile(arg, "utf8"); const m = await client.call("mods.import", { payload }); console.log(`Imported ${P.b(shown(m.title))} (${m.id}).`); }
+    else if (sub === "import") { const payload = await fs.readFile(arg, "utf8"); const m = await client.call("mods.import", { payload }); console.log(`Imported ${P.b(shown(m.title))} (${m.id}). It's off for now: read it first, then turn it on with morse mods on ${m.id}.`); }
     else { console.error(`Unknown option: morse mods ${shown(sub)}. Use on, off, rm, export or import.`); process.exitCode = 1; }
   });
 }
@@ -193,7 +200,7 @@ async function cmdBackend(f) {
 }
 
 // Plain names for the doctor rows (the row labels themselves stay stable).
-const DOCTOR_NAMES = { node: "Node.js", system: "computer", folder: "Morse folder", hotkey: "shortcut", claude: "Claude Code", codex: "Codex", agent: "AI tool", rea: "app reader", decompiler: "decompiler", rizin: "Rizin", frida: "Frida", docker: "Docker", display: "screen" };
+const DOCTOR_NAMES = { node: "Node.js", system: "computer", folder: "Morse folder", hotkey: "shortcut", models: "models", rea: "app reader", decompiler: "decompiler", rizin: "Rizin", frida: "Frida", docker: "Docker", display: "screen" };
 
 async function cmdDoctor() {
   await withClient(async (client) => {
@@ -320,7 +327,7 @@ export async function main(argv = process.argv.slice(2)) {
     switch (cmd) {
       case undefined: case "status": return await cmdStatus();
       case "-h": case "--help": case "help": return console.log(HELP);
-      case "-v": case "--version": return console.log("morse 2.0.0");
+      case "-v": case "--version": return console.log(`morse ${VERSION}`);
       case "start": return await cmdStart();
       case "stop": return await cmdStop();
       case "do": return await cmdDo(f);

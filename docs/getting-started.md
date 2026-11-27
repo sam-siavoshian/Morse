@@ -3,48 +3,22 @@
 ## What you need
 
 - A Mac, Windows or Linux computer.
-- [Node.js](https://nodejs.org) 22.13 or newer.
-- One AI coding tool, installed and signed in:
-  - [Claude Code](https://claude.com/claude-code) (uses your Claude plan), or
-  - Codex (uses your ChatGPT plan), or
-  - an Anthropic or OpenAI API key, set as `ANTHROPIC_API_KEY` or
-    `OPENAI_API_KEY`.
-
-Morse has no AI of its own. It uses the tool you already have. If you have
-more than one, it picks in this order: Claude Code, Codex, Anthropic key,
-OpenAI key. You can choose a different one in Settings.
+- A Morse account. You sign in with your email, and a new account starts with
+  free credits. Morse builds features with its own AI models, paid for with
+  credits ([Models and credits](models-and-credits.md)).
 
 ## 1. Install Morse
 
-```bash
-git clone https://github.com/sam-siavoshian/Morse morse
-cd morse
-npm install
-npm link                      # adds the `morse` command
-```
+Download Morse for your computer from the website's download page and open it.
+Morse puts an icon in your menu bar or tray and runs quietly in the
+background. It updates itself.
 
-## 2. Check your computer
+## 2. Sign in
 
-```bash
-morse doctor
-```
+Open Settings from the icon, choose **Account**, type your email, then the
+6-digit code Morse sends you.
 
-This lists what works and what's missing, with what to do next. The most
-important line is **AI tool**: it must show a tick. See
-[Troubleshooting](troubleshooting.md#what-morse-doctor-checks) for every line.
-
-## 3. Open Morse
-
-```bash
-cd app
-npm install
-npm start
-```
-
-Morse starts and puts an icon in your menu bar or tray. It runs quietly in the
-background.
-
-## 4. Build your first feature
+## 3. Build your first feature
 
 1. Open the app you want to change.
 2. Press **⌥Space** on macOS, or **Ctrl+Shift+Space** on Windows and Linux.
@@ -57,6 +31,10 @@ background.
 A feature you keep is saved. Morse adds it back each time you open that app.
 
 ## Or use the terminal
+
+Morse also has a `morse` command. `morse doctor` lists what works on this
+computer and what to do next ([Troubleshooting](troubleshooting.md#what-morse-doctor-checks)).
+
 
 ```bash
 morse do "add a word count to this note" --app Notes

@@ -7,14 +7,26 @@
 // One overlay session at a time: the shortcut opens a session on the frontmost
 // app; closing the overlay (Esc, the shortcut again, Keep) closes it, which
 // puts back any change the person didn't keep.
+//
+// Usage and crash reports (src/telemetry): the shell sends app_opened, the
+// model picked in the overlay's model menu, and its own crashes (the main
+// process, and a page's renderer going away). The pages send nothing
+// themselves: what they report comes here over IPC first. The service sends
+// the rest. Both follow the "Share usage and crash reports" setting.
 
-import { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, clipboard, session as electronSession, screen, protocol } from "electron";
+import { app, BrowserWindow, Tray, Menu, Notification, nativeImage, globalShortcut, ipcMain, clipboard, session as electronSession, screen, protocol, shell } from "electron";
 import path from "node:path";
+import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createClient, ping } from "../src/service/client.js";
+import { createSettings } from "../src/service/settings.js";
+import { createTelemetry, noopTelemetry } from "../src/telemetry/index.js";
+import { VERSION } from "../src/service/version.js";
+import { ensureService, stopService } from "./daemon.js";
+import { createUpdater } from "./updater.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(HERE, "preload.cjs");
@@ -26,9 +38,29 @@ if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 app.setName("Morse");
 registerScheme({ protocol });
 
-let overlay = null, tray = null, settingsWin = null, client = null, ownService = null, parts = null;
+let overlay = null, tray = null, settingsWin = null, client = null, ownService = null, parts = null, updater = null;
 let current = null;          // { sessionId, target } of the open overlay session
-let hotkey = "", hotkeyOk = true, quitting = false;
+let hotkey = "", hotkeyOk = true, quitting = false, quitStarted = false, quitDone = false;
+let telemetry = noopTelemetry();
+
+// Crash reports. The monitor sees an uncaught exception without changing what
+// Electron does with it (its dialog). An unhandled rejection Electron only
+// warns about; it still does, after the report.
+process.on("uncaughtExceptionMonitor", (e) => {
+  telemetry.exception(e, { crash_kind: "uncaught_exception", process_type: "main", fatal: true });
+  telemetry.flush();
+});
+process.on("unhandledRejection", (e) => {
+  telemetry.exception(e, { crash_kind: "unhandled_rejection", process_type: "main" });
+  process.emitWarning(e?.stack || String(e), "UnhandledPromiseRejectionWarning");
+});
+app.on("render-process-gone", (_e, _contents, details) => {
+  if (!details || details.reason === "clean-exit") return;
+  log("renderer gone", details.reason, details.exitCode);
+  const err = Object.assign(new Error(`A Morse page's renderer went away (${details.reason})`), { name: "RenderProcessGone", stack: "" });
+  telemetry.exception(err, { crash_kind: "render_process_gone", process_type: "renderer", reason: details.reason, exit_code: details.exitCode, fatal: true });
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 app.on("second-instance", () => toggleOverlay());
 app.on("window-all-closed", () => {}); // the tray keeps Morse running
@@ -37,6 +69,7 @@ app.on("window-all-closed", () => {}); // the tray keeps Morse running
 app.on("web-contents-created", (_e, c) => {
   c.setWindowOpenHandler(() => ({ action: "deny" }));
   c.on("will-navigate", (e) => e.preventDefault());
+  c.on("will-attach-webview", (e) => e.preventDefault());
 });
 
 // ---- service connection ----------------------------------------------------
@@ -48,9 +81,12 @@ async function connectService() {
     const { fakeComposition } = await import("../tests/service/fakes.js");
     ownService = await createService({ composition: fakeComposition({}) });
     await ownService.start();
-  } else if (!(await ping()).up) {
-    spawnDaemon();
-    for (let i = 0; i < 50 && !(await ping({ timeout: 300 })).up; i++) await new Promise((r) => setTimeout(r, 100));
+  } else {
+    // The service that came with this app: one of another version (still
+    // running from before an update, or started by another install) is
+    // replaced once it finishes what it is working on (app/daemon.js).
+    const { replaced } = await ensureService({ expected: VERSION, ping, request: requestOnce, kill: (pid, sig) => process.kill(pid, sig), spawn: spawnDaemon, sleep, log });
+    if (replaced) log("service replaced with", VERSION);
   }
   client = createClient();
   await client.open();
@@ -83,12 +119,21 @@ function onNotification(method, params) {
     refreshTray();
     if (current) sendMods();
   } else if (method === "settings.changed") {
+    telemetry.setEnabled(params?.telemetry !== false);
     syncHotkey(); applyLoginItem(params); refreshSettings(params);
+  } else if (method === "account.changed") {
+    sendAccount(params);
   } else if (method === "ui.overlay") {
     // An overlay part the ui adapter wants drawn over an app, moved, or removed:
     // the parts layer draws it in a window of its own over that app (parts.js).
     parts?.update(params);
   }
+}
+
+// One call on a connection of its own (the shell's may be closing, or not open yet).
+async function requestOnce(method, params) {
+  const c = createClient();
+  try { return await c.call(method, params); } finally { c.close(); }
 }
 
 const call = (m, p) => client.call(m, p).catch((e) => { log(m, e?.message || e); throw e; });
@@ -179,16 +224,27 @@ function hideOverlay() {
 // are strings, ids are ids.
 const str = (v, max = 4000) => (typeof v === "string" && v.length <= max ? v : null);
 const fromOverlay = (e) => overlay && !overlay.isDestroyed() && e.sender === overlay.webContents;
+// The Morse window's channels answer only the Morse window: a parts window
+// draws mod content over other apps, and must not reach settings or the backend.
+const fromSettings = (e) => settingsWin && !settingsWin.isDestroyed() && e.sender === settingsWin.webContents;
 
 function wireIpc() {
   const onOverlay = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromOverlay(e)) fn(p || {}); });
+  const onSettings = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromSettings(e)) fn(e, p || {}); });
+  // The overlay picks the model too (its model menu); the parts windows never set anything.
+  const onUi = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromSettings(e) || fromOverlay(e)) fn(e, p || {}); });
+  const onSettingsHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromSettings(e)) throw new Error("blocked"); return fn(e, p); });
   const sid = () => current?.sessionId;
 
   onOverlay("morse:submit", ({ text }) => { const t = str(text); if (t?.trim() && sid()) quiet("session.request", { sessionId: sid(), text: t }); });
   onOverlay("morse:cancel", () => { if (sid()) quiet("session.cancel", { sessionId: sid() }); });
-  onOverlay("morse:answer", ({ id, answer, grant }) => {
+  onOverlay("morse:answer", ({ id, answer, grant, secrets }) => {
     if (!sid()) return;
-    quiet("session.answer", { sessionId: sid(), ...(str(id, 200) && { id }), ...(typeof grant === "boolean" && { grant }), ...(answer != null && { answer: String(answer).slice(0, 2000) }) });
+    // A feature's secrets, typed in its permission prompt: names and values, bounded. They go to the service only.
+    const typed = secrets && typeof secrets === "object" && !Array.isArray(secrets)
+      ? Object.fromEntries(Object.entries(secrets).slice(0, 32).filter(([k, v]) => str(k, 128) && str(v, 8192)))
+      : null;
+    quiet("session.answer", { sessionId: sid(), ...(str(id, 200) && { id }), ...(typeof grant === "boolean" && { grant }), ...(answer != null && { answer: String(answer).slice(0, 2000) }), ...(typed && grant === true && { secrets: typed }) });
   });
   onOverlay("morse:keep", async ({ title }) => {
     if (!sid()) return;
@@ -198,7 +254,7 @@ function wireIpc() {
   });
   onOverlay("morse:undo", () => { if (sid()) quiet("session.undo", { sessionId: sid() }); });
   onOverlay("morse:close", () => hideOverlay());
-  onOverlay("morse:settings", () => openSettings());
+  onOverlay("morse:settings", ({ page }) => openSettings(page === "account" ? "account" : undefined));
   onOverlay("morse:interactive", ({ on }) => setClickThrough(overlay, !on));
   onOverlay("morse:ready", () => {});
   // The parts windows: a click on a part goes to the service, which does what
@@ -220,19 +276,48 @@ function wireIpc() {
       const m = (await quiet("mods.list") || []).find((x) => x.id === id);
       if (m) await quiet("mods.toggle", { id, active: m.active === false });
     } else if (action === "remove") await quiet("mods.remove", { id });
-    else if (action === "share") { const json = await quiet("mods.export", { id }); if (typeof json === "string") clipboard.writeText(json); }
+    else if (action === "share") {
+      // clipboard.writeText returns a promise since Electron 44.
+      const json = await quiet("mods.export", { id });
+      if (typeof json === "string") await clipboard.writeText(json).catch((e) => log("share", e?.message || e));
+    }
     await sendMods();
     refreshTray();
   });
 
   // The Morse window: settings, and the Morse Backend's page.
-  ipcMain.handle("settings:set", async (_e, patch) => {
+  onSettingsHandle("settings:set", async (_e, patch) => {
     const next = await client.call("settings.set", patch && typeof patch === "object" ? patch : {});
     return next;
   });
-  ipcMain.on("settings:set", (_e, patch) => { quiet("settings.set", patch && typeof patch === "object" ? patch : {}); });
-  ipcMain.on("settings:ready", () => refreshSettings());
-  ipcMain.on("tray:action", async (e, { action, id } = {}) => {
+  onUi("settings:set", (e, patch) => {
+    const p = patch && typeof patch === "object" ? patch : {};
+    // The overlay's model menu: which model was picked.
+    if (fromOverlay(e) && typeof p.model === "string") telemetry.capture("model_picked", { model: p.model });
+    quiet("settings.set", p);
+  });
+  onSettings("settings:ready", () => { refreshSettings(); sendAccount(); sendUpdate(); });
+  // Updates: the Morse window's row (Restart to update, Check now).
+  onSettings("update:restart", () => { updater?.restart(); });
+  onSettings("update:check", () => { updater?.check(); });
+  // The Morse account, from the Morse window: each action is one service call;
+  // a Stripe page it returns opens in the browser. The answer is { ok, ... } or { error }.
+  onSettingsHandle("account:action", async (e, p = {}) => {
+    const { action } = p || {};
+    try {
+      let r;
+      if (action === "sendCode") r = await client.call("account.sendCode", { email: str(p.email, 320) || "" });
+      else if (action === "verify") r = await client.call("account.verify", { email: str(p.email, 320) || "", code: str(p.code, 20) || "" });
+      else if (action === "signOut") r = await client.call("account.signOut");
+      else if (action === "checkout") { r = await client.call("billing.checkout", { kind: str(p.kind, 10), key: str(p.key, 60) }); openHttps(r?.url); }
+      else if (action === "portal") { r = await client.call("billing.portal"); openHttps(r?.url); }
+      else if (action === "status") r = {};
+      else return { error: "unsupported" };
+      sendAccount();
+      return { ok: true, ...(r && typeof r === "object" ? r : {}) };
+    } catch (err) { return { error: err?.message || String(err) }; }
+  });
+  onSettings("tray:action", async (e, { action, id } = {}) => {
     try {
       if (action === "backend.start") await call("backend.start");
       else if (action === "backend.stop") await call("backend.stop");
@@ -303,48 +388,142 @@ async function buildTrayMenu() {
 
   return Menu.buildFromTemplate([
     { label: !up ? "Morse is starting…" : hotkeyOk ? `Press ${hotkey} over any app` : `${hotkey} is taken by another app`, enabled: false },
-    ...(up && !hotkeyOk ? [{ label: "Choose another shortcut…", click: openSettings }] : []),
+    ...(up && !hotkeyOk ? [{ label: "Choose another shortcut…", click: () => openSettings("settings") }] : []),
     { label: "Open Morse here", enabled: up, click: () => openOverlay() },
     { type: "separator" },
     { label: "Your mods", submenu: modItems },
     { label: backend.running ? "Morse Backend: on" : "Morse Backend: off", enabled: up, click: () => quiet(backend.running ? "backend.stop" : "backend.start").then(refreshTray) },
     { type: "separator" },
-    { label: "Settings…", click: openSettings },
+    ...updateItems(),
+    { label: "Settings…", click: () => openSettings() },
     { label: "Quit Morse", accelerator: MAC ? "Cmd+Q" : undefined, click: quit },
   ]);
 }
 async function refreshTray() { if (tray && !tray.isDestroyed()) tray.setContextMenu(await buildTrayMenu()); }
 
 // ---- the Morse window --------------------------------------------------------
-function openSettings() {
-  if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.show(); settingsWin.focus(); return; }
+function openSettings(page) {
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    if (page) settingsWin.webContents.send("settings:page", { page });
+    settingsWin.show(); settingsWin.focus(); return;
+  }
   settingsWin = new BrowserWindow({
     width: 720, height: 600, resizable: false, title: "Morse", show: false,
     backgroundColor: "#0b0b0c", autoHideMenuBar: true,
     webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false },
   });
   settingsWin.removeMenu?.();
-  settingsWin.loadURL(SETTINGS_URL);
+  settingsWin.loadURL(page === "settings" || page === "account" ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
   settingsWin.once("ready-to-show", () => settingsWin.show());
+  settingsWin.on("focus", () => sendAccount()); // back from paying in the browser: the new balance
   settingsWin.on("closed", () => (settingsWin = null));
+}
+// The account's state and what's for sale, for the Morse window's Account page.
+async function sendAccount(status) {
+  if (!settingsWin || settingsWin.isDestroyed()) return;
+  const [account, offers] = await Promise.all([status ? status : quiet("account.status"), quiet("billing.plans")]);
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("account:state", { account: account || null, offers: offers || null });
+}
+// Stripe's pages open in the person's browser, and only https ones.
+function openHttps(url) {
+  try { if (new URL(url).protocol === "https:") shell.openExternal(url); } catch {}
 }
 async function refreshSettings(next) {
   if (!settingsWin || settingsWin.isDestroyed()) return;
   settingsWin.webContents.send("settings:state", next || await quiet("settings.get") || {});
 }
 
+// ---- updates -----------------------------------------------------------------
+// electron-updater against the feed this package was built with
+// (MORSE_UPDATE_URL at build time: docs/dev/releasing.md). MORSE_UPDATE_URL at
+// run time points it somewhere else, for trying a feed. Off in development
+// and in a Linux package other than the AppImage.
+async function startUpdater() {
+  const feed = process.env.MORSE_UPDATE_URL || "";
+  const built = app.isPackaged && existsSync(path.join(process.resourcesPath, "app-update.yml"));
+  const canInstall = process.platform !== "linux" || !!process.env.APPIMAGE;
+  let autoUpdater = null;
+  if (!canInstall) log("update", "only the AppImage updates itself on Linux");
+  else if ((built || feed) && !process.env.MORSE_FAKE) {
+    try {
+      const mod = await import("electron-updater");
+      autoUpdater = mod.autoUpdater || mod.default?.autoUpdater;
+      if (feed) { autoUpdater.forceDevUpdateConfig = !app.isPackaged; autoUpdater.setFeedURL({ provider: "generic", url: feed }); }
+    } catch (e) { log("update", e?.message || e); autoUpdater = null; }
+  }
+  updater = createUpdater({
+    autoUpdater, version: app.getVersion(), log,
+    ...(Number(process.env.MORSE_UPDATE_FIRST_CHECK_MS) > 0 && { firstCheckMs: Number(process.env.MORSE_UPDATE_FIRST_CHECK_MS) }),
+    // Working: the overlay is open, or the service is in the middle of a request.
+    isBusy: async () => !!current || ((await quiet("status"))?.working || 0) > 0,
+    prepareInstall,
+    abortInstall: () => { quitting = false; quitStarted = false; quitDone = false; reconnect(); },
+    onChange: () => { sendUpdate(); refreshTray(); },
+    onReady: ({ next }) => {
+      if (!Notification.isSupported()) return;
+      const n = new Notification({ title: `Morse ${next} is ready`, body: "It installs when you quit Morse. To install it now, choose Restart to update in Settings.", silent: true });
+      n.on("click", () => openSettings("settings"));
+      n.show();
+    },
+  });
+  updater.start();
+}
+
+// Before an update installs: stop the service (it refuses while a request is
+// running), and for a restart, close the shell's own pieces first.
+async function prepareInstall({ restart }) {
+  const wasQuitting = quitting;
+  quitting = true; // the service going away is not a crash: don't reconnect
+  const { up, status } = await ping();
+  if (up) {
+    const r = await stopService({ status, request: requestOnce, ping, kill: (pid, sig) => process.kill(pid, sig), sleep, log, ifIdle: true, reason: "update" });
+    if (r !== "stopped") { quitting = wasQuitting; return false; }
+  }
+  if (restart) {
+    quitStarted = quitDone = true;
+    await telemetry.shutdown(2000).catch(() => {});
+    try { globalShortcut.unregisterAll(); } catch {}
+    parts?.destroy();
+    client?.close();
+  }
+  return true;
+}
+
+function sendUpdate() {
+  if (updater && settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("update:state", updater.view());
+}
+
+function updateItems() {
+  const u = updater?.view();
+  if (u?.state !== "ready") return [];
+  return [u.restartPending
+    ? { label: "Updates when Morse is done", enabled: false }
+    : { label: `Restart to update to Morse ${u.next}`, click: () => updater.restart() }];
+}
+
 // ---- lifecycle -------------------------------------------------------------
 async function quit() {
-  quitting = true;
+  if (quitStarted) return;
+  quitStarted = quitting = true;
   try { globalShortcut.unregisterAll(); } catch {}
   await closeSession();
+  updater?.stop();
+  // An update that is ready installs as Morse quits, if the service can stop.
+  try { await updater?.beforeQuit(); } catch (e) { log("update", e?.message || e); }
   parts?.destroy();
   try { if (ownService) await ownService.stop(); } catch {}
   client?.close();
+  await telemetry.shutdown(2000).catch(() => {});
+  quitDone = true;
   app.quit();
 }
 
 app.whenReady().then(async () => {
+  // The switch is read from the settings file, so a report never goes out
+  // before Morse knows whether the person shares them.
+  const prefs = await createSettings().load().catch(() => ({}));
+  telemetry = createTelemetry({ source: "shell", enabled: prefs.telemetry !== false, log });
+  telemetry.capture("app_opened");
   serveScheme(electronSession.defaultSession);
   electronSession.defaultSession.setPermissionRequestHandler((_wc, _p, done) => done(false));
   wireIpc();
@@ -357,7 +536,14 @@ app.whenReady().then(async () => {
   try { await connectService(); } catch (e) { log("service", e?.message || e); reconnect(); }
   await refreshTray();
   await syncHotkey();
+  await startUpdater();
   log("ready");
 });
 
-app.on("before-quit", () => { quitting = true; });
+// Every way out (the tray's Quit, the OS logging out) goes through quit(), so
+// an update installs the same way whichever it is.
+app.on("before-quit", (e) => {
+  if (quitDone) return;
+  e.preventDefault();
+  quit();
+});

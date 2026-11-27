@@ -46,6 +46,11 @@ Morse server off.
 - Only programs on your computer can reach it, and only with a secret key
   Morse makes for you.
 - A feature can only connect to the websites it lists. Nothing else.
+- The first time a feature wants to connect to a website or use a key, Morse
+  asks you in the bar first. A key you type there stays on this computer. Morse
+  asks again only when the feature wants something new.
+
+![Morse asks before a feature connects to a site or uses a key](screenshots/v2/overlay-permission-feature-light.png)
 - Its data stays in `~/.morse/backend/` on your computer.
 
 For developers: [backend/README.md](../backend/README.md).

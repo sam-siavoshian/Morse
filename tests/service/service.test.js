@@ -10,7 +10,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fakeComposition, fakeTarget } from "./fakes.js";
 import { RPC } from "../../src/service/errors.js";
-import { endpoint } from "../../src/service/transport.js";
+import { connectAuthed } from "../../src/service/transport.js";
 
 async function openSession(t, opts) {
   const ctx = await startTestService(opts);
@@ -25,7 +25,7 @@ test("status over the socket", async (t) => {
   const { client, stop } = await startTestService();
   t.after(stop);
   const s = await client.call("status");
-  assert.equal(s.version, "2.0.0");
+  assert.equal(s.version, "2.0.4");
   assert.ok(s.hotkey);
   assert.equal(s.sessions, 0);
 });
@@ -44,11 +44,10 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   await assert.rejects(client.call("settings.set", { notAKey: 1 }), (e) => e.code === RPC.invalidParams);
 
   // Raw lines: a parse error and a non-object params each get an error reply.
-  const raw = net.connect(endpoint(sock)); // a named pipe on Windows
+  const raw = await connectAuthed(sock); // a named pipe on Windows; past the key handshake
   let got = "";
   raw.on("data", (d) => (got += d));
   raw.on("error", () => {}); // the oversized write below is cut off mid-way
-  await new Promise((r) => raw.once("connect", r));
   raw.write("{not json\n");
   raw.write(JSON.stringify({ jsonrpc: "2.0", id: 7, method: "status", params: 3 }) + "\n");
   raw.write(JSON.stringify([{ jsonrpc: "2.0", id: 8, method: "status" }]) + "\n");
@@ -61,7 +60,7 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   const closed = new Promise((r) => raw.once("close", r));
   raw.write("x".repeat(9 * 1024 * 1024));
   await closed;
-  assert.equal((await client.call("status")).version, "2.0.0");
+  assert.equal((await client.call("status")).version, "2.0.4");
 });
 
 test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
@@ -245,6 +244,49 @@ test("a backend part needs its feature deployed, then applies with the mod", asy
   assert.equal(started.token, undefined, "the bearer token never leaves the daemon");
 });
 
+test("a feature's sites and secrets: the first deploy asks the person, the same again doesn't, more asks for the new ones", async (t) => {
+  const s = await openSession(t);
+  // First time: the overlay's permission prompt, with what the feature asks for.
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "weather in the sidebar" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission, { kind: "feature", feature: "Weather", hosts: ["api.weather.example"], secrets: ["weather_key"] });
+  assert.deepEqual((await s.client.call("backend.status")).features, [], "nothing is deployed before the person answers");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: true, secrets: { weather_key: " k-123 ", other: "not asked for" } });
+  await s.c.waitFor("done");
+  assert.deepEqual((await s.client.call("backend.status")).features, ["weather"]);
+  assert.deepEqual(s.composition.backend._secrets, { weather_key: "k-123" }, "only the secrets it asked for, as typed");
+
+  // The same again: no prompt.
+  let mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "weather again" });
+  await s.c.waitFor("done", { from: mark });
+  assert.equal(s.c.byType("permission").length, 1, "asked once");
+
+  // One more site: asked again, for that site only.
+  mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "more weather" });
+  const again = await s.c.waitFor("permission", { from: mark });
+  assert.deepEqual(again.permission, { kind: "feature", feature: "Weather", hosts: ["tiles.weather.example"], secrets: [] });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: again.id, grant: true });
+  await s.c.waitFor("done", { from: mark });
+});
+
+test("a feature's sites refused: it isn't deployed, and the model is told why", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "radar" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission.hosts, ["radar.example"]);
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  await s.c.waitFor("done");
+  assert.deepEqual((await s.client.call("backend.status")).features, []);
+  const told = s.composition.agent.sdk.calls.find((c) => c.results.some((r) => /didn't allow Radar to connect to radar\.example/.test(r.text)));
+  assert.ok(told, "the deploy's error reached the model");
+  // Refused isn't remembered as allowed: the next deploy asks again.
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "radar please" });
+  await s.c.waitFor("permission", { from: mark });
+});
+
 test("undo takes a feature the agent deployed for the change off the Morse Backend; keep leaves it", async (t) => {
   const s = await openSession(t);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "backend csv export" });
@@ -289,18 +331,20 @@ test("removing a kept mod removes the Morse Backend features only it used, with 
   assert.deepEqual((await client.call("backend.status")).features, ["other"]);
 });
 
-test("settings: the agent and model chosen are what the run uses; bad values are refused", async (t) => {
+test("settings: the model chosen is what the run uses; bad values and the old agent choice are refused", async (t) => {
   const s = await openSession(t);
   const changes = [];
   s.client.on((m, p) => { if (m === "settings.changed") changes.push(p); });
-  const next = await s.client.call("settings.set", { agent: "codex", model: "o4-mini", hotkey: "Ctrl+Alt+KeyM" });
+  const next = await s.client.call("settings.set", { model: "gpt-6-luna", hotkey: "Ctrl+Alt+KeyM" });
   assert.equal(next.effectiveHotkey, "Ctrl+Alt+KeyM");
   await waitUntil(() => changes.length === 1, 1000, "settings.changed");
   await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
   await s.c.waitFor("done");
-  assert.deepEqual({ runner: s.composition.agent.runs[0].runner, model: s.composition.agent.runs[0].model }, { runner: "codex", model: "o4-mini" });
-  await assert.rejects(s.client.call("settings.set", { agent: "gpt" }), /Invalid value for agent/);
-  assert.equal((await s.client.call("settings.get")).agent, "codex", "a refused write changes nothing");
+  assert.equal(s.composition.agent.runs[0].model, "gpt-6-luna");
+  await assert.rejects(s.client.call("settings.set", { model: "no spaces allowed" }), /Invalid value for model/);
+  await assert.rejects(s.client.call("settings.set", { agent: "codex" }), /Unknown setting: agent/);
+  assert.equal((await s.client.call("settings.get")).model, "gpt-6-luna", "a refused write changes nothing");
+  assert.equal((await s.client.call("settings.get")).agent, undefined);
 });
 
 test("mods API: invalid mods are refused; export → import round-trips with a new id", async (t) => {
@@ -442,7 +486,7 @@ test("a second daemon on the same socket refuses to start; the first keeps servi
   const { createService } = await import("../../src/service/service.js");
   const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
   await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
-  assert.equal((await s.client.call("status")).version, "2.0.0");
+  assert.equal((await s.client.call("status")).version, "2.0.4");
   assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
 });
 
@@ -453,6 +497,19 @@ test("screenshot: the page when the web adapter is attached, else the ui adapter
   await assert.rejects(deps.sessions.ui.screenshot(), /No screen capture on this machine \(fake\)/);
   await deps.sessions.web.inspect({ what: "outline" });
   assert.deepEqual(await deps.sessions.ui.screenshot(), { mime: "image/png", base64: "iVBORw0KGgo=" });
+});
+
+test("the Morse account reaches the agent, so Morse's models can run through Morse's server", async (t) => {
+  const account = { signedIn: async () => true, accessToken: async () => "token" };
+  const s = await openSession(t, { account });
+  const deps = s.service.sessions.get(s.sessionId).agentDeps("look");
+  assert.equal(deps.account, account);
+  // Without one passed in, it's the service's own account: here accounts aren't
+  // set up (no SUPABASE_URL), so it is signed out and the cloud runner isn't used.
+  const bare = await openSession(t);
+  const own = bare.service.sessions.get(bare.sessionId).agentDeps("x").account;
+  assert.equal(typeof own.accessToken, "function");
+  assert.equal(await own.signedIn(), false);
 });
 
 test("a follow-up sent while the last run is still closing is not ended by that run", async (t) => {
@@ -500,6 +557,26 @@ test("watcher: each running instance of an app gets its saved mods; helper proce
   await service.watcher.tick();
   assert.deepEqual(service.watcher.instances().map((i) => i.pid).sort(), [4242, 6000]);
   assert.equal(comp.adapters._log.filter(([, op]) => op === "apply").length, 2);
+});
+
+// Seen for real while measuring native runs side by side: one session's kept
+// mod went into another desktop's calculator (another X display), and that
+// person's agent found someone else's feature already there.
+test("watcher: an instance on another desktop session gets nothing", async (t) => {
+  const comp = fakeComposition();
+  const exe = "/usr/bin/calc";
+  const inst = (pid) => ({ ...fakeTarget({ pid, exe }), pids: [pid] });
+  const running = [inst(4242), inst(6000)];
+  comp.targets.list = async () => [{ ...fakeTarget({ pid: 4242, exe }), pids: [4242, 6000] }];
+  comp.targets.fromPid = async (pid) => running.find((i) => i.pid === pid) || Promise.reject(new Error("gone"));
+  comp.targets.processes = async () => [{ pid: 1, ppid: 0, exe: "", cmd: "/sbin/init" }, ...running.map((i) => ({ pid: i.pid, ppid: 1, exe: "", cmd: exe }))];
+  comp.targets.sameSession = (pid) => pid !== 6000;
+  await comp.mods.save({ morse: 2, id: "m", title: "M", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: "x{}" }] });
+  const { service, stop } = await startTestService({ composition: comp });
+  t.after(stop);
+  await service.watcher.tick();
+  await service.watcher.tick();
+  assert.deepEqual(service.watcher.instances().map((i) => i.pid), [4242]);
 });
 
 test("closing a session stops its REA pass", async (t) => {

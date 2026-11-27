@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One feature, end to end, with the person's real Claude Code doing the work —
+// One feature, end to end, with Morse's own models doing the work (OpenAI) —
 // on a NATIVE desktop app (a stripped GTK ELF binary), not a website or a
 // browser. This is the path the e2e-real demo did not cover.
 //
@@ -8,8 +8,8 @@
 //
 // What is real: a desktop session (Xvfb, D-Bus, the accessibility bus, a window
 // manager), galculator started the way a person starts it, the Morse service
-// (src/service), the desktop shell (app/) with its bar, the agent runner and
-// Claude Code (signed in on this machine), the `morse` tools, the native (Frida)
+// (src/service), the desktop shell (app/) with its bar, Morse's own runner on
+// OpenAI's models (OPENAI_API_KEY on this machine), the `morse` tools, the native (Frida)
 // and ui adapters, and the Morse Backend. What is scripted: the request text,
 // the person's answers to the bar's prompts (always "yes", through the same
 // session.answer call the bar's buttons make), Keep (session.keep), and the
@@ -25,14 +25,20 @@
 //
 // Needs: Linux with Xvfb, dbus-launch, at-spi2-core, openbox, xcompmgr, xdotool,
 // ImageMagick (docs/dev/testing.md); galculator (apt install galculator); Frida
-// installed; app/ui built and app/node_modules installed; `claude` signed in.
-// Costs a real Claude Code run.
+// installed; app/ui built and app/node_modules installed; OPENAI_API_KEY (or
+// MORSE_MODELS_URL) set. Costs a real run on Morse's models.
 //
 // Env: MORSE_E2E_OUT   where logs and the Morse home go (default: OS temp dir)
 //      MORSE_E2E_SHOTS where screenshots go (default docs/screenshots/v2)
 //      MORSE_E2E_HOLD=1    leave everything running at the end, for a look around
 //      MORSE_E2E_MAX_MIN   stop the agent after this many minutes (default 45)
 //      MORSE_E2E_DISPLAY   use an existing X display instead of starting Xvfb
+//      MORSE_E2E_DISPLAY_FROM  the first X display number to try (default 120)
+//      MORSE_E2E_MODEL     which of Morse's models (e.g. gpt-6.2-sol)
+//      MORSE_E2E_SHELL=0   no desktop shell: open the session over the service's
+//                          socket (session.open + session.request), as the bar does
+//      MORSE_E2E_REVERIFY=<an earlier run's out dir>   no agent: re-run the checks
+//                          after Keep on that run's kept mod (restart, drive, read data)
 
 import { spawn, execFileSync } from "node:child_process";
 import { promises as fs, existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
@@ -50,16 +56,22 @@ const REQUESTS = {
 if (!REQUESTS[FEATURE]) { console.error("usage: node demo/e2e-native/run.mjs calclog"); process.exit(2); }
 const APP = "galculator";
 const APP_EXE = "/usr/bin/galculator";
-const OUT = process.env.MORSE_E2E_OUT || path.join(os.tmpdir(), `morse-e2e-native-${FEATURE}-${Date.now().toString(36)}`);
+const OUT = process.env.MORSE_E2E_REVERIFY || process.env.MORSE_E2E_OUT || path.join(os.tmpdir(), `morse-e2e-native-${FEATURE}-${Date.now().toString(36)}`);
 const SHOTS = process.env.MORSE_E2E_SHOTS || path.join(ROOT, "docs", "screenshots", "v2");
 const MAX_MIN = Number(process.env.MORSE_E2E_MAX_MIN) || 45;
 const HOME = path.join(OUT, "home");
+const MODEL = process.env.MORSE_E2E_MODEL || null;
+const SHELL = process.env.MORSE_E2E_SHELL !== "0";
 mkdirSync(HOME, { recursive: true }); mkdirSync(SHOTS, { recursive: true });
+// Morse's own models charge credits; a test run starts with enough of them.
+if (!existsSync(path.join(HOME, "credits.json"))) {
+  writeFileSync(path.join(HOME, "credits.json"), JSON.stringify({ balance: 1e6, spent: 0, history: [] }), { mode: 0o600 });
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
 const stamp = () => `${((Date.now() - t0) / 1000).toFixed(0).padStart(5)}s`;
-const LOG = path.join(OUT, "run.log");
+const LOG = path.join(OUT, process.env.MORSE_E2E_REVERIFY ? "reverify.log" : "run.log");
 const log = (...a) => { const line = `${stamp()} ${a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ")}`; console.log(line); appendFileSync(LOG, line + "\n"); };
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); log(ok ? "PASS" : "FAIL", name, detail); return !!ok; };
@@ -88,7 +100,7 @@ async function until(what, fn, ms = 30000, every = 200) {
 // ---------------------------------------------------------------- the desktop
 async function desktop() {
   if (process.env.MORSE_E2E_DISPLAY) { env.DISPLAY = process.env.MORSE_E2E_DISPLAY; return; }
-  let n = 120;
+  let n = Number(process.env.MORSE_E2E_DISPLAY_FROM) || 120;
   while (existsSync(`/tmp/.X11-unix/X${n}`)) n++;
   env.DISPLAY = `:${n}`;
   // 3200x2000 at device scale 2: a 1600x1000 desktop, captured sharp.
@@ -129,9 +141,12 @@ const appWindowByClass = () => largestWindow(sh("xdotool", ["search", "--onlyvis
 function appPid() {
   const wid = appWindowByClass();
   if (wid) { const p = Number(sh("xdotool", ["getwindowpid", wid]).trim()); if (p) return p; }
+  // Only an instance on THIS run's display: another run (or another person's
+  // app) on another display is never picked, or killed at the end.
   for (const d of readdirSync("/proc").filter((n) => /^\d+$/.test(n))) {
-    let cmd = "";
-    try { cmd = readFileSync(`/proc/${d}/cmdline`, "utf8"); } catch { continue; }
+    let cmd = "", environ = "";
+    try { cmd = readFileSync(`/proc/${d}/cmdline`, "utf8"); environ = readFileSync(`/proc/${d}/environ`, "utf8"); } catch { continue; }
+    if (!environ.split("\0").includes(`DISPLAY=${env.DISPLAY}`)) continue;
     if (cmd.replace(/\0/g, " ").includes(APP_EXE) || cmd.replace(/\0/g, " ").trim() === APP) return Number(d);
   }
   return null;
@@ -277,13 +292,29 @@ function killAllApps() {
 }
 // Start galculator fresh and wait for its window; give the watcher time to
 // re-apply the saved mod (re-attaching Frida briefly stops the process).
+// Morse's watcher treats an app that closes within 20 s of a kept mod being
+// applied as a crash caused by the mod, and after two of those it stops
+// applying it (src/service/watcher.js, src/mods/safe-start.js). A person
+// doesn't close the app that fast; the harness mustn't either, or it switches
+// the mod off itself and then reports that the hook stopped logging.
+let appliedAt = 0;
+const markApplied = () => { appliedAt = Date.now(); };
+// The watcher says when it applied a kept mod to a (re)started app.
+function listenMods(client) {
+  client.on((method, params) => { if (method === "mods.changed" && params?.type === "mod.applied") { markApplied(); log("watcher applied", params.modId, "to pid", params.pid ?? "?"); } });
+}
 async function restartApp() {
+  const wait = appliedAt + 25_000 - Date.now();
+  if (wait > 0) await sleep(wait);
   killAllApps();
   await until(`${APP} to close`, () => !appPid(), 15000).catch(() => {});
   startApp();
   const pid = await until(APP, () => appPid());
   await until(`${APP}'s window`, () => appWindow(pid), 30000);
-  await sleep(9000); // let the watcher notice the new process and finish re-attaching Frida
+  // Let the watcher notice the new process and finish re-attaching Frida.
+  const since = Date.now();
+  await until("the watcher to re-apply the kept mod", () => appliedAt >= since, 40000).catch(() => log("the watcher didn't say it re-applied the mod"));
+  await sleep(1500);
   log("restartApp", APP, "pid", pid);
   return pid;
 }
@@ -310,9 +341,38 @@ function shotFull(name) {
 const { createClient, ping } = await import(path.join(ROOT, "src/service/client.js"));
 const SOCK = path.join(HOME, "service.sock");
 const state = { out: OUT, home: HOME, feature: FEATURE, app: APP };
-const saveState = () => writeFileSync(path.join(OUT, "state.json"), JSON.stringify(state, null, 2));
+const saveState = () => writeFileSync(path.join(OUT, process.env.MORSE_E2E_REVERIFY ? "reverify-state.json" : "state.json"), JSON.stringify(state, null, 2));
+
+async function reverify() {
+  log("re-verifying the kept mod in", HOME);
+  await desktop();
+  start(process.execPath, [path.join(ROOT, "src/service/index.js")], { out: path.join(OUT, "reverify-service.out") });
+  await until("the Morse service", async () => (await ping({ socketPath: SOCK })).up);
+  const client = createClient({ socketPath: SOCK });
+  await client.open();
+  await client.call("subscribe");
+  listenMods(client);
+  // With the desktop shell, the kept mod's ui overlay part is drawn too (for screenshots).
+  if (SHELL && existsSync(path.join(ROOT, "app", "node_modules", ".bin", "electron"))) {
+    start(path.join(ROOT, "app", "node_modules", ".bin", "electron"), [...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--force-device-scale-factor=2", path.join(ROOT, "app")], { out: path.join(OUT, "reverify-shell.out") });
+    await until("the shell's shortcut", () => (existsSync(path.join(OUT, "reverify-shell.out")) && /shortcut .* registered/.test(readFileSync(path.join(OUT, "reverify-shell.out"), "utf8"))) || null, 40000).catch(() => log("the shell didn't start"));
+  }
+  const kept = (await client.call("mods.list")).filter((m) => m.active !== false);
+  const feature = kept.flatMap((m) => m.parts || []).find((p) => p.kind === "backend")?.feature;
+  check("a kept mod with a backend part is there", kept.length && feature, JSON.stringify(kept.map((m) => m.id)));
+  if (!kept.length || !feature) return;
+  // An earlier check may have tripped the watcher's crash guard by closing the
+  // app too soon (see restartApp): turning the mod on again clears it, as the
+  // person's toggle in the bar does.
+  for (const m of kept) await client.call("mods.toggle", { id: m.id, active: true });
+  startApp();
+  await until(APP, () => appPid());
+  await until("the watcher to apply the kept mod", () => appliedAt > 0, 40000).catch(() => log("the watcher didn't say it applied the mod"));
+  await afterKeep({ feature });
+}
 
 async function main() {
+  if (process.env.MORSE_E2E_REVERIFY) return reverify();
   log("out", OUT);
   await desktop();
   state.display = env.DISPLAY; state.dbus = env.DBUS_SESSION_BUS_ADDRESS;
@@ -323,8 +383,10 @@ async function main() {
   const client = createClient({ socketPath: SOCK });
   await client.open();
   await client.call("subscribe");
+  listenMods(client);
   // The Morse Backend as a Node child process (no Docker), like the e2e-real demo.
   await client.call("settings.set", { backendMode: "node" }).catch((e) => log("settings.set", e.message));
+  if (MODEL) await client.call("settings.set", { model: MODEL }).catch((e) => log("settings.set", e.message));
   const doc = await client.call("doctor").catch(() => null);
   log("doctor", (doc?.rows || doc || []).map?.((r) => `${r.label}:${r.ok ? "ok" : "no"}`).join(" ") || doc);
 
@@ -340,11 +402,13 @@ async function main() {
   // works even when a modded instance's a11y registration was disturbed by Frida.
   await until("galculator's buttons", () => captureButtons(pid0), 20000).catch(() => log("button capture deferred to verify()"));
 
-  start(path.join(ROOT, "app", "node_modules", ".bin", "electron"), [...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--force-device-scale-factor=2", path.join(ROOT, "app")], { out: path.join(OUT, "shell.out") });
-  await until("the shell's shortcut", () => (existsSync(path.join(OUT, "shell.out")) && /shortcut .* registered/.test(readFileSync(path.join(OUT, "shell.out"), "utf8"))) || null, 40000);
+  if (SHELL) {
+    start(path.join(ROOT, "app", "node_modules", ".bin", "electron"), [...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--force-device-scale-factor=2", path.join(ROOT, "app")], { out: path.join(OUT, "shell.out") });
+    await until("the shell's shortcut", () => (existsSync(path.join(OUT, "shell.out")) && /shortcut .* registered/.test(readFileSync(path.join(OUT, "shell.out"), "utf8"))) || null, 40000);
+  }
 
-  // A plumbing check that spends no tokens: an agent that can't start.
-  if (process.env.MORSE_E2E_DRY) await client.call("settings.set", { agent: "api" });
+  // A plumbing check that spends no tokens: a model that isn't out yet, so the run can't start.
+  if (process.env.MORSE_E2E_DRY) await client.call("settings.set", { model: "glm-5.3" });
 
   // ---- events
   const events = [];
@@ -372,19 +436,26 @@ async function main() {
 
   // ---- the person presses the shortcut over galculator and types the request.
   const wid = appWindow(pid0);
-  sh("xdotool", ["windowactivate", "--sync", wid]);
-  await sleep(500);
-  sh("xdotool", ["key", "--clearmodifiers", "ctrl+shift+space"]);
-  await until("the bar's session", async () => (await client.call("session.list")).length > 0, 20000);
-  sid = (await client.call("session.list"))[0].id;
-  state.sessionId = sid; saveState();
-  await sleep(1500);
-  shot("bar-open");
-  sh("xdotool", ["type", "--delay", "12", REQUESTS[FEATURE]]);
-  await sleep(400);
-  shot("bar-typed");
-  sh("xdotool", ["key", "Return"]);
-  const typed = await next((e) => e.type === "progress", 8000).then(() => true, () => false);
+  let typed = false;
+  if (SHELL) {
+    sh("xdotool", ["windowactivate", "--sync", wid]);
+    await sleep(500);
+    sh("xdotool", ["key", "--clearmodifiers", "ctrl+shift+space"]);
+    await until("the bar's session", async () => (await client.call("session.list")).length > 0, 20000);
+    sid = (await client.call("session.list"))[0].id;
+    state.sessionId = sid; saveState();
+    await sleep(1500);
+    shot("bar-open");
+    sh("xdotool", ["type", "--delay", "12", REQUESTS[FEATURE]]);
+    await sleep(400);
+    shot("bar-typed");
+    sh("xdotool", ["key", "Return"]);
+    typed = await next((e) => e.type === "progress", 8000).then(() => true, () => false);
+  } else {
+    // What the bar does when the shortcut is pressed over the app.
+    sid = (await client.call("session.open", { pid: pid0 })).sessionId;
+    state.sessionId = sid; saveState();
+  }
   if (!typed) {
     log("the bar didn't take the typed request; sending it the way the bar does (session.request)");
     await client.call("session.request", { sessionId: sid, text: REQUESTS[FEATURE] });
@@ -424,7 +495,10 @@ async function main() {
         // If the agent asks the person to perform a calculation themselves, do one.
         const q = String(ev.question || "");
         const asksYouToCalc = /\b(you|please)\b/i.test(q) && /(calculat|press|button|comput|do (a|one|another|the)|=|type)/i.test(q) && !/may i|can i|let me|should i/i.test(q);
-        if (asksYouToCalc) await doAskedCalc();
+        // A person asked to reopen the app (after it closed or crashed) reopens it.
+        const asksToReopen = /\b(re-?open|re-?start|re-?launch|open .* again|start .* again)\b/i.test(q) || !appPid();
+        if (asksToReopen && !appPid()) { log("person", "reopens", APP, "as asked"); startApp(); await until(APP, () => appPid(), 20000).catch(() => {}); await sleep(2500); }
+        else if (asksYouToCalc) await doAskedCalc();
         const answer = ev.choices?.[0] || "Done.";
         await sleep(900);
         log("person", "answers", answer);
@@ -454,34 +528,37 @@ async function main() {
   await verify({ client, sid, pid0, feature: backendParts[0] });
 }
 
-// Count rows across the feature's own tables whose JSON mentions `needle`
-// (ignores the server.sqlite push-event log so a kept push doesn't count twice).
-function featureRowsWith(needle) {
-  let n = 0;
-  for (const [k, rows] of Object.entries(featureData())) {
-    if (k.startsWith("server.sqlite:")) continue;
-    for (const row of rows) if (JSON.stringify(row).includes(needle)) n++;
-  }
-  return n;
+// Per table of the feature's own data, how many rows hold the result `want`: a
+// field equal to it ("42", 42) or text with it as a whole number ("12 + 30 = 42").
+// A calculation is logged when some table gains such a row. (Counting across
+// tables, as this did before, missed real logs: a running-total row that held
+// "42" became "84" as the next 42 arrived, so the sum stayed the same.) The
+// server.sqlite push-event log is left out so a kept push doesn't count twice.
+function rowsHolding(want) {
+  const exact = new RegExp(`(^|[^0-9.])${want.replace(/\./g, "\\.")}([^0-9.]|$)`);
+  const holds = (row) => Object.values(row).some((v) => (typeof v === "number" ? String(v) === want : typeof v === "string" && (v.trim() === want || exact.test(v))));
+  const out = {};
+  for (const [k, rows] of Object.entries(featureData())) if (!k.startsWith("server.sqlite:")) out[k] = rows.filter(holds).length;
+  return out;
 }
+const gained = (before, after) => Object.entries(after).some(([k, n]) => n > (before[k] || 0));
 
 // Drive one calculation by clicking galculator's buttons, retrying (restarting
 // galculator so the watcher re-applies a clean hook) until the result reaches the
 // feature's own data. The stored row is the authoritative signal — the display
-// read is best effort. Returns { pid, display, logged }.
+// read is best effort. A person sees the log a few seconds later at most, so the
+// row may take up to 8 s. Returns { pid, display, logged }.
 async function driveCalc(pid, keys, want, label) {
-  for (let attempt = 1; attempt <= 4; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     if (!aliveP(pid)) pid = await restartApp();
-    const before = featureRowsWith(want);
+    const before = rowsHolding(want);
     const r = await calc(pid, keys);
-    await sleep(1400);
-    if (featureRowsWith(want) > before) return { pid, display: r.display, logged: true };
-    log(`${label}: attempt ${attempt} display=${JSON.stringify(r.display)} not logged yet${r.died ? " (app died)" : ""}; retrying`);
+    const ok = await until("the row", () => gained(before, rowsHolding(want)), 8000, 500).catch(() => false);
+    if (ok) return { pid, display: r.display, logged: true, attempt };
+    log(`${label}: attempt ${attempt} display=${JSON.stringify(r.display)} not logged${r.died ? " (app died)" : ""}; retrying`);
     pid = await restartApp();
   }
-  const r = await calc(pid, keys);
-  await sleep(1400);
-  return { pid, display: r.display, logged: false };
+  return { pid, display: null, logged: false };
 }
 
 async function verify({ client, sid, pid0, feature }) {
@@ -499,6 +576,7 @@ async function verify({ client, sid, pid0, feature }) {
 
   // Keep it, so the mod is saved and re-applies when galculator restarts.
   const kept = await client.call("session.keep", { sessionId: sid });
+  markApplied(); // the watcher takes the kept mod over on the running app
   log("kept", kept.id, kept.title);
   await sleep(1500);
   shot("bar-kept");
@@ -508,6 +586,13 @@ async function verify({ client, sid, pid0, feature }) {
   const feats = await backendFeatures();
   check("kept: the feature is live on the Morse Backend", feats && feature && feats.includes(feature), JSON.stringify(feats));
 
+  await afterKeep({ feature });
+}
+
+// The authoritative end-to-end check, on a kept mod. Also run on its own over
+// an earlier run's Morse home (MORSE_E2E_REVERIFY=<out dir>), to re-check a run
+// with the same checks without another agent run.
+async function afterKeep({ feature }) {
   // The authoritative end-to-end check: restart galculator the way the person
   // would (the watcher re-applies the saved mod and re-attaches the native hook),
   // then drive real calculations ourselves by clicking its buttons and confirm
@@ -519,10 +604,10 @@ async function verify({ client, sid, pid0, feature }) {
   let r = await driveCalc(pid, ["C", "1", "2", "+", "3", "0", "="], "42", "12+30=42"); pid = r.pid;
   shot("app-after-restart");
   shotFull("full-after-restart");
-  check("after a restart, clicking 12 + 30 = in galculator stores the result 42 in the feature (native hook → morse.backend → data)", r.logged, `display ${JSON.stringify(r.display)}, logged ${r.logged}`);
+  check("after a restart, clicking 12 + 30 = in galculator stores the result 42 in the feature (native hook → morse.backend → data)", r.logged, `display ${JSON.stringify(r.display)}, logged ${r.logged}${r.attempt ? ` (attempt ${r.attempt})` : ""}`);
 
   r = await driveCalc(pid, ["C", "5", "+", "5", "="], "10", "5+5=10"); pid = r.pid;
-  check("a second calculation 5 + 5 = 10 is driven and stored too", r.logged, `display ${JSON.stringify(r.display)}, logged ${r.logged}`);
+  check("a second calculation 5 + 5 = 10 is driven and stored too", r.logged, `display ${JSON.stringify(r.display)}, logged ${r.logged}${r.attempt ? ` (attempt ${r.attempt})` : ""}`);
   await sleep(800);
 
   state.dataAfterCalc = featureData(); saveState();
@@ -543,6 +628,9 @@ async function verify({ client, sid, pid0, feature }) {
 // The feature code the agent wrote, for review and for demo/e2e-native/<feature>/.
 async function copyFeatureCode(sid) {
   const ws = path.join(HOME, "work", sid);
+  // The agent's whole conversation (tool calls and results); kept beside the
+  // workspace, out of the agent's reach.
+  await fs.cp(`${ws}.agent.json`, path.join(OUT, "transcript.json")).catch(() => {});
   const dest = path.join(OUT, "agent-workspace");
   await fs.cp(ws, dest, { recursive: true, filter: (s) => !s.includes(`${path.sep}.reference`) }).catch((e) => log("copy workspace", e.message));
   await fs.cp(path.join(HOME, "backend", "features"), path.join(OUT, "deployed-features"), { recursive: true }).catch(() => {});
@@ -554,6 +642,7 @@ try {
   await main();
   code = results.length && results.every((r) => r.ok) ? 0 : 1;
 } catch (e) {
+  check("the run reached its end", false, e?.message || String(e));
   log("run failed:", e?.stack || e?.message || String(e));
 } finally {
   state.results = results; state.minutes = +((Date.now() - t0) / 60000).toFixed(1); saveState();

@@ -48,12 +48,11 @@ body:
     attributes:
       label: Model
       options:
-        - Claude Code
-        - Codex
-        - Anthropic API key
-        - OpenAI API key
-        - Other OpenAI-compatible server
-        - No model connected
+        - GPT-6.2 Astra
+        - GPT-6.2 Sol
+        - GPT-6.1 Terra
+        - GPT-6 Luna
+        - Not signed in
   - type: input
     id: system
     attributes:

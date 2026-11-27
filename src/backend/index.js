@@ -22,7 +22,9 @@
 // "node" | "off") and transcription ("auto" | "local" | "openai" | "off").
 // Keys come from the service's environment: MORSE_OPENAI_API_KEY (or
 // OPENAI_API_KEY), MORSE_OPENAI_BASE_URL, MORSE_WHISPER_BIN/MODEL, and
-// MORSE_SECRET_<NAME> for feature secrets.
+// MORSE_SECRET_<NAME> for feature secrets. A secret the person typed in when a
+// feature asked for it is kept in ~/.morse/backend/secrets.json (0600) and
+// reaches the server as MORSE_SECRETS_JSON (setSecrets).
 
 import { spawn, execFile } from "node:child_process";
 import { promises as fs, openSync, closeSync, readdirSync, readFileSync } from "node:fs";
@@ -38,6 +40,29 @@ const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CALL_BODY_LIMIT = 64 * 1024;
 const dataDir = () => path.join(paths.backend, "data");
 const stateFile = () => path.join(paths.backend, "manager.json");
+const secretsFile = () => path.join(paths.backend, "secrets.json");
+
+function readSecrets() {
+  try { const v = JSON.parse(readFileSync(secretsFile(), "utf8")); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
+
+/** Keep the secrets the person typed in ({ name: value }), and restart a running server so features get them. */
+export async function setSecrets(values = {}) {
+  const next = { ...readSecrets() };
+  let changed = false;
+  for (const [k, v] of Object.entries(values || {})) {
+    if (typeof v !== "string" || !v || v.length > 8192 || !/^[a-z0-9_.-]{1,128}$/i.test(k)) continue;
+    const name = k.toLowerCase();
+    if (next[name] !== v) { next[name] = v; changed = true; }
+  }
+  if (!changed) return { changed: false };
+  await fs.mkdir(paths.backend, { recursive: true, mode: 0o700 });
+  const tmp = `${secretsFile()}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(next), { mode: 0o600 });
+  await fs.rename(tmp, secretsFile());
+  if (state || (await readState())) { await stop(); await ensureRunning(); }
+  return { changed: true };
+}
 // One container per Morse home, so a test home never touches the real one.
 const containerName = () => `morse-backend-${crypto.createHash("sha256").update(path.resolve(paths.backend)).digest("hex").slice(0, 10)}`;
 
@@ -64,6 +89,8 @@ function serverEnv(tok, s) {
   if (key) out.MORSE_OPENAI_API_KEY = key;
   for (const k of ["MORSE_OPENAI_BASE_URL", "MORSE_OPENAI_TRANSCRIBE_MODEL", "MORSE_WHISPER_BIN", "MORSE_WHISPER_MODEL"]) if (e[k]) out[k] = e[k];
   for (const [k, v] of Object.entries(e)) if (/^MORSE_SECRET_/.test(k) && v) out[k] = v;
+  const typed = readSecrets();
+  if (Object.keys(typed).length) out.MORSE_SECRETS_JSON = JSON.stringify(typed);
   return out;
 }
 
@@ -71,7 +98,7 @@ async function ensureToken() {
   const file = path.join(paths.backend, "token");
   try { const t = (await fs.readFile(file, "utf8")).trim(); if (t) return t; } catch {}
   const t = crypto.randomBytes(32).toString("hex");
-  await fs.mkdir(paths.backend, { recursive: true });
+  await fs.mkdir(paths.backend, { recursive: true, mode: 0o700 });
   await fs.writeFile(file, t, { mode: 0o600 });
   await fs.chmod(file, 0o600).catch(() => {});
   return t;
@@ -171,8 +198,8 @@ async function startProcess(tok, s) {
   };
   if (!env.NODE_USE_ENV_PROXY && (e.HTTPS_PROXY || e.https_proxy)) env.NODE_USE_ENV_PROXY = "1";
   // Logs go to a file, not a pipe: the backend keeps running if the service restarts.
-  await fs.mkdir(paths.logs, { recursive: true });
-  const logFd = openSync(path.join(paths.logs, "backend.log"), "a");
+  await fs.mkdir(paths.logs, { recursive: true, mode: 0o700 });
+  const logFd = openSync(path.join(paths.logs, "backend.log"), "a", 0o600);
   let child;
   try {
     child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SERVER_ENTRY], { env, stdio: ["ignore", "pipe", logFd], windowsHide: true });
@@ -394,6 +421,7 @@ async function writeState(s) {
   const { _child, ...persist } = s;
   await fs.mkdir(paths.backend, { recursive: true });
   await fs.writeFile(stateFile(), JSON.stringify(persist), { mode: 0o600 });
+  await fs.chmod(stateFile(), 0o600).catch(() => {}); // it holds the token, even if an older file was looser
 }
 async function readState() { try { return JSON.parse(await fs.readFile(stateFile(), "utf8")); } catch { return null; } }
 function publicState() { return { url: state.url, token: state.token, port: state.port, mode: state.mode, pid: state.pid || null }; }

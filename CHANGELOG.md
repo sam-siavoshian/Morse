@@ -7,37 +7,102 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-- **Abliteration's models on credits.** The model menu now lists GLM 5.3
-  (abliterated) (top, Abliteration's Abliterated Large v2) and Abliterated
-  Large Flash (fast) from
-  [abliteration.ai](https://abliteration.ai/), with the Z.ai (GLM) logo. They are
-  charged at abliteration.ai's prices with the same 60% margin. Set
-  `ABLITERATION_API_KEY` to use them. See
+### Building features
+
+- **Abliteration's models on credits.** The model menu lists GLM 5.3
+  (abliterated) under Top models and Abliterated Large Flash under Fast
+  models, from [abliteration.ai](https://abliteration.ai/), with the Z.ai
+  logo. They are charged at Abliteration's prices with the same 60% margin.
+  GLM 5.3 (abliterated) reads text only, so pictures go to it as a line of
+  text. The crossed-out "GLM 5.3, Soon" entry is gone. See
   [docs/models-and-credits.md](docs/models-and-credits.md).
+- **A universal shortcut for any app.** Morse runs in the background, and the
+  shortcut works over whatever app is in front of you: websites, Electron apps
+  and native apps alike. You no longer open apps "through" Morse. See
+  [ARCHITECTURE.md](ARCHITECTURE.md).
+- **It works out how any app works.** Morse uses
+  [REA](https://github.com/morluto/rea) to read how an app is built (web code,
+  native programs, .NET and more), and changes it through the app's web layer,
+  its own program, or its buttons and menus with a bar drawn on top.
+- **Built by Morse's own models.** Every feature is built by Morse's models
+  (OpenAI's), working inside Morse with a fixed set of tools. Pick the model in
+  the bar's model menu. Settings no longer has "Built by" or a model choice,
+  and other AI tools and API keys you set up before are no longer used.
+- **The Morse server.** For features that need work behind the scenes, Morse
+  runs a small server on your computer (with Docker or without), beside the
+  app and its company's own untouched servers. Example: synced lyrics for a
+  song that has none, made from the audio you're already playing.
+- **Better results in apps' own programs.** Morse finds the app's own
+  functions first, checks that each change really runs, says plainly when a
+  change crashed the app, and can show live text from the app's program in a
+  feature's bar. A kept feature comes back only in apps on your own desktop.
+- **A busy model doesn't end a request.** Morse waits and tries again when the
+  model service is busy, and tells the model to finish up before it runs out of
+  steps. A request that stops part way can be continued.
 - **Reopening an app keeps what it was showing.** When Morse reopens an app
-  once to change it, a browser on macOS now comes back on the page it was
-  showing, not a new tab. On Windows, Morse waits for the app's helper
-  processes to close before it starts the app again, so the page loads.
-- **A new architecture: a universal shortcut for any app.** Morse no longer
-  connects to apps one at a time over the browser's debugging protocol, and you
-  no longer open apps "through" Morse. It runs in the background and the shortcut
-  works over whatever app is in front of you — websites, Electron apps, and
-  native apps alike. See [ARCHITECTURE.md](ARCHITECTURE.md).
-- **Reverse engineer anything.** Morse uses
-  [REA](https://github.com/morluto/rea) to understand how any app works
-  (Electron/JS, native binaries, .NET and more) and changes it through one of
-  three adapters: the app's web layer, the native process, or the accessibility
-  layer with an overlay on top.
-- **An agent inside Morse.** Your coding agent (Claude Code, Codex, or an API
-  key) now works as an agent within Morse, with a briefing and a fixed set of
-  tools — REA and Morse's own — rather than being handed a single prompt.
-- **The Morse Backend.** For features that need server-side work, Morse runs a
-  small supplementary backend locally (Docker or a plain process), beside the
-  app's client and the vendor's own untouched backend. Example: synced lyrics
-  for a song that has none, transcribed from the audio you're already playing.
-- **Removed:** the v1 CDP-only subsystem (`daemon/`, `core/`, `runtime/`,
-  `native-dbi/`, `desktop-app/`), its website and build scripts. The project is
-  now `src/`, `backend/` and `app/`.
+  once to change it, a browser on macOS comes back on the page it was showing.
+  On Windows, Morse waits for the app's helpers to close before it starts it
+  again.
+
+### Accounts and credits
+
+- **A Morse account.** Sign in with your email and a 6-digit code (Settings,
+  Account). Your credits live on your account, and you can buy more there.
+- **Prices.** Starter is $10 a month for 1,000 credits and Pro $30 a month for
+  3,300. Packs are $10 for 1,000 credits and $25 for 2,600, and never expire.
+  A new account starts with 250 free credits. When credits run low, the
+  credits label in the bar becomes **Add credits**.
+- **Credits match OpenAI's own prices**, checked on 2026-11-27, and long
+  requests cost less: the parts that repeat from step to step are cached.
+- **Morse's server for Morse's models (not online yet).** Signed in, each step
+  of a request goes to Morse's server, which runs the model with its own key,
+  takes the step's credits from your account once (even if the step is sent
+  again), and keeps limits so nobody can run up a bill. The tools still run on
+  your computer.
+- **A request can't run away.** One request stops at 300 credits, 60 steps,
+  300 actions or 30 minutes, and says which limit it reached.
+
+### Safety and privacy
+
+- **Morse asks before a feature connects to a site or uses a key.** The first
+  time a feature on the Morse server wants to reach a website or use one of
+  your keys, the bar asks you, and nothing is set up until you say yes. A key
+  you type there stays on this computer. It asks again only when the feature
+  wants something new.
+- **Shared features arrive turned off.** A feature you import runs nothing
+  until you turn it on, so you can read it first.
+- **Only you can talk to Morse.** The Morse app and the `morse` command prove
+  to Morse in the background, and it to them, that they hold a key only your
+  account can read. On Windows, another account on the same computer can't
+  reach Morse or pose as it.
+- **Morse's folder is private.** `~/.morse` and everything Morse writes in it
+  can be read only by you, even if an older Morse made some of it readable by
+  others.
+- **Features on the Morse server stay inside their limits.** A feature's code
+  can reach only its own files and what Morse gives it: no other files, no
+  programs, and no websites except the ones it lists.
+- **Usage and crash reports, behind one switch.** Morse sends usage counts,
+  what its models cost, and crash reports, never what you ask for or what's in
+  your apps. Turn them off in Settings, **Share usage and crash reports**.
+- **Draft terms of service and privacy policy**, in
+  [docs/legal/](docs/legal/). They are drafts for review and not in effect
+  yet.
+
+### The app
+
+- **Morse updates itself.** The app checks for a new version now and then,
+  downloads it in the background, and installs it when you quit or choose
+  **Restart to update** in Settings. It never restarts while Morse is working
+  on a feature. The background service is replaced with the new version too.
+- **Reduce motion and the welcome stay set.** Settings used to forget both.
+- **The app runs on a current Electron (45).** Version 33, which no longer
+  gets security fixes, is gone. Nothing you see changes. Copying a saved
+  feature to share it waits until the copy is done.
+- **A new website**, with pricing, downloads and the legal pages.
+- **Removed:** the v1 subsystem that reached apps only over the browser's
+  debugging protocol (`daemon/`, `core/`, `runtime/`, `native-dbi/`,
+  `desktop-app/`), its old website and build scripts. The project is now
+  `src/`, `backend/`, `app/`, `cloud/`, `supabase/` and `site/`.
 
 ### Earlier (v1)
 

@@ -16,7 +16,7 @@ part of the codebase is built against.
 | The app had to be opened *through* Morse (relaunch with a debugging pipe) | Morse is an always-on service. Any running app is a target; the hotkey opens the overlay over the frontmost one |
 | One mechanism: CDP into Chromium renderers | REA investigates everything; changes go in through whichever **adapter** fits the target |
 | UI injected into the app's page | The overlay is Morse's own window, drawn over any app |
-| Model called with tools off, one prompt in, CSS/JS out | A local coding agent (Claude Code, Codex…) works as an agent *inside Morse*, with REA and Morse's tools |
+| Model called with tools off, one prompt in, CSS/JS out | Morse's own models (OpenAI's) work as an agent *inside Morse*, in Morse's own tool loop, with REA's findings and Morse's tools |
 | Client-side changes only | Mods can carry a **backend part**, hosted on the local Morse Backend |
 
 ## The picture
@@ -27,9 +27,9 @@ part of the codebase is built against.
                 ▼
         ┌─ Morse service (always on, src/service) ───────────────────────────┐
         │  targets/   frontmost window → pid → executable → TargetContext    │
-        │  rea/       REA (MCP) → dossier: how this app works, with evidence  │
-        │  agent/     runs the user's coding agent with the Morse briefing    │
-        │             and exactly two MCP servers: `rea` and `morse`          │
+        │  rea/       REA → dossier: how this app works, with evidence        │
+        │  agent/     Morse's tool loop on Morse's models, with the briefing  │
+        │             and the `morse` tools (steps via Morse's server)        │
         │  adapters/  the write paths into a running target                   │
         │  backend/   manager for the Morse Backend                           │
         │  mods/      mod format v2, store, apply/revert                      │
@@ -51,12 +51,18 @@ src/targets/    discovery + classification            → TargetContext
 src/rea/        REA client, provisioning, dossier
 src/adapters/   web-runtime · native (Frida) · ui (accessibility + overlay parts)
 src/mods/       mod format v2, store, apply / revert / safe start
-src/agent/      briefing, agent runners, the `morse` MCP server
+src/agent/      briefing, skills, the `morse` tools, the tool loop and its two runners
 src/backend/    Morse Backend manager + client (start, stop, deploy feature)
 src/service/    the daemon: sessions, JSON-RPC API, CLI (`morse`)
 src/shared/     paths (~/.morse), logging, errors, small utilities
+src/account/    the Morse account (Supabase) and which credits a run spends
+src/billing/    the local credit ledger, and the plans and packs for sale
+src/telemetry/  usage, cost and crash reports to PostHog, behind one switch
+supabase/       accounts, credit ledger, abuse controls and Stripe functions
+cloud/          Morse's server for Morse's models (AWS Lambda)
 backend/        the Morse Backend server itself + Dockerfile
-app/            desktop shell (Electron): tray, global hotkey, overlay window
+app/            desktop shell (Electron): tray, global hotkey, overlay window, updater
+site/           the public website (`npm run pages`, deployed by Vercel)
 tests/          node --test, one folder per src area
 ```
 
@@ -109,9 +115,9 @@ What REA learned about one app version, cached at
 
 `ReaClient` speaks MCP over stdio to `rea-agents mcp` (pinned version, resolved
 from a local install or `npx`). Exports: `ensureRea()`, `ReaClient`,
-`buildDossier(target, {depth})`, `loadDossier(target)`, and `reaMcpConfig()` (the
-server entry handed to the agent). The quick pass must be fast and bounded; the
-agent digs deeper itself through the `rea` MCP server.
+`buildDossier(target, {depth})` and `loadDossier(target)`. The quick pass must
+be fast and bounded; the agent digs deeper through the native code tools
+(`native_find_function`, `native_function_code`), which read the binary with REA.
 
 ### Adapter (`src/adapters`)
 
@@ -137,7 +143,14 @@ One interface, three implementations. An adapter is a *write path*.
   offers a one-time relaunch.
 - **native** — Frida: hook, observe and replace functions in a process the
   person owns; signature scanning for stripped builds. Every hook is
-  try/caught and revertible.
+  try/caught and revertible. Injected bodies get a kit (`morse.fn`/`call` a
+  function by export name, `cstr`, `str`, `main` to run on the app's main
+  thread, `state`, `backend`, and `overlay.set(id, text)` for live text in the
+  same mod's ui overlay part). Each hook counts its hits and errors, which
+  `native_events` and `mod_preview` report; when the app dies after a native
+  change the tool result says so, and the session follows the app once it is
+  reopened (same executable, new process). The agent's recipe for native code
+  is the `morse-native` skill (`src/agent/skills/morse-native.md`).
 - **ui** — the OS accessibility tree (read and drive any app's UI) and overlay
   parts Morse draws over the target window. Works on everything; the fallback
   when neither of the others can attach.
@@ -200,48 +213,110 @@ gets a feature the app's own backend does not have.
 
 ### Agent (`src/agent`)
 
-Morse does not call a model directly for a request. It runs the coding agent
-the user already has (Claude Code, Codex; an API fallback) as a subprocess:
+Morse runs one tool loop of its own (`runners/loop.js`) on Morse's models,
+OpenAI's, picked in the overlay's model menu. There are no other runners: no
+agent CLI, no MCP server, no other provider.
 
-- **Briefing** (`briefing.js`): one message injected ahead of the user's
-  request. It says what Morse is, that the agent works *inside Morse* and not
-  independently, the target (TargetContext + dossier summary), the objective
-  (do what the user asked to this app, by any means its tools allow — REA,
-  Ghidra through REA, the adapters, the Morse Backend), and the rules: stay
-  within the tools Morse gave you, stay within the boundaries above, deliver
-  the result as a mod.
-- **Tools**: exactly two MCP servers — `rea` (REA itself) and `morse`
-  (`mcp-server.js`), plus file tools confined to a per-session workspace under
-  `~/.morse/work/<session>/`. Nothing else: no general shell, no web.
-- **`morse` MCP tools**: `target_info`, `dossier`, `web_inspect`, `web_eval`,
-  `native_inspect`, `native_hook`, `native_find_function`, `native_function_code`,
-  `native_resolve`, `native_call`, `native_events`, `ui_tree`, `ui_act`, `screenshot`,
-  `backend_deploy_feature`, `backend_call`, `backend_logs`, `mod_preview`
-  (apply live, unsaved), `mod_revert`, `mod_save`, `report` (progress line
-  shown in the overlay), `ask_user`.
-- Runner emits events: `progress`, `tool`, `preview`, `question`, `done`,
-  `error`. Cancel kills the subprocess and reverts any unsaved preview.
+- **Instructions** (`instructions.js`): the briefing (`briefing.js`) and then
+  every skill (`skills/*.md`), as the first `developer` item of each step, so
+  OpenAI's prompt cache keeps them. The briefing says what Morse is, that the
+  agent works *inside Morse*, the target (TargetContext + dossier summary,
+  fenced as app data), the objective, the tools and the boundaries above.
+- **Tools**: the `morse` tools (`tools.js`, handled by `bridge.js`
+  createToolHandlers) plus three file tools confined to a per-session
+  workspace under `~/.morse/work/<session>/` (the Backend's contract and a
+  full example are copied into its `.reference/`). Nothing else: no shell, no
+  web. `target_info`, `dossier`, `web_inspect`, `web_eval`, `native_inspect`,
+  `native_hook`, `native_find_function`, `native_function_code`,
+  `native_resolve`, `native_call`, `native_events`, `ui_tree`, `ui_act`,
+  `screenshot`, `backend_deploy_feature`, `backend_call`, `backend_logs`,
+  `mod_preview` (apply live, unsaved), `mod_revert`, `mod_save`, `report`
+  (progress line shown in the overlay), `ask_user`. What a tool read from the
+  app reaches the model fenced as data.
+- **The loop**: one model step, then the tool calls, in the person's
+  computer, then the next step. It keeps the request's limits
+  (`limits.js`: steps, tool calls, time, credits, output), waits out a busy
+  model service (429, 5xx), tells the model to wrap up near the step limit,
+  adds up each step's cost at the checked prices, and hands back the
+  conversation if it stops part way.
+- **Two runners** for one model step:
+  - `runners/cloud.js`: signed in to a Morse account with `MORSE_CLOUD_URL`
+    set, each step goes to Morse's server (`cloud/`, AWS Lambda). The app
+    sends the conversation and the target's facts; the server builds the
+    instructions itself from the same files, calls OpenAI with its own key,
+    charges the account in Supabase once per step id, and keeps its own
+    limits (`cloud/src/config.js`).
+  - `runners/openai.js`: for development, `OPENAI_API_KEY` on this computer,
+    charged to the credits the service picks (`src/account/credits.js`).
+- Events: `ready`, `progress`, `tool`, `preview`, `saved`, `done`, `error`,
+  `exit`. Cancel stops the loop and reverts any unsaved preview.
 
 ### Service API (`src/service`)
 
 One daemon per user, JSON-RPC 2.0 over a local socket
-(`~/.morse/service.sock`, a named pipe on Windows), 0600. Methods:
+(`~/.morse/service.sock`, a named pipe on Windows), 0600. Each connection
+first proves, both ways, that it holds a key only this user can read
+(`service.sock.key`, 0600; see `src/service/transport.js`), so another account
+can't use a Windows pipe or pose as one. Methods:
 
 `status` · `targets.frontmost` · `targets.list` · `session.open {pid?}` ·
 `session.request {sessionId, text, attachments?}` · `session.cancel` ·
 `session.answer` · `mods.list` · `mods.save` · `mods.toggle` · `mods.remove` ·
 `mods.export` · `mods.import` · `backend.status` · `backend.start` ·
 `backend.stop` · `settings.get` · `settings.set` · `doctor` · `ui.overlays` ·
-`ui.click {id, key}` (a click on an overlay part the shell drew).
+`ui.click {id, key}` (a click on an overlay part the shell drew) ·
+`models.list` · `credits.get` · `account.status` · `account.sendCode` ·
+`account.verify` · `account.signOut` · `billing.plans` · `billing.checkout` ·
+`billing.portal` (see docs/models-and-credits.md) ·
+`shutdown {ifIdle?, reason?}` (stop the service; `ifIdle` refuses with
+`busy` while a session is working, `reason: "update"` also stops the Morse
+Backend). `status` reports `version` and `working` (sessions in the middle of
+something).
 
 Notifications to subscribers: `session.event` (the agent events above),
-`target.changed`, `mods.changed`, `ui.overlay` (an overlay part to draw, move
+`target.changed`, `mods.changed`, `account.changed`, `ui.overlay` (an overlay part to draw, move
 or remove), `ui.click` (what a click on one did).
 
 The CLI (`morse`) and the desktop shell (`app/`) are both thin clients of this
 API. The shell owns only: tray, global hotkey registration, the overlay window,
 and the parts windows that draw ui overlay parts over other apps (shaped to the
-parts, never taking the keyboard; `app/README.md`).
+parts, never taking the keyboard; `app/README.md`), and the app's own updates.
+The shell only talks to a service of its own version (`src/service/version.js`):
+one of another version is stopped and replaced (`app/daemon.js`,
+`docs/dev/releasing.md`).
+
+## Around the app
+
+What runs outside the person's computer, and what watches over it. Each part
+has its own page; this is the map.
+
+- **Accounts and credits** (`src/account`, `supabase/`): email-code sign-in
+  with Supabase; the session is kept 0600 in `~/.morse/account.json`. Credits
+  are an append-only ledger in Postgres; `src/account/credits.js` is the one
+  place that picks the account's credits (signed in) or the local ledger
+  (signed out). Migrations run in order: accounts and credits, abuse controls
+  (free credits once per confirmed inbox, payment page limits), hosted models,
+  starter credits. `docs/models-and-credits.md`, `supabase/README.md`.
+- **Billing** (`src/billing/plans.js`, `supabase/functions/`): the one list of
+  plans and packs (the edge functions keep a tested copy), Stripe Checkout and
+  the billing portal, and a signed webhook that grants each payment once by its
+  Stripe id and takes refunds and disputes back. `docs/pricing.md`.
+- **Morse's server** (`cloud/`): one model step per call, signed in with the
+  Supabase session. It builds the instructions itself from `src/agent`, calls
+  OpenAI with its own key, charges the step once, and keeps its own limits
+  (per request, per minute, per day). `cloud/README.md`.
+- **Usage and crash reports** (`src/telemetry`): an allowlist of events and
+  properties (`schema.js`), scrubbed errors (`scrub.js`), an install id until
+  sign-in and the account id after (`identify`). One setting, `telemetry`,
+  turns all of it off. `docs/dev/analytics.md`.
+- **Updates and releases** (`app/updater.js`, `app/daemon.js`,
+  `src/service/version.js`): electron-builder packages, a generic update
+  feed, and an app that never runs against a service of another version.
+  `docs/dev/releasing.md`.
+- **The website** (`site/`): static pages built by `npm run pages`; the legal
+  pages render `docs/legal/*.md`.
+- **Security**: who could attack each part and what stops them,
+  `docs/dev/security.md`.
 
 ## Product flow
 
@@ -251,7 +326,7 @@ parts, never taking the keyboard; `app/README.md`).
    over the frontmost app, anchored to its window, showing the app's name and
    what Morse can do with it (`capabilities`).
 3. The person types or says a request. The service opens a session, makes or
-   loads the dossier, and starts the agent with the briefing.
+   loads the dossier, and runs Morse's tool loop on the chosen model.
 4. The overlay shows the agent's progress; a preview applies live; the person
    keeps it (saved as a mod), asks for a change, or undoes it.
 5. Saved mods come back whenever that app runs.

@@ -4,7 +4,8 @@
 //   attach(target, opts) -> session
 //   session: inspect(query), apply(part) -> { handle }, revert(handle),
 //            grantBackend(feature, endpoint) -> release, detach(), on(event, fn)
-//            events: detached, error, mod, tap, output
+//            events: detached, error, mod, tap, output, ui (overlay text from
+//            injected code: { id, key, text }; src/mods/apply.js routes it)
 //
 // grantBackend lets this mod's injected code reach one Morse Backend feature
 // through morse.backend() (backend-bridge.js); the token stays in the Node host.
@@ -12,7 +13,9 @@
 // inspect: query.what = modules | module | exports | imports | ranges | read |
 //          scan | objc-classes | objc-methods (see agent.js), and events: what
 //          the hooks and calls reported (their emit/log/results), kept here in
-//          a bounded buffer: { since?, id?, limit? } → { events, next }.
+//          a bounded buffer: { since?, id?, limit? } → { events, next };
+//          and hooks: every installed hook with how often it ran and its
+//          last error ({ hooks:[{ id, kind, hits, errors, lastError }] }).
 //          No screenshots here.
 // apply:   one native part (observe | replace | advanced | call on export |
 //          signature | offset). Each hook is try/caught in the target and
@@ -53,7 +56,7 @@ export async function attach(target, opts = {}) {
 
   const fsess = new NativeFridaSession(target, opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {});
   const emitter = new EventEmitter();
-  for (const ev of ["mod", "tap", "output", "error"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });
+  for (const ev of ["mod", "tap", "output", "error", "ui"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });
   fsess.on("detached", e => { emitter.emit("detached", e); emitter.removeAllListeners(); });
 
   // What hooks and calls report, for the agent to read back (native_events).
@@ -83,6 +86,7 @@ export async function attach(target, opts = {}) {
         const out = sel.slice(0, limit);
         return { events: out, next: out.length ? out[out.length - 1].seq : since, more: sel.length > out.length, dropped: eventSeq > events.length && since < events[0]?.seq - 1 };
       }
+      if (query.what === "hooks") return { hooks: await fsess.status() };
       if ((query.what || "") === "screenshot") throw Object.assign(new Error("the native adapter can't take screenshots; use the web or ui adapter"), { code: "unavailable" });
       return fsess.inspect(query.what === "scan" && query.pattern ? { ...query, pattern: toFridaPattern(query.pattern) } : query);
     },

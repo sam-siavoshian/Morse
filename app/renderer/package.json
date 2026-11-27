@@ -1,7 +1,8 @@
 {
   "name": "morse-renderer",
-  "version": "2.0.1",
+  "version": "2.0.4",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "description": "Morse's renderer: the overlay and the Morse window, built from @sam/design-system into ../ui.",
   "scripts": {

@@ -40,7 +40,7 @@ Before you open a pull request:
 - Words people read follow [docs/WRITING.md](docs/WRITING.md): short
   sentences, everyday words, one name for each thing.
 - A change to what leaves the computer also changes
-  [docs/privacy.md](docs/privacy.md).
+  [docs/legal/privacy.md](docs/legal/privacy.md).
 - Note anything people will notice in [CHANGELOG.md](CHANGELOG.md), under
   "Unreleased".
 

@@ -1,7 +1,9 @@
 # Morse end to end, with the real AI
 
 Two features, asked for in plain words through the Morse bar, built by the
-person's real Claude Code (2.1.332, signed in) working inside Morse. Nothing
+a real AI working inside Morse: in the runs below, an agent runner Morse has
+since removed. Morse now runs only its own models (OpenAI), and `run.mjs`
+uses them. Nothing
 was scripted except the request text, the person's answers to the bar's
 prompts, and pressing Keep or Undo. Every success below was checked by the
 driver itself: it reads the page over its DevTools endpoint and the feature's
@@ -13,12 +15,8 @@ debugging port), the real service (`src/service`), the desktop shell (`app/`)
 and the Morse Backend in Node mode.
 
 ```bash
-node demo/e2e-real/run.mjs archive      # feature 1, with your signed-in Claude Code
+node demo/e2e-real/run.mjs archive      # feature 1, on Morse's models (OPENAI_API_KEY)
 node demo/e2e-real/run.mjs tabs         # feature 2 (Chromium's own tabs)
-MORSE_E2E_REPLAY=<claude transcript .jsonl> node demo/e2e-real/run.mjs archive
-                                        # no model: replays a recorded run's file
-                                        # writes and morse tool calls through the
-                                        # same real service, and checks the result
 ```
 
 The header of `run.mjs` lists what it needs and its other settings.
@@ -112,7 +110,7 @@ pages.
 
 ## Runs
 
-| Run | Feature | AI's time | Checks | Cost (Claude Code's estimate) | What broke |
+| Run | Feature | AI's time | Checks | Cost (the runner's estimate) | What broke |
 |---|---|---|---|---|---|
 | 1 | archive | 0.9 min | 0/1 | $0.84 (20 turns, 3k out, 1.58M cache read, 162k cache write) | Chromium never came back after Morse reopened it (bug 1); then every tool said "process 1940 is not running" (bug 2); every `backend_call` failed (bug 4). The AI stopped and said so honestly |
 | 2 | archive | 1.0 min | 11/13 | $0.30 (21 turns, 5.7k out, 1.74M cache read) | Restart: the feature never came back (bug 5). The AI posted six made-up journal entries into the person's page to test (bug 7). One failure was my checker's |
@@ -125,7 +123,7 @@ Second round, after the program capability, with the same driver extended (the
 tabs checks above, a second origin, Keep and a restart for tabs, the bar's
 prompt read and pressed through its accessibility tree):
 
-| Run | Feature | AI's time | Checks | Cost (Claude Code's estimate) | What broke |
+| Run | Feature | AI's time | Checks | Cost (the runner's estimate) | What broke |
 |---|---|---|---|---|---|
 | 7 | tabs | — | — | not reported (died before its result; 9.8k out, 1.49M cache read, 74k cache write) | Another agent on this machine killed every Xvfb, Electron, Chromium and Morse service at 40 s. Not counted |
 | 8 | tabs | 0.6 min | 14/16 | $0.17 (10 turns, 3.6k out, 1.08M cache read) | The AI's feature worked; my checker pressed "💾 Save tabs" as the panel toggle, saved a second list of one tab, and reopened that. A replay of run 8 with the fixed checker passed 16/16 |
@@ -151,7 +149,7 @@ only test without the model, checked in run 10 (and in 8, 9, 11):
   listeners or observers). The driver checks this statically
   (`kitReview` in `run.mjs`); I read the code too.
 
-First round: six real runs in all, about $2.39 of tokens (Claude Code's `total_cost_usd`;
+First round: six real runs in all, about $2.39 of tokens (the runner's `total_cost_usd`;
 on a subscription this is not billed per run). Each whole run, including the
 checks and the restart, took 1–3 minutes. Input tokens are tiny because almost
 everything is a cache read of the briefing, the tool list and the conversation.
@@ -180,7 +178,7 @@ Each fix has a test.
    service's wrapper still read the manager's answer as a fetch `Response`.
    Fixed in `src/service/compose.js`, tested against the real manager
    (`tests/backend/manager.test.js`). The bridge also dropped the content type
-   (`src/agent/bridge.js`; `tests/agent/mcp-server.test.js`).
+   (`src/agent/bridge.js`; `tests/agent/tools.test.js`).
 5. **A kept change on a browser never came back after the person restarted
    it**: started normally, the browser has no debugging port, and the watcher
    retried quietly forever. Now the person's "Restart" answer is recorded on
@@ -236,10 +234,9 @@ another Morse shell on the machine it picked the wrong one, so it now finds its
 own shell by parent process; a panel toggle could match the save button; it
 starts its displays at :150, away from other desktops.
 
-Also: the runner now passes Claude Code's token and cost report through to the
-`done` event (`src/agent/runners/claude-code.js`, `cli.js`; the figures above
-come from it), and the fake `claude` used in tests can replay file writes,
-which the replay mode uses.
+Also: the runner then passed its token and cost report through to the `done`
+event (the figures above come from it). That runner, and the replay mode built
+on it, have since been removed.
 
 ## What still doesn't work, or isn't known
 

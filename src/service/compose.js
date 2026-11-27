@@ -14,7 +14,6 @@
 //   rea       ensureRea() -> { ok, version?, reason? }
 //             loadDossier(target) -> Dossier|null
 //             buildDossier(target, { signal }) -> Dossier   (signal: the session closed)
-//             reaMcpConfig({ cwd }) -> MCP server entry for the agent
 //   adapters  get(name) -> { probe(target) -> { ok, reason, needsRelaunch?, relaunch? },
 //                            attach(target) -> AdapterSession }
 //   mods      list() get(id) forTarget(target) matches(mod, target) isSafeToApply(mod)
@@ -23,19 +22,19 @@
 //             apply(mod, sessions, backend) -> tx      (throws when any part fails)
 //             revert(tx, sessions) -> { ok, failures }
 //             noteCrash(id) -> Mod   noteClean(id)
-//   agent     runAgent({ request, attachments?, deps, signal, runner?, model? }) -> AgentRun,
+//   agent     runAgent({ request, attachments?, deps, signal, model? }) -> AgentRun,
 //             returned at once: an async iterable of events (ready, progress, tool,
 //             preview, saved, done, error, exit; setup failures arrive as error)
 //             plus cancel(). One run per request; src/agent keeps the
 //             conversation in <deps.workspace>.agent.json. deps is built by
 //             sessions.js agentDeps(): sessionId, workspace, target, dossier,
 //             sessions {web, native, ui}, mods {list, preview, revert, save},
-//             backend, reaMcpConfig({ cwd }), ask({ question, choices }).
+//             backend, ask({ question, choices }).
 //   backend   ensureRunning() status() stop() deployFeature(dir) removeFeature(id) features()
 //             call(feature, path, init) -> { status, body }   logs(feature)
 //             forMods: the { ensureRunning, deployFeature(idOrDir) } a mod's backend part needs
 
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { RpcError, RPC } from "./errors.js";
 
@@ -53,8 +52,24 @@ export function wrapTargets(m) {
     fromPid: async (pid) => must(await m.fromPid(pid)),
     list: async () => m.list(),
     processes: async () => host.process.listProcesses(),
+    // Whether a process still runs (one of another user still counts as running).
+    alive: (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } },
+    // Whether a process belongs to this desktop session (the watcher applies
+    // kept mods only there): on Linux, the X display it shows on.
+    sameSession: (pid) => sameDisplay(pid),
     relaunch: (target, spec, opts) => relaunch(target, spec, { ...opts, fromPid: async (pid) => must(await m.fromPid(pid)) }),
   };
+}
+
+// On Linux, false when the process shows on another X display than Morse's
+// own; true when either has none, or elsewhere.
+export function sameDisplay(pid, { platform = process.platform, env = process.env, read = (f) => readFileSync(f, "utf8") } = {}) {
+  if (platform !== "linux" || !env.DISPLAY) return true;
+  let theirs;
+  try { theirs = read(`/proc/${pid}/environ`).split("\0").find((l) => l.startsWith("DISPLAY="))?.slice(8); } catch { return true; }
+  if (!theirs) return true;
+  const norm = (d) => String(d).replace(/^(localhost|127\.0\.0\.1|unix)(?=:)/, "").replace(/\.\d+$/, "");
+  return norm(theirs) === norm(env.DISPLAY);
 }
 
 // Ask the app to quit, as closing its window would. On Windows SIGTERM is a
@@ -128,7 +143,6 @@ export function wrapRea(m) {
     },
     loadDossier: (target) => m.loadDossier(target),
     buildDossier: (target, { signal } = {}) => m.buildDossier(target, { signal }),
-    reaMcpConfig: (o) => m.reaMcpConfig(o),
   };
 }
 
@@ -208,6 +222,7 @@ export function wrapBackend(m, { settings = null } = {}) {
     status: () => m.status(),
     stop: () => m.stop(),
     deployFeature,
+    setSecrets: (values) => (typeof m.setSecrets === "function" ? m.setSecrets(values) : { changed: false }),
     removeFeature: async (id) => { await ensureRunning(); return m.removeFeature(id); },
     features: async () => ((await m.status()).running ? m.listFeatures() : []),
     logs: async (feature) => { await ensureRunning(); return m.logs(feature); },

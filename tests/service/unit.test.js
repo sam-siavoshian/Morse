@@ -117,16 +117,32 @@ test("settings: defaults, validation, persist + reload, 0600", async () => {
   const s = createSettings({ file });
   const r = await s.resolved();
   assert.ok(r.effectiveHotkey);
-  assert.equal(r.agent, "auto");
-  await s.set({ agent: "claude-code", hotkey: "Ctrl+Alt+KeyM" });
-  await assert.rejects(s.set({ agent: "codex", notAKey: 1 }), /Unknown setting/);
+  assert.equal(r.model, "auto");
+  await s.set({ model: "gpt-6.2-sol", hotkey: "Ctrl+Alt+KeyM" });
+  await assert.rejects(s.set({ model: "gpt-6-luna", notAKey: 1 }), /Unknown setting/);
   await assert.rejects(s.set({ startAtLogin: "yes" }), /Invalid value/);
   const r2 = await createSettings({ file }).resolved();
-  assert.equal(r2.agent, "claude-code", "a refused patch writes nothing");
+  assert.equal(r2.model, "gpt-6.2-sol", "a refused patch writes nothing");
   assert.equal(r2.effectiveHotkey, "Ctrl+Alt+KeyM");
   if (process.platform !== "win32") assert.equal((await fs.stat(file)).mode & 0o077, 0);
-  // The older settings page's agent name still lands.
-  assert.equal((await s.set({ agent: "anthropic" })).agent, "api");
+  // Morse has one runner now: the old agent choice is refused.
+  await assert.rejects(s.set({ agent: "openai" }), /Unknown setting: agent/);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("settings: the Settings window's own switches, reduce motion and the welcome being done, are kept", async () => {
+  const dir = await tmp("morse-set3-");
+  const file = path.join(dir, "settings.json");
+  const s = createSettings({ file });
+  assert.equal((await s.resolved()).reduceMotion, false);
+  assert.equal((await s.resolved()).loginSet, false);
+  const r = await s.set({ reduceMotion: true, loginSet: true });
+  assert.equal(r.reduceMotion, true);
+  assert.equal(r.loginSet, true);
+  const back = await createSettings({ file }).load();
+  assert.deepEqual([back.reduceMotion, back.loginSet], [true, true]);
+  await assert.rejects(s.set({ reduceMotion: "yes" }), (e) => e.code === RPC.invalidParams);
+  await assert.rejects(s.set({ loginSet: 1 }), (e) => e.code === RPC.invalidParams);
   await fs.rm(dir, { recursive: true, force: true });
 });
 
@@ -139,20 +155,28 @@ test("settings: a corrupt or hand-broken file falls back to defaults per key", a
   const dir = await tmp("morse-set2-");
   const file = path.join(dir, "settings.json");
   await fs.writeFile(file, "{ not json");
-  assert.equal((await createSettings({ file }).load()).agent, "auto");
-  await fs.writeFile(file, JSON.stringify({ agent: "codex", hotkey: "nonsense", startAtLogin: "x" }));
-  const s = await createSettings({ file }).load();
-  assert.deepEqual([s.agent, s.hotkey, s.startAtLogin], ["codex", "", false]);
+  assert.equal((await createSettings({ file }).load()).model, "auto");
+  // An old file's agent choice is ignored, and gone from the file after the next write.
+  await fs.writeFile(file, JSON.stringify({ agent: "codex", model: "gpt-6-luna", hotkey: "nonsense", startAtLogin: "x" }));
+  const set = createSettings({ file });
+  const s = await set.load();
+  assert.deepEqual([s.agent, s.model, s.hotkey, s.startAtLogin], [undefined, "gpt-6-luna", "", false]);
+  await set.set({ startAtLogin: true });
+  assert.equal("agent" in JSON.parse(await fs.readFile(file, "utf8")), false);
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test("doctor: structured rows, the hotkey, and no coding agent is a failure", async () => {
+test("doctor: structured rows, the hotkey, and no way to run Morse's models is a failure", async () => {
   const dir = await tmp("morse-doc-");
   const settings = createSettings({ file: path.join(dir, "s.json") });
   const r = await doctor({ settings, home: dir, env: { PATH: "/nonexistent" } });
   assert.ok(r.rows.find((x) => x.label === "hotkey").text.includes((await settings.resolved()).effectiveHotkey));
-  assert.equal(r.rows.find((x) => x.label === "agent").ok, false);
+  assert.equal(r.rows.find((x) => x.label === "models").ok, false);
   assert.equal(r.ok, false);
+  assert.ok(!r.rows.some((x) => /claude|codex/i.test(x.label + x.text)));
+  const signIn = await doctor({ settings, home: dir, env: { PATH: "/nonexistent", MORSE_CLOUD_URL: "https://cloud.example" } });
+  assert.equal(signIn.rows.find((x) => x.label === "models").ok, null);
+  assert.match(signIn.rows.find((x) => x.label === "models").text, /sign in/);
   await fs.rm(dir, { recursive: true, force: true });
 });
 
@@ -240,4 +264,18 @@ test("relaunch: when the app doesn't come back with a port, it is opened again a
     assert.ok(!argv.some((a) => a.startsWith("--remote-debugging-port")), "without Morse's port");
   }
   process.kill(now.pid, 0); // alive
+});
+
+test("sameDisplay: a Linux process on another X display is another session", async () => {
+  const { sameDisplay } = await import("../../src/service/compose.js");
+  const env = (d) => () => `HOME=/root\0DISPLAY=${d}\0PATH=/bin`;
+  const at = { platform: "linux", env: { DISPLAY: ":71" } };
+  assert.equal(sameDisplay(1, { ...at, read: env(":71") }), true);
+  assert.equal(sameDisplay(1, { ...at, read: env(":71.0") }), true, "the screen number doesn't matter");
+  assert.equal(sameDisplay(1, { ...at, read: env("localhost:71") }), true);
+  assert.equal(sameDisplay(1, { ...at, read: env(":72") }), false);
+  assert.equal(sameDisplay(1, { ...at, read: () => "HOME=/root\0" }), true, "no display: not ours to judge");
+  assert.equal(sameDisplay(1, { ...at, read: () => { throw new Error("EACCES"); } }), true);
+  assert.equal(sameDisplay(1, { platform: "linux", env: {}, read: env(":72") }), true, "Morse without a display");
+  assert.equal(sameDisplay(1, { platform: "darwin", env: { DISPLAY: ":0" }, read: env(":72") }), true);
 });

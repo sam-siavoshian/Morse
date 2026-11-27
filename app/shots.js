@@ -39,14 +39,20 @@ const written = [];
 // Morse's models, exactly as the service lists them.
 const { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } = await import("../src/agent/models.js");
 const CATALOG = { models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD };
-const MODEL_SETTINGS_ = () => ({ ...SETTINGS, agent: "openai", model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } });
+const MODEL_SETTINGS_ = () => ({ ...SETTINGS, model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 87.4, spent: 12.6 } });
+// The Morse account, as account.status and billing.plans send it.
+const { catalog: planCatalog } = await import("../src/billing/plans.js");
+const OFFERS = planCatalog();
+const SIGNED_OUT = { account: { configured: true, signedIn: false, balance: 87.4, source: "local" }, offers: OFFERS };
+const SIGNED_IN = { account: { configured: true, signedIn: true, email: "ada@example.com", plan: "pro", planName: "Pro", status: "active", renews: "2026-12-27T00:00:00Z", balance: 2412.5, source: "account" }, offers: OFFERS };
+const SIGNED_IN_NO_PLAN = { account: { ...SIGNED_IN.account, plan: null, planName: null, renews: null, balance: 46 }, offers: OFFERS };
 // Every example is a full feature: a part in the app, a part on the Morse
 // Backend, and storage. Nothing here is theming.
 
 const HOTKEY = "Ctrl+Shift+Space";
 const TARGET = { name: "Excalidraw", kind: "browser" }; // .icon: the app's own icon, read from the page below as main.js reads it from the app
 const CAPS = { web: { ok: true }, native: { ok: false }, ui: { ok: true } };
-const SETTINGS = { effectiveHotkey: HOTKEY, hotkey: "", agent: "claude-code", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: true, loginSet: true, reduceMotion: false };
+const SETTINGS = { effectiveHotkey: HOTKEY, hotkey: "", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: true, loginSet: true, reduceMotion: false };
 const MODEL_SETTINGS = MODEL_SETTINGS_();
 const REQUEST = "Keep every board I draw and let me search old ones by what’s written on them";
 
@@ -85,7 +91,7 @@ const PREVIEW = {
 const OVERLAY = [
   ["overlay-bar", "The overlay over Excalidraw: say the feature you want", async (o) => { await open(o); }],
   ["overlay-models", "Morse's models: the model menu at the foot of the composer, and the credits left", async (o) => { await open(o, { settings: MODEL_SETTINGS }); }],
-  ["overlay-models-open", "The model menu open: top and fast models with their maker's mark (Z.ai's, GLM's maker, for Abliteration), or your own agent", async (o) => { await open(o, { settings: MODEL_SETTINGS }); await openSelect(o.win, "Model"); }],
+  ["overlay-models-open", "The model menu open: top and fast models with their maker's mark (Z.ai's, GLM's maker, for Abliteration)", async (o) => { await open(o, { settings: MODEL_SETTINGS }); await openSelect(o.win, "Model"); }],
   ["overlay-models-abliteration", "GLM 5.3 (abliterated) chosen: the Z.ai mark on the menu, the credits left", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, model: "abliterated-model-large-v2" } }); }],
   ["overlay-bar-typed", "A request typed with the keyboard, ready to send", async (o) => { await open(o); await type(o.win, REQUEST); }],
   ["overlay-working", "Building it: the step it's on, across the app, the server and storage", async (o) => { await open(o); await type(o.win, REQUEST); await key(o.win, "Return"); await events(o, WORKING); await sleep(1200); }],
@@ -102,6 +108,7 @@ const OVERLAY = [
   ["overlay-mods", "Features in this app: on or off, share, remove", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); }],
   ["overlay-mods-remove", "Removing a mod asks first", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); await click(o.win, "More for Board archive"); await sleep(300); await click(o.win, "Remove", "[role=menuitem]"); }],
   ["overlay-mods-empty", "No features in this app yet", async (o) => { await open(o, { mods: [] }); await click(o.win, "Features in Excalidraw"); }],
+  ["overlay-add-credits", "Credits are low: the label at the composer's foot becomes Add credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 4.2, spent: 95.8 } } }); }],
 ];
 
 const WINDOW = [
@@ -112,7 +119,18 @@ const WINDOW = [
   ["window-backend-empty", "No features yet", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true }, features: [] }); }],
   ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
   ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
-  ["window-settings", "Settings: shortcut, built by, model, voice to text, server, sign in, motion", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-settings", "Settings: shortcut, voice to text, server, sign in, motion, reports", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-account-signed-out", "Account, signed out: an email for the sign-in code, and the credits on this computer", async (w) => { await accountPage(w, SIGNED_OUT); }],
+  ["window-account-code-sent", "Account: the code was sent; type it to sign in", async (w) => { await accountPage(w, SIGNED_OUT); await fill(w, "Email", "ada@example.com"); await click(w, "Send code"); }],
+  ["window-account-signed-in", "Account, signed in: the plan, the credits left, Buy credits and Manage plan", async (w) => { await accountPage(w, SIGNED_IN); }],
+  ["window-account-buy", "Account with no plan: Buy credits opens the packs", async (w) => { await accountPage(w, SIGNED_IN_NO_PLAN); await click(w, "Buy credits"); await sleep(400); }],
+  ["window-settings-sharing", "Settings, at the foot: Share usage and crash reports, on by default", async (w) => {
+    await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button");
+    await w.webContents.executeJavaScript(`document.querySelector('[role=switch][aria-label="Share usage and crash reports"]')?.scrollIntoView({ block: "end" })`);
+    await sleep(300);
+  }],
+  ["window-settings-update-ready", "Settings: an update is downloaded and ready, Restart to update", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.3", state: "ready", next: "2.0.4", percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.3"); }],
+  ["window-settings-update-current", "Settings: Morse is up to date", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.3", state: "up-to-date", next: null, percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.3"); }],
 ];
 
 // ---------------------------------------------------------------- driving
@@ -128,9 +146,16 @@ ipcMain.on("morse:size", (_e, { height }) => {
   const h = Math.max(120, Math.min(Math.round(height), OVERLAY_SIZE.height));
   if (h !== b.height) overlayWin.setBounds({ ...b, y: b.y + b.height - h, height: h });
 });
-for (const ch of ["morse:answer", "morse:keep", "morse:undo", "morse:cancel", "morse:close", "morse:mod", "morse:interactive", "tray:action", "settings:ready", "morse:ready", "morse:settings"]) ipcMain.on(ch, (_e, p) => sent.push([ch, p]));
+for (const ch of ["morse:answer", "morse:keep", "morse:undo", "morse:cancel", "morse:close", "morse:mod", "morse:interactive", "tray:action", "settings:ready", "morse:ready", "morse:settings", "update:restart", "update:check"]) ipcMain.on(ch, (_e, p) => sent.push([ch, p]));
 let settingsNow = { ...SETTINGS };
 ipcMain.handle("settings:set", (_e, patch) => (settingsNow = { ...settingsNow, ...patch }));
+// The Account page, as main.js answers it: each action is { ok }, and the state follows on account:state.
+let accountNow = SIGNED_OUT;
+ipcMain.handle("account:action", (e, p) => {
+  sent.push(["account:action", p]);
+  setTimeout(() => { if (!e.sender.isDestroyed()) e.sender.send("account:state", accountNow); }, 50);
+  return p?.action === "sendCode" ? { ok: true, email: p.email } : { ok: true };
+});
 
 // As main.js does: morse:open, then this app's mods.
 async function open(o, { mods = [], ...extra } = {}) {
@@ -153,7 +178,26 @@ async function openSelect(win, name) {
 }
 async function events(o, list) { for (const e of list) { o.win.webContents.send("session.event", ev(e)); await sleep(90); } await sleep(700); }
 async function settingsState(w, s) { settingsNow = { ...s }; w.webContents.send("settings:state", s); await sleep(500); }
+async function updateState(w, u) { w.webContents.send("update:state", u); await sleep(300); }
+// Scroll the row with this title into view (the Morse window scrolls; the capture is what is on screen).
+async function reveal(win, title) {
+  await win.webContents.executeJavaScript(`[...document.querySelectorAll("h3")].find((h) => h.textContent.trim() === ${JSON.stringify(title)})?.scrollIntoView({ block: "end" })`);
+  await sleep(300);
+}
 async function backendState(w, v) { w.webContents.send("morse:state", v); await sleep(600); }
+async function accountPage(w, view) {
+  accountNow = view;
+  await settingsState(w, SETTINGS);
+  await click(w, "Account", "[role=radio],[role=tab],button");
+  w.webContents.send("account:state", view);
+  await sleep(600);
+}
+// Type into a field named `name`, as a person would.
+async function fill(win, name, text) {
+  const ok = await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('[aria-label=${JSON.stringify(name)}]'); if (!el) return false; el.focus(); return true; })()`);
+  if (!ok) throw new Error(`no field named "${name}"`);
+  await type(win, text);
+}
 async function type(win, text) { win.webContents.insertText(text); await sleep(250); }
 async function key(win, keyCode) {
   win.webContents.sendInputEvent({ type: "keyDown", keyCode });

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One feature, end to end, with the person's real Claude Code doing the work.
+// One feature, end to end, with Morse's own models doing the work (OpenAI).
 //
 //   node demo/e2e-real/run.mjs archive    "Keep a searchable archive of everything I write here…" on a local site
 //   node demo/e2e-real/run.mjs tabs       "Add a button that saves all my open tabs…" on Chromium itself
@@ -7,7 +7,7 @@
 // What is real: a desktop session (Xvfb, D-Bus, the accessibility bus, a window
 // manager), Chromium started the way a person starts it (no debugging port),
 // the Morse service (src/service), the desktop shell (app/) with its bar, the
-// agent runner and Claude Code (signed in on this machine), the `morse` tools,
+// Morse's own runner on OpenAI's models (OPENAI_API_KEY on this machine), the `morse` tools,
 // the adapters and the Morse Backend. What is scripted: the request text, the
 // person's answers to the bar's prompts (always "yes"), Keep / Undo
 // (session.keep, session.undo or, for a kept change, mods.remove: the calls the
@@ -20,8 +20,8 @@
 //
 // Needs: Linux with Xvfb, dbus-launch, at-spi2-core, openbox, xcompmgr,
 // xdotool, ImageMagick (docs/dev/testing.md); Playwright's Chromium; app/ui
-// built and app/node_modules installed; `claude` signed in. Costs a real
-// Claude Code run (tens of minutes, a few dollars of tokens).
+// built and app/node_modules installed; OPENAI_API_KEY (or MORSE_MODELS_URL)
+// set. Costs a real run on Morse's models (tens of minutes, a few dollars of tokens).
 //
 // Env: MORSE_E2E_OUT   where logs, the Morse home and the Chromium profile go
 //                      (default: a new folder under the OS temp dir)
@@ -29,12 +29,9 @@
 //      MORSE_E2E_HOLD=1 leave everything running at the end, for a look around
 //      MORSE_E2E_MAX_MIN   stop the agent after this many minutes (default 45)
 //      MORSE_E2E_DISPLAY_FROM  first X display number to try (default 150)
-//      MORSE_E2E_DRY=1  check the plumbing only: the agent is set to one that can't start
-//      MORSE_E2E_REPLAY=<transcript.jsonl>  no model: replay the file writes and
-//                       `morse` tool calls of a recorded Claude Code run (Claude
-//                       Code keeps them in ~/.claude/projects/) through the same
-//                       real service, adapters and backend, with the fake `claude`
-//                       of tests/agent/fixtures. Checks what that run built.
+//      MORSE_E2E_MODEL  which of Morse's models (e.g. gpt-6.2-sol)
+//      MORSE_E2E_DRY=1  check the plumbing only: the model is one that isn't out
+//                       yet, so the run can't start
 
 import { spawn, execFileSync } from "node:child_process";
 import { promises as fs, existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
@@ -58,6 +55,10 @@ const MAX_MIN = Number(process.env.MORSE_E2E_MAX_MIN) || 45;
 const HOME = path.join(OUT, "home");
 const PROFILE = path.join(OUT, "chromium-profile");
 mkdirSync(HOME, { recursive: true }); mkdirSync(SHOTS, { recursive: true });
+// Morse's models charge credits; a test run starts with enough of them.
+if (!existsSync(path.join(HOME, "credits.json"))) {
+  writeFileSync(path.join(HOME, "credits.json"), JSON.stringify({ balance: 1e6, spent: 0, history: [] }), { mode: 0o600 });
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
@@ -267,13 +268,13 @@ async function main() {
   const READS = [`${SITE}/read/lentil-soup-recipe`, `${SITE}/read/trail-map-of-the-ridge`, `${SITE.replace("127.0.0.1", "localhost")}/read/notes-on-tide-pools`];
   const urls = FEATURE === "archive" ? [`${SITE}/`] : READS;
 
-  if (process.env.MORSE_E2E_REPLAY) replay(process.env.MORSE_E2E_REPLAY, SITE);
   // Morse: the service, then the desktop shell (it would start the service itself).
   start(process.execPath, [path.join(ROOT, "src/service/index.js")], { out: path.join(OUT, "service.out") });
   await until("the Morse service", async () => (await ping({ socketPath: SOCK })).up);
   const client = createClient({ socketPath: SOCK });
   await client.open();
   await client.call("subscribe");
+  if (process.env.MORSE_E2E_MODEL) await client.call("settings.set", { model: process.env.MORSE_E2E_MODEL }).catch((e) => log("settings.set", e.message));
   const doc = await client.call("doctor").catch(() => null);
   log("doctor", (doc?.rows || doc || []).map?.((r) => `${r.label}:${r.ok ? "ok" : "no"}`).join(" ") || doc);
 
@@ -287,8 +288,8 @@ async function main() {
   shellLauncher = start(path.join(ROOT, "app", "node_modules", ".bin", "electron"), [...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--force-device-scale-factor=2", "--force-renderer-accessibility", path.join(ROOT, "app")], { out: path.join(OUT, "shell.out") });
   await until("the shell's shortcut", () => (existsSync(path.join(OUT, "shell.out")) && /shortcut .* registered/.test(readFileSync(path.join(OUT, "shell.out"), "utf8"))) || null, 40000);
 
-  // A plumbing check that spends no tokens: an agent that can't start.
-  if (process.env.MORSE_E2E_DRY) await client.call("settings.set", { agent: "api" });
+  // A plumbing check that spends no tokens: a model that isn't out yet, so the run can't start.
+  if (process.env.MORSE_E2E_DRY) await client.call("settings.set", { model: "glm-5.3" });
 
   // ---- events
   const events = [];
@@ -642,37 +643,6 @@ async function verifyTabs({ client, sid, SITE, READS }) {
   check("undo: the feature is gone from the Morse Backend", features && !mine.some((f) => features.includes(f)), JSON.stringify(features));
   check("undo: its stored data is gone", !READS.some((u) => dataHas(u).length), JSON.stringify(READS.map((u) => dataHas(u))));
   log("service log tail:\n" + sh("tail", ["-n", "30", path.join(HOME, "logs", "service.log")]));
-}
-
-// A recorded run's steps for the fake `claude`: its file writes (relative to
-// the session workspace) and its `morse` tool calls, in order. Screenshots are
-// left out (slow, and they change nothing).
-function replay(file, site) {
-  const steps = [];
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    let e; try { e = JSON.parse(line); } catch { continue; }
-    if (e.type !== "assistant") continue;
-    for (const b of e.message?.content || []) {
-      if (b.type !== "tool_use") continue;
-      const rel = (p) => String(p).replace(/^.*\/work\/[^/]+\//, "");
-      if (b.name === "Write") steps.push({ write: { path: rel(b.input.file_path), content: b.input.content } });
-      else if (b.name === "Edit") steps.push({ edit: { path: rel(b.input.file_path), old: b.input.old_string, new: b.input.new_string } });
-      else if (b.name.startsWith("mcp__morse__") && !/__(screenshot)$/.test(b.name)) steps.push({ tool: b.name.slice("mcp__morse__".length), args: b.input });
-    }
-  }
-  const bin = path.join(OUT, "fake-bin");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(ROOT, "tests/agent/fixtures/fake-claude.mjs")}" "$@"\n`, { mode: 0o755 });
-  // The recorded run's site had another port: point what it wrote at this one.
-  let json = JSON.stringify(steps);
-  const ports = {};
-  for (const m of json.matchAll(/http:\/\/127\.0\.0\.1:(\d+)/g)) ports[m[1]] = (ports[m[1]] || 0) + 1;
-  const old = Object.entries(ports).sort((a, b) => b[1] - a[1])[0]?.[0];
-  if (old) json = json.replaceAll(`http://127.0.0.1:${old}`, site).replaceAll(`127.0.0.1:${old}`, site.replace(/^http:\/\//, ""));
-  writeFileSync(path.join(OUT, "replay.json"), json);
-  env.PATH = `${bin}:${env.PATH}`;
-  env.FAKE_CLAUDE_SCRIPT_FILE = path.join(OUT, "replay.json");
-  log("replaying", steps.length, "steps of", file);
 }
 
 // The feature code the agent wrote, for review.

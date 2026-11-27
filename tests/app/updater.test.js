@@ -1,0 +1,229 @@
+// Morse's own updates (app/updater.js) over a fake autoUpdater: what the
+// Settings row is told, the one notice when an update is ready, no restart
+// while Morse is working, and errors kept out of sight.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { createUpdater } from "../../app/updater.js";
+
+// electron-updater's autoUpdater, as far as the updater uses it. A check plays
+// the events a real one would, from `outcome`.
+function fakeAutoUpdater() {
+  const u = new EventEmitter();
+  u.outcome = "none";            // "none" | "update" | "offline" | "throws"
+  u.checks = 0;
+  u.installs = [];
+  u.checkForUpdates = async () => {
+    u.checks++;
+    u.emit("checking-for-update");
+    if (u.outcome === "throws") throw new Error("net::ERR_INTERNET_DISCONNECTED");
+    if (u.outcome === "offline") { u.emit("error", new Error("net::ERR_NAME_NOT_RESOLVED")); return null; }
+    if (u.outcome === "none") { u.emit("update-not-available", { version: "2.0.0" }); return { updateInfo: { version: "2.0.0" } }; }
+    u.emit("update-available", { version: "2.0.1" });
+    u.emit("download-progress", { percent: 42.7 });
+    return { updateInfo: { version: "2.0.1" } };
+  };
+  u.finishDownload = () => u.emit("update-downloaded", { version: "2.0.1" });
+  u.quitAndInstall = (silent, runAfter) => u.installs.push([silent, runAfter]);
+  return u;
+}
+
+// Timers the test fires by hand.
+function fakeTimers() {
+  const t = { pending: [], intervals: [] };
+  t.setTimeout = (fn, ms) => { const h = { fn, ms }; t.pending.push(h); return h; };
+  t.clearTimeout = (h) => { t.pending = t.pending.filter((x) => x !== h); };
+  t.setInterval = (fn, ms) => { const h = { fn, ms }; t.intervals.push(h); return h; };
+  t.clearInterval = (h) => { t.intervals = t.intervals.filter((x) => x !== h); };
+  t.fire = async () => { const due = t.pending; t.pending = []; for (const h of due) await h.fn(); await new Promise((r) => setImmediate(r)); };
+  return t;
+}
+
+function setup(opts = {}) {
+  const au = fakeAutoUpdater();
+  const timers = fakeTimers();
+  const seen = [], ready = [], logs = [];
+  let busy = false, prepareOk = true;
+  const prepared = [];
+  const u = createUpdater({
+    autoUpdater: au, version: "2.0.0", timers,
+    isBusy: async () => busy,
+    prepareInstall: async (o) => { prepared.push(o); return prepareOk; },
+    onChange: (v) => seen.push(v.state),
+    onReady: (v) => ready.push(v),
+    log: (...a) => logs.push(a.join(" ")),
+    ...opts,
+  });
+  return { u, au, timers, seen, ready, logs, prepared, setBusy: (b) => (busy = b), setPrepare: (ok) => (prepareOk = ok) };
+}
+
+test("checks a little after start and every few hours, downloading in the background", async () => {
+  const { u, au, timers } = setup();
+  au.autoDownload = false; au.autoInstallOnAppQuit = false;
+  const fresh = createUpdater({ autoUpdater: au, version: "2.0.0", timers });
+  assert.equal(au.autoDownload, true, "an update downloads by itself");
+  assert.equal(au.autoInstallOnAppQuit, true, "and installs when Morse quits");
+  fresh.start();
+  assert.equal(timers.pending.length, 1);
+  assert.ok(timers.pending[0].ms >= 10_000, "not in the middle of starting up");
+  assert.equal(timers.intervals.length, 1);
+  assert.ok(timers.intervals[0].ms >= 60 * 60 * 1000 && timers.intervals[0].ms <= 6 * 60 * 60 * 1000, "every few hours");
+  fresh.stop();
+  assert.equal(timers.pending.length + timers.intervals.length, 0);
+  u.stop();
+});
+
+test("states: idle, checking, up to date; then an update downloads and is ready", async () => {
+  const { u, au, seen, ready } = setup();
+  assert.deepEqual(u.view(), { version: "2.0.0", state: "idle", next: null, percent: null, restartPending: false });
+  await u.check();
+  assert.deepEqual(seen, ["checking", "up-to-date"]);
+  assert.equal(u.view().state, "up-to-date");
+
+  au.outcome = "update";
+  await u.check();
+  assert.equal(u.view().state, "downloading");
+  assert.equal(u.view().next, "2.0.1");
+  assert.equal(u.view().percent, 42);
+  await u.check();
+  assert.equal(au.checks, 2, "no second check while one downloads");
+
+  au.finishDownload();
+  assert.deepEqual(u.view(), { version: "2.0.0", state: "ready", next: "2.0.1", percent: null, restartPending: false });
+  assert.equal(ready.length, 1, "told once");
+  au.finishDownload(); // electron-updater can say it again (a later check finds the same file)
+  assert.equal(ready.length, 1, "and only once for that version");
+  await u.check();
+  assert.equal(au.checks, 2, "nothing to check once an update is ready");
+});
+
+test("offline and other errors are logged, never shown: the row goes back to what it said", async () => {
+  const { u, au, logs, seen } = setup();
+  await u.check();
+  assert.equal(u.view().state, "up-to-date");
+  au.outcome = "offline";
+  await u.check();
+  assert.equal(u.view().state, "up-to-date");
+  au.outcome = "throws";
+  await u.check();
+  assert.equal(u.view().state, "up-to-date");
+  assert.ok(!seen.includes("error"), "there is no error state");
+  assert.ok(logs.some((l) => /ERR_NAME_NOT_RESOLVED/.test(l)) && logs.some((l) => /ERR_INTERNET_DISCONNECTED/.test(l)), logs.join("\n"));
+
+  // Never checked before: back to idle. A download that fails: the same.
+  const b = setup();
+  b.au.outcome = "throws";
+  await b.u.check();
+  assert.equal(b.u.view().state, "idle");
+  b.au.outcome = "update";
+  await b.u.check();
+  b.au.emit("error", new Error("sha512 checksum mismatch"));
+  assert.equal(b.u.view().state, "idle");
+  assert.equal(b.u.view().next, null);
+
+  // An error after the update is ready leaves it ready.
+  const c = setup();
+  c.au.outcome = "update";
+  await c.u.check();
+  c.au.finishDownload();
+  c.au.emit("error", new Error("feed down"));
+  assert.equal(c.u.view().state, "ready");
+  assert.equal(c.u.view().next, "2.0.1");
+});
+
+test("Restart to update installs at once when Morse isn't working", async () => {
+  const { u, au, prepared } = setup();
+  assert.equal(await u.restart(), false, "nothing to install yet");
+  au.outcome = "update";
+  await u.check();
+  au.finishDownload();
+  assert.equal(await u.restart(), true);
+  assert.deepEqual(prepared, [{ restart: true }], "the service is stopped first");
+  assert.deepEqual(au.installs, [[true, true]], "silent install, then Morse opens again");
+  assert.equal(await u.restart(), false, "once");
+  assert.equal(au.installs.length, 1);
+});
+
+test("no restart while Morse is working: it waits, then restarts when the request is done", async () => {
+  const { u, au, timers, prepared, setBusy } = setup();
+  au.outcome = "update";
+  await u.check();
+  au.finishDownload();
+  setBusy(true);
+  assert.equal(await u.restart(), false);
+  assert.equal(u.view().restartPending, true, "the row says it will restart when Morse is done");
+  assert.deepEqual(au.installs, []);
+  assert.deepEqual(prepared, [], "the service isn't touched while it works");
+  await timers.fire();
+  assert.deepEqual(au.installs, [], "still working: still waiting");
+  assert.equal(timers.pending.length, 1);
+  assert.equal(await u.restart(), false, "asking again doesn't stack another wait");
+  assert.equal(timers.pending.length, 1);
+  setBusy(false);
+  await timers.fire();
+  assert.deepEqual(au.installs, [[true, true]]);
+});
+
+test("the service can still refuse at the last moment; a failed install puts things back", async () => {
+  const { u, au, timers, setPrepare } = setup();
+  au.outcome = "update";
+  await u.check();
+  au.finishDownload();
+  setPrepare(false); // a request started between the check and stopping the service
+  assert.equal(await u.restart(), false);
+  assert.equal(u.view().restartPending, true);
+  assert.deepEqual(au.installs, []);
+  setPrepare(true);
+  await timers.fire();
+  assert.equal(au.installs.length, 1);
+
+  let aborted = 0;
+  const b = setup({ abortInstall: () => { aborted++; } });
+  b.au.outcome = "update";
+  await b.u.check();
+  b.au.finishDownload();
+  b.au.quitAndInstall = () => { throw new Error("installer missing"); };
+  assert.equal(await b.u.restart(), false);
+  assert.equal(aborted, 1, "the shell reconnects to its service");
+  assert.equal(b.u.view().state, "ready");
+  assert.ok(b.logs.some((l) => /installer missing/.test(l)));
+
+  // isBusy itself failing counts as busy: never restart on a guess.
+  const c = setup({ isBusy: async () => { throw new Error("socket closed"); } });
+  c.au.outcome = "update";
+  await c.u.check();
+  c.au.finishDownload();
+  assert.equal(await c.u.restart(), false);
+  assert.deepEqual(c.au.installs, []);
+});
+
+test("quitting installs a ready update only if the service could stop", async () => {
+  const { u, au, prepared, setPrepare } = setup();
+  assert.equal(await u.beforeQuit(), false, "nothing ready: nothing to do");
+  assert.deepEqual(prepared, []);
+  au.outcome = "update";
+  await u.check();
+  au.finishDownload();
+  setPrepare(false);
+  assert.equal(await u.beforeQuit(), false);
+  assert.equal(au.autoInstallOnAppQuit, false, "working: it installs next time instead");
+  setPrepare(true);
+  assert.equal(await u.beforeQuit(), true);
+  assert.equal(au.autoInstallOnAppQuit, true);
+  assert.deepEqual(prepared.at(-1), { restart: false });
+});
+
+test("without an update feed (development, a package built without one) it is off and does nothing", async () => {
+  const timers = fakeTimers();
+  const logs = [];
+  const u = createUpdater({ autoUpdater: null, version: "2.0.0", timers, log: (...a) => logs.push(a.join(" ")) });
+  u.start();
+  assert.equal(timers.pending.length + timers.intervals.length, 0);
+  assert.equal((await u.check()).state, "off");
+  assert.equal(await u.restart(), false);
+  assert.equal(await u.beforeQuit(), false);
+  assert.ok(logs.some((l) => /no update feed/.test(l)));
+  const au = fakeAutoUpdater();
+  assert.equal(createUpdater({ autoUpdater: au, version: "2.0.0", enabled: false, timers }).view().state, "off");
+  assert.equal(au.listenerCount("update-downloaded"), 0);
+});

@@ -44,6 +44,9 @@ export function importMod(input, { reId = true } = {}) {
 
   const clean = stripState(mod);
   if (reId) clean.id = newId();
+  // A shared feature is someone else's code that runs inside the app. It
+  // arrives turned off, so nothing runs until the person turns it on.
+  clean.active = false;
   return { ok: true, mod: clean };
 }
 
