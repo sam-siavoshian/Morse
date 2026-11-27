@@ -426,6 +426,26 @@ const NATIVE_CODE_TOOLS = [
 ];
 TOOL_DEFS.push(...NATIVE_CODE_TOOLS);
 
+// The workspace file tools the in-process runners (api, openai, cloud) add to
+// the list above. Their handlers are in runners/api.js (fileHandlers).
+export const FILE_TOOLS = [
+  {
+    name: "workspace_list",
+    description: "List files under a folder of your workspace (default: its root).",
+    inputSchema: { type: "object", properties: { dir: { type: "string" } }, additionalProperties: false },
+  },
+  {
+    name: "workspace_read",
+    description: "Read a text file from your workspace.",
+    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
+  },
+  {
+    name: "workspace_write",
+    description: "Create or replace a text file in your workspace (folders are created). Use it to write backend feature folders.",
+    inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"], additionalProperties: false },
+  },
+];
+
 export const TOOL_NAMES = TOOL_DEFS.map((t) => t.name);
 const BY_NAME = new Map(TOOL_DEFS.map((t) => [t.name, t]));
 export const toolDef = (name) => BY_NAME.get(name) || null;
