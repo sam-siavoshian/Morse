@@ -276,7 +276,11 @@ function wireIpc() {
       const m = (await quiet("mods.list") || []).find((x) => x.id === id);
       if (m) await quiet("mods.toggle", { id, active: m.active === false });
     } else if (action === "remove") await quiet("mods.remove", { id });
-    else if (action === "share") { const json = await quiet("mods.export", { id }); if (typeof json === "string") clipboard.writeText(json); }
+    else if (action === "share") {
+      // clipboard.writeText returns a promise since Electron 44.
+      const json = await quiet("mods.export", { id });
+      if (typeof json === "string") await clipboard.writeText(json).catch((e) => log("share", e?.message || e));
+    }
     await sendMods();
     refreshTray();
   });

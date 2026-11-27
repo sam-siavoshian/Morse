@@ -1,7 +1,7 @@
 {
   "name": "morse-app",
   "productName": "Morse",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "Morse desktop shell: the universal shortcut. Tray, global hotkey, and the overlay drawn over any app.",
   "license": "UNLICENSED",
   "private": true,
@@ -18,7 +18,7 @@
     "release": "node scripts/release.mjs"
   },
   "devDependencies": {
-    "electron": "33.2.1",
+    "electron": "45.5.0",
     "electron-builder": "26.18.1"
   },
   "dependencies": {

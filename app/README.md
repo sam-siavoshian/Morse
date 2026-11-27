@@ -94,7 +94,7 @@ own licence and notices, instead of a copy here drifting from it.
 From `app/`:
 
 ```bash
-npm install            # Electron
+npm install            # Electron (its program downloads the first time it runs, or now: npx install-electron --no)
 npm run build:ui       # fetch the kit, install the renderer's packages, build into ui/
 npm start              # the shell (it starts the Morse service if none is running)
 npm run check:ui       # sam-design-check (no baseline) and the type check
@@ -194,10 +194,12 @@ bundle (macOS) or executable (Windows) with `app.getFileIcon` and sends it as
 
 ## Known issues
 
-- **Electron 33 crashes on part of the kit.** Its Chromium (130) kills the
-  renderer on a `@keyframes` whose `scale` is a `calc()` (the kit's
-  `ui-menu-in`/`ui-menu-out`: a menu's, a dialog's and a problem card's
-  arrival). The build rewrites those keyframes to `transform: scale(…)`, which
-  draws the same. Drop that step once the shell moves to a newer Electron.
+- **The build still rewrites some of the kit's keyframes.** Electron 33's
+  Chromium (130) stopped a page on a `@keyframes` whose `scale` is a `calc()`
+  (the kit's `ui-menu-in`/`ui-menu-out`: a menu's, a dialog's and a problem
+  card's arrival), so the build rewrites those to `transform: scale(…)`, which
+  draws the same. Electron 45 (Chromium 156) shows the original without
+  trouble; the step and its check in `tests/app/renderer.test.js` can go in a
+  change of their own.
 - On Linux without a compositor the overlay window's transparent edge paints
   black; the card fills the window to keep that edge a few pixels wide.

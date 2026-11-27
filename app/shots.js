@@ -128,8 +128,8 @@ const WINDOW = [
     await w.webContents.executeJavaScript(`document.querySelector('[role=switch][aria-label="Share usage and crash reports"]')?.scrollIntoView({ block: "end" })`);
     await sleep(300);
   }],
-  ["window-settings-update-ready", "Settings: an update is downloaded and ready, Restart to update", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.2", state: "ready", next: "2.0.3", percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.2"); }],
-  ["window-settings-update-current", "Settings: Morse is up to date", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.2", state: "up-to-date", next: null, percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.2"); }],
+  ["window-settings-update-ready", "Settings: an update is downloaded and ready, Restart to update", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.3", state: "ready", next: "2.0.4", percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.3"); }],
+  ["window-settings-update-current", "Settings: Morse is up to date", async (w) => { await settingsState(w, SETTINGS); await updateState(w, { version: "2.0.3", state: "up-to-date", next: null, percent: null, restartPending: false }); await click(w, "Settings", "[role=radio],[role=tab],button"); await reveal(w, "Morse 2.0.3"); }],
 ];
 
 // ---------------------------------------------------------------- driving

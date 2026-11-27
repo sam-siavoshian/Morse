@@ -150,9 +150,11 @@ confined to `~/.morse/work/<session>/`.
   answer only the bar, settings and the Morse server's controls only the Morse
   window (the bar may set the model), and the parts windows (which draw a
   saved feature's own content) only their own channels.
-- Gap: Electron is pinned at 33.2.1, which no longer gets fixes, and `npm
-  audit` lists known issues in it. Moving to a current Electron needs the
-  app's own end-to-end and screenshot runs; see the audit notes in the PR.
+- Electron is pinned at 45.5.0, a release that still gets security fixes.
+  Move it up with each new supported release; `tests/app/electron.test.js`
+  fails on a version older than 45. `npm audit` in `app/` lists no issue in
+  Electron itself; what it lists (minimatch, through electron-builder) is
+  only used to build the packages, not shipped in them.
 
 ## The update channel
 

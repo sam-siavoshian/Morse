@@ -88,6 +88,9 @@ version number with the date when you cut a release.
   **Restart to update** in Settings. It never restarts while Morse is working
   on a feature. The background service is replaced with the new version too.
 - **Reduce motion and the welcome stay set.** Settings used to forget both.
+- **The app runs on a current Electron (45).** Version 33, which no longer
+  gets security fixes, is gone. Nothing you see changes. Copying a saved
+  feature to share it waits until the copy is done.
 - **A new website**, with pricing, downloads and the legal pages.
 - **Removed:** the v1 subsystem that reached apps only over the browser's
   debugging protocol (`daemon/`, `core/`, `runtime/`, `native-dbi/`,

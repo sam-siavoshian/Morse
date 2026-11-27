@@ -44,8 +44,9 @@ data**: Morse already asks PostHog not to look up a location
   `flush()`, `shutdown(ms)`. The service (`src/service/index.js`) and the shell
   (`app/main.js`) each make one. Pages in the shell send nothing themselves:
   the model menu's choice reaches `main.js` over IPC first.
-- `posthog-node` is pinned to 5.21.2, the last release that still supports the
-  Node 20.18 inside Electron 33. Later releases need Node 20.20 or 22.22.
+- `posthog-node` is pinned to 5.21.2. It was the last release for the Node
+  20.18 inside Electron 33; the shell now runs Electron 45 (Node 24.22), so a
+  later release can be tried, with the telemetry tests.
 - Batches of 20 events, or every 10 seconds. A send that fails (offline,
   PostHog down) is dropped, not retried, and nothing is logged. Nothing waits
   on the network; shutdown waits at most 2 seconds.

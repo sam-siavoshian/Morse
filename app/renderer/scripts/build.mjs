@@ -21,10 +21,10 @@ for (const page of PAGES) {
 // The kit's stylesheet names the sky's pictures; Morse shows no sky, so Vite's
 // copies of them are dropped (nothing asks for them, and the shell wouldn't serve them).
 for (const f of readdirSync(OUT)) if (!SERVED.has(f)) rmSync(path.join(OUT, f), { recursive: true, force: true });
-// Electron 33's Chromium (130) crashes a renderer on a keyframe whose `scale`
+// Electron 33's Chromium (130) crashed a renderer on a keyframe whose `scale`
 // is a calc() (the kit's ui-menu-in/out, a popup's and a problem card's
 // arrival). The same scale as a transform draws the same and doesn't crash.
-// Drop this once the shell runs on a newer Electron (app/README.md).
+// Electron 45 (Chromium 156) no longer needs it; see app/README.md.
 for (const page of PAGES) {
   const file = path.join(OUT, `${page}.css`);
   const css = readFileSync(file, "utf8");
