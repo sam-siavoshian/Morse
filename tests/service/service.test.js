@@ -10,7 +10,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fakeComposition, fakeTarget } from "./fakes.js";
 import { RPC } from "../../src/service/errors.js";
-import { endpoint } from "../../src/service/transport.js";
+import { connectAuthed } from "../../src/service/transport.js";
 
 async function openSession(t, opts) {
   const ctx = await startTestService(opts);
@@ -44,11 +44,10 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   await assert.rejects(client.call("settings.set", { notAKey: 1 }), (e) => e.code === RPC.invalidParams);
 
   // Raw lines: a parse error and a non-object params each get an error reply.
-  const raw = net.connect(endpoint(sock)); // a named pipe on Windows
+  const raw = await connectAuthed(sock); // a named pipe on Windows; past the key handshake
   let got = "";
   raw.on("data", (d) => (got += d));
   raw.on("error", () => {}); // the oversized write below is cut off mid-way
-  await new Promise((r) => raw.once("connect", r));
   raw.write("{not json\n");
   raw.write(JSON.stringify({ jsonrpc: "2.0", id: 7, method: "status", params: 3 }) + "\n");
   raw.write(JSON.stringify([{ jsonrpc: "2.0", id: 8, method: "status" }]) + "\n");

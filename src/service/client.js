@@ -3,7 +3,7 @@
 // business logic lives here.
 
 import { paths } from "../shared/paths.js";
-import { connect } from "./transport.js";
+import { connectAuthed } from "./transport.js";
 import { createPeer } from "./jsonrpc.js";
 
 export function createClient({ socketPath = paths.socket } = {}) {
@@ -18,17 +18,16 @@ export function createClient({ socketPath = paths.socket } = {}) {
   function open() {
     if (connected()) return Promise.resolve();
     // Concurrent callers share one connection attempt.
-    opening ??= new Promise((resolve, reject) => {
-      const s = connect(socketPath);
+    opening ??= connectAuthed(socketPath).then((s) => {
       const p = createPeer({
         send: (line) => s.write(line),
         onNotify: (method, params) => { for (const fn of subs) { try { fn(method, params); } catch {} } },
       });
       s.on("data", (d) => p.feed(d));
-      s.once("connect", () => { sock = s; peer = p; opening = null; resolve(); });
-      s.once("error", (e) => { p.close("socket error"); if (opening) { opening = null; reject(e); } });
+      s.once("error", () => p.close("socket error"));
       s.once("close", () => { p.close("socket closed"); if (sock === s) onClose(); });
-    });
+      sock = s; peer = p; opening = null;
+    }, (e) => { opening = null; throw e; });
     return opening;
   }
 

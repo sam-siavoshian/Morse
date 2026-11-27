@@ -7,6 +7,10 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Only you can talk to Morse.** The desktop app and the `morse` command now
+  prove to the Morse service, and it to them, that they hold a key only your
+  account can read. On Windows, another account on the same computer can no
+  longer reach Morse or pose as it.
 - **Morse's folder is private.** `~/.morse` and everything Morse writes in it
   (saved features, logs, the Morse server's data, keys) can be read only by
   you, even if an older Morse made some of it readable by others.
