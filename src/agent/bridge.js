@@ -19,7 +19,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { existsSync, promises as fs } from "node:fs";
+import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
 import { boundText, MAX_IMAGE_BASE64_CHARS } from "./tools.js";
 import { codeFor } from "../rea/code.js";
 
@@ -258,12 +258,28 @@ function nativeCodeHandlers(deps, { need, required }) {
   };
 }
 
-// Resolve a path the agent gave against its workspace; refuse anything outside.
+const lstatOk = (p) => { try { lstatSync(p); return true; } catch { return false; } };
+
+// Resolve a path the agent gave against its workspace; refuse anything outside,
+// by ".." or through a symbolic link: the deepest part of the path that exists
+// is resolved to its real place, which must still be inside the workspace.
 export function inWorkspace(workspace, rel) {
   const root = path.resolve(workspace);
   const abs = path.resolve(root, String(rel));
-  if (abs !== root && !abs.startsWith(root + path.sep)) throw new ToolError(`"${rel}" is outside your workspace.`);
-  return abs;
+  const outside = () => new ToolError(`"${rel}" is outside your workspace.`);
+  const within = (r, p) => p === r || p.startsWith(r + path.sep);
+  if (!within(root, abs)) throw outside();
+  let realRoot;
+  try { realRoot = realpathSync(root); } catch { return abs; } // no workspace yet: nothing to follow
+  let probe = abs, rest = "";
+  for (;;) {
+    let real = null;
+    try { real = realpathSync(probe); } catch { if (lstatOk(probe)) throw outside(); } // a link to nowhere: writing would follow it
+    if (real != null) { if (!within(realRoot, path.join(real, rest))) throw outside(); return abs; }
+    if (probe === root) return abs;
+    rest = rest ? path.join(path.basename(probe), rest) : path.basename(probe);
+    probe = path.dirname(probe);
+  }
 }
 
 // A backend part names a feature; the mods layer deploys it from `dir`. Point
