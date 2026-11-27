@@ -16,7 +16,7 @@ export async function startTestService(opts = {}) {
   const composition = opts.composition || fakeComposition({ dir, ...(opts.fakes || {}) });
   const service = await createService({
     composition, socketPath: sock, workRoot: path.join(dir, "work"), settings,
-    watchInterval: opts.watchInterval || 60_000, sessionIdleMs: opts.sessionIdleMs, log: opts.log,
+    watchInterval: opts.watchInterval || 60_000, sessionIdleMs: opts.sessionIdleMs, log: opts.log, account: opts.account,
   });
   await service.start();
   const client = createClient({ socketPath: sock });

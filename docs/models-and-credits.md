@@ -33,4 +33,16 @@ The list and the prices are in `src/agent/models.js`. The prices are OpenAI's ow
 ## What isn't built yet
 
 - **Buying credits.** No payment or accounts exist yet. The balance lives in `~/.morse/credits.json` on the person's computer, where anyone can edit it.
-- **Morse's server.** Today the app calls OpenAI with `OPENAI_API_KEY` from its own environment. For a paid product, Morse's server should hold the OpenAI key and the real balance, and do the charging. Set `MORSE_MODELS_URL` (and `MORSE_MODELS_KEY`) to point the app at that server. It must speak OpenAI's Responses API.
+- **Morse's server is written but not running yet.** When you're signed in to your Morse account, Morse sends each step of a request to Morse's server, which runs the model and takes the credits from your account. The app on your computer holds no key, and the rules Morse gives the model live on the server, where a changed copy of the app can't remove them. The tools still run on your computer, because they work on your own apps. The server's code, its limits and how to put it online are in [cloud/README.md](../cloud/README.md). Until it is online, Morse's models run on your computer with `OPENAI_API_KEY`, as before.
+
+## Limits on Morse's server
+
+So one request can't run away with your credits, and so nobody can run up the bill:
+
+- A request stops after 60 steps or 1,000 credits. Start a new one to keep going.
+- Up to 2 requests at once, and 6 new requests a minute.
+- Up to 5,000 credits a day. Accounts on free credits only: 200 a day. New accounts, on their first day: 500.
+- If Morse's models are busy, a request is refused and you can try again later.
+- An account Morse has suspended can't use Morse's models.
+
+Each refusal says what happened and what to do, for example "You're sending requests too fast. Try again in a minute."

@@ -43,6 +43,9 @@ export async function createService({
   workRoot = paths.work,
   settings = createSettings(),
   credits = createCredits(),
+  // The Morse account (the billing branch's src/account createAccount()): with
+  // it and MORSE_CLOUD_URL, Morse's models run through Morse's server.
+  account = null,
   log = () => {},
   watchInterval = 4000,
   sweepInterval = 60_000,
@@ -66,7 +69,7 @@ export async function createService({
   });
   const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
   const sessions = createSessionManager({
-    comp, settings, credits, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
+    comp, settings, credits, account, log, workRoot, watcher, attachments, idleMs: sessionIdleMs,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
     notify: broadcast,
   });

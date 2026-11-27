@@ -455,6 +455,16 @@ test("screenshot: the page when the web adapter is attached, else the ui adapter
   assert.deepEqual(await deps.sessions.ui.screenshot(), { mime: "image/png", base64: "iVBORw0KGgo=" });
 });
 
+test("the Morse account reaches the agent, so Morse's models can run through Morse's server", async (t) => {
+  const account = { signedIn: async () => true, accessToken: async () => "token" };
+  const s = await openSession(t, { account });
+  const deps = s.service.sessions.get(s.sessionId).agentDeps("look");
+  assert.equal(deps.account, account);
+  // Without one (signed out, or accounts not set up), there's none.
+  const bare = await openSession(t);
+  assert.equal(bare.service.sessions.get(bare.sessionId).agentDeps("x").account, null);
+});
+
 test("a follow-up sent while the last run is still closing is not ended by that run", async (t) => {
   // A run that says done, then takes a while to close its stream (as a real
   // one does while it saves the conversation).

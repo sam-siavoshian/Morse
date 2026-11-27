@@ -1,0 +1,116 @@
+// The limits, kept in the store (store/memory.js or store/dynamo.js).
+//
+//   const guard = createGuard({ store, limits, now? })
+//   await guard.ip(ip)                          per-IP limit on calls without a valid sign-in
+//   await guard.rate(userId, { newRun })        requests and steps a minute
+//   await guard.spend({ userId, runId, account }) today's credits, everyone's spend, this request's steps and credits
+//   await guard.slot(userId, runId)             one of the user's concurrent-run slots
+//   await guard.release(userId, runId)          give the slot back
+//   await guard.record({ userId, runId, credits, usd })   after a step: add what it cost
+//   steps: peek(key) / claim(key) / finish(key, bytes) / abandon(key)
+//
+// Each refusal is a Refusal from errors.js. Keys:
+//   ip#<ip>#<minute>  rq#<user>#<minute>  st#<user>#<minute>   rate counters (field n)
+//   day#<user>#<date> credits used today (credits)
+//   all#<date>        what OpenAI billed today, everyone (usd)
+//   run#<user>#<run>  this request's steps and credits
+//   slot#<user>#<i>   a concurrent-run slot: { runId, expiresAt }
+//   step#<user>#<run>#<n>  one step: running (claimUntil) or done (body)
+//
+// The spend checks read before the step and add after it, so two steps that
+// start together can go over a limit by at most one step each. The run and
+// concurrency limits keep that to a couple of steps.
+
+import { refuse } from "./errors.js";
+
+export function createGuard({ store, limits, now = () => Date.now() }) {
+  const minute = () => Math.floor(now() / 60_000);
+  const day = () => new Date(now()).toISOString().slice(0, 10);
+  const sec = () => Math.floor(now() / 1000);
+  const minuteTtl = () => (minute() + 3) * 60;
+  const dayTtl = () => sec() + 2 * 86_400;
+
+  async function counter(key, max) {
+    const { ok } = await store.add(key, { n: 1 }, { ttl: minuteTtl(), cap: { field: "n", max } });
+    return ok;
+  }
+
+  // The day limit for this account: the lowest that applies.
+  function dailyLimit(account) {
+    const D = limits.user.dailyCredits;
+    let limit = D.paid, kind = "paid";
+    if (!account.paid && D.freeOnly < limit) { limit = D.freeOnly; kind = "freeOnly"; }
+    const fresh = account.createdAt != null && now() - account.createdAt < limits.user.newAccountHours * 3_600_000;
+    if (fresh && D.newAccount < limit) { limit = D.newAccount; kind = "newAccount"; }
+    return { limit, kind };
+  }
+
+  const slotKeys = (userId) => Array.from({ length: limits.user.concurrentRuns }, (_, i) => `slot#${userId}#${i}`);
+
+  return {
+    dailyLimit,
+
+    async ip(ip) {
+      if (!(await counter(`ip#${ip || "unknown"}#${minute()}`, limits.ip.unauthenticatedPerMinute))) throw refuse.ipRate();
+    },
+
+    async rate(userId, { newRun }) {
+      if (newRun && !(await counter(`rq#${userId}#${minute()}`, limits.user.requestsPerMinute))) throw refuse.requestRate();
+      if (!(await counter(`st#${userId}#${minute()}`, limits.user.stepsPerMinute))) throw refuse.stepRate();
+    },
+
+    async spend({ userId, runId, account }) {
+      const [all, today, run] = await Promise.all([
+        store.get(`all#${day()}`), store.get(`day#${userId}#${day()}`), store.get(`run#${userId}#${runId}`),
+      ]);
+      if ((all?.usd || 0) >= limits.global.dailyUsd) throw refuse.busy();
+      const { limit, kind } = dailyLimit(account);
+      if ((today?.credits || 0) >= limit) throw refuse.daily(limit, kind);
+      if ((run?.steps || 0) >= limits.user.maxStepsPerRequest) throw refuse.maxSteps(limits.user.maxStepsPerRequest);
+      if ((run?.credits || 0) >= limits.user.maxCreditsPerRequest) throw refuse.maxRunCredits(limits.user.maxCreditsPerRequest);
+      return { usedToday: today?.credits || 0, dailyLimit: limit };
+    },
+
+    async slot(userId, runId) {
+      const keys = slotKeys(userId);
+      const lease = { runId, expiresAt: now() + limits.user.runLeaseSeconds * 1000 };
+      const ttl = sec() + limits.user.runLeaseSeconds + 3600;
+      const items = await Promise.all(keys.map((k) => store.get(k)));
+      const mine = items.findIndex((it) => it?.runId === runId);
+      if (mine >= 0 && await store.put(keys[mine], lease, { ttl, when: { field: "runId", eq: runId } })) return;
+      for (let i = 0; i < keys.length; i++) {
+        const it = items[i];
+        if (it && it.runId !== runId && !(it.expiresAt < now())) continue;
+        if (await store.put(keys[i], lease, { ttl, when: { or: [{ absent: true }, { field: "expiresAt", lt: now() }] } })) return;
+      }
+      throw refuse.concurrent(limits.user.concurrentRuns);
+    },
+
+    async release(userId, runId) {
+      await Promise.all(slotKeys(userId).map((k) => store.del(k, { when: { field: "runId", eq: runId } })));
+    },
+
+    async record({ userId, runId, credits, usd }) {
+      await Promise.all([
+        store.add(`all#${day()}`, { usd }, { ttl: dayTtl() }),
+        store.add(`day#${userId}#${day()}`, { credits }, { ttl: dayTtl() }),
+        store.add(`run#${userId}#${runId}`, { credits, steps: 1 }, { ttl: dayTtl() }),
+      ]);
+    },
+
+    // ---- steps, for retries
+    async peek(key) { return store.get(key); },
+    async claim(key) {
+      return store.put(key, { state: "running", claimUntil: now() + limits.steps.claimSeconds * 1000 }, {
+        ttl: sec() + limits.steps.keepSeconds,
+        when: { or: [{ absent: true }, { field: "claimUntil", lt: now() }] },
+      });
+    },
+    async finish(key, body) {
+      await store.put(key, { state: "done", ...(body ? { body } : {}) }, { ttl: sec() + limits.steps.keepSeconds });
+    },
+    async abandon(key) { await store.del(key, { when: { field: "state", eq: "running" } }); },
+  };
+}
+
+export default createGuard;
