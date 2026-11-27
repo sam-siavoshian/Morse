@@ -53,7 +53,7 @@ test("OpenAI runner: too many calls in one turn; the extra ones aren't run", asy
 
 test("OpenAI runner: the tool-call cap for the whole request", async () => {
   const m = loopingModel({ n: 10 });
-  await assert.rejects(runOpenAI({ ...base(), fetch: m.fetch, maxToolCalls: 25 }), (e) => e.code === "tools" && /after 25 tool calls/.test(e.message));
+  await assert.rejects(runOpenAI({ ...base(), fetch: m.fetch, maxToolCalls: 25 }), (e) => e.code === "tools" && /after 25 actions/.test(e.message));
 });
 
 test("API runner: steps and wall-clock time are capped too", async () => {

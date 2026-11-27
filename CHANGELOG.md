@@ -10,12 +10,12 @@ version number with the date when you cut a release.
 - **Shared features arrive turned off.** A feature you import runs nothing
   until you turn it on, so you can read it first.
 - **A request can't run away.** With Morse's models or an API key, one
-  request now stops at 300 credits, 60 steps, 300 tool calls or 30 minutes,
-  and says which limit it reached.
-- **Only you can talk to Morse.** The desktop app and the `morse` command now
-  prove to the Morse service, and it to them, that they hold a key only your
-  account can read. On Windows, another account on the same computer can no
-  longer reach Morse or pose as it.
+  request now stops at 300 credits, 60 steps, 300 actions or 30 minutes, and
+  says which limit it reached.
+- **Only you can talk to Morse.** The Morse app and the `morse` command now
+  prove to Morse in the background, and it to them, that they hold a key only
+  your account can read. On Windows, another account on the same computer can
+  no longer reach Morse or pose as it.
 - **Morse's folder is private.** `~/.morse` and everything Morse writes in it
   (saved features, logs, the Morse server's data, keys) can be read only by
   you, even if an older Morse made some of it readable by others.

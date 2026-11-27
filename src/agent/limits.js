@@ -36,7 +36,7 @@ export function limiter(over = {}) {
       const room = Math.max(0, Math.min(lim.perStep, lim.toolCalls - calls));
       const ok = Math.min(n, room);
       calls += ok;
-      if (ok === 0 && n > 0 && calls >= lim.toolCalls) throw new LimitError("tools", `Morse stopped this request after ${lim.toolCalls} tool calls without finishing. Ask again with a smaller change.`);
+      if (ok === 0 && n > 0 && calls >= lim.toolCalls) throw new LimitError("tools", `Morse stopped this request after ${lim.toolCalls} actions without finishing. Ask again with a smaller change.`);
       return ok;
     },
     get steps() { return steps; },
