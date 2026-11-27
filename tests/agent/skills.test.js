@@ -132,7 +132,8 @@ test("the native skill teaches the find → observe → trigger → confirm → 
   assert.match(s, /Never read stack slots/);
   assert.match(s, /Don't build windows or widgets in a native app with raw toolkit calls/);
   assert.match(s, /If the app dies,[\s\S]*Morse follows the new process/);
-  for (const k of ["morse.fn(", "morse.call(", "morse.cstr(", "morse.str(", "morse.main(", "morse.state", "morse.backend("]) assert.ok(s.includes(k), k);
+  for (const k of ["morse.fn(", "morse.call(", "morse.cstr(", "morse.str(", "morse.main(", "morse.state", "morse.backend(", "morse.overlay.set("]) assert.ok(s.includes(k), k);
+  assert.match(s, /add a `ui` overlay part to the same `mod_preview`[\s\S]*morse\.overlay\.set\("total"/);
   assert.ok(skillsText().includes("SKILL: changing a native app's running code"), "runners that append skills get it too");
   assert.ok(skillFiles().some((f) => f.dest === `${WORKSPACE_SKILLS_DIR}/morse-native.md`), "file runners get it in the workspace");
 });

@@ -60,9 +60,13 @@ decide.
   file (`libgtk-3.so.0.2409.32`): `morse.fn("gtk_button_get_label", …)` finds an
   export in whatever module has it.
 - **Don't build windows or widgets in a native app with raw toolkit calls**
-  unless the person asked for UI inside the app. Show results with a `ui`
-  overlay part, or keep them in the backend and say where. If you must add
-  in-app UI, do it last, after the core path works, through `morse.main`.
+  unless the person asked for UI inside the app. To show what the feature
+  knows, add a `ui` overlay part to the same `mod_preview` (Morse draws it over
+  the window) and update it live from your hook:
+  `{ kind:"ui", overlay:{ anchor:"top-right", elements:[{ type:"text", id:"total", text:"Total: 0" }] } }`
+  plus `morse.overlay.set("total", "Total: " + t)` in the native body. If you
+  must add in-app UI, do it last, after the core path works, through
+  `morse.main`.
 - **If the app dies,** the tool result says so. Ask the person to reopen it
   (`ask_user`); Morse follows the new process by itself. Then take a smaller
   step. A change that crashed the app once will crash it again.
@@ -76,6 +80,7 @@ decide.
 | `morse.cstr(p)` | the UTF-8 string at `p`, or `null` (NULL or unreadable) |
 | `morse.str(text)` | a C string the app can read, kept alive |
 | `morse.main(fn)` | run `fn` on the app's main thread; resolves with its result |
+| `morse.overlay.set(id, text)` | new text for the element with that `id` in this mod's `ui` overlay part (a button shows it as its label) |
 | `morse.state` | an object kept for this part across calls; `morse.shared`: one object all parts share |
 | `morse.backend(id)` | `.get/.post/.call` to your Morse Backend feature (morse-backend skill §8) |
 

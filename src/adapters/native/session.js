@@ -9,6 +9,7 @@
 //
 // Events: "mod" { level, id, message, extra } (a message from a hook),
 //         "tap" { id, data } (an observe/advanced emit()),
+//         "ui" { id, key, text } (morse.overlay.set: text for a ui overlay element),
 //         "output" { fd, data } (stdio of a process WE spawned),
 //         "detached" { reason } — exactly once,
 //         "error" Error (only emitted when someone listens).
@@ -116,6 +117,8 @@ export class NativeFridaSession extends EventEmitter {
     } else if (m?.type === "send" && m.payload?.type === "mod") {
       const p = m.payload;
       this.emit("mod", { level: p.level, id: p.id, message: p.message, extra: p.extra });
+    } else if (m?.type === "send" && m.payload?.type === "morse:ui") {
+      this.emit("ui", { id: m.payload.part ?? null, key: String(m.payload.key ?? ""), text: String(m.payload.text ?? "") });
     } else if (m?.type === "send" && m.payload?.type === "tap") {
       this.emit("tap", { id: m.payload.id, data: m.payload.data });
     } else if (m?.type === "error" && this.listenerCount("error")) {

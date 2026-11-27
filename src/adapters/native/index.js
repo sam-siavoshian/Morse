@@ -4,7 +4,8 @@
 //   attach(target, opts) -> session
 //   session: inspect(query), apply(part) -> { handle }, revert(handle),
 //            grantBackend(feature, endpoint) -> release, detach(), on(event, fn)
-//            events: detached, error, mod, tap, output
+//            events: detached, error, mod, tap, output, ui (overlay text from
+//            injected code: { id, key, text }; src/mods/apply.js routes it)
 //
 // grantBackend lets this mod's injected code reach one Morse Backend feature
 // through morse.backend() (backend-bridge.js); the token stays in the Node host.
@@ -55,7 +56,7 @@ export async function attach(target, opts = {}) {
 
   const fsess = new NativeFridaSession(target, opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {});
   const emitter = new EventEmitter();
-  for (const ev of ["mod", "tap", "output", "error"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });
+  for (const ev of ["mod", "tap", "output", "error", "ui"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });
   fsess.on("detached", e => { emitter.emit("detached", e); emitter.removeAllListeners(); });
 
   // What hooks and calls report, for the agent to read back (native_events).

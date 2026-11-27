@@ -24,6 +24,8 @@ try {
   try { session = await native.attach(target, { spawn: { program: exe } }); }
   catch (e) { done({ skip: "no frida session: " + e.message }); }
   const out = [];
+  const ui = [];
+  session.on("ui", e => ui.push(e));
   session.on("output", e => String(e.data).split("\n").filter(Boolean).forEach(l => out.push(l)));
   for (let i = 0; i < 100 && !out.includes("evloop ready"); i++) await sleep(20);
   const say = async (line) => { const n = out.length; await session.input(line + "\n"); for (let i = 0; i < 100 && out.length === n; i++) await sleep(20); await sleep(150); return out.slice(n).join("\n"); };
@@ -39,11 +41,12 @@ try {
   // by export name, keep state across calls, share `this` between enter and leave.
   const hook = await h.native_hook({ target: handler, action: { kind: "observe",
     onEnter: "this.s = morse.cstr(args[0]); morse.state.n = (morse.state.n || 0) + 1;",
-    onLeave: "emit({ s: this.s, ret: retval.toInt32(), n: morse.state.n, len: Number(morse.call('strlen', 'size_t', ['pointer'], morse.str(this.s + '!'))), nul: morse.cstr(ptr(0)) });" } });
+    onLeave: "emit({ s: this.s, ret: retval.toInt32(), n: morse.state.n, len: Number(morse.call('strlen', 'size_t', ['pointer'], morse.str(this.s + '!'))), nul: morse.cstr(ptr(0)) }); morse.overlay.set('count', 'commands: ' + morse.state.n);" } });
   r.hookId = hook.handle.id;
   r.before = await h.native_events({ id: hook.handle.id });
   r.said = [await say("hello"), await say("hi")];
   r.after = await h.native_events({ id: hook.handle.id });
+  r.ui = ui.slice();
 
   // A body that throws is counted and shown, and the app keeps running.
   const bad = await h.native_hook({ target: handler, action: { kind: "observe", onEnter: "throw new Error('boom ' + morse.cstr(args[0]))" } });

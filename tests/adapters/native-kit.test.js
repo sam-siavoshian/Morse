@@ -1,4 +1,4 @@
-// The kit native-injected code gets (morse.fn/call/cstr/str/main/state), hook
+// The kit native-injected code gets (morse.fn/call/cstr/str/main/state/overlay), hook
 // hit counts, and how an app that dies is reported — on a real process through
 // Frida and the agent's own tool handlers. Real agents failed native features
 // by writing their own fragile plumbing, by never seeing whether a hook ran,
@@ -45,6 +45,7 @@ test("native kit: helpers, hits and errors, the main thread, and a crash reporte
   const taps = r.after.events.filter(e => e.type === "tap").map(e => e.data);
   assert.deepEqual(taps, [{ s: "hello", ret: 5, n: 1, len: 6, nul: null }, { s: "hi", ret: 2, n: 2, len: 3, nul: null }]);
   assert.equal(r.after.hooks[0].hits, 2, "hits count each run");
+  assert.deepEqual(r.ui, [{ id: r.hookId, key: "count", text: "commands: 1" }, { id: r.hookId, key: "count", text: "commands: 2" }], "morse.overlay.set reaches the host as a ui event");
 
   assert.equal(r.badSaid, "len: 3", "a throwing body doesn't stop the app");
   assert.equal(r.bad.hits, 1);

@@ -237,3 +237,28 @@ test("backend part: a dir that is gone falls back to the deployed feature id", a
   assert.equal(r.feature, "archive");
   await assert.rejects(applyBackendPart({ kind: "backend", feature: "other", dir: "/gone/x" }, backend), /not deployed/);
 });
+
+// A native feature needs a front end that doesn't mean building widgets inside
+// the app (real agents did that from Frida's thread and crashed it): its
+// injected code shows live text in the mod's own ui overlay with
+// morse.overlay.set(id, text). Only this mod's overlays get it, only while applied.
+test("applyMod: a native part's overlay text goes to this mod's ui overlay, until revert", async () => {
+  const { EventEmitter } = await import("node:events");
+  const native = recorder("native"), ui = recorder("ui");
+  const bus = new EventEmitter();
+  native.on = (ev, fn) => { bus.on(ev, fn); return () => bus.off(ev, fn); };
+  const shown = [];
+  ui.setText = (key, text, opts) => { shown.push([key, text, opts.ids]); return 1; };
+  const mod = createMod({ match: { id: "a" }, parts: [
+    { kind: "native", target: { kind: "export", symbol: "on_equals" }, action: { kind: "observe", onLeave: "morse.overlay.set('total', 'Total: 42')" } },
+    { kind: "ui", overlay: { anchor: "top", elements: [{ type: "text", id: "total", text: "Total: 0" }] } },
+  ] });
+  const tx = await applyMod(mod, { native, ui });
+  assert.equal(tx.ok, true, tx.error);
+  bus.emit("ui", { id: "native1", key: "total", text: "Total: 42" });
+  bus.emit("ui", { id: "someone-else", key: "total", text: "Total: 999" });
+  assert.deepEqual(shown, [["total", "Total: 42", ["ui1"]]], "only this mod's native parts, only to this mod's overlays");
+  await revertTransaction(tx);
+  bus.emit("ui", { id: "native1", key: "total", text: "Total: 50" });
+  assert.equal(shown.length, 1, "nothing after revert");
+});

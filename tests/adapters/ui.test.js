@@ -271,6 +271,32 @@ test("ui adapter: overlay emits bounds + region, follows the window, and revert 
   await session.detach();
 }));
 
+// How a native part shows live values (morse.overlay.set, routed by src/mods/apply.js).
+test("ui adapter: setText changes an overlay element by id and re-sends the overlay", () => withChild(async target => {
+  const session = await ui.attach(target, {
+    platform: "darwin", helper: "/h",
+    run: async (f, a) => (a[0] === "bounds" ? JSON.stringify({ x: 0, y: 0, w: 400, h: 300 }) : MAC_AX),
+    subscribe: () => () => {},
+  });
+  const events = [];
+  session.on("overlay", e => events.push(e));
+  const a = await session.apply({ kind: "ui", overlay: { elements: [{ type: "panel", id: "log", label: "Log", elements: [{ type: "text", id: "total", text: "Total: 0" }, { type: "button", id: "go", label: "Go" }] }] } });
+  const b = await session.apply({ kind: "ui", overlay: { elements: [{ type: "text", id: "total", text: "other" }] } });
+  assert.equal(session.setText("total", "Total: 42", { ids: [a.handle.id] }), 1, "only the overlays asked for");
+  const last = events.at(-1);
+  assert.equal(last.id, a.handle.id);
+  assert.equal(last.overlay.elements[0].elements[0].text, "Total: 42");
+  assert.equal(session.setText("go", "Again"), 1);
+  assert.equal(events.at(-1).overlay.elements[0].elements[1].label, "Again", "a button shows it as its label");
+  assert.equal(session.setText("log", "Calculations"), 1);
+  assert.equal(events.at(-1).overlay.elements[0].title, "Calculations", "a panel as its title");
+  assert.equal(session.setText("nope", "x"), 0);
+  assert.equal(session.setText("total", "both"), 2, "without ids, every overlay of the session");
+  void b;
+  await session.detach();
+  assert.equal(session.setText("total", "after"), 0, "nothing once detached");
+}));
+
 test("ui adapter: tree, find, and depth via the same platform path", () => withChild(async target => {
   const session = await ui.attach(target, { platform: "darwin", helper: "/h", run: async () => MAC_AX });
   const tree = await session.inspect({ what: "tree" });

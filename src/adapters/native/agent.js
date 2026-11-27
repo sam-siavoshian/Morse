@@ -121,6 +121,8 @@ var morse = { backend: __makeBackend };
 //        runs on Morse's own thread, so its UI work goes through morse.main.
 //        An observe/replace body already runs on the thread that called the
 //        function (for a UI handler: the main thread) and needs no main().
+//   morse.overlay.set(id, text)   show text in the element with that id of this
+//        mod's ui overlay part (drawn over the window; no widgets in the app).
 //   morse.state           an object kept for this part across calls (shared by
 //        onEnter and onLeave); morse.shared is one object every part shares.
 var __fnCache = new Map();
@@ -162,6 +164,15 @@ function kitFor(spec) {
     cstr: __cstr,
     str: __str,
     main: function (fn) { return onMainThread(fn); },
+    // Show live text in an element of this mod's ui overlay part (by the
+    // element's id): the overlay Morse draws over the window, so a native
+    // feature can show what it knows without building widgets in the app.
+    overlay: {
+      set: function (elementId, text) {
+        try { send({ type: "morse:ui", part: spec ? spec.id : null, key: String(elementId), text: text == null ? "" : String(text).slice(0, 2000) }); return true; }
+        catch (e) { return false; }
+      },
+    },
     state: state,
     shared: __shared,
     id: spec ? spec.id : null,
