@@ -7,6 +7,9 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **A request can't run away.** With Morse's models or an API key, one
+  request now stops at 300 credits, 60 steps, 300 tool calls or 30 minutes,
+  and says which limit it reached.
 - **Only you can talk to Morse.** The desktop app and the `morse` command now
   prove to the Morse service, and it to them, that they hold a key only your
   account can read. On Windows, another account on the same computer can no

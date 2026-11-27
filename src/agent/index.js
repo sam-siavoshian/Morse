@@ -143,7 +143,7 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
     emit({ type: "ready", runner: "openai", model: model || openai.DEFAULT_MODEL });
     const { input, summary, usage } = await openai.runOpenAI({
       handlers, workspace, briefing, request, images, history: state.runner === "openai" ? state.input || [] : [],
-      model, signal, emit: out, credits: deps.credits, apiKey: deps.openaiKey, baseUrl: deps.modelsUrl, fetch: deps.fetch,
+      model, signal, emit: out, credits: deps.credits, apiKey: deps.openaiKey, baseUrl: deps.modelsUrl, fetch: deps.fetch, ...deps.limits,
     });
     await saveState({ input });
     emit({ type: "done", summary, usage });
@@ -153,7 +153,7 @@ async function start({ request, attachments, deps, runner, model, signal, emit, 
 
   if (chosen.name === "api") {
     emit({ type: "ready", runner: "api", model: model || api.DEFAULT_MODEL });
-    const { messages, summary } = await api.runApi({ handlers, workspace, briefing, request, images, history: state.messages || [], model, signal, emit: out, sdk: deps.sdk, apiKey: deps.apiKey });
+    const { messages, summary } = await api.runApi({ handlers, workspace, briefing, request, images, history: state.messages || [], model, signal, emit: out, sdk: deps.sdk, apiKey: deps.apiKey, ...deps.limits });
     await saveState({ messages });
     emit({ type: "done", summary });
     emit({ type: "exit", code: 0, reason: null });

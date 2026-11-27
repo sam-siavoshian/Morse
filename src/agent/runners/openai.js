@@ -18,6 +18,7 @@ import { ToolError } from "../bridge.js";
 import { skillsText } from "../skills/index.js";
 import { FILE_TOOLS, fileHandlers } from "./api.js";
 import { DEFAULT_MODEL, modelById } from "../models.js";
+import { limiter, TOO_MANY_CALLS } from "../limits.js";
 
 export const name = "openai";
 export { DEFAULT_MODEL };
@@ -65,7 +66,9 @@ async function call(ctx, body, signal) {
 }
 
 export async function runOpenAI(ctx) {
-  const { handlers, workspace, briefing, request, images = [], history = [], signal, emit, maxSteps = 60, credits } = ctx;
+  const { handlers, workspace, briefing, request, images = [], history = [], signal, emit, credits } = ctx;
+  // Steps, tool calls, time and credits for this one request (limits.js).
+  const limit = limiter({ steps: ctx.maxSteps, toolCalls: ctx.maxToolCalls, perStep: ctx.maxToolCallsPerStep, ms: ctx.maxMs, credits: ctx.maxCredits, outputTokens: ctx.maxOutputTokens });
   const model = ctx.model && modelById(ctx.model) ? ctx.model : DEFAULT_MODEL;
   const m = modelById(model);
   if (m.available === false) throw new Error(`${m.label} isn't available yet. Pick another model in Morse's settings.`);
@@ -78,13 +81,15 @@ export async function runOpenAI(ctx) {
   const first = images.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.base64}` }));
   input.push({ role: "user", content: [...first, { type: "input_text", text: request }] });
 
-  for (let step = 0; step < maxSteps; step++) {
+  for (;;) {
     if (signal?.aborted) throw new Error("Cancelled.");
+    limit.check({ credits: usage.credits });
     if (credits && !(await credits.canSpend())) throw new Error("You're out of credits. Add credits in Morse's settings to keep going.");
 
     const res = await call(ctx, {
       model, instructions, input, tools, store: false,
       include: ["reasoning.encrypted_content"], parallel_tool_calls: true,
+      max_output_tokens: limit.limits.outputTokens,
     }, signal);
 
     // Charge for this step as soon as it is known, so a long run can't outspend the balance.
@@ -115,7 +120,9 @@ export async function runOpenAI(ctx) {
       c._args = args;
       emit({ type: "tool", name: c.name, input: args });
     }
-    const results = await Promise.all(calls.map(async (c) => {
+    const allowed = limit.take(calls.length);
+    const results = await Promise.all(calls.map(async (c, i) => {
+      if (i >= allowed) return [{ type: "function_call_output", call_id: c.call_id, output: TOO_MANY_CALLS(limit.limits.perStep) }];
       try {
         const fn = Object.hasOwn(all, c.name) ? all[c.name] : null;
         if (!fn) throw new ToolError(`Unknown tool: ${c.name}`);
@@ -129,7 +136,6 @@ export async function runOpenAI(ctx) {
     const flat = results.flat();
     input.push(...flat.filter((r) => r.type === "function_call_output"), ...flat.filter((r) => r.role === "user"));
   }
-  throw new Error(`The agent used all ${maxSteps} steps without finishing.`);
 }
 
 export default { name, detect, runOpenAI, DEFAULT_MODEL };

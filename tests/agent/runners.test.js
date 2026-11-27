@@ -254,7 +254,7 @@ test("api runner: refusals and step limits are errors", async () => {
   const sdk = (r) => ({ messages: { create: async () => r } });
   const base = { handlers: {}, workspace: tempDir(), briefing: "B", request: "x", emit: () => {} };
   await assert.rejects(runApi({ ...base, sdk: sdk({ stop_reason: "refusal", content: [] }) }), /declined/);
-  await assert.rejects(runApi({ ...base, maxSteps: 2, sdk: sdk({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "x", name: "report", input: {} }] }) }), /all 2 steps/);
+  await assert.rejects(runApi({ ...base, maxSteps: 2, sdk: sdk({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "x", name: "report", input: {} }] }) }), /after 2 steps without finishing/);
 });
 
 

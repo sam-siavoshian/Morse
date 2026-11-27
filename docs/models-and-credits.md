@@ -22,6 +22,7 @@ To go back to your own coding agent (Claude Code or Codex), choose it under **Bu
 - 1 credit costs the person $0.01.
 - A request is charged by what the model used, at the maker's price with a 60% margin: the person pays 2.5 times what the tokens cost Morse, and Morse keeps 60% of that.
 - Every step of a request is charged as it happens. When the balance reaches zero, the request stops with "You're out of credits."
+- One request stops on its own at 300 credits, 60 steps, 300 tool calls or 30 minutes, whichever comes first, and says which. What it built so far stays. These caps are in `src/agent/limits.js`.
 - A new install starts with 100 credits.
 
 The list and the prices are in `src/agent/models.js`. The prices come from third-party price lists (November 2026). Check them against OpenAI's pricing page before charging anyone.
