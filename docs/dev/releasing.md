@@ -43,6 +43,42 @@ The desktop app updates itself using `build.json`, `SHA256SUMS` and the
 platform download. Mac updates use the `.zip` files; keep them alongside the
 `.dmg` downloads. `tests/updater.test.js` covers the updater.
 
+## Moving the downloads
+
+Before the repository goes private, the downloads need a public home. A
+private repository's release files need a GitHub login, so the site, the
+README and every installed copy's updater would stop working.
+
+Installed copies follow a move by themselves (`desktop-app/updater.js`).
+When `build.json` has `"updates": "https://…"`, the updater reads
+`build.json` at that address. If a build is there, the copy keeps the
+address (`update-source.json` in its user data) and never asks GitHub again.
+If nothing answers there yet, it stays where it is, so a pointer published
+too early strands no one.
+
+In this order:
+
+1. **Set up the new home** at one https address that needs no login, such
+   as `https://downloads.<company domain>/preview`, with the same file names
+   as the preview release: `build.json`, `SHA256SUMS` and the downloads.
+   The preview workflow then has to upload there too. That step depends on
+   the host and isn't written yet.
+2. **Set the repository variable `MORSE_UPDATES_URL`** to that address
+   (Settings, Secrets and variables, Actions, Variables). The next preview
+   puts it in `build.json`. The workflow refuses an address that isn't https.
+3. **Wait.** A copy checks when it starts and every 4 hours, so it only
+   moves when someone opens it. Keep the GitHub preview release up for weeks,
+   and point the site, the README and `RELEASE` in `updater.js` at the new
+   address.
+4. **Make the repository private.** A copy that wasn't opened during step 3
+   stays on the old address, and its owner has to download Morse again.
+
+Once Morse is signed, a signed copy installs only updates signed by the same
+company (`sameSignerProblem` in `desktop-app/signing.js`): the same Apple
+team, or the same name on the Windows certificate. That holds whichever
+address the update came from. Copies from before signing take any update that
+matches `SHA256SUMS`, so the first signed build still reaches them.
+
 ## What one release makes
 
 You push one tag, such as `v0.3.0`. The

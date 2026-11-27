@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync, mkdirSync
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { assetFor, parseSums, isNewer, versionOf, bundleOf, createUpdater, moduleDir, RELEASE, installDest, macInstallTarget, swapInPlace, macRelaunchScript, linuxSwapScript, installUpdate } from "../desktop-app/updater.js";
+import { assetFor, parseSums, isNewer, versionOf, bundleOf, createUpdater, moduleDir, RELEASE, updateHome, installDest, macInstallTarget, swapInPlace, macRelaunchScript, linuxSwapScript, installUpdate } from "../desktop-app/updater.js";
 
 test("each computer gets its own file; others don't update themselves", () => {
   assert.equal(assetFor("darwin", "arm64"), "Morse-mac-arm64.zip");
@@ -639,4 +639,120 @@ test("concurrent checks share a download and a successful upgrade clears staged 
     for (const file of [asset, "new", "pending.json", "attempt.json"]) assert.equal(existsSync(path.join(updates, file)), false, file);
     assert.equal(existsSync(path.join(updates, "updater.log")), true, "diagnostics survive the successful upgrade");
   } finally { next?.stop(); ctx.done(); }
+});
+
+// ---------------------------------------------------------------- moving the downloads
+
+const NEW_HOME = "https://downloads.example.com/morse";
+
+// Two hosts: the GitHub release and the new download address.
+function twoHosts(hosts) {
+  const asked = [];
+  const fetchImpl = async url => {
+    asked.push(url);
+    for (const [home, files] of Object.entries(hosts)) {
+      if (!url.startsWith(home + "/")) continue;
+      const name = url.slice(home.length + 1);
+      if (!files || !(name in files)) return { ok: false, status: 404 };
+      const body = Buffer.from(files[name]);
+      return { ok: true, status: 200, text: async () => body.toString(), arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.length) };
+    }
+    throw new Error(`getaddrinfo ENOTFOUND ${new URL(url).host}`);
+  };
+  return { fetchImpl, asked };
+}
+
+function release(commit, data, extra = {}) {
+  const sum = createHash("sha256").update(data).digest("hex");
+  return { "build.json": JSON.stringify({ commit, builtAt: "2026-11-01T00:00:00Z", ...extra }), "SHA256SUMS": `${sum}  ${asset}\n`, [asset]: data };
+}
+
+function movingSetup(hosts) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "morse-updater-move-"));
+  writeFileSync(path.join(dir, "build-info.json"), JSON.stringify({ commit: "abc1234", builtAt: "2026-10-25T00:00:00Z", version: "0.3.4" }));
+  const net = twoHosts(hosts);
+  const app = { isPackaged: true, getPath: () => path.join(dir, "userData"), exit() {} };
+  mkdirSync(path.join(dir, "userData"), { recursive: true });
+  const make = () => createUpdater({ app, fetchImpl: net.fetchImpl, here: dir, busy: () => true });
+  return { dir, net, make, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("a download address is https, with no login or query", () => {
+  assert.equal(updateHome("https://downloads.example.com/morse/"), NEW_HOME);
+  assert.equal(updateHome(NEW_HOME), NEW_HOME);
+  for (const bad of ["http://downloads.example.com/morse", "https://user:pw@example.com/x", "https://example.com/x?token=1", "https://example.com/x#a", "file:///etc", "not a url", "", null, 42, "https://example.com/" + "a".repeat(300)]) assert.equal(updateHome(bad), null, String(bad));
+});
+
+test("build.json can move the downloads, and the copy keeps the new address", { skip: !asset }, async () => {
+  const t = movingSetup({
+    [RELEASE]: { "build.json": JSON.stringify({ commit: "def5678", builtAt: "2026-11-01T00:00:00Z", updates: NEW_HOME + "/" }) },
+    [NEW_HOME]: release("def5678", "morse from the new home"),
+  });
+  try {
+    const first = t.make();
+    assert.equal(await first.check(), "ready");
+    first.stop();
+    assert.ok(t.net.asked.some(u => u === `${NEW_HOME}/${asset}`), "the file comes from the new address");
+    assert.ok(!t.net.asked.some(u => u === `${RELEASE}/${asset}`), "not from the old one");
+    assert.equal(JSON.parse(readFileSync(path.join(t.dir, "userData", "update-source.json"), "utf8")).url, NEW_HOME);
+    // After a restart the old address is never asked again (it may be private by then).
+    // Without the checked download from before, so this copy has to ask.
+    rmSync(path.join(t.dir, "userData", "updates"), { recursive: true, force: true });
+    t.net.asked.length = 0;
+    const again = t.make();
+    assert.equal(await again.check(), "ready");
+    again.stop();
+    assert.ok(t.net.asked.length > 0 && t.net.asked.every(u => u.startsWith(NEW_HOME + "/")), t.net.asked.join("\n"));
+  } finally { t.done(); }
+});
+
+test("a new address that doesn't answer yet strands no one: the copy stays and still updates", { skip: !asset }, async () => {
+  const t = movingSetup({
+    [RELEASE]: release("def5678", "morse from github", { updates: NEW_HOME }),
+    [NEW_HOME]: {},
+  });
+  try {
+    const u = t.make();
+    assert.equal(await u.check(), "ready");
+    u.stop();
+    assert.equal(existsSync(path.join(t.dir, "userData", "update-source.json")), false);
+    assert.ok(t.net.asked.includes(`${RELEASE}/${asset}`));
+  } finally { t.done(); }
+});
+
+test("an address that isn't https, or a broken saved one, is ignored", { skip: !asset }, async () => {
+  const t = movingSetup({ [RELEASE]: release("def5678", "morse from github", { updates: "http://downloads.example.com/morse" }) });
+  try {
+    writeFileSync(path.join(t.dir, "userData", "update-source.json"), "{not json");
+    const u = t.make();
+    assert.equal(await u.check(), "ready");
+    u.stop();
+    assert.ok(t.net.asked.every(x => x.startsWith(RELEASE + "/")), t.net.asked.join("\n"));
+  } finally { t.done(); }
+});
+
+// ---------------------------------------------------------------- same company
+
+test("an update signed by someone else is not installed, and Morse keeps running", async () => {
+  const calls = [];
+  const signer = args => { calls.push(args); return "The update isn't signed by Morse Labs, Inc., so it isn't installed."; };
+  await assert.rejects(installUpdate({ file: path.join(os.tmpdir(), "no-such-morse-installer.exe"), platform: "win32", executable: "C:\\Morse\\Morse.exe", signer }), /isn't signed by Morse Labs, Inc\./);
+  assert.deepEqual(calls.map(c => [c.platform, c.current]), [["win32", "C:\\Morse\\Morse.exe"]]);
+  // No objection: the installer is started (here it doesn't exist, so that fails instead).
+  await assert.rejects(installUpdate({ file: path.join(os.tmpdir(), "no-such-morse-installer.exe"), platform: "win32", signer: () => null }), /ENOENT/);
+});
+
+test("a refused update fails the install and leaves this version in place", { skip: !asset }, async () => {
+  const data = "foreign morse";
+  const sum = createHash("sha256").update(data).digest("hex");
+  let exited = false;
+  const install = async () => { throw new Error("The update isn't signed by Morse Labs, Inc., so it isn't installed."); };
+  const { updater, app, done } = setup({ "build.json": JSON.stringify({ commit: "def5678", builtAt: "2026-10-25T02:00:00Z" }), "SHA256SUMS": `${sum}  ${asset}\n`, [asset]: data }, { options: { busy: () => false, install } });
+  app.exit = () => { exited = true; };
+  try {
+    assert.equal(await updater.downloadUpdate(), "failed");
+    assert.equal(exited, false);
+    assert.equal(updater.status.phase, "failed");
+    assert.match(updater.status.error, /isn't signed by Morse Labs/);
+  } finally { done(); }
 });

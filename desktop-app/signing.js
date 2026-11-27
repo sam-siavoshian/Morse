@@ -14,6 +14,10 @@
 // No secret is ever written out: signing.json holds yes/no answers, the Apple
 // team ID and the publisher name, which are in the signature anyway.
 // docs/dev/releasing.md#what-signing-needs says what each secret is.
+//
+// The app ships this file too: before installing an update, updater.js asks
+// sameSignerProblem() whether the update is signed by the same company as the
+// running copy.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -167,12 +171,45 @@ export function checkWinSignatures(signatures, plan, { log = console.log } = {})
   return problems;
 }
 
+// ---------------------------------------------------------------- updates
+
+// Once this copy is signed by a company, an update must be signed by the same
+// one: the same Apple team, or the same name on the Windows certificate. A
+// copy that isn't signed (every build before the certificates) takes any
+// update that matched SHA256SUMS, so the first signed build still installs.
+// current: the running Morse.app or Morse.exe; next: the update's .app or
+// installer. Returns null when the update may be installed, or a sentence.
+export function sameSignerProblem({ platform, current, next, run = runCmd, log = () => {} }) {
+  if (!current) return null;
+  if (platform === "darwin") {
+    const now = parseCodesign(run("codesign", ["-d", "--verbose=4", current]).stderr);
+    const ours = now.authority.find(a => a.startsWith("Developer ID Application:"));
+    if (!ours || !now.teamId || now.teamId === "not set") return null;
+    const company = ours.slice("Developer ID Application:".length).trim();
+    if (run("codesign", ["--verify", "--deep", "--strict", next]).code !== 0) return `The update's signature is broken, so it isn't installed. This copy is signed by ${company}.`;
+    const theirs = parseCodesign(run("codesign", ["-d", "--verbose=4", next]).stderr);
+    if (theirs.teamId !== now.teamId || !theirs.authority.some(a => a.startsWith("Developer ID Application:"))) return `The update isn't signed by ${company}, so it isn't installed.`;
+    return null;
+  }
+  if (platform === "win32") {
+    let now, theirs;
+    try { [now, theirs] = readWinSignatures([current, next], run); }
+    catch (e) { log(`update: couldn't read the signatures (${e.message}), so the publisher isn't compared`); return null; }
+    if (now?.status !== "Valid") return null;
+    const company = cnOf(now.subject);
+    if (theirs?.status !== "Valid") return `The update isn't signed (${theirs?.status || "unknown"}), so it isn't installed. This copy is signed by ${company}.`;
+    if (cnOf(theirs.subject) !== company) return `The update is signed by ${cnOf(theirs.subject)}, not ${company}, so it isn't installed.`;
+    return null;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- the check
 
 const firstLine = s => String(s || "").trim().split("\n")[0] || "";
 
 // codesign -d answers on stderr and exits 0, so both streams are kept either way.
-function runCmd(cmd, args, opts = {}) {
+export function runCmd(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { encoding: "utf8", ...opts });
   if (r.error) throw r.error;
   return { code: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };

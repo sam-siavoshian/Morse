@@ -21,16 +21,36 @@
 // Gatekeeper asking again. Windows: the installer runs silently (/S) and
 // starts Morse again (--force-run). Linux: the AppImage file is replaced.
 // Only packaged builds update; MORSE_NO_UPDATE=1 turns it off.
+//
+// Moving the downloads: a build.json with "updates": "https://…" names the
+// new place for build.json, SHA256SUMS and the files. Once build.json answers
+// there too, this copy keeps that address (update-source.json in userData)
+// and never asks the old one again. docs/dev/releasing.md#moving-the-downloads.
+//
+// Same company: once this copy is signed (Developer ID on macOS, a code
+// signing certificate on Windows), an update signed by anyone else, or not
+// at all, is not installed (signing.js sameSignerProblem).
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs, readFileSync, writeFileSync, appendFileSync, readdirSync, existsSync, renameSync, rmSync, mkdirSync, accessSync, constants } from "node:fs";
 import { spawn, execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { sameSignerProblem } from "./signing.js";
 
 // The repo was renamed RRAA → Morse. GitHub still redirects the old address,
 // and a client that stops at that redirect reads an HTML page as the build
 // and reports that the check failed.
 export const RELEASE = "https://github.com/sam-siavoshian/Morse/releases/download/preview";
+
+// A download address a build.json may move this copy to: https, no login, no
+// query. Returns it without a trailing slash, or null.
+export function updateHome(value) {
+  if (typeof value !== "string" || !value || value.length > 300) return null;
+  let u;
+  try { u = new URL(value); } catch { return null; }
+  if (u.protocol !== "https:" || u.username || u.password || u.search || u.hash) return null;
+  return u.href.replace(/\/+$/, "");
+}
 
 // Where this file lives. fileURLToPath decodes spaces (%20); URL.pathname
 // does not, so a copy installed under "Program Files" could not read
@@ -90,16 +110,20 @@ export function createUpdater({ app, getAppImage = () => "", busy = () => false,
   const set = next => { status = next; try { onStatus(status); } catch {} };
   const enabled = () => app.isPackaged && !!asset && env.MORSE_NO_UPDATE !== "1";
   const dir = path.join(app.getPath("userData"), "updates");
+  // Where updates come from. Not in dir: a download clears that folder.
+  const sourceFile = path.join(app.getPath("userData"), "update-source.json");
+  let base = RELEASE;
+  try { base = updateHome(JSON.parse(readFileSync(sourceFile, "utf8")).url) || RELEASE; } catch {}
   const report = log;
   log = message => {
     try { mkdirSync(dir, { recursive: true }); appendFileSync(path.join(dir, "updater.log"), `${new Date().toISOString()} ${message}\n`); } catch {}
     try { report(message); } catch {}
   };
 
-  async function get(name, as = "text", progress = null) {
+  async function get(name, as = "text", progress = null, from = base) {
     // Follow redirects here. redirect:"follow" stops at the repo rename on
     // some runtimes, and the HTML it returns is not a build.
-    let url = `${RELEASE}/${name}`;
+    let url = `${from}/${name}`;
     let r;
     for (let hop = 0; ; hop++) {
       r = await fetchImpl(url, { redirect: "manual", cache: "no-store" });
@@ -182,10 +206,28 @@ export function createUpdater({ app, getAppImage = () => "", busy = () => false,
     return ok ? "installing" : "failed";
   }
 
-  async function runCheck(user, { force = false } = {}) {
+  // build.json named a new download address. Move only once that address
+  // answers with a build of its own, so a pointer published early strands no one.
+  async function follow(to) {
+    try {
+      const there = JSON.parse(await get("build.json", "text", null, to));
+      if (!/^[0-9a-f]{7,40}$/i.test(there?.commit || "")) throw new Error("no build there yet");
+      base = to;
+      try { writeFileSync(sourceFile, JSON.stringify({ url: to, at: new Date().toISOString() })); } catch (e) { log(`update: couldn't save the new address (${e.message})`); }
+      log(`update: downloads moved to ${to}`);
+      return true;
+    } catch (e) {
+      log(`update: the new download address ${to} didn't answer (${e.message}); staying with ${base}`);
+      return false;
+    }
+  }
+
+  async function runCheck(user, { force = false, moved = false } = {}) {
     if (user) set({ phase: "checking" });
     try {
       const remote = JSON.parse(await get("build.json"));
+      const to = updateHome(remote?.updates);
+      if (to && to !== base && !moved && await follow(to)) return runCheck(user, { force, moved: true });
       const version = versionOf(remote);
       // No commit we can compare: that is not "up to date".
       if (!/^[0-9a-f]{7,40}$/i.test(remote?.commit || "")) {
@@ -293,7 +335,7 @@ export function createUpdater({ app, getAppImage = () => "", busy = () => false,
     try {
       // app.exit bypasses Electron's quit events. Run cleanup explicitly first.
       writeFileSync(path.join(dir, "attempt.json"), JSON.stringify({ commit: update.remote.commit, at: Date.now() }));
-      await install({ app, file: update.file, dir, getAppImage, relaunch });
+      await install({ app, file: update.file, dir, getAppImage, relaunch, log });
       await beforeExit();
       log(`update: installing ${update.remote.commit.slice(0, 7)}`);
       try { app.releaseSingleInstanceLock?.(); } catch {}
@@ -353,7 +395,7 @@ export function createUpdater({ app, getAppImage = () => "", busy = () => false,
 }
 
 // Platform handoff, separate from scheduling so it can be exercised on fixture apps.
-export async function installUpdate({ app, file, dir, getAppImage = () => "", relaunch = true, platform = process.platform, executable = process.execPath }) {
+export async function installUpdate({ app, file, dir, getAppImage = () => "", relaunch = true, platform = process.platform, executable = process.execPath, signer = sameSignerProblem, log = () => {} }) {
   const pid = String(process.pid);
   if (platform === "darwin") {
     const home = app.getPath("home");
@@ -365,6 +407,8 @@ export async function installUpdate({ app, file, dir, getAppImage = () => "", re
     execFileSync("ditto", ["-x", "-k", file, unpacked]);
     const fresh = readdirApps(unpacked)[0];
     if (!fresh) throw new Error("the update has no app in it");
+    const problem = signer({ platform, current: bundleOf(executable), next: fresh, log });
+    if (problem) throw new Error(problem);
     const placed = placeMac(dir, fresh, dest, "cancel-app");
     // The helper is waiting before the swap. If moving the running app
     // kills this process, the helper still finishes and opens the new one.
@@ -380,6 +424,8 @@ export async function installUpdate({ app, file, dir, getAppImage = () => "", re
       catch (e2) { writeFileSync(again.cancel, "1"); throw e2; }
     }
   } else if (platform === "win32") {
+    const problem = signer({ platform, current: executable, next: file, log });
+    if (problem) throw new Error(problem);
     // The NSIS installer waits for Morse to close, installs over it, and with --force-run starts it.
     await launchDetached(file, ["/S", ...(relaunch ? ["--force-run"] : [])], { detached: true, stdio: "ignore", windowsHide: true });
   } else {

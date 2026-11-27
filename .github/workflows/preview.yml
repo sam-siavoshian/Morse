@@ -240,6 +240,11 @@ jobs:
           merge-multiple: true
       - name: SHA256SUMS and notes
         shell: bash
+        env:
+          # Set the repository variable MORSE_UPDATES_URL only once the new
+          # download address serves these same files: installed copies then
+          # move there (docs/dev/releasing.md#moving-the-downloads).
+          UPDATES: ${{ vars.MORSE_UPDATES_URL }}
         run: |
           # What Morse Desktop's updater reads first (desktop-app/updater.js): the
           # build it compares with its own, and when it was made.
@@ -248,7 +253,14 @@ jobs:
             [0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::package.json has no version to put in build.json (got ${ver:-nothing})"; exit 1 ;;
           esac
-          printf '{"commit":"%s","builtAt":"%s","version":"%s"}\n' "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ver" > out/build.json
+          case "$UPDATES" in
+            "") ;;
+            https://*) echo "build.json moves installed copies to $UPDATES" ;;
+            *) echo "::error::MORSE_UPDATES_URL must start with https:// (got $UPDATES)"; exit 1 ;;
+          esac
+          jq -n --arg commit "$GITHUB_SHA" --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg version "$ver" --arg updates "$UPDATES" \
+            '{commit: $commit, builtAt: $builtAt, version: $version} + (if $updates == "" then {} else {updates: $updates} end)' > out/build.json
+          cat out/build.json
           (cd out && sha256sum -- *) > SHA256SUMS
           mv SHA256SUMS out/
           cat out/SHA256SUMS

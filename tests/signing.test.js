@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { signingPlan, describePlan, planRecord, parseCodesign, checkMacApp, cnOf, checkWinSignatures, checkBuild, AZURE_VARS } from "../desktop-app/signing.js";
+import { signingPlan, describePlan, planRecord, parseCodesign, checkMacApp, cnOf, checkWinSignatures, checkBuild, sameSignerProblem, AZURE_VARS } from "../desktop-app/signing.js";
 import { builderConfig } from "../desktop-app/builder.config.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -265,4 +265,51 @@ test("docs/dev/releasing.md names every signing secret the workflows pass", () =
   const section = doc.slice(doc.indexOf("### What signing needs"), doc.indexOf("### The release workflow"));
   for (const s of SECRET_NAMES) assert.ok(section.includes(`\`${s}\``), `releasing.md explains ${s}`);
   assert.ok(section.includes("node desktop-app/signing.js"));
+});
+
+// ---------------------------------------------------------------- updates: the same company
+
+test("macOS update: a signed copy takes only an update from its own Apple team", () => {
+  const OTHER = DEVID.replace(/TEAM123456/g, "OTHER00000").replace("Morse Labs, Inc.", "Somebody Else");
+  const mac = ({ current, next, verify = 0 }) => (cmd, args) => {
+    if (args[0] === "--verify") return { code: verify, stdout: "", stderr: "" };
+    const file = args.at(-1);
+    const text = file === "/Applications/Morse.app" ? current : next;
+    return text == null ? { code: 1, stdout: "", stderr: `${file}: code object is not signed at all` } : { code: 0, stdout: "", stderr: text };
+  };
+  const ask = o => sameSignerProblem({ platform: "darwin", current: "/Applications/Morse.app", next: "/tmp/new/Morse.app", run: mac(o) });
+  assert.equal(ask({ current: DEVID, next: DEVID }), null);
+  assert.match(ask({ current: DEVID, next: OTHER }), /isn't signed by Morse Labs, Inc\. \(TEAM123456\)/);
+  assert.match(ask({ current: DEVID, next: ADHOC }), /isn't signed by/);
+  assert.match(ask({ current: DEVID, next: DEVID, verify: 1 }), /signature is broken/);
+  // Today's copies aren't signed: the first signed build (or any build) installs.
+  assert.equal(ask({ current: ADHOC, next: DEVID }), null);
+  assert.equal(ask({ current: null, next: OTHER }), null);
+  assert.equal(sameSignerProblem({ platform: "darwin", current: null, next: "/x", run: () => { throw new Error("not called"); } }), null, "not inside a .app: nothing to compare");
+});
+
+test("Windows update: a signed copy takes only an installer in the same company's name", () => {
+  const win = (now, next) => (cmd, args, opts) => {
+    assert.equal(cmd, "powershell");
+    const [a, b] = opts.env.MORSE_SIGNED_FILES.split("\n");
+    return { code: 0, stdout: JSON.stringify([sig({ file: a, ...now }), sig({ file: b, ...next })]), stderr: "" };
+  };
+  const ask = (now, next) => sameSignerProblem({ platform: "win32", current: "C:\\Morse\\Morse.exe", next: "C:\\updates\\Morse-Setup.exe", run: win(now, next) });
+  assert.equal(ask({}, {}), null);
+  assert.match(ask({}, { subject: "CN=Somebody Else, C=US" }), /signed by Somebody Else, not Morse Labs, Inc\./);
+  assert.match(ask({}, { status: "NotSigned" }), /isn't signed \(NotSigned\)/);
+  assert.match(ask({}, { status: "HashMismatch" }), /HashMismatch/);
+  assert.equal(ask({ status: "NotSigned" }, { status: "NotSigned" }), null, "an unsigned copy takes any update that matched SHA256SUMS");
+  // PowerShell itself failing doesn't strand the copy; the log says so.
+  const logs = [];
+  assert.equal(sameSignerProblem({ platform: "win32", current: "a", next: "b", run: () => ({ code: 1, stdout: "", stderr: "boom" }), log: m => logs.push(m) }), null);
+  assert.match(logs[0], /publisher isn't compared/);
+  assert.equal(sameSignerProblem({ platform: "linux", current: "/a", next: "/b", run: () => { throw new Error("not called"); } }), null);
+});
+
+test("preview.yml: MORSE_UPDATES_URL goes into build.json, https only", () => {
+  const yml = workflow("preview.yml");
+  assert.match(yml, /UPDATES: \$\{\{ vars\.MORSE_UPDATES_URL \}\}/);
+  assert.match(yml, /https:\/\/\*\) echo "build.json moves installed copies/);
+  assert.match(yml, /\{updates: \$updates\}/);
 });
