@@ -33,6 +33,12 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
   const HELPER = /\s(--type=|-contentproc\b|--?utility-sub-type=)/;
   const argv0 = (p) => p.exe || String(p.cmd || "").trim().split(/\s+/)[0];
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+  const sessionOf = new Map();  // pid -> whether it is in this desktop session (a pid's display doesn't change)
+  const inSession = (pid) => {
+    if (typeof comp.targets.sameSession !== "function") return true;
+    if (!sessionOf.has(pid)) { let v = true; try { v = comp.targets.sameSession(pid) !== false; } catch {} sessionOf.set(pid, v); if (sessionOf.size > 4096) sessionOf.delete(sessionOf.keys().next().value); }
+    return sessionOf.get(pid);
+  };
 
   async function wantedMods() {
     modsCache ??= await comp.mods.list().catch((e) => { log("watcher: mods", e?.message || e); return []; });
@@ -168,7 +174,10 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     // apps they changed the key every pass, so every pass re-listed (and
     // re-classified) everything, slow enough there that a mod toggled off took
     // longer than 10s to come off the page.
-    const mains = procs.filter((p) => !HELPER.test(p.cmd || "") && !(p.exe && isSystemProcess(p.exe, platform, p)));
+    // Only this desktop session's apps: on Linux a process showing on another
+    // X display (another seat, a remote or virtual session) isn't the person's
+    // app in front of them, so a kept mod is not injected into it.
+    const mains = procs.filter((p) => !HELPER.test(p.cmd || "") && !(p.exe && isSystemProcess(p.exe, platform, p)) && inSession(p.pid));
     // Re-list (the costly step) when the set of running executables changes,
     // or when an app with saved mods gains or loses a main process: a new
     // instance of it started.
