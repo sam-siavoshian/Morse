@@ -4,10 +4,12 @@
   "installCommand": "npm ci",
   "buildCommand": "npm run pages",
   "outputDirectory": "dist/pages",
+  "trailingSlash": false,
   "redirects": [
     { "source": "/site", "destination": "/", "permanent": true },
     { "source": "/site/", "destination": "/", "permanent": true },
     { "source": "/site/index.html", "destination": "/", "permanent": true },
-    { "source": "/site/privacy.html", "destination": "/privacy.html", "permanent": true }
+    { "source": "/site/privacy.html", "destination": "/privacy", "permanent": true },
+    { "source": "/privacy.html", "destination": "/privacy", "permanent": true }
   ]
 }

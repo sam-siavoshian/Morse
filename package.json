@@ -40,7 +40,8 @@
     "start": "node src/service/cli.js start",
     "doctor": "node src/service/cli.js doctor",
     "desktop": "npm --prefix app start",
-    "test": "node tests/helpers/disk.js && node --test --test-timeout=300000 tests/targets/*.test.js tests/rea/*.test.js tests/adapters/*.test.js tests/mods/*.test.js tests/agent/*.test.js tests/backend/*.test.js tests/service/*.test.js tests/app/*.test.js tests/integration/*.test.js tests/platform/*.test.js"
+    "pages": "node site/build.js",
+    "test": "node tests/helpers/disk.js && node --test --test-timeout=300000 tests/targets/*.test.js tests/rea/*.test.js tests/adapters/*.test.js tests/mods/*.test.js tests/agent/*.test.js tests/backend/*.test.js tests/service/*.test.js tests/app/*.test.js tests/integration/*.test.js tests/platform/*.test.js tests/site/*.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.3.0"
