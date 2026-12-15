@@ -152,7 +152,7 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
       await ps.send("Runtime.evaluate", { expression: "window.open('/popup'), 1", userGesture: true });
     } finally { person.close(); }
     const popup = await until(async () => (await session.pages()).pages.find(p => p.url === `${origin}/popup`), 15000); // slower on the macOS runner
-    assert.ok(popup, "the page's popup is listed");
+    assert.ok(popup, `the page's popup is listed: ${JSON.stringify((await session.pages()).pages.map(p => p.url))}`);
     // A same-origin popup keeps its first (blank) document's window, and the
     // browser runs new-document scripts only for that blank one; the part
     // follows into the page as soon as its document is there (not necessarily

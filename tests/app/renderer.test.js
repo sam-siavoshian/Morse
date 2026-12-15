@@ -393,6 +393,8 @@ test("overlay: the model menu is the only model choice: Morse's models only, and
     const trigger = o.p.getByRole("button", { name: "Model" });
     assert.match(await trigger.innerText(), /GPT-6\.2 Sol/, "automatic shows the default model");
     await trigger.click();
+    // The menu opens a moment after the click; allInnerTexts doesn't wait for it.
+    await o.p.getByRole("menuitemradio").first().waitFor();
     const items = await o.p.getByRole("menuitemradio").allInnerTexts();
     assert.equal(items.length, 3);
     assert.ok(!items.some((x) => /Claude|Codex|agent/i.test(x)), items.join(" | "));
