@@ -198,11 +198,16 @@ test("web adapter: a program that won't hand over its pages doesn't make Morse w
   let ctx;
   try { ctx = await chromium.launchPersistentContext(profile, { headless: true, args: [`--remote-debugging-port=${PORT}`] }); }
   catch (e) { app.close(); return t.skip("could not launch Chromium: " + e.message); }
+  // The same attach and apply twice: once as Chromium normally behaves, once
+  // with Target.setAutoAttach refused. Attaching also lists processes, which
+  // on Windows runs PowerShell and takes a second on its own, so the refused
+  // run is compared with the normal one rather than with a fixed time.
+  let refuse = false;
   const connect = BrowserConnection.connect;
   BrowserConnection.connect = async (...a) => {
     const conn = await connect.apply(BrowserConnection, a);
     const send = conn.root.send.bind(conn.root);
-    conn.root.send = (method, ...rest) => method === "Target.setAutoAttach" ? Promise.reject(new Error("not supported")) : send(method, ...rest);
+    conn.root.send = (method, ...rest) => refuse && method === "Target.setAutoAttach" ? Promise.reject(new Error("not supported")) : send(method, ...rest);
     return conn;
   };
   let session;
@@ -211,13 +216,21 @@ test("web adapter: a program that won't hand over its pages doesn't make Morse w
     await page.goto(appUrl);
     const pid = await waitFor(() => browserPid(PORT));
     const target = { id: "app", name: "App", pid, platform: process.platform, kind: "browser", owner: { isCurrentUser: true }, window: { title: "App - Chromium" } };
-    const t0 = Date.now();
-    session = await web.attach(target);
-    const h = await session.apply({ kind: "web", css: "#title{color:rgb(1, 2, 3)}" });
-    const took = Date.now() - t0;
-    assert.equal((await session.inspect({ what: "computed", selector: "#title", props: ["color"] })).computed?.color, "rgb(1, 2, 3)", "the part reached the page");
-    await session.revert(h.handle);
-    assert.ok(took < 1200, `attach and apply took ${took} ms (no fixed wait for a page the program won't hand over)`);
+    const run = async () => {
+      const t0 = Date.now();
+      session = await web.attach(target);
+      const h = await session.apply({ kind: "web", css: "#title{color:rgb(1, 2, 3)}" });
+      const took = Date.now() - t0;
+      assert.equal((await session.inspect({ what: "computed", selector: "#title", props: ["color"] })).computed?.color, "rgb(1, 2, 3)", "the part reached the page");
+      await session.revert(h.handle);
+      await session.detach();
+      session = null;
+      return took;
+    };
+    const normal = await run();
+    refuse = true;
+    const refused = await run();
+    assert.ok(refused < normal + 1000, `attach and apply took ${refused} ms with the pages kept back, ${normal} ms without (no fixed wait for a page the program won't hand over)`);
   } finally {
     BrowserConnection.connect = connect;
     await session?.detach().catch(() => {});
