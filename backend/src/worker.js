@@ -3,19 +3,21 @@
 // and jobs the parent forwards. Everything shared is an RPC to the parent.
 // If this thread throws, rejects unhandled or exits, the parent sees it die
 // and restarts it; if it hangs, the parent terminates it.
+//
+// The thread starts blank and waits for an "init" message naming its feature,
+// so the parent can start one ahead of time (supervisor.js keeps a spare) and
+// a deploy doesn't wait for a new thread to boot.
 
 import { parentPort, workerData } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import { promises as fs, mkdirSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
 import { buildReq, buildRes, buildCtx, toAb } from "./handler-api.js";
 import { compileRoutes } from "./manifest.js";
-import { lockDown } from "./sandbox.js";
+import { lockDown, prepareLockDown } from "./sandbox.js";
 
-const { id, dir, manifest, dbFile } = workerData;
-const routes = compileRoutes(manifest.routes);
+let id, dir, manifest, dbFile, routes;
 let mod = null;
 let db = null;
 
@@ -77,13 +79,15 @@ async function load() {
     // touches the database, so rolling the code back leaves the schema matching.
     // From here on, imports may reach only the feature's folder and pure
     // built-ins, and the network only through ctx.fetch (sandbox.js).
+    // node:sqlite is loaded first, and only for a feature with a database.
+    const sqlite = manifest.database ? await import("node:sqlite") : null;
     lockDown({ dir });
     mod = await import(pathToFileURL(path.join(dir, manifest.handler)).href + `?v=${Date.now()}`);
     const missing = [...manifest.routes.map((r) => r.handler), ...manifest.jobs].filter((n) => typeof mod[n] !== "function");
     if (missing.length) throw new Error(`handler module does not export: ${[...new Set(missing)].join(", ")}`);
     if (manifest.database) {
       mkdirSync(path.dirname(dbFile), { recursive: true });
-      db = new DatabaseSync(dbFile);
+      db = new sqlite.DatabaseSync(dbFile);
       await migrate();
     }
     emit({ type: "ready" });
@@ -93,9 +97,17 @@ async function load() {
   }
 }
 
+function init(data) {
+  ({ id, dir, manifest, dbFile } = data);
+  routes = compileRoutes(manifest.routes);
+  load();
+}
+
 parentPort.on("message", (msg) => {
   if (!msg || typeof msg !== "object") return;
-  if (msg.type === "host-reply") {
+  if (msg.type === "init") {
+    if (!manifest) init(msg.data);
+  } else if (msg.type === "host-reply") {
     const p = pending.get(msg.cid);
     if (!p) return;
     pending.delete(msg.cid);
@@ -160,4 +172,5 @@ async function runJob({ rid, job }) {
 function errStr(e) { return String(e?.stack || e?.message || e); }
 function safeStr(a) { try { return JSON.stringify(a); } catch { return String(a); } }
 
-load();
+if (workerData?.manifest) init(workerData);
+else prepareLockDown(); // a spare: do the slow part of the lock-down while waiting

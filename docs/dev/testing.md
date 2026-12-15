@@ -24,13 +24,14 @@ that look like real failures. So the run stops if the temp folder has less
 than 2 GB free (change it with `MORSE_TEST_MIN_FREE_GB`). Each test has a
 5-minute limit, so a stuck test fails instead of blocking the run.
 
-CI runs `npm test` on Linux (`.github/workflows/ci.yml`, with Xvfb and
-Chromium) and on real macOS and Windows runners (`.github/workflows/platforms.yml`,
-one run per commit, never cancelled by the next push). See "macOS and Windows" below.
+There is no CI. Run `npm run check` (every source file parses, plus the
+design and type checks in `app/`) and `npm test` at the repo root on your own
+machine before you merge. The macOS and Windows tests run only on those systems: see "macOS and
+Windows" below.
 
 ## What runs for real, and what skips
 
-Most tests use fixtures and fakes, so they run anywhere, including Linux CI
+Most tests use fixtures and fakes, so they run anywhere, including Linux
 with no display and no optional dependencies. Tests that need something real
 **skip with a reason** when it isn't there:
 
@@ -76,7 +77,7 @@ What it found: [demo/e2e-real/README.md](../../demo/e2e-real/README.md).
 The ui adapter (`src/adapters/ui/`) reads any app's controls through AT-SPI2,
 presses and types through it and X11, and the desktop shell draws a mod's
 parts over the app (`app/parts.js`). To run it for real on a Linux machine with
-no desktop (CI, a container), give it one: an X server, a session D-Bus, the
+no desktop (a server, a container), give it one: an X server, a session D-Bus, the
 accessibility bus with accessibility on, a window manager, and a compositor
 (so the parts' transparent edges look as they do on a real desktop).
 
@@ -139,15 +140,16 @@ reverts and opens a menu in a GTK text editor. `parts-demo.mjs` is described
 in `app/README.md` ("Parts over an app").
 
 What isn't covered here: Wayland-only sessions (other apps' windows are
-hidden there; Morse says so). The macOS and Windows paths run for real on
-their own CI runners (next section).
+hidden there; Morse says so). The macOS and Windows paths run for real on a
+Mac or a Windows PC (next section).
 
 ## macOS and Windows
 
 `tests/platform/macos.test.js` and `tests/platform/windows.test.js` run only
 on their own OS (they skip elsewhere, so `npm test` stays the same command
-everywhere). The Platforms workflow runs `npm test` on `macos-latest` and
-`windows-latest`. What they drive, with apps that ship with the OS:
+everywhere). Run `npm test` on a Mac and on a Windows PC to cover them. The
+notes below come from GitHub's runners, where they ran until CI was removed in
+December 2026. What they drive, with apps that ship with the OS:
 
 | | macOS (GitHub's macOS 26 arm64 runner) | Windows (Windows Server 2025 runner) |
 |---|---|---|

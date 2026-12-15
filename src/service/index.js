@@ -24,6 +24,9 @@ export async function startDaemon({ composition, log, telemetry } = {}) {
   // One generation of rotation keeps the log from growing without bound.
   const st = await fs.stat(logFile).catch(() => null);
   if (st && st.size > LOG_MAX) await fs.rename(logFile, `${logFile}.1`).catch(() => {});
+  // The file exists, private, before anything can connect: lines are
+  // appended without waiting, so the first could land after the socket is up.
+  await fs.appendFile(logFile, "", { mode: 0o600 }).catch(() => {});
   const write = (line) => fs.appendFile(logFile, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 }).catch(() => {});
   const logger = log || ((...a) => {
     write(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" "));

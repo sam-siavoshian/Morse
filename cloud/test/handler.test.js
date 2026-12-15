@@ -182,3 +182,46 @@ test("an Abliteration model on a server without Abliteration's key is refused be
   assert.equal(respond.bodies.length, 0);
   assert.equal(accounts.ledger.length, 0);
 });
+
+// The step's reads go out together, but each check still decides in its old
+// order, and a write that the next one depends on is undone when it's refused.
+test("a retried step still gets its answer while the account service is down", async () => {
+  const { handle, accounts } = setup({ answers: [toolAnswer()] });
+  const first = await handle(event({ body: stepBody() }));
+  accounts.down = true;
+  const again = await handle(event({ body: stepBody() }));
+  assert.equal(again.statusCode, 200);
+  assert.equal(again.body, first.body);
+});
+
+test("a step refused for want of a run slot doesn't keep its claim", async () => {
+  const { handle } = setup({ answers: () => toolAnswer() });
+  assert.equal((await handle(event({ body: stepBody({ runId: "run-one-xxx" }) }))).statusCode, 200);
+  assert.equal((await handle(event({ body: stepBody({ runId: "run-two-xxx" }) }))).statusCode, 200);
+  const refused = await handle(event({ body: stepBody({ runId: "run-three-x" }) }));
+  assert.equal(parse(refused).error.code, "concurrent");
+  // Once a slot is free, the same step runs: it was not left marked as running.
+  await handle(event({ path: "/v1/run/end", body: { runId: "run-two-xxx" } }));
+  assert.equal((await handle(event({ body: stepBody({ runId: "run-three-x" }) }))).statusCode, 200);
+});
+
+test("the charge is finished before the answer goes out, even when recording the spend fails", async () => {
+  const s = setup({ answers: [toolAnswer()] });
+  let charged = false;
+  const charge = s.accounts.charge.bind(s.accounts);
+  s.accounts.charge = async (a) => { await new Promise((r) => setTimeout(r, 30)); const out = await charge(a); charged = true; return out; };
+  const add = s.store.add.bind(s.store);
+  s.store.add = async (key, ...rest) => { if (key.startsWith("all#")) throw new Error("store down"); return add(key, ...rest); };
+  const res = await s.handle(event({ body: stepBody() }));
+  assert.equal(res.statusCode, 500);
+  assert.equal(charged, true, "the charge was not cut off");
+});
+
+test("a step refused by the rate limit costs no account lookup", async () => {
+  const { handle, accounts } = setup({ limits: { user: { stepsPerMinute: 1 } }, answers: () => toolAnswer() });
+  assert.equal((await handle(event({ body: stepBody({ step: 0 }) }))).statusCode, 200);
+  const before = accounts.calls.state;
+  const res = await handle(event({ body: stepBody({ step: 1 }) }));
+  assert.equal(parse(res).error.code, "step_rate");
+  assert.equal(accounts.calls.state, before);
+});
