@@ -354,3 +354,56 @@ test("sameDisplay: a Linux process on another X display is another session", asy
   assert.equal(sameDisplay(1, { platform: "linux", env: {}, read: env(":72") }), true, "Morse without a display");
   assert.equal(sameDisplay(1, { platform: "darwin", env: { DISPLAY: ":0" }, read: env(":72") }), true);
 });
+
+// The targets area runs in its own thread for the service (targets/worker.js):
+// a slow listing (PowerShell on Windows) must not freeze the service.
+test("targets thread: answers from the thread; a slow call there doesn't hold this one; a thread that dies or can't start falls back", async (t) => {
+  const { threadCalls } = await import("../../src/service/compose.js");
+  const dir = await tmp("morse-thread-");
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "w.mjs");
+  await fs.writeFile(file, `import { parentPort, threadId } from "node:worker_threads";
+    parentPort.on("message", ({ id, op, args }) => {
+      if (op === "die") process.exit(3);
+      // blocks this thread, as a synchronous PowerShell run does
+      if (op === "block") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, args[0]);
+      parentPort.postMessage(op === "fail" ? { id, ok: false, error: "no such app" } : { id, ok: true, value: { op, args, threadId } });
+    });`);
+  const calls = threadCalls(pathToFileURL(file));
+  t.after(() => calls.stop());
+  const here = () => ({ here: true });
+
+  const a = await calls.call("echo", [1, 2], here);
+  assert.deepEqual([a.op, a.args], ["echo", [1, 2]]);
+  assert.ok(a.threadId > 0, "answered by the thread");
+  await assert.rejects(calls.call("fail", [], here), /no such app/);
+
+  // While the thread is blocked for 600 ms, this thread keeps running timers.
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 20);
+  const t0 = Date.now();
+  await calls.call("block", [600], here);
+  clearInterval(timer);
+  assert.ok(Date.now() - t0 >= 550, "the call waited for the thread");
+  assert.ok(ticks >= 15, `this thread ran on meanwhile (${ticks} ticks)`);
+
+  // A thread that dies: the call waiting on it runs here instead, and the next call gets a new thread.
+  assert.deepEqual(await calls.call("die", [], here), { here: true });
+  const b = await calls.call("echo", [], here);
+  assert.ok(b.threadId > a.threadId, "a new thread");
+
+  // A thread that can't start: every call runs here.
+  const none = threadCalls(pathToFileURL(path.join(dir, "missing.mjs")));
+  assert.deepEqual(await none.call("echo", [], here), { here: true });
+});
+
+test("targets thread: the real targets worker lists this process", async (t) => {
+  const { threadCalls } = await import("../../src/service/compose.js");
+  const calls = threadCalls(new URL("../../src/targets/worker.js", import.meta.url));
+  t.after(() => calls.stop());
+  const direct = () => { throw new Error("ran here, not in the thread"); };
+  const procs = await calls.call("processes", [], direct);
+  assert.ok(procs.some((p) => p.pid === process.pid), "this process is in the thread's listing");
+  const me = await calls.call("fromPid", [process.pid], direct);
+  assert.ok(me && !me.error, JSON.stringify(me));
+});
