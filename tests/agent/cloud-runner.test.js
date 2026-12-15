@@ -69,7 +69,8 @@ test("runCloud: a tool loop through the server; the app never sends instructions
   assert.equal(res.usage.inputTokens, 3000);
   assert.equal(res.usage.credits, Math.round(s.accounts.ledger.reduce((a, l) => a + l.amount, 0) * 100) / 100);
   assert.equal(res.usage.balance, s.accounts.user((await import("../../cloud/test/helpers.js")).USER).balance);
-  assert.ok(!res.input.some((i) => i.role === "developer"));
+  assert.equal(res.input.strands, 1, "the conversation to carry on, in the agent framework's form");
+  assert.ok(!JSON.stringify(res.input).includes("SKILL:") && !res.input.messages.some((m) => m.role === "developer"));
   // The final step freed the run's slot; no extra end call needed.
   assert.equal(seen.filter((x) => x.url.endsWith("/v1/run/end")).length, 0);
 });
@@ -188,4 +189,40 @@ test("runCloud: the shared loop's retry on a busy server and its wrap-up note re
   assert.equal(bodies[0].step, 0, "and the same step was sent again");
   const notes = (b) => b.input.filter((i) => i.role === "user" && /steps are left in this run/.test(i.content?.[0]?.text || ""));
   assert.equal(notes(bodies.at(-1)).length, 1, "told to wrap up, once");
+});
+
+// Helpers through Morse's server, end to end: the app says the role, the server
+// picks that role's instructions and tools, every step has its own number in
+// the one run, and only the main agent's last turn ends the run.
+test("runCloud: helpers go through the server under the parent's run, with the role the server builds", async (t) => {
+  const { roleInstructionsText, stepTools } = await import("../../src/agent/instructions.js");
+  const helperText = roleInstructionsText("explore");
+  const answers = (body) => {
+    const sys = body.input[0].content[0].text;
+    const outs = body.input.filter((i) => i.type === "function_call_output");
+    if (sys === helperText) return outs.length ? finalAnswer("Lyrics view: data-testid=lyrics-line") : toolAnswer("web_inspect", { selector: ".lyrics" }, `h${body.input.length}`);
+    if (!outs.length) return { status: "completed", usage: usage(), output: [{ type: "function_call", call_id: "s1", name: "subagent", arguments: JSON.stringify({ task: "Find the lyrics view", agent_type: "explore" }) }] };
+    return finalAnswer(`From the helper: ${outs[0].output}`);
+  };
+  const s = await server({ answers });
+  t.after(s.close);
+  const seen = [];
+  const zlib = await import("node:zlib");
+  const f = async (url, init) => { if (url.endsWith("/v1/step")) seen.push(JSON.parse(zlib.gunzipSync(init.body))); return fetch(url, init); };
+  const res = await runCloud({
+    url: s.url, account: account(), fetch: f, workspace: await tmp(),
+    handlers: { web_inspect: async () => ({ found: true }) },
+    context: { target: { name: "Spotify", kind: "electron" }, dossier: null, mods: [] },
+    request: "Add lyrics", model: "gpt-6-luna", emit() {},
+  });
+  assert.match(res.summary, /From the helper: .*data-testid=lyrics-line/);
+  const helperSteps = seen.filter((b) => b.role === "explore");
+  assert.ok(helperSteps.length >= 2, "the helper's steps said its role");
+  assert.ok(seen.filter((b) => !b.role).every((b) => b.kind === undefined), "a plain main step is sent as before");
+  assert.equal(new Set(seen.map((b) => b.runId)).size, 1, "one run");
+  assert.equal(new Set(seen.map((b) => b.step)).size, seen.length, "each step its own number");
+  const helperBodies = s.respond.bodies.filter((b) => b.input[0].content[0].text === helperText);
+  assert.deepEqual(helperBodies[0].tools, stepTools("explore"), "the server picked the helper's tools");
+  // The run ended with the main agent's last answer, not with the helper's.
+  assert.equal(seen.length, s.respond.bodies.length);
 });

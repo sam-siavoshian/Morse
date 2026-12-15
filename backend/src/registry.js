@@ -12,6 +12,7 @@ import dns from "node:dns/promises";
 import { Supervisor, dropSpares } from "./supervisor.js";
 import { validateManifest, ID_RE } from "./manifest.js";
 import { transcribe as runTranscribe } from "./transcribe.js";
+import { makeRedactor } from "./redact.js";
 
 const MAX_FETCH_BYTES = 64 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
@@ -23,10 +24,12 @@ export class Registry {
     this.featuresDir = featuresDir;
     this.dataDir = dataDir;
     this.db = db; // ServerDb
-    this.secrets = secrets || {};
+    this.secrets = secrets || {};      // MORSE_SECRET_<NAME> from the service's environment (development)
+    this.featureKeys = {};             // { featureId: { name: value } }: what the person allowed each feature (PUT /keys)
     this.transcribeCfg = transcribeCfg || {};
     this.env = env || process.env;
     this.log = log || (() => {});
+    this.#refreshRedact();
     this.onPush = onPush || (() => {});
     this.onJobsChanged = onJobsChanged || (() => {});
     this.features = new Map(); // id -> Supervisor
@@ -43,6 +46,34 @@ export class Registry {
   }
 
   list() { return [...this.features.values()].map((s) => s.info()); }
+  // The keys the person allowed each feature (src/backend/index.js pushes them
+  // after every change). Kept in memory only, never in the environment or on
+  // disk. Returns how many features have keys, or null for a bad shape.
+  setKeys(map) {
+    if (!map || typeof map !== "object" || Array.isArray(map)) return null;
+    const next = {};
+    for (const [id, keys] of Object.entries(map)) {
+      if (!keys || typeof keys !== "object" || Array.isArray(keys)) return null;
+      const own = {};
+      for (const [name, value] of Object.entries(keys)) {
+        if (/^[a-z0-9_.-]{1,128}$/.test(name) && typeof value === "string" && value && value.length <= 8192) own[name] = value;
+      }
+      if (Object.keys(own).length) next[id] = own;
+    }
+    this.featureKeys = next;
+    this.#refreshRedact();
+    return Object.keys(next).length;
+  }
+
+  #refreshRedact() {
+    const vals = new Set([...Object.values(this.secrets), ...Object.values(this.featureKeys).flatMap((k) => Object.values(k))]);
+    for (const k of ["MORSE_OPENAI_API_KEY", "MORSE_BACKEND_TOKEN"]) if (this.env?.[k]) vals.add(this.env[k]);
+    this.redactor = makeRedactor([...vals].filter((v) => typeof v === "string"));
+  }
+
+  /** Text with every key this server holds (and its common encodings) replaced by "‹key›". */
+  redact(text) { return this.redactor ? this.redactor(text) : String(text); }
+
   get(id) { return this.features.get(id) || null; }
 
   async loadAll() {
@@ -152,6 +183,7 @@ export class Registry {
       // A feature's process.env: nothing of the server's (no token, no keys).
       workerEnv: { NODE_ENV: "production", ...(this.env.TZ ? { TZ: this.env.TZ } : {}) },
       log: (line) => this.log(line),
+      redact: (text) => this.redact(text),
       hostOp: (op, args) => this.#hostOp(manifest, op, args),
     });
   }
@@ -185,8 +217,11 @@ export class Registry {
       case "secrets.get": {
         const name = String(a.name).toLowerCase();
         if (!manifest.permissions.secrets.includes(name)) throw new Error(`secret "${a.name}" is not declared in permissions.secrets`);
-        if (this.secrets[name] == null) throw new Error(`secret "${a.name}" is not configured (set MORSE_SECRET_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")} for the Morse service)`);
-        return this.secrets[name];
+        // Only a key the person allowed THIS feature: another feature that names the same key gets nothing from this one's grant.
+        const own = this.featureKeys[id];
+        const value = own && Object.hasOwn(own, name) ? own[name] : this.secrets[name];
+        if (value == null) throw new Error(`secret "${a.name}" isn't available to this feature: the person hasn't saved it, or hasn't allowed this feature to use it`);
+        return value;
       }
       case "transcribe": {
         if (!manifest.permissions.capabilities.includes("transcribe")) throw new Error(`feature "${id}" did not declare the "transcribe" capability`);

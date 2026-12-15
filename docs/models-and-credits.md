@@ -60,7 +60,7 @@ US dollars per million tokens, from [abliteration.ai/pricing](https://abliterati
 Open Settings, **Account**. Type your email, then the 6-digit code Morse sends. Once signed in, runs on Morse's models use the credits on your account, and you can:
 
 - **Buy credits**: a one-off pack (1,000 credits for $10, 2,600 for $25). Pack credits never expire.
-- **Choose a plan**: Starter, $10 a month for 1,000 credits, or Pro, $30 a month for 3,300. Plan credits you don't use carry over one month, up to one month's worth (not enforced yet: [Pricing](pricing.md#do-credits-roll-over)).
+- **Choose a plan**: Starter, $10 a month for 1,000 credits, or Pro, $30 a month for 3,300. Credits you don't use stay in your balance. Changing plans mid-month: you pay the new plan's share of the month and get the same share of its credits. One plan at a time: change it with **Manage plan**.
 - **Manage plan**: Stripe's page to change or cancel it.
 
 Paying happens on Stripe's page, in your browser.
@@ -77,14 +77,14 @@ Signed out, Morse works as before: the credits live in `~/.morse/credits.json` o
 - **Morse's server** (`cloud/`, on AWS Lambda) runs Morse's models for signed-in people. With `MORSE_CLOUD_URL` set, the app sends each step there (`src/agent/runners/cloud.js`); the server adds Morse's instructions, calls the model's maker (OpenAI or Abliteration) with its own key, and takes the step's credits from the account once, even if the step is sent again. The tools still run on your computer, because they work on your own apps. Its code, limits and how to put it online: [cloud/README.md](../cloud/README.md).
 - **Plans and packs** are in one file, `src/billing/plans.js`, with the owner's prices. Each names the secret that holds its Stripe price id. Pro and the 2,600 pack give a little more than their price, so those credits keep a slightly smaller margin.
 - **The ledger** (`credit_ledger`) only ever gets new rows: + for the starter credits, a pack or a month of a plan, − for each model step. A person reads only their own rows and can't write any. Each Stripe grant carries its Stripe id, which is unique, so a payment Stripe reports twice is counted once.
-- **The app** (`src/account/`) keeps the session in `~/.morse/account.json` (0600), refreshes it, and charges each step with `spend_credits(amount, model, usage)`, which refuses once the balance is at zero. `src/account/credits.js` is the one place that picks the account's credits (signed in) or the local ledger (signed out).
+- **The app** (`src/account/`) keeps the session in `~/.morse/account.json` (0600) and refreshes it. Signed in, each step runs on Morse's server (`cloud/`), which charges it with `charge_credits` (once per step, service role only); the developer runner (`OPENAI_API_KEY` on the computer) charges with `spend_credits(amount, model, usage)` instead. Both refuse once the balance is at zero. `src/account/credits.js` is the one place that picks the account's credits (signed in) or the local ledger (signed out).
 - **The service** has `account.status`, `account.sendCode`, `account.verify`, `account.signOut`, `billing.plans`, `billing.checkout` and `billing.portal`.
 - The app needs `SUPABASE_URL` and `SUPABASE_ANON_KEY` in the service's environment. Both are public settings, not secrets.
 
 ## Honest limits
 
 - **Morse's server is written but not online yet.** Until it is, Morse's models run on your computer with `OPENAI_API_KEY`, and the app works out what each step cost and calls `spend_credits` with that amount. A changed copy of the app could report less. Through the server, the server counts the tokens and charges them itself, and the app holds no key.
-- **Refunds** aren't automatic: take credits back by adding a `refund` row in Supabase.
+- **Refunds** are automatic: a Stripe refund or chargeback takes back the same share of the credits that payment added, and a failed refund or a won dispute gives them back (`supabase/functions/_shared/billing-core.js`). A payment Morse can't match grants nothing and waits in `billing_review` for the owner ([supabase/README.md](../supabase/README.md#payments-to-review)).
 - **Signed out**, the balance is a file on the person's computer, which anyone can edit.
 
 ## Limits on Morse's server

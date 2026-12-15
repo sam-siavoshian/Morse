@@ -26,11 +26,14 @@
 // click(overlayId, key) → { ok, ran } runs the element's onClick steps (ui
 //          automation, the same as above) and emits a "click" event
 //          { id, key, ok, error? } so other parts of the mod can act on it too.
+// adjust(overlayId, { offset?, timer?:{ key, seconds } }) → the change made:
+//          the person dragged the part (offset from its anchor's spot), or set a
+//          countdown's length. The overlay is re-sent at its new place.
 
 import { EventEmitter } from "node:events";
 import { authorizeTarget, screenPart } from "../boundaries.js";
 import { readTree, windowBounds, performAction, captureWindow, findNodes, nodeAt, focusWindow, ACTION_KINDS } from "./ax.js";
-import { validateOverlayPart, overlayPayload, normaliseOverlay, elementByKey, clickSteps } from "./overlay.js";
+import { validateOverlayPart, overlayPayload, normaliseOverlay, elementByKey, clickSteps, cleanOffset, validSeconds } from "./overlay.js";
 
 export const name = "ui";
 
@@ -150,8 +153,8 @@ export async function attach(target, opts = {}) {
     },
 
     // New text for the element with this key in this session's overlays (only
-    // those in `ids` when given): a native part's morse.overlay.set. A button
-    // or toggle shows it as its label, a panel as its title. Returns how many
+    // those in `ids` when given): a native part's morse.overlay.set. A button,
+    // toggle or timer shows it as its label, a panel as its title. Returns how many
     // elements changed.
     setText(key, text, { ids = null } = {}) {
       if (gone) return 0;
@@ -161,7 +164,7 @@ export async function attach(target, opts = {}) {
         const el = elementByKey(overlay, String(key));
         if (!el) continue;
         const t = String(text ?? "").slice(0, 2000);
-        if (el.type === "button" || el.type === "toggle") el.label = t;
+        if (el.type === "button" || el.type === "toggle" || el.type === "timer") el.label = t;
         else if (el.type === "panel") el.title = t;
         else el.text = t;
         n++;
@@ -183,6 +186,26 @@ export async function attach(target, opts = {}) {
       catch (e) { error = e?.message || String(e); }
       emitter.emit("click", { id: overlayId, key, ok: !error, ran, ...(error && { error }) });
       return { ok: !error, ran, ...(error && { error }) };
+    },
+
+    // The person moved a part, or set a countdown's length, on screen.
+    adjust(overlayId, change = {}) {
+      if (gone) throw new Error("the ui adapter is detached");
+      const overlay = overlays.get(overlayId);
+      if (!overlay) throw Object.assign(new Error("that overlay isn't shown any more"), { code: "gone" });
+      const made = {};
+      const offset = cleanOffset(change.offset);
+      if (offset) { overlay.offset = offset; made.offset = offset; }
+      const t = change.timer;
+      if (t && typeof t.key === "string" && validSeconds(t.seconds)) {
+        const el = elementByKey(overlay, t.key);
+        if (!el || el.type !== "timer" || el.mode !== "countdown") throw new Error(`the overlay has no countdown ${JSON.stringify(t.key)}`);
+        el.seconds = t.seconds;
+        made.timer = { key: t.key, seconds: t.seconds };
+      }
+      if (!made.offset && !made.timer) throw new Error("nothing to change: give an offset { x, y } or a countdown's seconds");
+      emitter.emit("overlay", overlayPayload(overlayId, overlay, lastBounds, { frontmost: lastFront }));
+      return made;
     },
 
     // Bring the app's window to the front (X11; elsewhere the OS does this when a control is pressed).

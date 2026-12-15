@@ -32,6 +32,7 @@ export const EVENTS = {
   model_picked: ["model"],
   credits_ran_out: [...APP, "runner", "model"],
   settings_changed: ["setting", "value"],
+  key_saved: ["created", "known_service"], // never a key's name or value
   // A crash or an error report. $exception_list is built by scrub.js from a
   // scrubbed message and stack, never passed through from a caller.
   $exception: ["$exception_list", "$exception_level", "$exception_fingerprint", "handled", "crash_kind", "process_type", "reason", "exit_code", "error_category"],

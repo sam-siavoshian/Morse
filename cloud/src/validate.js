@@ -1,9 +1,9 @@
 // What one step may carry, checked before anything is spent on it.
 //
 //   readBody(event, limits)   -> the parsed JSON body (base64 and gzip undone, sizes checked)
-//   checkStep(body, limits)   -> { runId, step, model, context, input, images }
+//   checkStep(body, limits)   -> { runId, step, model, context, input, images, kind, role }
 //
-// A step is { runId, step, model, context, input }:
+// A step is { runId, step, model, context, input, kind?, role? }:
 //   runId    the app's id for one request (8-64 of A-Z a-z 0-9 _ -)
 //   step     0, 1, 2… within that request
 //   model    an id from src/agent/models.js
@@ -12,10 +12,15 @@
 //            user and assistant messages, function calls and their outputs,
 //            reasoning items. A developer or system message is refused: the
 //            instructions are the server's.
+//   kind     "step" (default) or "summary": older turns summarized; charged, but
+//            counted apart from the step limits and capped on its own
+//   role     "main" (default) or a helper's role (src/agent/instructions.js ROLES):
+//            the server builds that role's fixed instructions and tools
 
 import zlib from "node:zlib";
 import { refuse } from "./errors.js";
 import { modelById } from "../../src/agent/models.js";
+import { ROLES } from "../../src/agent/instructions.js";
 
 const RUN_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -54,9 +59,11 @@ export function checkStep(body, limits) {
   const L = limits.input;
   if (!body || typeof body !== "object" || Array.isArray(body)) throw refuse.badRequest("the step wasn't an object.");
   for (const k of Object.keys(body)) {
-    if (!["runId", "step", "model", "context", "input"].includes(k)) throw refuse.badRequest(`it has a field Morse doesn't take (${String(k).slice(0, 40)}).`);
+    if (!["runId", "step", "model", "context", "input", "kind", "role"].includes(k)) throw refuse.badRequest(`it has a field Morse doesn't take (${String(k).slice(0, 40)}).`);
   }
-  const { runId, step, model, context = {}, input } = body;
+  const { runId, step, model, context = {}, input, kind = "step", role = "main" } = body;
+  if (kind !== "step" && kind !== "summary") throw refuse.badRequest("the step's kind isn't one Morse takes.");
+  if (role !== "main" && !Object.hasOwn(ROLES, role)) throw refuse.badRequest("the step's role isn't one Morse has.");
   if (typeof runId !== "string" || !RUN_ID.test(runId)) throw refuse.badRequest("the request id is missing.");
   if (!Number.isInteger(step) || step < 0 || step > 100_000) throw refuse.badRequest("the step number is missing.");
   allowedModel(model, limits);
@@ -102,7 +109,7 @@ export function checkStep(body, limits) {
       throw refuse.badRequest("the conversation has an item Morse doesn't take.");
     }
   }
-  return { runId, step, model, context, input, images };
+  return { runId, step, model, context, input, images, kind, role };
 }
 
 export default { readBody, checkStep, allowedModel };

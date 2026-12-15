@@ -30,7 +30,7 @@
 // and the app never sees a provider key. The tool loop is runners/loop.js.
 
 import { skillsText } from "../skills/index.js";
-import { developerMessage, modelTools } from "../instructions.js";
+import { developerMessage, stepTools, roleInstructionsText } from "../instructions.js";
 import { DEFAULT_MODEL, MODELS, PROVIDERS, modelById, requestFor } from "../models.js";
 import { runToolLoop } from "./loop.js";
 import { wrapUpAt, budgetNote } from "../limits.js";
@@ -98,15 +98,17 @@ export async function runOpenAI(ctx) {
   if (m.available === false) throw new Error(`${m.label} isn't available yet. Pick another model in Morse's settings.`);
   const end = endpointOf(ctx, m);
   if (!end.key && !end.server) throw new Error(`${m.label} isn't set up on this computer yet (no ${PROVIDERS[m.provider]?.keyEnv || "API key"}). Pick another model.`);
-  const tools = modelTools();
-  const instructions = developerMessage(`${briefing}\n\n${skillsText()}`);
+  // The main agent's instructions; a helper's come from its role (instructions.js ROLES).
+  const systemPrompt = `${briefing}\n\n${skillsText()}`;
+  const messages = new Map();
+  const instructionsFor = (text) => { if (!messages.has(text)) messages.set(text, developerMessage(text)); return messages.get(text); };
 
   return runToolLoop({
-    ...ctx, model,
-    async step({ input, signal, maxOutputTokens }) {
+    ...ctx, model, systemPrompt,
+    async step({ input, signal, maxOutputTokens, role = "main", systemPrompt: text }) {
       if (credits && !(await credits.canSpend())) throw Object.assign(new Error("You're out of credits. Add credits in Morse's settings to keep going."), { code: "out_of_credits" });
       const res = await call(ctx, end, requestFor(m, {
-        model, input: [instructions, ...input], tools, store: false,
+        model, input: [instructionsFor(text || (role === "main" ? systemPrompt : roleInstructionsText(role))), ...input], tools: stepTools(role), store: false,
         include: ["reasoning.encrypted_content"], parallel_tool_calls: true,
         max_output_tokens: maxOutputTokens,
       }), signal);

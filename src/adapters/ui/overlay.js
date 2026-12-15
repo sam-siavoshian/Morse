@@ -7,9 +7,15 @@
 // region math that places it relative to the window bounds. No drawing, no
 // platform calls — those are ax.js (bounds) and the overlay window.
 //
-// An overlay: { anchor?, width?, height?, wide?, title?, elements:[element] }
-// An element: { type, id?, label?, text?, icon?, tone?, checked?, elements?, onClick? }
-//   type      button | panel | text | label | toggle | group  (panel and group hold `elements`)
+// An overlay: { anchor?, width?, height?, wide?, title?, offset?, elements:[element] }
+//   offset    { x, y }: where the person dragged it, from the spot its anchor gives,
+//             in the window's own units. It stays inside the window.
+// An element: { type, id?, label?, text?, icon?, tone?, checked?, elements?, onClick?, mode?, seconds?, autostart? }
+//   type      button | panel | text | label | toggle | group | timer  (panel and group hold `elements`)
+//   timer     a time the parts window keeps up to date by itself, with no code in the app:
+//             mode stopwatch (default: counts up, with start, pause and reset) | countdown
+//             (counts down from `seconds`, 1 to 86400) | clock (the time of day). autostart
+//             starts a stopwatch or countdown as soon as it shows.
 //   id        a name for it (letters, digits, . _ -); else its place, "e0", "e1.2"
 //   onClick   what a click does: one ui automation step, or a list of them,
 //             each { kind: press|setValue|focus|type|key, selector?|path?|element?, role?, value? }
@@ -18,7 +24,9 @@
 
 import { ACTION_KINDS } from "./ax.js";
 
-export const OVERLAY_ELEMENTS = ["button", "panel", "text", "label", "toggle", "group"];
+export const OVERLAY_ELEMENTS = ["button", "panel", "text", "label", "toggle", "group", "timer"];
+export const TIMER_MODES = ["stopwatch", "countdown", "clock"];
+export const TIMER_MAX_SECONDS = 86400;
 export const ANCHORS = ["top", "bottom", "left", "right", "center", "fill", "top-left", "top-right", "bottom-left", "bottom-right"];
 
 // { ok, errors } for one overlay part: { kind:"ui", overlay:{ anchor?, elements:[…] } }.
@@ -31,6 +39,7 @@ export function validateOverlayPart(part) {
   else {
     if (o.anchor && !ANCHORS.includes(o.anchor)) bad(`overlay.anchor must be one of ${ANCHORS.join(", ")}`);
     for (const k of ["width", "height"]) if (o[k] != null && !(Number.isFinite(o[k]) && o[k] > 0)) bad(`overlay.${k} must be a positive number`);
+    if (o.offset != null && !cleanOffset(o.offset)) bad(`overlay.offset must be { x, y }, each a number from -${MAX_OFFSET} to ${MAX_OFFSET}`);
     if (!Array.isArray(o.elements) || o.elements.length === 0) bad("overlay.elements must be a non-empty array");
     else checkElements(o.elements, "", bad, 0);
   }
@@ -45,6 +54,7 @@ function checkElements(list, prefix, bad, depth) {
     if (!el || typeof el !== "object") { bad(`${at} is not an object`); continue; }
     if (!OVERLAY_ELEMENTS.includes(el.type)) bad(`${at} type must be one of ${OVERLAY_ELEMENTS.join(", ")}`);
     if (el.id != null && !(typeof el.id === "string" && ID.test(el.id))) bad(`${at} id must be letters, digits, . _ or -`);
+    if (el.type === "timer") checkTimer(el, at, bad);
     if (el.elements != null) {
       if (!Array.isArray(el.elements)) bad(`${at} elements must be an array`);
       else checkElements(el.elements, `${prefix}${i}.`, bad, depth + 1);
@@ -62,6 +72,50 @@ function checkElements(list, prefix, bad, depth) {
     }
   }
 }
+
+function checkTimer(el, at, bad) {
+  const mode = el.mode ?? "stopwatch";
+  if (!TIMER_MODES.includes(mode)) bad(`${at} timer mode must be one of ${TIMER_MODES.join(", ")}`);
+  if (mode === "countdown" || el.seconds != null) {
+    if (!(Number.isInteger(el.seconds) && el.seconds >= 1 && el.seconds <= TIMER_MAX_SECONDS)) {
+      bad(`${at} timer seconds must be a whole number from 1 to ${TIMER_MAX_SECONDS}${mode === "countdown" ? " (a countdown needs it)" : ""}`);
+    }
+  }
+  if (el.autostart != null && typeof el.autostart !== "boolean") bad(`${at} timer autostart must be true or false`);
+  if (el.onClick != null) bad(`${at} a timer has its own start, pause and reset; it takes no onClick`);
+  if (el.elements != null) bad(`${at} a timer holds no elements`);
+}
+
+// An overlay's offset as whole units, or null when it isn't a usable one.
+export const MAX_OFFSET = 20000;
+export function cleanOffset(o) {
+  if (!o || typeof o !== "object") return null;
+  const ok = (v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= MAX_OFFSET;
+  return ok(o.x) && ok(o.y) ? { x: Math.round(o.x), y: Math.round(o.y) } : null;
+}
+
+// What the person changed on a part on screen, written into the part as the
+// agent made it (its elements have no keys yet), so a saved feature keeps it:
+// change = { offset?:{x,y}, timer?:{ key, seconds } }. Returns a new overlay;
+// the one given is left as it was. A timer key names a countdown by its id or
+// its place ("e0", "e1.2"), as normaliseOverlay does.
+export function amendOverlayPart(overlay, change = {}) {
+  const next = { ...overlay };
+  const offset = cleanOffset(change.offset);
+  if (offset) next.offset = offset;
+  const t = change.timer;
+  if (t && typeof t.key === "string" && validSeconds(t.seconds)) {
+    const walk = (list, prefix) => (list || []).map((el, i) => {
+      const key = typeof el?.id === "string" && ID.test(el.id) ? el.id : `${prefix}${i}`;
+      const out = key === t.key && el?.type === "timer" && el.mode === "countdown" ? { ...el, seconds: t.seconds } : el;
+      return Array.isArray(el?.elements) ? { ...out, elements: walk(el.elements, `${key}.`) } : out;
+    });
+    next.elements = walk(overlay?.elements, "e");
+  }
+  return next;
+}
+
+export const validSeconds = (v) => Number.isInteger(v) && v >= 1 && v <= TIMER_MAX_SECONDS;
 
 // The overlay with every element given its key (its id, or its place).
 export function normaliseOverlay(overlay) {
@@ -85,7 +139,24 @@ export function clickSteps(el) {
 
 // Where the overlay sits on screen, from the window bounds and the anchor.
 // Returns a rect in the same coordinate space as `bounds`.
-export function computeRegion(bounds, overlay = {}, { margin = 12, bar = 48 } = {}) {
+export function computeRegion(bounds, overlay = {}, opts = {}) {
+  const base = anchorRegion(bounds, overlay, opts);
+  const offset = cleanOffset(overlay?.offset);
+  return base && offset ? shiftRegion(base, bounds, offset) : base;
+}
+
+// `region` moved by `offset`, kept inside `bounds` (as far as it fits).
+export function shiftRegion(region, bounds, offset) {
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+  return {
+    ...region,
+    x: clamp(region.x + offset.x, bounds.x, bounds.x + bounds.width - region.width),
+    y: clamp(region.y + offset.y, bounds.y, bounds.y + bounds.height - region.height),
+  };
+}
+
+// Where the anchor alone puts it.
+function anchorRegion(bounds, overlay = {}, { margin = 12, bar = 48 } = {}) {
   if (!bounds) return null;
   const { x, y, width: w, height: h } = bounds;
   const anchor = overlay.anchor || "bottom";

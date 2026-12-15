@@ -265,6 +265,8 @@ can't use a Windows pipe or pose as one. Methods:
 `mods.export` · `mods.import` · `backend.status` · `backend.start` ·
 `backend.stop` · `settings.get` · `settings.set` · `doctor` · `ui.overlays` ·
 `ui.click {id, key}` (a click on an overlay part the shell drew) ·
+`ui.adjust {id, offset?, timer?}` (the person dragged a part, or set a
+countdown's length; saved into the preview or the saved mod) ·
 `models.list` · `credits.get` · `account.status` · `account.sendCode` ·
 `account.verify` · `account.signOut` · `billing.plans` · `billing.checkout` ·
 `billing.portal` (see docs/models-and-credits.md) ·

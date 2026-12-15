@@ -6,23 +6,24 @@
 // this file only composes it.
 
 import {
-  AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
+  Alert, AlertAction, AlertDescription, AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
   Badge, Button, ComposerPrompt, ComposerSurface, Card, Chip, EmptyState, Field, IconButton, Input,
   ListGroup, ListRow, Menu, StatusNote, MenuItem, MenuPopup, MenuTrigger, NoticeBar, ProblemCard, Radar, SectionHeader,
   MenuGroup, MenuGroupLabel, MenuRadioGroup, MenuRadioItem, MenuRadioItemIndicator,
   Shimmer, Stagger, StatusLabel, StepTrail, Switch, type StepTrailStep,
 } from "@sam/design-system";
 import {
-  AppWindowIcon, ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
-  CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ScanSearchIcon, ServerIcon, SettingsIcon,
-  ShieldCheckIcon, SquareCheckIcon, SquareIcon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon,
+  ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, CircleDashedIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
+  CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ServerIcon, SettingsIcon,
+  ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
-import { chosenModel, initial, lowOnCredits, reduce, stepStates, type Mod, type ModelInfo, type ModPart, type Permission, type State, type StepId } from "./model";
+import { ideasFor, placeholderAt } from "./ideas";
+import { chosenModel, initial, lowOnCredits, reduce, type Mod, type ModelInfo, type ModPart, type Permission, type State } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
 
@@ -114,8 +115,9 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     preview: <StatusLabel tone="success" variant="caption">Try it</StatusLabel>,
   };
   const canShowMods = s.mods !== null && (s.screen === "bar" || s.screen === "mods");
+  const drag = useDragWindow();
   return (
-    <header className="flex h-12 items-center gap-2 pr-2 pl-4">
+    <header className="flex h-12 cursor-grab touch-none items-center gap-2 pr-2 pl-4 select-none active:cursor-grabbing" {...drag}>
       <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={s.target.icon} /></span>
       <h1 className="min-w-0 truncate text-body font-header tracking-header text-foreground">{s.target.name || "This app"}</h1>
       {status[s.screen] ?? null}
@@ -134,6 +136,39 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       </div>
     </header>
   );
+}
+
+/**
+ * Press on the header (not on a button) and drag to move the overlay. The page
+ * only says start, move and end; the shell moves the window from the OS
+ * cursor. A move is sent once a frame at most.
+ */
+function useDragWindow() {
+  const frame = useRef(0);
+  const dragging = useRef(false);
+  const stop = () => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    cancelAnimationFrame(frame.current);
+    morse.send("morse:drag", { phase: "end" });
+  };
+  useEffect(() => () => stop(), []);
+  return {
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.button !== 0 || (e.target as Element).closest("button, a, input, textarea, [role=menuitem]")) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragging.current = true;
+      morse.send("morse:drag", { phase: "start" });
+    },
+    onPointerMove: () => {
+      if (!dragging.current) return;
+      cancelAnimationFrame(frame.current);
+      frame.current = requestAnimationFrame(() => morse.send("morse:drag", { phase: "move" }));
+    },
+    onPointerUp: stop,
+    onPointerCancel: stop,
+    onLostPointerCapture: stop,
+  };
 }
 
 /** What a screen reader hears as the overlay changes. */
@@ -160,6 +195,9 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const [text, setText] = useState(s.changing ? "" : s.draft);
   const prompt = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { prompt.current?.focus(); }, []);
+  const usual = s.changing ? "What should change?" : `Add a feature to ${appName(s)}`;
+  // While the box is empty, the placeholder types ideas for this app; Tab takes the one shown.
+  const shown = useIdeaPlaceholder(usual, s.target.name, !s.changing && !s.offline && !text);
   const send = () => {
     const t = text.trim();
     if (!t || s.offline) return;
@@ -169,7 +207,18 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   return (
     <div className="flex flex-col gap-2">
       {s.offline ? <NoticeBar title="Morse is starting" ask="Try again in a moment." /> : null}
-      {s.notice ? <StatusNote tone={s.notice.tone} className="px-1">{s.notice.text}</StatusNote> : null}
+      {s.notice?.tone === "reply" ? (
+        // Morse's reply when nothing was added: an answer, or why it couldn't. A
+        // sentence or two, so it wraps; no tick and no warning, as it may be either.
+        <Alert variant="note" role="status" aria-live="polite" controlAlignment="first-line" data-testid="reply">
+          <AlertDescription>{s.notice.text}</AlertDescription>
+          <AlertAction>
+            <IconButton size="xs" label="Close note" onClick={() => dispatch({ type: "dismiss-notice" })}><XIcon /></IconButton>
+          </AlertAction>
+        </Alert>
+      ) : s.notice ? (
+        <StatusNote tone={s.notice.tone} className="px-1">{s.notice.text}</StatusNote>
+      ) : null}
       <ComposerSurface.Shell>
         <ComposerSurface.Host>
           <ComposerSurface.Main>
@@ -179,11 +228,12 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
                 value={text}
                 disabled={s.offline}
                 aria-label={s.changing ? `What should change in ${s.changing.title}?` : `What do you want in ${appName(s)}?`}
-                placeholder={s.changing ? "What should change?" : `Add a feature to ${appName(s)}`}
+                placeholder={shown.text}
                 className="py-3"
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+                  else if (e.key === "Tab" && !e.shiftKey && !text && shown.idea) { e.preventDefault(); setText(shown.idea); }
                 }}
               />
               <Button variant="send" shape="circle" size="icon-sm" className="mb-2.5" aria-label="Send" disabled={!text.trim() || s.offline} onClick={send}>
@@ -195,7 +245,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
             <ComposerSurface.ContextStrip className="flex items-center gap-2 pr-3 pb-2 pl-2.5">
               <ModelMenu s={s} dispatch={dispatch} />
               {s.changing ? <Chip variant="soft" tone="sky" icon={<PencilIcon className="size-3" />}>{s.changing.title}</Chip> : null}
-              {s.settings.credits ? <CreditsLeft balance={s.settings.credits.balance} /> : null}
+              {s.settings.credits?.needsSignIn ? <SignInForCredits /> : s.settings.credits ? <CreditsLeft balance={s.settings.credits.balance} /> : null}
             </ComposerSurface.ContextStrip>
           ) : null}
         </ComposerSurface.Host>
@@ -205,9 +255,36 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 }
 
 
+/**
+ * The placeholder while the composer is empty: the usual words, then ideas
+ * for this app typed and deleted one after another (ideas.ts). It ticks only
+ * while `on`; with reduced motion the ideas swap whole instead of typing.
+ */
+function useIdeaPlaceholder(usual: string, app: string | undefined, on: boolean) {
+  const ideas = useMemo(() => ideasFor(app), [app]);
+  const reduced = useMemo(() => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches, []);
+  const start = useRef(Date.now());
+  const [now, setNow] = useState(() => start.current);
+  useEffect(() => {
+    if (!on) return;
+    const t = setInterval(() => setNow(Date.now()), reduced ? 500 : 40);
+    return () => clearInterval(t);
+  }, [on, reduced]);
+  return on ? placeholderAt(usual, ideas, now - start.current, { reduced }) : { text: usual, idea: null };
+}
+
 // ---------------------------------------------------------------- the model menu
 
 const credits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 2 : 0 }).format(n)} credits`;
+
+/** Signed out of an account Morse can use: no balance to show, the way to sign in (and get the free credits). */
+function SignInForCredits() {
+  return (
+    <Button variant="ghost" size="xs" className="ml-auto" onClick={() => morse.send("morse:settings", { page: "account" })}>
+      Sign in for free credits
+    </Button>
+  );
+}
 
 /** The credits left, at the composer's foot; when they're low or gone, the way to add more (Settings, Account). */
 function CreditsLeft({ balance }: { balance: number }) {
@@ -281,22 +358,18 @@ function ModelMenu({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 
 // ---------------------------------------------------------------- working
 
-const STEPS: Record<StepId, { title: (app: string) => string; icon: ReactNode }> = {
-  read: { title: (app) => `Looking at ${app}`, icon: <ScanSearchIcon /> },
-  backend: { title: () => "Building the server part", icon: <ServerIcon /> },
-  storage: { title: () => "Setting up saved data", icon: <DatabaseIcon /> },
-  wire: { title: (app) => `Adding it to ${app}`, icon: <AppWindowIcon /> },
-  check: { title: () => "Testing it", icon: <SquareCheckIcon /> },
-};
-
+/**
+ * Building it: what Morse is doing this moment, and the steps it made for this
+ * request (its plan), each ticked only when Morse says it is done. Until Morse
+ * has said its steps, there is no list: no made-up steps.
+ */
 function Working({ s }: { s: State }) {
-  const states = stepStates(s.reached);
-  const steps: StepTrailStep[] = (Object.keys(STEPS) as StepId[]).map((id) => ({
-    id,
-    icon: STEPS[id].icon,
-    title: STEPS[id].title(appName(s)),
-    state: states[id],
-  }));
+  const seen = new Map<string, number>();
+  const steps: StepTrailStep[] = s.plan.map((st) => {
+    const n = (seen.get(st.title) ?? 0) + 1;
+    seen.set(st.title, n);
+    return { id: n > 1 ? `${st.title} ${n}` : st.title, icon: <CircleDashedIcon />, title: st.title, state: st.state };
+  });
   return <Settle>{[
     <div key="now" className="flex items-center gap-2.5">
       <Radar size="lg" tone="live" label="Building" />
@@ -309,7 +382,7 @@ function Working({ s }: { s: State }) {
     s.request ? (
       <p key="asked" className="line-clamp-1 text-xs text-muted-foreground">“{s.request}”</p>
     ) : null,
-    <StepTrail key="steps" steps={steps} size="compact" arrive={false} aria-label="Steps" />,
+    steps.length ? <StepTrail key="steps" steps={steps} size="compact" arrive={false} aria-label="Steps" /> : null,
   ]}</Settle>;
 }
 
@@ -397,10 +470,22 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const needs: { icon: ReactNode; title: string; detail?: string; secret?: string }[] = [];
   if (p.storage) needs.push({ icon: <DatabaseIcon />, title: "Save data", ...(typeof p.storage === "string" ? { detail: p.storage } : {}) });
   for (const host of p.hosts || []) needs.push({ icon: markOr(host, <GlobeIcon />), title: `Connect to ${host}` });
-  for (const name of p.secrets || []) needs.push({ icon: markOr(name, <KeyRoundIcon />), title: `Use your ${name}`, detail: "Stays on this computer.", secret: name });
-  const missing = (p.secrets || []).some((n) => !secrets[n]?.trim());
+  // Hearing the app is asked in so many words: the person allows it knowingly, or not at all.
+  if (p.hear) needs.push({ icon: <Volume2Icon />, title: p.hear.words || `Hear ${p.hear.app || app}'s sound while this feature is on`, detail: "Only this app, only while the feature is on. The sound itself isn't kept." });
+  // A key saved in the Morse window's Keys is used as it is: no field, nothing typed.
+  const saved = new Set(p.saved || []);
+  const typed = (p.secrets || []).filter((n) => !saved.has(n));
+  for (const name of p.secrets || []) {
+    const label = p.labels?.[name] || name;
+    needs.push(saved.has(name)
+      ? { icon: markOr(name, <KeyRoundIcon />), title: `Use your saved ${label}`, detail: "Stays on this computer." }
+      : { icon: markOr(name, <KeyRoundIcon />), title: `Use your ${label}`, detail: "Stays on this computer.", secret: name });
+  }
+  const missing = typed.some((n) => !secrets[n]?.trim());
   const reply = (grant: boolean) => {
-    morse.send("morse:answer", { id: p.id, grant, ...(grant && p.secrets?.length ? { secrets } : {}) });
+    // Only what was typed here goes back: a saved key never passes through the page.
+    const sent = Object.fromEntries(typed.map((n) => [n, secrets[n] ?? ""]));
+    morse.send("morse:answer", { id: p.id, grant, ...(grant && typed.length ? { secrets: sent } : {}) });
     dispatch({ type: "answered" });
   };
   const why = ask.why(p, app);
@@ -412,12 +497,13 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
           <ListRow key={n.title} media={<span className="flex text-muted-foreground [&_svg]:size-4">{n.icon}</span>} title={n.title} description={n.detail}>
             {n.secret ? (
               <Input
-                aria-label={n.secret}
+                aria-label={p.labels?.[n.secret] || n.secret}
                 ref={firstSecret.current ? undefined : firstSecret}
                 type="password"
                 font="mono"
                 size="sm"
                 autoComplete="off"
+                spellCheck={false}
                 className="mt-2"
                 value={secrets[n.secret] ?? ""}
                 placeholder="Paste it here"
@@ -474,14 +560,17 @@ function Failed({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   useEffect(() => { ref.current?.querySelector<HTMLButtonElement>("[data-slot=problem-action]")?.focus(); }, []);
   const e = s.error;
   if (!e) return null;
+  // Out of credits: trying again won't help, adding credits will (the Account page).
+  const noCredits = e.code === "out_of_credits";
   return <Settle>{[
     <div key="card" ref={ref}>
       <ProblemCard
-        eyebrow="Didn’t work"
-        title={e.message || "Morse couldn’t finish."}
-        ask={e.hint || "Try saying it another way."}
-        actionLabel="Try again"
-        onAction={() => dispatch({ type: "retry" })}
+        eyebrow={noCredits ? "Out of credits" : "Didn’t work"}
+        title={noCredits ? "You’re out of credits." : e.message || "Morse couldn’t finish."}
+        ask={noCredits ? "Add credits or choose a plan, then send it again." : e.hint || "Try saying it another way."}
+        actionLabel={noCredits ? "Add credits" : "Try again"}
+        actionIcon={noCredits ? <PlusIcon /> : undefined}
+        onAction={() => (noCredits ? morse.send("morse:settings", { page: "account" }) : dispatch({ type: "retry" }))}
         {...(e.details ? { details: e.details } : {})}
       />
     </div>,

@@ -13,9 +13,31 @@
 // window (the adapter re-sends the bounds when it moves) and hides while the
 // app is minimised, closed, or behind another app's window.
 //
+// The person can drag a part by its own surface (not its buttons): the page
+// says when a press starts and ends (parts:drag), and the move itself comes
+// from the OS pointer, read here, never from the page. The part follows the
+// pointer, stays inside the app's window, and when it lets go the new spot
+// goes to the service (ui.adjust), which keeps it in the change or the saved
+// feature. A countdown's new length goes the same way (parts:set).
+//
 // The pure half (layoutParts) is tested on its own: tests/app/parts.test.js.
 
+import { shiftRegion } from "../src/adapters/ui/overlay.js";
+
 export const PARTS_PAD = 12; // room around each part for its shadow, in DIPs
+export const DRAG_SLOP = 3;  // DIPs the pointer moves before a press is a drag
+export const DRAG_MAX_MS = 60_000; // a drag the page never ended stops by itself
+
+// A pointer move in DIPs to the units the OS reports window bounds in.
+export function toScreenDelta(screen, from, d, platform = process.platform) {
+  if (platform === "win32" && screen?.dipToScreenPoint) {
+    const a = screen.dipToScreenPoint(from), b = screen.dipToScreenPoint({ x: from.x + d.x, y: from.y + d.y });
+    return { x: b.x - a.x, y: b.y - a.y };
+  }
+  if (platform !== "linux") return d;
+  const f = screen?.getDisplayNearestPoint?.(from)?.scaleFactor || 1;
+  return { x: d.x * f, y: d.y * f };
+}
 
 // Window bounds from the OS (X11/Windows: physical pixels; macOS: points) to
 // Electron's DIPs.
@@ -62,10 +84,47 @@ export function shapeFrom(rects, bounds, pad = PARTS_PAD) {
 }
 
 // The layer itself. electron: { BrowserWindow, screen }; url: the parts page;
-// onClick({ id, key }) -> Promise<{ ok, error? }> (the service's ui.click).
-export function createPartsLayer({ BrowserWindow, screen, preload, url, onClick, platform = process.platform, log = () => {} }) {
+// onClick({ id, key }) -> Promise<{ ok, error? }> (the service's ui.click);
+// onAdjust({ id, offset? , timer? }) -> Promise (the service's ui.adjust);
+// cursor() -> { x, y } the OS pointer in DIPs; every(fn, ms) -> stop.
+export function createPartsLayer({
+  BrowserWindow, screen, preload, url, onClick, onAdjust = async () => {}, platform = process.platform, log = () => {},
+  cursor = () => screen.getCursorScreenPoint(), every = (fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }, now = () => Date.now(),
+}) {
   const shown = new Map();   // overlay id -> payload
   const windows = new Map(); // window key -> { win, ready, parts:Set<id> }
+  let drag = null;           // { id, sender, start, from, offset, moved, stop, until }
+  const owner = (sender, id) => {
+    const w = [...windows.values()].find((x) => !x.win.isDestroyed() && x.win.webContents === sender);
+    return w && typeof id === "string" && w.ids.has(id) ? w : null;
+  };
+
+  // One step of a drag: the part where the pointer is now, inside the window.
+  function follow() {
+    const d = drag;
+    if (!d) return;
+    if (now() > d.until || !shown.has(d.id)) return finish(false);
+    const at = cursor();
+    const dip = { x: at.x - d.start.x, y: at.y - d.start.y };
+    if (!d.moved && Math.hypot(dip.x, dip.y) < DRAG_SLOP) return;
+    d.moved = true;
+    const { region, bounds } = d.from;
+    const to = shiftRegion(region, bounds, toScreenDelta(screen, d.start, dip, platform));
+    d.offset = { x: d.base.x + (to.x - region.x), y: d.base.y + (to.y - region.y) };
+    const p = { ...d.from, region: to, overlay: { ...d.from.overlay, offset: d.offset } };
+    shown.set(d.id, p);
+    redraw(keyOf(p));
+  }
+
+  function finish(save = true) {
+    const d = drag;
+    if (!d) return;
+    drag = null;
+    d.stop();
+    if (!save || !d.moved) return;
+    Promise.resolve().then(() => onAdjust({ id: d.id, offset: d.offset }))
+      .then(() => log("part moved", d.id), (e) => log("part move", d.id, e?.message || e));
+  }
   const keyOf = (p) => `${p.targetId || "?"}|${p.pid || "?"}`;
 
   function windowFor(key) {
@@ -138,6 +197,25 @@ export function createPartsLayer({ BrowserWindow, screen, preload, url, onClick,
       log("part click", id, key, result?.ok ? "ok" : result?.error);
       if (!w.win.isDestroyed()) w.win.webContents.send("parts:result", { id, key, ok: !!result?.ok, ...(result?.error && { error: String(result.error).slice(0, 200) }) });
     },
+    // The person pressed on a part's surface (start) or let go (end). Only for
+    // a part that window draws; where it goes comes from the OS pointer.
+    drag(sender, { id, phase } = {}) {
+      if (phase === "end") { if (drag && drag.sender === sender && drag.id === id) { follow(); finish(true); } return; }
+      if (phase !== "start" || !owner(sender, id)) return;
+      const from = shown.get(id);
+      if (!from?.region || !from.bounds) return;
+      finish(true);
+      const o = from.overlay?.offset;
+      const base = o && Number.isFinite(o.x) && Number.isFinite(o.y) ? { x: o.x, y: o.y } : { x: 0, y: 0 };
+      drag = { id, sender, start: cursor(), from, base, offset: base, moved: false, until: now() + DRAG_MAX_MS, stop: () => {} };
+      drag.stop = every(follow, 16);
+    },
+    // A countdown's new length, set by the person on screen.
+    async set(sender, { id, key, seconds } = {}) {
+      if (!owner(sender, id) || typeof key !== "string" || !key || key.length > 200 || !Number.isInteger(seconds) || seconds < 1 || seconds > 86400) return;
+      try { await onAdjust({ id, timer: { key, seconds } }); log("part set", id, key, seconds); }
+      catch (e) { log("part set", id, e?.message || e); }
+    },
     // The page's drawn rectangles (CSS px, relative to the window): the shape
     // becomes exactly those, plus room for their shadow.
     shape(sender, { rects } = {}) {
@@ -148,6 +226,7 @@ export function createPartsLayer({ BrowserWindow, screen, preload, url, onClick,
     },
     isPartsWindow: (sender) => [...windows.values()].some((x) => !x.win.isDestroyed() && x.win.webContents === sender),
     windows: () => [...windows.values()].map((x) => x.win),
-    destroy() { for (const { win } of windows.values()) if (!win.isDestroyed()) win.destroy(); windows.clear(); shown.clear(); },
+    destroy() { finish(false); for (const { win } of windows.values()) if (!win.isDestroyed()) win.destroy(); windows.clear(); shown.clear(); },
+    get dragging() { return drag ? drag.id : null; },
   };
 }

@@ -9,6 +9,7 @@ import path from "node:path";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { markSvg } from "../mark.js";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -30,10 +31,7 @@ p { font-size: 25px; line-height: 1.4; margin: 0; opacity: .95; }
 .shot img { display: block; width: 100%; }
 </style></head><body>
 <div class="text">
-  <div class="brand"><svg viewBox="0 0 18 18" width="30" height="30">${
-    [[0,0,1],[1,0,.55],[2,0,.3],[0,1,.55],[1,1,1],[2,1,.55],[0,2,.3],[1,2,.55],[2,2,1]]
-      .map(([x,y,o]) => `<rect x="${x*6+1}" y="${y*6+1}" width="4" height="4" rx="1" fill="#fff" opacity="${o}"/>`).join("")
-  }</svg>Morse</div>
+  <div class="brand">${markSvg({ size: 30, fill: "#fff", className: "" })}Morse</div>
   <h1>Add the features your apps are missing.</h1>
   <p>Press a shortcut over an app and say what you want. Morse builds it.</p>
 </div>

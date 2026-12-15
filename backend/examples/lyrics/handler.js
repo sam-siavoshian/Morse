@@ -1,11 +1,12 @@
 // Synced lyrics for a track that has none.
 //
-// The client part captures the audio the user is already playing, in chunks
-// as playback goes, and posts each chunk with its position in the track. This
-// feature transcribes ONLY those posted bytes (its manifest declares no
-// outbound hosts, so ctx.fetch refuses every host) and keeps the timed lines.
+// Morse hears the app while it plays (capability app_audio, allowed by the
+// person once for this feature and app) and posts each chunk here, the route
+// feature.json names in "audio", with its position in the track. This feature
+// transcribes ONLY those posted bytes (its manifest declares no outbound
+// hosts, so ctx.fetch refuses every host) and keeps the timed lines.
 //
-// POST   /f/lyrics/transcribe?track=<id>&offset=<seconds>&lang=<xx>   body: audio (Content-Type audio/*)
+// POST   /f/lyrics/transcribe?track=<id>&offset=<seconds>&duration=<seconds>&lang=<xx>   body: audio (Content-Type audio/*)
 //        -> { trackId, provider, language, lines:[{ start, end, text, words? }] }   (times in track seconds)
 // GET    /f/lyrics/lyrics/:track   -> the lines so far, or 404
 // DELETE /f/lyrics/lyrics/:track   -> forget them
@@ -22,7 +23,10 @@ export async function transcribe(req, res, ctx) {
 
   ctx.log(`transcribing ${audio.length} bytes of track ${trackId} at ${offset}s`);
   const result = await ctx.capabilities.transcribe(audio, { mime: req.headers["content-type"] || "audio/wav", language: req.query.lang });
-  const fresh = (result.segments || []).filter((s) => s.text).map((s) => ({
+  // Whisper on music: drop what is most likely not singing (no speech, or a
+  // repeated loop it made up over an instrumental).
+  const sung = (s) => s.text && s.text.trim() && !(s.no_speech_prob > 0.6) && !(s.compression_ratio > 2.4);
+  const fresh = (result.segments || []).filter(sung).map((s) => ({
     start: round(offset + s.start), end: round(offset + s.end), text: s.text,
     ...(s.words ? { words: s.words.map((w) => ({ word: w.word, start: round(offset + w.start), end: round(offset + w.end) })) } : {}),
   }));

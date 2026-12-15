@@ -197,25 +197,34 @@ function trackPreviews(mods, emit) {
 }
 
 const LABELS = new Map(TOOL_DEFS.map((t) => [t.name, t.label]));
-// Tool names → { name, label } in plain words for the overlay. `report` is
-// shown through its own progress line, so its tool event is dropped.
+// Tool names → { name, label } in plain words for the overlay. `report` and
+// `plan` show through their own events (a progress line, the steps), so their
+// tool events are dropped.
 function toolLabel({ name }) {
   const tool = name || "";
-  if (tool === "report") return null;
+  if (tool === "report" || tool === "plan") return null;
   if (LABELS.has(tool)) return { type: "tool", name: tool, label: LABELS.get(tool) || "Working" };
   if (tool === "workspace_write") return { type: "tool", name: tool, label: "Writing the feature's files" };
   if (tool === "workspace_read" || tool === "workspace_list") return { type: "tool", name: tool, label: "Reading the feature's files" };
+  // The loop's own tools (runners/loop.js): helpers, and reading back older work.
+  if (tool === "subagent") return { type: "tool", name: tool, label: "Starting a helper" };
+  if (tool === "retrieve_context") return { type: "tool", name: tool, label: "Reading back earlier work" };
   return { type: "tool", name: tool, label: "Working" };
 }
 
-// The Morse Backend's feature contract and its full-stack example, copied into
-// the workspace, where workspace_read reaches them. The skills are in the
-// model's instructions (skills/index.js skillsText), not files.
+// The Morse Backend's feature contract and its full-stack examples, copied into
+// the workspace, where workspace_read reaches them: send-later (routes, a
+// database, a scheduled job, pushes) and lyrics (the app's audio transcribed
+// into timed lines). The skills are in the model's instructions
+// (skills/index.js skillsText), not files.
+export const REFERENCE_EXAMPLES = ["send-later", "lyrics"];
 async function placeReference(workspace) {
   const dir = path.join(workspace, ".reference");
   await fs.mkdir(dir, { recursive: true });
   await fs.cp(path.join(BACKEND_DIR, "README.md"), path.join(dir, "backend-README.md")).catch(() => {});
-  await fs.cp(path.join(BACKEND_DIR, "examples", "send-later"), path.join(dir, "send-later"), { recursive: true, force: true }).catch(() => {});
+  for (const ex of REFERENCE_EXAMPLES) {
+    await fs.cp(path.join(BACKEND_DIR, "examples", ex), path.join(dir, ex), { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function readJson(file) {

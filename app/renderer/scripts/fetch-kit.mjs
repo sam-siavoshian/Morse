@@ -29,7 +29,9 @@ const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: ["ignore",
 function pack(packageDir, stamp) {
   mkdirSync(KIT, { recursive: true });
   const out = JSON.parse(run("npm", ["pack", packageDir, "--pack-destination", KIT, "--json", "--silent"], KIT));
-  const file = path.join(KIT, out[0].filename);
+  // npm up to 11 prints a list of packs; npm 12 prints an object keyed by package name.
+  const packed = Array.isArray(out) ? out[0] : Object.values(out)[0];
+  const file = path.join(KIT, packed.filename);
   if (file !== TARBALL) renameSync(file, TARBALL);
   writeFileSync(STAMP, stamp + "\n");
   console.log(`kit: packed ${path.relative(process.cwd(), TARBALL)} (${stamp})`);

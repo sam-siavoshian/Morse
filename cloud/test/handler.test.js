@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import zlib from "node:zlib";
 import { setup, event, stepBody, parse, toolAnswer, finalAnswer, usage, fakeOpenAI, hsToken, USER, OTHER } from "./helpers.js";
-import { instructionsText, briefingContext, modelTools } from "../../src/agent/instructions.js";
+import { instructionsText, briefingContext, stepTools } from "../../src/agent/instructions.js";
 import { creditsFor } from "../../src/agent/models.js";
 
 test("a step: the server adds Morse's instructions and tools, calls the model, charges, returns the output", async () => {
@@ -30,7 +30,7 @@ test("a step: the server adds Morse's instructions and tools, calls the model, c
   assert.match(sent.input[0].content[0].text, /## Boundaries — these are firm/);
   assert.match(sent.input[0].content[0].text, /No DRM, licensing, entitlement/);
   assert.deepEqual(sent.input.slice(1), body.input);
-  assert.deepEqual(sent.tools, modelTools());
+  assert.deepEqual(sent.tools, stepTools("main"), "Morse's tools, retrieve_context and subagent");
   assert.equal(sent.store, false);
   assert.equal(sent.model, "gpt-6-luna");
   assert.equal(sent.max_output_tokens, 32_000);

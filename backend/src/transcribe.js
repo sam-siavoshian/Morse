@@ -8,7 +8,7 @@
 //   - "auto":   openai when a key is configured, else local.
 //   - "off":    refuse.
 // In-process tests may pass cfg.provider "fake" with cfg.fake = async (buf, opts) => result.
-// Result: { provider, language?, duration?, text, segments:[{ start, end, text, words?:[{ word, start, end }] }] } (seconds).
+// Result: { provider, language?, duration?, text, segments:[{ start, end, text, words?:[{ word, start, end }], no_speech_prob?, compression_ratio?, avg_logprob? }] } (seconds).
 
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
@@ -164,7 +164,10 @@ async function runLocal(buf, opts, w, env) {
 
 function exec(bin, args, env) {
   return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    // Only what a program needs to run: never the server's token or anyone's keys.
+    const bare = {};
+    for (const k of ["PATH", "Path", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "SystemRoot", "LANG", "LC_ALL"]) if (env?.[k]) bare[k] = env[k];
+    const p = spawn(bin, args, { env: bare, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     let err = "";
     const timer = setTimeout(() => { p.kill("SIGKILL"); reject(new Error(`${path.basename(bin)} took longer than ${LOCAL_TIMEOUT_MS / 60000} minutes`)); }, LOCAL_TIMEOUT_MS);
     p.stderr.on("data", (d) => { err = (err + d).slice(-4000); });
@@ -185,6 +188,9 @@ export function normalize(j, provider) {
   if (Array.isArray(j.segments) && j.segments.length) {
     for (const s of j.segments) {
       const seg = { start: num(s.start), end: num(s.end), text: String(s.text || "").trim() };
+      // Kept when Whisper gives them: how likely the segment is no speech, and how
+      // repetitive its text is (a loop it made up), for features that filter on them.
+      for (const k of ["no_speech_prob", "compression_ratio", "avg_logprob"]) if (Number.isFinite(s[k])) seg[k] = s[k];
       const words = Array.isArray(s.words) ? s.words.map(word) : allWords?.filter((w) => w.start >= seg.start - 0.001 && w.end <= seg.end + 0.001);
       if (words?.length) seg.words = words;
       out.segments.push(seg);

@@ -1,5 +1,6 @@
 // Packaging and releasing (app/electron-builder.config.cjs, app/scripts/,
-// .github/workflows/release.yml): the feed is one setting, no secret is in the
+// .github/workflows/release.yml, site/install.*): apps update from the newest
+// GitHub release, the install scripts download from it, no secret is in the
 // repository, and a release never runs on a pull request.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +8,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { plan } from "../../app/scripts/upload-feed.mjs";
+import { plan, sha256sums, notesFor } from "../../app/scripts/publish-release.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const require = createRequire(import.meta.url);
@@ -26,11 +27,30 @@ function loadConfig(env) {
   }
 }
 
-test("the update feed is MORSE_UPDATE_URL, a generic https folder; without it the package doesn't update itself", () => {
+const GITHUB_FEED = "https://github.com/sam-siavoshian/Morse/releases/latest/download";
+
+test("apps update from the newest GitHub release; MORSE_UPDATE_URL points a build somewhere else", () => {
+  for (const unset of [undefined, "", "  "]) {
+    assert.deepEqual(loadConfig({ MORSE_UPDATE_URL: unset }).publish, [{ provider: "generic", url: GITHUB_FEED, channel: "latest" }]);
+  }
   const c = loadConfig({ MORSE_UPDATE_URL: "https://abc.supabase.co/storage/v1/object/public/releases/morse/" });
   assert.deepEqual(c.publish, [{ provider: "generic", url: "https://abc.supabase.co/storage/v1/object/public/releases/morse", channel: "latest" }]);
-  assert.equal(loadConfig({ MORSE_UPDATE_URL: undefined }).publish, null);
   assert.throws(() => loadConfig({ MORSE_UPDATE_URL: "http://plain.example.com" }), /https/);
+});
+
+test("the install scripts, the release workflow and the app read the same releases", () => {
+  const sh = readFileSync(path.join(ROOT, "site", "install.sh"), "utf8");
+  const ps1 = readFileSync(path.join(ROOT, "site", "install.ps1"), "utf8");
+  const workflow = readFileSync(path.join(ROOT, ".github", "workflows", "release.yml"), "utf8");
+  assert.match(sh, /^REPO="https:\/\/github\.com\/sam-siavoshian\/Morse"$/m);
+  assert.match(ps1, /\$repo = 'sam-siavoshian\/Morse'/);
+  assert.ok(workflow.includes(`FEED: ${GITHUB_FEED}`));
+  // The names the scripts look for are the names the packages are built with.
+  const c = loadConfig({ MORSE_UPDATE_URL: undefined });
+  assert.equal(c.artifactName, "Morse-${version}-${os}-${arch}.${ext}");
+  for (const end of ["-mac-arm64.zip", "-mac-x64.zip", "-linux-x86_64.AppImage"]) assert.ok(sh.includes(`"${end}"`), `install.sh looks for ${end}`);
+  assert.ok(ps1.includes('"Morse-$version-win-x64.exe"'));
+  assert.deepEqual(c.win.target, [{ target: "nsis", arch: ["x64"] }]);
 });
 
 test("the packages: a dmg and a zip for Macs, NSIS for Windows, an AppImage for Linux", () => {
@@ -50,7 +70,7 @@ test("no secret in the repository: signing and upload keys come from the environ
   const config = readFileSync(CONFIG, "utf8");
   const workflow = readFileSync(path.join(ROOT, ".github", "workflows", "release.yml"), "utf8");
   assert.doesNotMatch(config, /cscLink|certificatePassword|appleIdPassword|password:\s*["']/i);
-  for (const name of ["FEED_S3_SECRET_ACCESS_KEY", "FEED_S3_ACCESS_KEY_ID", "MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_APP_SPECIFIC_PASSWORD", "WIN_CSC_LINK", "WIN_CSC_KEY_PASSWORD"]) {
+  for (const name of ["MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_APP_SPECIFIC_PASSWORD", "WIN_CSC_LINK", "WIN_CSC_KEY_PASSWORD"]) {
     assert.match(workflow, new RegExp(`secrets\\.${name}\\b`), `${name} comes from GitHub secrets`);
   }
   // Every value given to a key-like variable is a secrets reference.
@@ -68,12 +88,41 @@ test("the release workflow runs on a version tag or by hand, never on a pull req
   assert.match(workflow, /permissions:\n {2}contents: read/);
 });
 
-test("the upload puts installers up before the latest*.yml that names them, and refuses a release missing a file", () => {
+test("a release publishes every file its latest*.yml names, all of one version, or nothing", () => {
   const yml = { "latest-mac.yml": "version: 2.0.1\nfiles:\n  - url: Morse-2.0.1-mac-arm64.zip\n  - url: Morse-2.0.1-mac-x64.zip\npath: Morse-2.0.1-mac-arm64.zip\n", "latest.yml": "version: 2.0.1\nfiles:\n  - url: Morse-2.0.1-win-x64.exe\npath: Morse-2.0.1-win-x64.exe\n" };
   const files = ["builder-debug.yml", "Morse-2.0.1-mac-arm64.zip", "Morse-2.0.1-mac-x64.zip", "Morse-2.0.1-mac-arm64.dmg", "Morse-2.0.1-win-x64.exe", "Morse-2.0.1-win-x64.exe.blockmap", "latest-mac.yml", "latest.yml"];
   const p = plan(files, (f) => yml[f]);
   assert.deepEqual(p.feeds, ["latest-mac.yml", "latest.yml"]);
+  assert.equal(p.version, "2.0.1");
+  assert.equal(p.tag, "v2.0.1");
   assert.ok(!p.assets.includes("builder-debug.yml") && p.assets.length === 5);
   assert.throws(() => plan(files.filter((f) => f !== "Morse-2.0.1-mac-x64.zip"), (f) => yml[f]), /names Morse-2\.0\.1-mac-x64\.zip/);
-  assert.throws(() => plan(["Morse.exe"], () => ""), /MORSE_UPDATE_URL/);
+  assert.throws(() => plan(["Morse.exe"], () => ""), /no latest\*\.yml/);
+  assert.throws(() => plan(files, (f) => (f === "latest.yml" ? yml[f].replace("2.0.1", "2.0.2") : yml[f])), /different versions/);
+  assert.throws(() => plan(["latest.yml"], () => "files: []\n"), /no version/);
+  assert.throws(() => plan(["latest.yml"], () => "version: 2.0.1-beta.1\n"), /isn't a release version/);
+});
+
+test("SHA256SUMS lists each package in the format shasum -c reads, without the blockmaps", () => {
+  const sums = sha256sums(["Morse-2.0.1-mac-arm64.zip", "Morse-2.0.1-win-x64.exe", "Morse-2.0.1-win-x64.exe.blockmap"], (f) => Buffer.from(f === "Morse-2.0.1-mac-arm64.zip" ? "abc" : "def"));
+  assert.equal(sums, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  Morse-2.0.1-mac-arm64.zip\ncb8379ac2098aa165029e3938a51da0bcecfc008fd6795f401178647f96c5b34  Morse-2.0.1-win-x64.exe\n");
+});
+
+test("the release notes are the version's part of CHANGELOG.md", () => {
+  const changelog = "# Changelog\n\n## Unreleased\n\n- next\n\n## 2.0.10 (2026-12-20)\n\n- ten\n\n## 2.0.1 (2026-12-15)\n\n- **Faster.** It is.\n- Fixed a thing.\n\n## 2.0.0\n\n- old\n";
+  assert.equal(notesFor(changelog, "2.0.1"), "- **Faster.** It is.\n- Fixed a thing.");
+  assert.equal(notesFor(changelog, "2.0.10"), "- ten");
+  assert.equal(notesFor(changelog, "2.0.0"), "- old");
+  assert.equal(notesFor(changelog, "2.0.5"), "Morse 2.0.5.");
+  assert.equal(notesFor("## 2.0.5\n\n", "2.0.5"), "Morse 2.0.5.");
+});
+
+test("only the publish job can write to the repository, and it publishes through scripts/publish-release.mjs", () => {
+  const workflow = readFileSync(path.join(ROOT, ".github", "workflows", "release.yml"), "utf8");
+  const publish = workflow.slice(workflow.indexOf("\n  publish:"));
+  assert.match(publish, /permissions:\n {6}contents: write/);
+  assert.match(publish, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.match(publish, /node app\/scripts\/publish-release\.mjs release/);
+  assert.equal((workflow.match(/contents: write/g) || []).length, 1, "no other job writes");
+  assert.doesNotMatch(workflow, /FEED_S3|aws s3|upload-feed/);
 });

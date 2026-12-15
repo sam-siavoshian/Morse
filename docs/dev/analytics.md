@@ -88,6 +88,7 @@ GPT or GLM name, `auto`, or `other`.
 | `model_picked` | shell | a choice in the overlay's model menu | `model` |
 | `credits_ran_out` | service | a run on Morse's models stopped for lack of credits | `app_kind`, `app_hash`, `runner`, `model` |
 | `settings_changed` | service | one per setting that changed | `setting`; `value` only for `model`, `agent` and `telemetry` |
+| `key_saved` | service | the person saved a key on the Keys page | `created` (new, not a replacement); `known_service` (a key for a service Morse lists). Never the key's name or value |
 | `$exception` | either | a crash, or a renderer that went away | `$exception_list` (scrubbed type, message, frames), `$exception_level` (`error`/`fatal`), `$exception_fingerprint`, `crash_kind` (`uncaught_exception`, `unhandled_rejection`, `render_process_gone`), `process_type` (`service`, `main`, `renderer`), `reason` and `exit_code` (renderer), `error_category` |
 
 `outcome` on `run_finished`:

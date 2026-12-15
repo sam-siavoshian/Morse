@@ -232,7 +232,30 @@ test("secrets: only declared and configured names resolve", async () => {
   assert.deepEqual(await S.json("/f/sec/g?n=my_key"), { v: "s3cr3t" });
   assert.deepEqual(await S.json("/f/sec/g?n=MY_KEY"), { v: "s3cr3t" });
   assert.match((await S.json("/f/sec/g?n=other")).err, /not declared/);
-  assert.match((await S.json("/f/sec/g?n=unset")).err, /MORSE_SECRET_UNSET/);
+  assert.match((await S.json("/f/sec/g?n=unset")).err, /isn't available to this feature/);
+});
+
+test("keys: each feature gets only the keys the person allowed it, in memory, and they never reach its logs", async () => {
+  const src = "export async function g(q,r,c){ try{ const v = await c.secrets.get(q.query.n); c.log('using ' + v); r.json({ v }); }catch(e){ r.json({ err: e.message }); } }";
+  const manifest = { routes: [route("GET", "/g", "g")], permissions: { secrets: ["openai_api_key"] } };
+  await S.deploy("trans", bundle("trans", manifest, src));
+  await S.deploy("other", bundle("other", manifest, src));
+  assert.match((await S.json("/f/trans/g?n=openai_api_key")).err, /isn't available to this feature/, "nothing until the person allows it");
+  const KEY = "sk-proj-THISISAFAKEKEY0123456789";
+  // Only the token holder can hand keys over.
+  assert.equal((await fetch(`${S.base}/keys`, { method: "PUT", body: "{}" })).status, 401);
+  assert.equal((await S.call("/keys", { method: "PUT", body: JSON.stringify({ features: { trans: "nope" } }) })).status, 400);
+  assert.deepEqual(await S.json("/keys", { method: "PUT", body: JSON.stringify({ features: { trans: { openai_api_key: KEY, "bad name": "x" } } }) }), { ok: true, features: 1 });
+  assert.deepEqual(await S.json("/f/trans/g?n=openai_api_key"), { v: KEY });
+  // The same key name in another feature the person didn't allow: nothing.
+  assert.match((await S.json("/f/other/g?n=openai_api_key")).err, /isn't available to this feature/);
+  // The feature printed the key; its logs show it wiped.
+  const logs = (await S.json("/features/trans/logs")).logs.map((l) => l.text).join("\n");
+  assert.match(logs, /using ‹key›/);
+  assert.ok(!logs.includes(KEY));
+  // Taking it away works at once.
+  await S.json("/keys", { method: "PUT", body: JSON.stringify({ features: {} }) });
+  assert.match((await S.json("/f/trans/g?n=openai_api_key")).err, /isn't available/);
 });
 
 test("transcribe is gated by the manifest and the feature cannot pick the provider", async () => {

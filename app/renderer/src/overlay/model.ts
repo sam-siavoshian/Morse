@@ -2,8 +2,9 @@
 // (morse:open), the session's events (session.event) and this app's mods. No
 // business logic: the service decides, this only keeps what to draw.
 
-export type StepId = "read" | "backend" | "storage" | "wire" | "check";
-export const STEP_ORDER: readonly StepId[] = ["read", "backend", "storage", "wire", "check"];
+/** One of the steps Morse made for this request (its plan tool), and where it is. */
+export interface PlanStep { title: string; state: "done" | "now" | "next" }
+const PLAN_STATES = ["done", "now", "next"];
 
 export interface Target { name?: string; kind?: string; icon?: string }
 export interface Capabilities { web?: { ok?: boolean }; native?: { ok?: boolean }; ui?: { ok?: boolean } }
@@ -21,11 +22,12 @@ export interface ModelInfo {
   credits: { input: number; output: number } | null;
 }
 export interface Catalog { models: ModelInfo[]; defaultModel: string }
-export interface Credits { balance: number; spent?: number }
+/** needsSignIn: accounts are set up but the person is signed out, so this balance can't be spent: ask them to sign in. */
+export interface Credits { balance: number; spent?: number; needsSignIn?: boolean }
 
 /** Below this many credits the composer's credits label becomes "Add credits". */
 export const LOW_CREDITS = 10;
-export const lowOnCredits = (c?: Credits | null) => !!c && Number.isFinite(c.balance) && c.balance < LOW_CREDITS;
+export const lowOnCredits = (c?: Credits | null) => !!c && !c.needsSignIn && Number.isFinite(c.balance) && c.balance < LOW_CREDITS;
 
 export interface Settings {
   effectiveHotkey?: string;
@@ -56,6 +58,12 @@ export interface Permission {
   feature?: string;
   hosts?: string[];
   secrets?: string[];
+  /** The keys it asks for that are saved already (the Morse window's Keys): used without typing them. */
+  saved?: string[];
+  /** Friendly names for its keys ({ openai_api_key: "OpenAI key" }). */
+  labels?: Record<string, string>;
+  /** It asks to hear the app's sound while it is on: the words to show ("Hear Spotify's sound while this feature is on"). */
+  hear?: { app?: string; words?: string };
   storage?: string | boolean;
   message?: string;
   name?: string;
@@ -63,7 +71,8 @@ export interface Permission {
   again?: boolean;
 }
 export interface Preview { title: string; summary?: string; parts: ModPart[] }
-export interface Failure { message: string; hint?: string; details?: string }
+/** code: "out_of_credits" when the run stopped for want of credits (the card then offers to add some). */
+export interface Failure { message: string; hint?: string; details?: string; code?: "out_of_credits" }
 
 export type Screen = "closed" | "bar" | "working" | "question" | "permission" | "preview" | "error" | "mods";
 
@@ -80,7 +89,8 @@ export interface State {
   /** "Change it": the next request refines the preview that is live. */
   changing: Preview | null;
   line: string;
-  reached: StepId[];
+  /** Morse's own steps for this request, as it last said them; empty until it does. */
+  plan: PlanStep[];
   startedAt: number;
   question: Question | null;
   permission: Permission | null;
@@ -88,13 +98,18 @@ export interface State {
   error: Failure | null;
   mods: Mod[] | null;
   busy: "keep" | "undo" | null;
-  /** A quiet word in the bar after a run: finished with nothing to keep, or an undo's warning. */
-  notice: { text: string; tone: "neutral" | "done" } | null;
+  /**
+   * A word in the bar after a run: a quiet line for a stop or an undo, or, when
+   * a run ended without adding anything, Morse's reply ("reply": an answer, or
+   * why it couldn't add it). A reply is shown in full, never with a tick:
+   * nothing was added, and it may say it couldn't be done.
+   */
+  notice: { text: string; tone: "neutral" | "done" | "reply" } | null;
 }
 
 export const initial: State = {
   screen: "closed", offline: false, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
-  line: "", reached: [], startedAt: 0, question: null, permission: null, preview: null, error: null, mods: null, busy: null, notice: null,
+  line: "", plan: [], startedAt: 0, question: null, permission: null, preview: null, error: null, mods: null, busy: null, notice: null,
 };
 
 export type AgentEvent = { type: string; [k: string]: any };
@@ -112,24 +127,17 @@ export type Action =
   | { type: "mods"; mods: Mod[] }
   | { type: "show-mods"; mods?: Mod[] }
   | { type: "hide" }
+  | { type: "dismiss-notice" }
   | { type: "render"; state: Screen; data?: Partial<State> };
 
-/** Which part of the feature a tool call or a line is about. An event may say it (`step`). */
-export function stepOf(event: AgentEvent): StepId | null {
-  if (event.step && (STEP_ORDER as string[]).includes(event.step)) return event.step as StepId;
-  const name = String(event.name || "");
-  const words = `${event.label || ""} ${event.line || ""}`.toLowerCase();
-  if (/storage|database|table|\bkv\b|\bblob\b/.test(name) || /storage|database|\btable\b|store /.test(words)) return "storage";
-  if (/^backend_/.test(name) || /backend/.test(words)) return "backend";
-  if (/^(dossier|target_info|ui_tree|web_inspect|native_inspect)$/.test(name) || /learning how|reading how|how .* works/.test(words)) return "read";
-  if (/^(web_eval|native_hook|ui_act|mod_preview)$/.test(name) || /wiring|adding .* to the app/.test(words)) return "wire";
-  if (/^(screenshot|mod_check)$/.test(name) || /checking|testing/.test(words)) return "check";
-  return null;
-}
-
-function reach(reached: StepId[], step: StepId | null): StepId[] {
-  if (!step || reached.includes(step)) return reached;
-  return [...reached, step];
+/** The plan as the overlay may draw it: short titles with a known state (the service checks it too). */
+function planFrom(steps: unknown): PlanStep[] | null {
+  if (!Array.isArray(steps)) return null;
+  const out = steps
+    .filter((st) => st && typeof st.title === "string" && st.title.trim())
+    .slice(0, 7)
+    .map((st) => ({ title: String(st.title).trim().slice(0, 80), state: (PLAN_STATES.includes(st.state) ? st.state : "next") as PlanStep["state"] }));
+  return out.length ? out : null;
 }
 
 function previewFrom(event: AgentEvent): Preview {
@@ -138,10 +146,20 @@ function previewFrom(event: AgentEvent): Preview {
 }
 
 /** "Done" alone says nothing: say there is nothing to keep. */
-function doneWords(summary: unknown): string {
+function nothingAdded(summary: unknown): NonNullable<State["notice"]> {
   const text = typeof summary === "string" ? summary.trim() : "";
-  if (!text || /^done\.?$/i.test(text)) return "Done. Nothing to keep.";
-  return /[.!?]$/.test(text) ? text : `${text}.`;
+  if (!text || /^done\.?$/i.test(text)) return { text: "Done. Nothing to keep.", tone: "neutral" };
+  return { text: /[.!?]$/.test(text) ? text : `${text}.`, tone: "reply" };
+}
+
+/**
+ * A screen waiting on the person: a question, a permission, or the new feature
+ * to keep, change or undo. Morse goes on working behind it (it checks its work
+ * with a screenshot right after a preview, and calls tools in parallel with a
+ * question), and none of that takes the screen away: only the person does.
+ */
+function holds(s: State): boolean {
+  return (s.screen === "permission" && !!s.permission) || (s.screen === "question" && !!s.question) || (s.screen === "preview" && !!s.preview);
 }
 
 function working(s: State, now: number): State {
@@ -160,13 +178,15 @@ export function reduce(s: State, a: Action): State {
         settings: { ...s.settings, ...(a.settings || {}) },
       };
     case "submit":
-      return { ...s, screen: "working", request: a.text, draft: "", line: "", reached: [], startedAt: a.now ?? Date.now(), error: null, question: null, permission: null, preview: null, notice: null };
+      return { ...s, screen: "working", request: a.text, draft: "", line: "", plan: [], startedAt: a.now ?? Date.now(), error: null, question: null, permission: null, preview: null, notice: null };
     case "answered":
       return { ...s, screen: "working", question: null, permission: null };
     case "change":
       return { ...s, screen: "bar", changing: s.preview };
     case "back":
       return { ...s, screen: "bar" };
+    case "dismiss-notice":
+      return { ...s, notice: null };
     case "retry":
       return { ...s, screen: "bar", error: null, draft: s.request };
     case "busy":
@@ -188,10 +208,14 @@ export function reduce(s: State, a: Action): State {
         case "progress":
         case "tool": {
           const line = String(e.type === "tool" ? e.label || e.name || "" : e.line || "");
-          // The agent keeps working while a question or permission waits on the
-          // person (it calls tools in parallel): the prompt stays until answered.
-          if ((s.screen === "permission" && s.permission) || (s.screen === "question" && s.question)) return { ...s, line: line || s.line, reached: reach(s.reached, stepOf(e)) };
-          return { ...working(s, now), line: line || s.line, reached: reach(s.reached, stepOf(e)) };
+          if (holds(s)) return { ...s, line: line || s.line };
+          return { ...working(s, now), line: line || s.line };
+        }
+        case "plan": {
+          const plan = planFrom(e.steps);
+          if (!plan) return s;
+          if (holds(s)) return { ...s, plan };
+          return { ...working(s, now), plan };
         }
         case "question":
           return { ...s, screen: "question", question: { id: e.id, question: String(e.question || ""), choices: Array.isArray(e.choices) ? e.choices : undefined } };
@@ -207,10 +231,10 @@ export function reduce(s: State, a: Action): State {
           }
           return e.mod
             ? { ...s, screen: "preview", preview: previewFrom(e), busy: null, changing: null }
-            : { ...s, screen: "bar", changing: null, busy: null, notice: { text: doneWords(e.summary), tone: "done" } };
+            : { ...s, screen: "bar", changing: null, busy: null, notice: nothingAdded(e.summary) };
         }
         case "error":
-          return { ...s, screen: "error", busy: null, error: { message: String(e.message || ""), hint: e.hint, details: e.details } };
+          return { ...s, screen: "error", busy: null, error: { message: String(e.message || ""), hint: e.hint, details: e.details, ...(e.code === "out_of_credits" && { code: "out_of_credits" as const }) } };
         case "cancelled":
           return { ...s, screen: "bar", busy: null, preview: null, changing: null, notice: { text: "Stopped. Nothing changed.", tone: "neutral" } };
         case "reverted":
@@ -224,10 +248,3 @@ export function reduce(s: State, a: Action): State {
   }
 }
 
-/** The live steps of the feature being built: done, the one on now, the rest next. */
-export function stepStates(reached: StepId[]): Record<StepId, "done" | "now" | "next"> {
-  const last = reached.reduce((max, id) => Math.max(max, STEP_ORDER.indexOf(id)), 0);
-  const out = {} as Record<StepId, "done" | "now" | "next">;
-  STEP_ORDER.forEach((id, i) => { out[id] = i < last ? "done" : i === last ? "now" : "next"; });
-  return out;
-}

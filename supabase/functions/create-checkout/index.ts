@@ -1,12 +1,15 @@
 // POST { kind: "plan" | "pack", key } with the person's Supabase JWT
 //   -> { url }: a Stripe Checkout page for that plan (a monthly subscription)
 //      or pack (a one-off payment). The app opens it in the browser.
+//   -> 409 { error, portal: true }: they already have a plan; the app sends
+//      them to the billing portal to change it instead.
 //
 // The price comes from the STRIPE_PRICE_* secret plans.js names for that key;
 // the app only says which key. Metadata { user_id, kind, key } rides on the
 // session (and on the subscription) so the webhook knows whose credits these are.
 
 import { offerFor } from "../_shared/plans.js";
+import { checkoutUrls, planCheckoutRefusal } from "../_shared/billing-core.js";
 import { admin, customerFor, json, returnUrl, stripe, userOf } from "../_shared/stripe.ts";
 
 Deno.serve(async (req) => {
@@ -33,9 +36,17 @@ Deno.serve(async (req) => {
       throw limited;
     }
 
+    // One plan per person: a second would charge twice. Plan changes go through the portal.
+    if (kind === "plan") {
+      const { data: subs, error: subsError } = await admin().from("subscriptions").select("status").eq("user_id", user.id);
+      if (subsError) throw subsError;
+      const refusal = planCheckoutRefusal(subs);
+      if (refusal) return json({ error: refusal, portal: true }, 409);
+    }
+
     const customer = await customerFor(user);
     const metadata = { user_id: user.id, kind, key };
-    const base = returnUrl();
+    const urls = checkoutUrls(returnUrl());
     const session = await stripe().checkout.sessions.create({
       mode: kind === "plan" ? "subscription" : "payment",
       customer,
@@ -43,10 +54,17 @@ Deno.serve(async (req) => {
       line_items: [{ price, quantity: 1 }],
       metadata,
       ...(kind === "plan" ? { subscription_data: { metadata } } : { payment_intent_data: { metadata } }),
+      // Sales tax where it is owed (Stripe Tax must be on), from the address the
+      // person gives; and the terms accepted before paying (the terms URL is set
+      // in Stripe's public details). Both are required in the dashboard: see supabase/README.md.
+      automatic_tax: { enabled: true },
+      customer_update: { address: "auto", name: "auto" },
+      billing_address_collection: "auto",
+      consent_collection: { terms_of_service: "required" },
       // A page left open is no use to anyone after half an hour (Stripe's minimum).
       expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
-      success_url: `${base}${base.includes("?") ? "&" : "?"}paid=1`,
-      cancel_url: base,
+      success_url: urls.success,
+      cancel_url: urls.cancel,
     });
     if (!session.url) return json({ error: "Stripe didn't return a page to pay on." }, 502);
     return json({ url: session.url });

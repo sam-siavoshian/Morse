@@ -8,7 +8,7 @@
 
 import path from "node:path";
 import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
-import { MAX_IMAGE_BASE64_CHARS } from "./tools.js";
+import { MAX_IMAGE_BASE64_CHARS, normalisePlan } from "./tools.js";
 import { codeFor } from "../rea/code.js";
 
 export class ToolError extends Error {}
@@ -57,6 +57,12 @@ export function createToolHandlers(deps) {
     },
 
     async web_inspect(args = {}) { return need(sessions.web, "The web adapter").inspect(args); },
+    async web_modules(args = {}) {
+      if (!args.query && args.module == null) throw new ToolError("web_modules needs `query` (text to find) or `module` (an id from a search).");
+      const q = { what: "modules" };
+      for (const k of ["query", "regex", "caseSensitive", "module", "offset", "limit", "page"]) if (args[k] != null) q[k] = args[k];
+      return need(sessions.web, "The web adapter").inspect(q);
+    },
     async web_eval(args = {}) {
       required(args, "expression");
       const web = need(sessions.web, "The web adapter");
@@ -138,11 +144,14 @@ export function createToolHandlers(deps) {
       const parts = args.parts.map((p) => (p?.kind === "backend" ? backendPart(deps.workspace, p) : p));
       const preview = () => need(deps.mods, "Mods").preview(parts);
       const res = parts.some((p) => p?.kind === "native") ? await crashAware(deps, preview) : await preview();
+      // An overlay is drawn by Morse, not the app: the app's accessibility tree
+      // never holds it, so ui_tree can't confirm it. Say how to see it instead.
+      const out = parts.some((p) => p?.kind === "ui" && p.overlay) ? { ...res, ui: OVERLAY_CHECK } : res;
       // A native part runs inside the app: say whether the app survived it and
       // how to confirm each hook took effect.
-      if (!parts.some((p) => p?.kind === "native")) return res;
+      if (!parts.some((p) => p?.kind === "native")) return out;
       const check = await nativeCheck(deps, { waitMs: deps.nativeSettleMs ?? 1500 });
-      return check ? { ...res, native: check } : res;
+      return check ? { ...out, native: check } : out;
     },
     async mod_revert(args = {}) {
       required(args, "handle");
@@ -158,6 +167,12 @@ export function createToolHandlers(deps) {
       if (line) deps.emit?.({ type: "progress", line });
       return { shown: !!line };
     },
+    async plan(args = {}) {
+      const steps = normalisePlan(args.steps);
+      if (!steps) throw new ToolError("plan needs `steps`: a list of { title, state } with state done, now or next.");
+      deps.emit?.({ type: "plan", steps });
+      return { shown: steps.length };
+    },
     async ask_user(args = {}) {
       required(args, "question");
       if (typeof deps.ask !== "function") throw new ToolError("The person cannot be asked in this session; decide yourself and say what you chose.");
@@ -169,6 +184,8 @@ export function createToolHandlers(deps) {
     ...nativeCodeHandlers(deps, { need, required }),
   };
 }
+
+export const OVERLAY_CHECK = "Morse draws this overlay in its own window on top of the app, so ui_tree never lists it. Look at it with screenshot.";
 
 // ---- native code tools --------------------------------------------------------
 // REA's (or the quick index's) view of a binary, joined to the running process

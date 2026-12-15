@@ -1,5 +1,5 @@
 // Caps on one request in Morse's tool loop (runners/loop.js, which the local
-// and the cloud runner share), so a model that keeps calling tools, or a page
+// and the cloud runner share, and which the main agent's helpers share too), so a model that keeps calling tools, or a page
 // that talks it into looping, can't run forever or spend without end.
 //
 //   steps        model turns in one request
@@ -30,6 +30,12 @@ export function limiter(over = {}) {
       if (Date.now() - started >= lim.ms) throw new LimitError("time", `Morse stopped this request after ${minutes(lim.ms)} minutes without finishing. Ask again with a smaller change.`);
       if (credits >= lim.credits) throw new LimitError("credits", `Morse stopped this request at its limit of ${lim.credits} credits. What it built so far is still there; ask again to keep going.`);
       steps++;
+    },
+    // Time and credits only, for a model call that isn't a step: a summary of
+    // older turns (runners/loop.js) costs credits but doesn't use up a step.
+    checkBudget({ credits = 0 } = {}) {
+      if (Date.now() - started >= lim.ms) throw new LimitError("time", `Morse stopped this request after ${minutes(lim.ms)} minutes without finishing. Ask again with a smaller change.`);
+      if (credits >= lim.credits) throw new LimitError("credits", `Morse stopped this request at its limit of ${lim.credits} credits. What it built so far is still there; ask again to keep going.`);
     },
     take(n) {
       const room = Math.max(0, Math.min(lim.perStep, lim.toolCalls - calls));

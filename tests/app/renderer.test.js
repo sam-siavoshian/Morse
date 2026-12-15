@@ -69,20 +69,147 @@ test("the renderer's source passes the design system's check, and speaks plain w
   assert.doesNotMatch(text, /<button\b|<input\b|<textarea\b/, "controls come from the kit");
 });
 
-test("the overlay's model: steps, done with and without a change, undo and stop", async () => {
-  const { initial, reduce, stepOf, stepStates } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+test("billing in the models: out of credits is kept as a code, a signed-out balance isn't low, paying is watched for a while", async () => {
+  const { initial, reduce, lowOnCredits } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  const { paidSignature, keepWatching, WATCH_FOR_MS } = await import(pathToFileURL(path.join(SRC, "settings", "model.ts")).href);
+  let s = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s1", settings: {} });
+  s = reduce(s, { type: "submit", text: "x", now: 0 });
+  assert.equal(reduce(s, { type: "event", event: { type: "error", message: "You're out of credits.", code: "out_of_credits" } }).error.code, "out_of_credits");
+  assert.equal(reduce(s, { type: "event", event: { type: "error", message: "boom", code: "something_else" } }).error.code, undefined, "no other code is kept");
+  assert.equal(lowOnCredits({ balance: 0, needsSignIn: true }), false, "a signed-out balance is not \"low\": the way out is signing in");
+  assert.equal(lowOnCredits({ balance: 3 }), true);
+  const a = { configured: true, signedIn: true, balance: 46, plan: null, renews: null, cancelAtPeriodEnd: false };
+  const w = { since: 1000, before: paidSignature(a) };
+  assert.equal(keepWatching(w, 2000, a), true, "nothing changed yet");
+  assert.equal(keepWatching(w, 2000, { ...a, balance: 1046 }), false, "the credits came");
+  assert.equal(keepWatching(w, 2000, { ...a, plan: "pro" }), false, "the plan came");
+  assert.equal(keepWatching(w, 1000 + WATCH_FOR_MS, a), false, "never for more than 3 minutes");
+  assert.equal(keepWatching(null, 2000, a), false);
+});
+
+test("the placeholder's ideas: the app's own first, typed, held, deleted, round and round", async () => {
+  const { ideasFor, placeholderAt, TIMING } = await import(pathToFileURL(path.join(SRC, "overlay", "ideas.ts")).href);
+  const fixed = () => 0.5;
+  const ghostty = ideasFor("Ghostty", fixed);
+  assert.ok(ghostty.some((i) => /command fails/.test(i)), "a terminal gets terminal ideas");
+  assert.ok(ghostty.indexOf("Add a dark mode to this app") > ghostty.findIndex((i) => /command/.test(i)), "its own ideas come before the ones for any app");
+  assert.ok(ideasFor("Spotify", fixed).some((i) => /lyrics/.test(i)));
+  assert.ok(ideasFor("Brave Browser", fixed).some((i) => /price history/.test(i)));
+  const unknown = ideasFor("Some App", fixed);
+  assert.ok(unknown.length >= 5 && unknown.every((i) => !/command fails|lyrics|tests/.test(i)), "an app Morse doesn't know gets ideas for any app");
+  assert.equal(new Set(ideasFor("Microsoft Teams", fixed)).size, ideasFor("Microsoft Teams", fixed).length, "no idea twice");
+  assert.notDeepEqual(ideasFor("Ghostty", () => 0.1), ideasFor("Ghostty", () => 0.9), "a different order each time");
+  // Every idea keeps to the voice and to Morse's limits.
+  for (const idea of [...ghostty, ...ideasFor("Slack Chrome Notes Excalidraw Code Mail Zoom Finder Calculator Spotify", Math.random)]) {
+    assert.doesNotMatch(idea, /!|\binject|\bhook\b|magic|unlock|supercharge|seamless|powerful|\bsmart\b|bypass|crack|paywall|premium for free|anti-?cheat|drm/i, idea);
+    assert.ok(idea.length <= 80, `fits the box: ${idea}`);
+  }
+
+  const first = "Add a feature to Ghostty", ideas = ["Ab", "Cde"];
+  assert.deepEqual(placeholderAt(first, ideas, 0), { text: first, idea: null }, "the usual words first");
+  assert.equal(placeholderAt(first, ideas, TIMING.first + TIMING.erase * 3).text, first.slice(0, first.length - 3), "then deleted");
+  let t = TIMING.first + first.length * TIMING.erase;
+  assert.deepEqual(placeholderAt(first, ideas, t), { text: "", idea: null }, "a pause");
+  t += TIMING.gap;
+  assert.deepEqual(placeholderAt(first, ideas, t), { text: "A", idea: "Ab" }, "typing");
+  assert.deepEqual(placeholderAt(first, ideas, t + TIMING.type * 2), { text: "Ab", idea: "Ab" }, "held whole");
+  t += 2 * TIMING.type + TIMING.hold;
+  assert.equal(placeholderAt(first, ideas, t + TIMING.erase).text, "A", "deleted");
+  const round = ["Ab", "Cde"].reduce((sum, i) => sum + TIMING.gap + i.length * (TIMING.type + TIMING.erase) + TIMING.hold, 0);
+  const start = TIMING.first + first.length * TIMING.erase;
+  assert.deepEqual(placeholderAt(first, ideas, start + round + TIMING.gap), placeholderAt(first, ideas, start + TIMING.gap), "round and round");
+  assert.deepEqual(placeholderAt(first, [], 99_999), { text: first, idea: null });
+  assert.deepEqual(placeholderAt(first, ideas, 10, { reduced: true }), { text: first, idea: null });
+  assert.deepEqual(placeholderAt(first, ideas, TIMING.first + TIMING.swap + 1, { reduced: true }), { text: "Cde", idea: "Cde" }, "reduced motion: whole ideas, no typing");
+});
+
+test("the parts model: a timer's time comes from the clock, pauses, stops at zero and reads plainly", async () => {
+  const { formatDuration, ranFor, settleRun, startRun, timerMode, timerText, toggleRun, countdownMs } = await import(pathToFileURL(path.join(SRC, "parts", "model.ts")).href);
+  assert.deepEqual([0, 999, 5_000, 65_000, 3_599_000, 3_723_000, -50].map(formatDuration), ["0:00", "0:00", "0:05", "1:05", "59:59", "1:02:03", "0:00"]);
+  const sw = { type: "timer", key: "s" };
+  assert.equal(timerMode(sw), "stopwatch");
+  assert.equal(timerMode({ type: "timer", mode: "nope" }), "stopwatch");
+  let r = startRun(sw, 1000);
+  assert.deepEqual(r, { since: null, banked: 0 }, "a stopwatch waits for Start");
+  r = toggleRun(r, sw, 1000);
+  assert.equal(timerText(sw, r, 6_500), "0:05");
+  r = toggleRun(r, sw, 6_500);
+  assert.deepEqual(r, { since: null, banked: 5_500 });
+  assert.equal(ranFor(r, 99_999), 5_500, "paused: time stands still");
+  r = toggleRun(r, sw, 10_000);
+  assert.equal(ranFor(r, 11_000), 6_500, "resumes from where it paused");
+  assert.equal(ranFor({ since: 5_000, banked: 0 }, 4_000), 0, "a clock that stepped back never shows less than zero");
+
+  const tea = { type: "timer", key: "t", mode: "countdown", seconds: 3, autostart: true };
+  assert.equal(countdownMs(tea), 3000);
+  assert.equal(countdownMs({ ...tea, seconds: 0 }), 0);
+  assert.equal(countdownMs({ ...tea, seconds: 1.5 }), 0);
+  r = startRun(tea, 0);
+  assert.equal(r.since, 0, "autostart");
+  assert.equal(timerText(tea, r, 0), "0:03");
+  assert.equal(timerText(tea, r, 100), "0:03", "rounds up: 0:00 only when it is over");
+  assert.equal(timerText(tea, r, 2_100), "0:01");
+  assert.equal(settleRun(r, tea, 2_999), r, "still running");
+  r = settleRun(r, tea, 3_400);
+  assert.deepEqual(r, { since: null, banked: 3000 }, "stops at zero");
+  assert.equal(timerText(tea, r, 9_000), "0:00");
+  assert.deepEqual(toggleRun(r, tea, 9_000), { since: 9_000, banked: 0 }, "Start after zero starts over");
+  assert.equal(settleRun(r, sw, 1), r, "only a countdown settles");
+
+  const clock = { type: "timer", key: "c", mode: "clock", autostart: true };
+  assert.equal(startRun(clock, 5).since, null, "a clock has nothing to start");
+  assert.match(timerText(clock, startRun(clock, 0), new Date(2026, 11, 15, 17, 4, 9).getTime()), /\d{1,2}:04:09/);
+});
+
+test("the overlay's model: Morse's own steps, done with and without a change, undo and stop", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
   let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1", settings: {} });
   assert.equal(s.screen, "bar"); assert.equal(s.offline, false);
   assert.equal(reduce(initial, { type: "open", sessionId: null }).offline, true);
   s = reduce(s, { type: "submit", text: "Add synced lyrics", now: 0 });
   assert.equal(s.screen, "working");
+  assert.deepEqual(s.plan, [], "no steps until Morse says them: none are made up");
   s = reduce(s, { type: "event", event: { type: "tool", name: "backend_deploy_feature", label: "Writing lyrics" } });
-  assert.deepEqual(stepStates(s.reached), { read: "done", backend: "now", storage: "next", wire: "next", check: "next" });
-  assert.equal(stepOf({ type: "progress", line: "Making a table for lyrics" }), "storage");
-  assert.equal(stepOf({ type: "tool", name: "dossier" }), "read");
+  assert.deepEqual(s.plan, [], "a tool call doesn't tick anything");
+  s = reduce(s, { type: "event", event: { type: "plan", steps: [
+    { title: "Find where Spotify shows the song", state: "done" },
+    { title: "Turn the song into timed lines", state: "now" },
+    { title: "Show the lines under the player", state: "next" },
+    { title: "   ", state: "done" }, { title: 7, state: "done" }, null,
+    { title: "Odd state", state: "skipped" },
+  ] } });
+  assert.deepEqual(s.plan, [
+    { title: "Find where Spotify shows the song", state: "done" },
+    { title: "Turn the song into timed lines", state: "now" },
+    { title: "Show the lines under the player", state: "next" },
+    { title: "Odd state", state: "next" },
+  ], "blank or broken steps are dropped; an unknown state is not a tick");
+  assert.equal(reduce(s, { type: "event", event: { type: "plan", steps: "nope" } }).plan, s.plan, "a broken plan keeps the last one");
+  assert.equal(reduce(s, { type: "event", event: { type: "plan", steps: Array.from({ length: 20 }, (_, i) => ({ title: `s${i}`, state: "next" })) } }).plan.length, 7);
+  assert.deepEqual(reduce(s, { type: "submit", text: "Again", now: 1 }).plan, [], "a new request starts with no steps");
+  // Seen for real: the Keep / Change / Undo card vanished a second after it showed, when Morse
+  // went on to check its work with a screenshot. Work behind the card doesn't take it away.
+  const shown = reduce(s, { type: "event", event: { type: "preview", mod: { title: "Synced lyrics" } } });
+  assert.equal(shown.screen, "preview");
+  let after = reduce(shown, { type: "event", event: { type: "tool", name: "screenshot", label: "Looking at the screen" } });
+  after = reduce(after, { type: "event", event: { type: "progress", line: "Checking it on screen" } });
+  after = reduce(after, { type: "event", event: { type: "plan", steps: [{ title: "Check it on screen", state: "done" }] } });
+  assert.equal(after.screen, "preview", "the card stays until the person acts");
+  assert.equal(after.preview.title, "Synced lyrics");
+  assert.equal(reduce(after, { type: "event", event: { type: "done", summary: "Ready", mod: { title: "Synced lyrics" } } }).screen, "preview");
+  const asking = reduce(s, { type: "event", event: { type: "question", id: "q", question: "Which?" } });
+  const stillAsking = reduce(asking, { type: "event", event: { type: "plan", steps: [{ title: "Wait for you", state: "now" }] } });
+  assert.equal(stillAsking.screen, "question", "a new plan doesn't hide a question");
+  assert.equal(stillAsking.plan[0].title, "Wait for you");
   assert.equal(reduce(s, { type: "event", event: { type: "done", summary: "x", mod: { title: "Lyrics" } } }).screen, "preview");
   const nothing = reduce(s, { type: "event", event: { type: "done", summary: "Done" } });
   assert.equal(nothing.screen, "bar"); assert.match(nothing.notice.text, /Nothing to keep/);
+  assert.equal(nothing.notice.tone, "neutral", "nothing was added: no tick");
+  // A run that ends without a feature, with Morse's reply: shown whole, never with a tick.
+  const why = "I couldn’t add a live timer to Ghostty’s top-right corner. Morse can place an overlay there, but it can’t update the display every second with the adapters available for Ghostty";
+  const cant = reduce(s, { type: "event", event: { type: "done", summary: why } });
+  assert.deepEqual(cant.notice, { text: `${why}.`, tone: "reply" });
+  assert.equal(reduce(cant, { type: "dismiss-notice" }).notice, null);
   assert.match(reduce(s, { type: "event", event: { type: "reverted", warning: "Reopen Spotify to finish undoing." } }).notice.text, /Reopen/);
   assert.equal(reduce(s, { type: "event", event: { type: "kept", mod: {} } }).screen, "closed");
 });
@@ -108,7 +235,13 @@ function bridge() {
     platform: "linux",
     on(c, f) { (ls[c] ||= []).push(f); return () => { ls[c] = ls[c].filter((x) => x !== f); }; },
     send(c, p) { window.__sent.push([c, p ?? null]); },
-    invoke(c, p) { window.__sent.push([c, p ?? null]); return Promise.resolve({ ...(window.__settings || {}), ...p }); },
+    invoke(c, p) {
+      window.__sent.push([c, p ?? null]);
+      // A test can answer a channel itself (window.__answers[channel](payload)), rejecting like Electron does.
+      const answer = window.__answers?.[c];
+      if (answer) return Promise.resolve().then(() => answer(p));
+      return Promise.resolve({ ...(window.__settings || {}), ...p });
+    },
   };
   window.__emit = (c, p) => (ls[c] || []).forEach((f) => f(p));
 }
@@ -177,9 +310,22 @@ test("overlay: working, a question, a permission, the live change, an error, and
     await o.p.keyboard.press("Enter");
     await o.event({ type: "tool", name: "dossier", label: "Reading how Slack sends a message" });
     await o.event({ type: "tool", name: "backend_deploy_feature", label: "Writing the scheduler" });
+    await o.p.getByText("Writing the scheduler").first().waitFor(); // the shimmer draws the line twice
     const steps = o.p.getByRole("list", { name: "Steps" });
+    assert.equal(await steps.count(), 0, "no list of made-up steps before Morse says its own");
+    // Morse's own steps for this request; only what it says is done gets a tick.
+    await o.event({ type: "plan", steps: [
+      { title: "Find how Slack sends a message", state: "done" },
+      { title: "Keep messages until their time", state: "now" },
+      { title: "Add Send later to the message box", state: "next" },
+    ] });
     await steps.waitFor();
-    assert.match((await steps.locator("[aria-current=step]").textContent()).replace(/\s+/g, " "), /^Now: Building the server part/);
+    assert.equal(await steps.locator("li").count(), 3);
+    assert.match((await steps.locator("[aria-current=step]").textContent()).replace(/\s+/g, " "), /^Now: Keep messages until their time/);
+    const said = (await steps.innerText()).replace(/\s+/g, " ");
+    assert.match(said, /Find how Slack sends a message/);
+    assert.doesNotMatch(said, /Building the server part|Setting up saved data|Testing it/, "none of the old fixed steps");
+    assert.equal(await steps.locator("li[data-state=done]").count(), 1, "one tick: the one step Morse said it did");
     assert.match(await o.text(), /Writing the scheduler/);
     await o.p.getByRole("button", { name: "Stop" }).click();
     assert.ok((await o.sent()).some(([c]) => c === "morse:cancel"));
@@ -330,6 +476,179 @@ test("the Morse window says so when the shell doesn't answer about the features"
   });
 });
 
+// The Keys page's answers: keys:list from window.__keys, keys:set / keys:remove recorded, and a
+// keys:set that fails the way an Electron invoke does (its message behind Electron's prefix).
+async function keysStub(o, view) {
+  await o.p.evaluate((view) => {
+    window.__keys = view;
+    window.__answers = {
+      "keys:list": () => window.__keys,
+      "keys:set": (p) => {
+        if (window.__failNext) { const m = window.__failNext; window.__failNext = null; throw new Error(`Error invoking remote method 'keys:set': Error: ${m}`); }
+        return { ok: true, name: p.name };
+      },
+      "keys:remove": (p) => ({ ok: true, revoked: (window.__keys.keys.find((k) => k.name === p.name)?.usedBy || []).map((f) => f.title) }),
+    };
+  }, view);
+}
+const PROVIDERS = [
+  { id: "openai", label: "OpenAI", name: "openai_api_key", hint: "Starts with sk-" },
+  { id: "anthropic", label: "Anthropic", name: "anthropic_api_key", hint: "Starts with sk-ant-" },
+];
+const KEYS = {
+  protection: "keychain",
+  providers: PROVIDERS,
+  keys: [
+    { name: "openai_api_key", provider: "openai", label: "OpenAI key", hint: "…a1b2", addedAt: 1, updatedAt: 1, usedBy: [{ id: "translate", title: "Translate" }, { id: "digest", title: "Digest" }] },
+    { name: "weather_api_key", provider: null, label: "weather_api_key", hint: "…9xQz", addedAt: 2, updatedAt: 2, usedBy: [] },
+  ],
+};
+
+test("the Morse window's keys model: safe to draw, plain error words, who uses a key", async () => {
+  const { readKeys, invokeMessage, usedByLine, KEY_NAME } = await import(pathToFileURL(path.join(SRC, "settings", "model.ts")).href);
+  assert.equal(invokeMessage(new Error("Error invoking remote method 'keys:set': Error: That name can only use letters, digits, . _ and -."), "x"),
+    "That name can only use letters, digits, . _ and -.");
+  assert.equal(invokeMessage(new Error("Error invoking remote method 'keys:set': Error: Error: Nested"), "x"), "Nested", "up to the last one");
+  assert.equal(invokeMessage(new Error("Plain words."), "x"), "Plain words.");
+  assert.equal(invokeMessage(new Error("Error invoking remote method 'keys:set': Error: "), "Try again."), "Try again.", "nothing left: the fallback");
+  assert.equal(invokeMessage(null, "Try again."), "Try again.");
+  assert.equal(readKeys(null), null);
+  assert.equal(readKeys({ keys: "no" }), null);
+  const v = readKeys({ protection: "nope", keys: [
+    { name: "openai_api_key", provider: "openai", label: "OpenAI key", hint: "…a1b2-and-a-lot-more", value: "sk-SHOULD-NOT-SURVIVE", usedBy: [{ id: "t", title: "Translate" }, null] },
+    { name: "Bad Name", label: "x" }, null,
+  ], providers: [{ id: "openai", label: "OpenAI", name: "openai_api_key", hint: "Starts with sk-" }, { id: "bad", name: "UPPER" }] });
+  assert.equal(v.protection, "file", "anything but keychain is the file");
+  assert.equal(v.keys.length, 1);
+  assert.equal(v.keys[0].hint.length <= 8, true, "a hint is a few characters, never a whole key");
+  assert.ok(!JSON.stringify(v).includes("SHOULD-NOT-SURVIVE"), "a value the shell sent by mistake isn't kept");
+  assert.deepEqual(v.keys[0].usedBy, [{ id: "t", title: "Translate" }]);
+  assert.deepEqual(v.providers.map((p) => p.id), ["openai"]);
+  assert.equal(usedByLine({ usedBy: [] }), "Not used yet");
+  assert.equal(usedByLine({ usedBy: [{ title: "A" }] }), "Used by A");
+  assert.equal(usedByLine({ usedBy: [{ title: "A" }, { title: "B" }, { title: "C" }] }), "Used by A, B and C");
+  for (const ok of ["openai_api_key", "a", "x.y-z_1"]) assert.ok(KEY_NAME.test(ok), ok);
+  for (const bad of ["", "Upper", "has space", "a/b", "x".repeat(129)]) assert.ok(!KEY_NAME.test(bad), bad);
+});
+
+test("the Morse window's keys: listed by name and last four, added, replaced and removed, never shown back", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await keysStub(o, KEYS);
+    await o.p.getByRole("radio", { name: "Keys" }).click();
+    const list = o.p.getByRole("group", { name: "Saved keys" });
+    await list.waitFor();
+    const text = await o.text();
+    assert.match(text, /Locked with your system’s keychain/);
+    assert.match(text, /OpenAI key/); assert.match(text, /…a1b2/);
+    assert.match(text, /Used by Translate and Digest/);
+    assert.match(text, /weather_api_key/); assert.match(text, /Not used yet/);
+
+    // Add one for a service: the field is a password field, cleared once saved, and the value is never drawn.
+    const secret = "sk-ant-TEST-VALUE-1234567890";
+    await o.p.getByRole("combobox", { name: "Service" }).click();
+    await o.p.getByRole("option", { name: "Anthropic" }).click();
+    await o.p.getByText("Starts with sk-ant-").waitFor();
+    const field = o.p.getByLabel("Anthropic key");
+    assert.equal(await field.getAttribute("type"), "password");
+    assert.equal(await field.getAttribute("autocomplete"), "off");
+    await field.fill(secret);
+    await o.p.getByRole("button", { name: "Save", exact: true }).click();
+    assert.deepEqual(await o.last("keys:set"), { name: "anthropic_api_key", value: secret, provider: "anthropic" });
+    await o.p.getByText("Saved.").waitFor();
+    assert.equal(await field.inputValue(), "", "the field is cleared once it's saved");
+    assert.ok(!(await o.p.content()).includes(secret), "the value is nowhere on the page");
+
+    // Other: a name of its own. A bad name says so before anything is sent; the service's answer shows as it is.
+    await o.p.getByRole("combobox", { name: "Service" }).click();
+    await o.p.getByRole("option", { name: "Other" }).click();
+    await o.p.getByLabel("Key name").fill("Bad Name");
+    await o.p.getByText("A name can only use lowercase letters, digits, . _ and -.").waitFor();
+    await o.p.getByLabel("Key name").fill("deepl_key");
+    await o.p.getByLabel("Key", { exact: true }).fill("dl-123");
+    await o.p.evaluate(() => { window.__failNext = "That key is too long."; });
+    await o.p.getByRole("button", { name: "Save", exact: true }).click();
+    await o.p.getByText("That key is too long.", { exact: true }).waitFor();
+    assert.doesNotMatch(await o.text(), /Error invoking remote method/, "no Electron words");
+    assert.equal(await o.p.getByLabel("Key", { exact: true }).inputValue(), "dl-123", "kept, to fix and try again");
+    await o.p.getByRole("button", { name: "Save", exact: true }).click();
+    assert.deepEqual(await o.last("keys:set"), { name: "deepl_key", value: "dl-123", provider: null });
+
+    // Replace: the same name, a new value.
+    await o.p.getByRole("button", { name: "More for OpenAI key" }).click();
+    await o.p.getByRole("menuitem", { name: "Replace" }).click();
+    await o.p.getByText("Replace OpenAI key").first().waitFor();
+    await o.p.getByLabel("OpenAI key", { exact: true }).fill("sk-new");
+    await o.p.getByRole("button", { name: "Replace", exact: true }).click();
+    assert.deepEqual(await o.last("keys:set"), { name: "openai_api_key", value: "sk-new", provider: "openai" });
+    await o.p.getByText("Replaced.").waitFor();
+
+    // Remove asks first and says which features lose it.
+    await o.p.getByRole("button", { name: "More for OpenAI key" }).click();
+    await o.p.getByRole("menuitem", { name: "Remove" }).click();
+    await o.p.getByText("Translate, Digest will stop working until you add a key again.").waitFor();
+    assert.equal((await o.sent()).filter(([c]) => c === "keys:remove").length, 0, "nothing removed before you say so");
+    await o.p.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+    assert.deepEqual(await o.last("keys:remove"), { name: "openai_api_key" });
+    await o.p.getByText("Removed. Translate, Digest can’t use it now.").waitFor();
+
+    // keys:changed (another window, the overlay) loads the list again.
+    const before = (await o.sent()).filter(([c]) => c === "keys:list").length;
+    await o.emit("keys:changed");
+    await o.p.waitForFunction((n) => window.__sent.filter(([c]) => c === "keys:list").length > n, before);
+  });
+});
+
+test("the Morse window's keys: none yet, kept only by file permissions, and a list that won't load", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await keysStub(o, { protection: "file", providers: PROVIDERS, keys: [] });
+    await o.p.getByRole("radio", { name: "Keys" }).click();
+    await o.p.getByText("No keys yet").waitFor();
+    const text = await o.text();
+    assert.match(text, /Features Morse builds can use your own keys for services like OpenAI\. They stay on this computer\./);
+    assert.match(text, /Protected only by your account’s file permissions/);
+    assert.doesNotMatch(text, /Locked with/, "it doesn't claim a keychain it hasn't got");
+    await o.p.evaluate(() => { window.__answers["keys:list"] = () => { throw new Error("no service"); }; });
+    await o.p.getByRole("radio", { name: "Settings" }).click();
+    await o.p.getByRole("radio", { name: "Keys" }).click();
+    await o.p.getByText("Couldn’t load your keys").waitFor();
+    await o.p.evaluate(() => { window.__answers["keys:list"] = () => window.__keys; });
+    await o.p.getByRole("button", { name: "Try again" }).click();
+    await o.p.getByText("No keys yet").waitFor();
+  });
+});
+
+test("overlay: a feature that asks for a saved key uses it without a field; only typed keys are sent", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o);
+    await o.p.keyboard.type("Translate my messages");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "permission", id: "p9", permission: {
+      kind: "feature", feature: "Translate", hosts: ["api.deepl.com"],
+      secrets: ["openai_api_key", "deepl_key"], saved: ["openai_api_key"],
+      labels: { openai_api_key: "OpenAI key", deepl_key: "DeepL key" },
+    } });
+    await o.p.getByText("Use your saved OpenAI key").waitFor();
+    assert.equal(await o.p.getByLabel("OpenAI key").count(), 0, "no field for a saved key");
+    const deepl = o.p.getByLabel("DeepL key");
+    assert.equal(await deepl.getAttribute("type"), "password");
+    const allow = o.p.getByRole("button", { name: /^Allow/ });
+    assert.ok(await allow.isDisabled(), "waits for the key that isn't saved");
+    await deepl.fill("dl-xyz");
+    await allow.click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "p9", grant: true, secrets: { deepl_key: "dl-xyz" } }, "the saved key never passes through the page");
+
+    // Every key saved: nothing to type, Allow at once, no secrets in the answer.
+    await o.event({ type: "permission", id: "p10", permission: { kind: "feature", feature: "Digest", secrets: ["openai_api_key"], saved: ["openai_api_key"], labels: { openai_api_key: "OpenAI key" } } });
+    await o.p.getByText("Use your saved OpenAI key").waitFor();
+    const allow2 = o.p.getByRole("button", { name: /^Allow/ });
+    assert.ok(!(await allow2.isDisabled()));
+    await allow2.click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "p10", grant: true });
+  });
+});
+
 const OFFERS = { plans: [{ key: "starter", name: "Starter", usd: 10, credits: 1000 }, { key: "pro", name: "Pro", usd: 30, credits: 3000 }], packs: [{ key: "pack-1000", name: "1,000 credits", usd: 10, credits: 1000 }], creditUsd: 0.01 };
 
 test("the Morse window's account: sign in with a code, then credits, packs, plans and sign out", async (t) => {
@@ -338,8 +657,10 @@ test("the Morse window's account: sign in with a code, then credits, packs, plan
     await o.p.getByRole("radio", { name: "Account" }).click();
     assert.deepEqual(await o.last("account:action"), { action: "status" });
     await o.emit("account:state", { account: { configured: true, signedIn: false, balance: 87.4 }, offers: OFFERS });
-    await o.p.getByText("Credits on this computer").waitFor();
-    assert.match(await o.text(), /87 credits/);
+    await o.p.getByText("New accounts start with free credits", { exact: false }).waitFor();
+    // Signed out, this computer's credits can't run Morse's models: no balance that looks spendable.
+    assert.equal(await o.p.getByText("Credits on this computer").count(), 0);
+    assert.doesNotMatch(await o.text(), /87 credits/);
     assert.ok(await o.p.getByRole("button", { name: "Send code" }).isDisabled());
     await o.p.getByRole("textbox", { name: "Email" }).fill("ada@example.com");
     await o.p.keyboard.press("Enter");
@@ -371,9 +692,11 @@ test("the Morse window's account: sign in with a code, then credits, packs, plan
     assert.deepEqual(await o.last("account:action"), { action: "signOut" });
     assert.doesNotMatch(await o.text(), JARGON);
 
-    // Not set up: says so, and keeps showing this computer's credits.
+    // Not set up (a developer's copy): says so, and keeps showing this computer's credits.
     await o.emit("account:state", { account: { configured: false, signedIn: false, balance: 12 }, offers: OFFERS });
     await o.p.getByText("Accounts aren’t set up", { exact: false }).waitFor();
+    await o.p.getByText("Credits on this computer").waitFor();
+    assert.match(await o.text(), /12 credits/);
     // The shell can send the window to a page (the overlay's "Add credits").
     await o.p.getByRole("radio", { name: "Settings" }).click();
     await o.emit("settings:page", { page: "account" });
@@ -381,7 +704,33 @@ test("the Morse window's account: sign in with a code, then credits, packs, plan
     await o.p.waitForFunction(() => window.__sent.filter(([c]) => c === "account:action").at(-1)?.[1]?.action === "status", null, { timeout: 5000 }).catch(() => {});
     assert.deepEqual(await o.last("account:action"), { action: "status" }, "the page asks again when it opens");
     await o.emit("account:state", { account: { configured: true, signedIn: false, balance: 12 }, offers: OFFERS });
-    await o.p.getByText("Credits on this computer").waitFor();
+    await o.p.getByText("New accounts start with free credits", { exact: false }).waitFor();
+    assert.equal(await o.p.getByText("Credits on this computer").count(), 0);
+  });
+});
+
+test("the account page, after Stripe's page opens: it asks again every few seconds until the payment shows, then stops", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await o.p.evaluate(() => { window.__answers = { "account:action": (p) => (p.action === "checkout" ? { ok: true, url: "https://checkout.stripe.com/x" } : {}) }; });
+    await o.p.getByRole("radio", { name: "Account" }).click();
+    await o.emit("account:state", { account: { configured: true, signedIn: true, email: "ada@example.com", balance: 46 }, offers: OFFERS });
+    await o.p.getByText("46 credits left").waitFor();
+    const statuses = async () => (await o.sent()).filter(([c, p]) => c === "account:action" && p?.action === "status").length;
+    const before = await statuses();
+    await o.p.waitForTimeout(4500);
+    assert.equal(await statuses(), before, "no asking while nothing was opened");
+    await o.p.getByRole("button", { name: "Buy credits" }).click();
+    await o.p.getByRole("menuitem", { name: /1,000 credits/ }).click();
+    await o.p.getByText("Finish in your browser.").waitFor();
+    await o.p.waitForTimeout(4500);
+    assert.ok((await statuses()) > before, "it asks again while the person pays");
+    // The webhook landed: the balance changed. The page says so and stops asking.
+    await o.emit("account:state", { account: { configured: true, signedIn: true, email: "ada@example.com", balance: 1046 }, offers: OFFERS });
+    await o.p.getByText("Updated.").waitFor();
+    const after = await statuses();
+    await o.p.waitForTimeout(4500);
+    assert.equal(await statuses(), after, "and stops once it shows");
   });
 });
 
@@ -443,6 +792,155 @@ test("the Morse window: Morse's version and its update, Restart to update, Check
   });
 });
 
+test("overlay: out of credits offers Add credits (the Account page); signed out, the label asks to sign in", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    const m = { id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } };
+    await open(o, { settings: { effectiveHotkey: "Ctrl+Shift+Space", catalog: { models: [m], defaultModel: m.id }, credits: { balance: 250, needsSignIn: true } } });
+    const signIn = o.p.getByRole("button", { name: "Sign in for free credits" });
+    await signIn.waitFor();
+    assert.doesNotMatch(await o.text(), /250 credits/, "no balance that can't be spent");
+    await signIn.click();
+    assert.deepEqual(await o.last("morse:settings"), { page: "account" });
+
+    await o.p.getByRole("textbox").fill("Add a word count");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "error", message: "You're out of credits. Add credits in Morse's settings to keep going.", code: "out_of_credits" });
+    await o.p.getByText("You’re out of credits.").waitFor();
+    const add = o.p.getByRole("button", { name: "Add credits" });
+    await add.waitFor();
+    assert.equal(await o.p.getByRole("button", { name: "Try again" }).count(), 0, "trying again won't help");
+    const before = (await o.sent()).length;
+    await add.click();
+    assert.deepEqual(await o.last("morse:settings"), { page: "account" });
+    assert.ok((await o.sent()).length > before);
+
+    // Any other failure still offers Try again.
+    await o.p.keyboard.press("Escape").catch(() => {});
+    await open(o);
+    await o.p.getByRole("textbox").fill("x");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "error", message: "Something broke." });
+    await o.p.getByRole("button", { name: "Try again" }).waitFor();
+  });
+});
+
+test("overlay: the empty box types ideas for the app; Tab takes the one shown; typing stops it", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { target: { name: "Ghostty" } });
+    const box = o.p.getByRole("textbox");
+    await box.waitFor();
+    assert.equal(await box.getAttribute("placeholder"), "Add a feature to Ghostty", "the usual words first");
+    const seen = new Set();
+    for (let i = 0; i < 60 && seen.size < 6; i++) { seen.add(await box.getAttribute("placeholder")); await o.p.waitForTimeout(150); }
+    assert.ok(seen.size >= 6, `it types: ${[...seen].join(" | ")}`);
+    // Wait for an idea to be typed out whole (it holds 2.4 s), then take it with Tab.
+    let shown = "";
+    for (let i = 0; i < 100; i++) {
+      const a = await box.getAttribute("placeholder");
+      await o.p.waitForTimeout(120);
+      const b = await box.getAttribute("placeholder");
+      if (a === b && b.length > 20 && !/^Add a feature/.test(b)) { shown = b; break; }
+    }
+    assert.ok(shown, "an idea shows whole");
+    await box.press("Tab");
+    assert.equal(await box.inputValue(), shown, "Tab puts the idea shown in the box");
+    assert.ok(await box.evaluate((el) => el === document.activeElement), "the box keeps the focus");
+    // With words in the box, the placeholder stops.
+    const p1 = await box.getAttribute("placeholder");
+    await o.p.waitForTimeout(500);
+    assert.equal(await box.getAttribute("placeholder"), p1, "no typing while there are words in the box");
+    await box.fill("");
+    await box.press("Shift+Tab");
+    assert.equal(await box.inputValue(), "", "Shift+Tab doesn't fill");
+  });
+});
+
+test("overlay: a run that adds nothing shows Morse's reply in full, with no tick, and it can be closed", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { target: { name: "Ghostty" } });
+    await o.p.getByRole("textbox").fill("Add a timer in top right corner");
+    await o.p.keyboard.press("Enter");
+    // The words from the real Ghostty run that showed cut off with "…" and a tick.
+    const why = "I couldn’t add a live timer to Ghostty’s top-right corner. Morse can place an overlay there, but it can’t update the display every second with the adapters available for Ghostty. I removed the test overlay and left your terminal session untouched.";
+    await o.event({ type: "done", summary: why });
+    const notice = o.p.getByTestId("reply");
+    await notice.waitFor();
+    assert.equal((await notice.innerText()).trim(), why);
+    const cut = await notice.evaluate((root) => [root, ...root.querySelectorAll("*")].some((el) => {
+      const cs = getComputedStyle(el);
+      return cs.textOverflow === "ellipsis" || (cs.overflow === "hidden" && el.scrollWidth > el.clientWidth + 1);
+    }));
+    assert.equal(cut, false, "no part of the reason is cut off");
+    assert.equal(await o.p.locator("[data-slot=status-note][data-tone=done]").count(), 0, "no tick on a run that added nothing");
+    assert.equal(await notice.locator("svg.lucide-circle-check, svg.lucide-check").count(), 0, "no tick inside it either");
+    assert.equal(await notice.getAttribute("role"), "status", "read out politely, not as an alarm");
+    await notice.getByRole("button", { name: "Close note" }).click();
+    await notice.waitFor({ state: "detached" });
+    await o.p.getByRole("textbox").waitFor();
+  });
+});
+
+test("parts: a timer keeps itself up to date, and starts, pauses and resets without asking the app", async (t) => {
+  await withPage(t, "parts", async (o) => {
+    await o.emit("morse:parts", { parts: [
+      { id: "t1", rect: { x: 20, y: 20, width: 320, height: 56 }, overlay: { anchor: "top-right", elements: [{ type: "timer", key: "stopwatch" }] } },
+      { id: "t2", rect: { x: 20, y: 120, width: 320, height: 56 }, overlay: { elements: [
+        { type: "timer", key: "tea", mode: "countdown", seconds: 2, autostart: true, label: "Tea" }] } },
+      { id: "t3", rect: { x: 20, y: 220, width: 320, height: 56 }, overlay: { elements: [{ type: "timer", key: "now", mode: "clock" }] } },
+    ] });
+    const shown = (prefix) => o.p.evaluate((p) => document.querySelector(`[role=timer][aria-label^="${p}: "]`)?.textContent, prefix);
+    const until = (prefix, text) => o.p.waitForFunction(([p, t]) => document.querySelector(`[role=timer][aria-label^="${p}: "]`)?.textContent === t, [prefix, text], { timeout: 6000 });
+
+    // A stopwatch waits for Start, then counts up by itself.
+    await o.p.getByRole("timer", { name: /^Stopwatch: / }).waitFor();
+    assert.equal(await shown("Stopwatch"), "0:00");
+    assert.ok(await o.p.getByRole("button", { name: "Reset stopwatch" }).isDisabled(), "nothing to reset yet");
+    await o.p.getByRole("button", { name: "Start stopwatch" }).click();
+    await until("Stopwatch", "0:02");
+    await o.p.getByRole("button", { name: "Pause stopwatch" }).click();
+    const paused = await shown("Stopwatch");
+    await o.p.waitForTimeout(1300);
+    assert.equal(await shown("Stopwatch"), paused, "a paused stopwatch stays put");
+    await o.p.getByRole("button", { name: "Start stopwatch" }).click();
+    await o.p.getByRole("button", { name: "Reset stopwatch" }).click();
+    assert.equal(await shown("Stopwatch"), "0:00");
+    await o.p.getByRole("button", { name: "Start stopwatch" }).waitFor();
+
+    // A countdown that starts by itself, stops at zero, and starts over from the top.
+    await until("Tea", "0:00");
+    await o.p.getByRole("button", { name: "Start tea" }).click();
+    await until("Tea", "0:02");
+
+    // A clock shows the time of day, with nothing to press.
+    assert.match(await shown("Clock"), /\d{1,2}:\d{2}:\d{2}/);
+    assert.equal(await o.p.getByRole("button", { name: /clock/i }).count(), 0);
+
+    // It keeps running when the shell sends the parts again (the window moved).
+    await o.p.getByRole("button", { name: "Start stopwatch" }).click();
+    await until("Stopwatch", "0:01");
+    await o.emit("morse:parts", { parts: [
+      { id: "t1", rect: { x: 60, y: 20, width: 320, height: 56 }, overlay: { anchor: "top-right", elements: [{ type: "timer", key: "stopwatch" }] } },
+    ] });
+    await until("Stopwatch", "0:02");
+
+    // Its controls stay in the page: the app is never asked to do anything.
+    assert.ok(!(await o.sent()).some(([c]) => c === "parts:click"));
+  });
+});
+
+test("overlay: a feature that wants to hear the app says so in the prompt, before Allow", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { target: { name: "Spotify" } });
+    await o.p.getByRole("textbox").fill("Add lyrics to songs that don't have any");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "permission", id: "p9", permission: { kind: "feature", feature: "Synced lyrics", hosts: [], secrets: [], hear: { app: "Spotify", words: "Hear Spotify's sound while this feature is on" } } });
+    await o.p.getByText("Hear Spotify's sound while this feature is on").waitFor();
+    assert.match(await o.text(), /The sound itself isn.t kept/);
+    await o.p.getByRole("button", { name: /^Allow/ }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "p9", grant: true });
+  });
+});
+
 test("parts: draws a mod's overlay parts at their rects, reports clicks and where it drew", async (t) => {
   await withPage(t, "parts", async (o) => {
     assert.ok((await o.sent()).some(([c]) => c === "parts:ready"));
@@ -477,6 +975,75 @@ test("parts: draws a mod's overlay parts at their rects, reports clicks and wher
     // Parts leave with the kit's exit motion, so wait for them to go.
     await o.p.getByRole("button").first().waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
     assert.equal(await o.p.getByRole("button").count(), 0, "removed when the shell says so");
+  });
+});
+
+test("parts: a part is dragged by its surface (never by its buttons), and the page only says when the press starts and ends", async (t) => {
+  await withPage(t, "parts", async (o) => {
+    await o.emit("morse:parts", { parts: [
+      { id: "t1", rect: { x: 20, y: 20, width: 420, height: 56 }, overlay: { elements: [{ type: "timer", key: "tea", mode: "countdown", seconds: 120, label: "Tea" }] } },
+    ] });
+    await o.p.getByRole("timer", { name: /^Tea: / }).waitFor();
+    await o.p.waitForTimeout(800); // the bar rises in (motion)
+    const drags = async () => (await o.sent()).filter(([c]) => c === "parts:drag").map(([, p]) => p);
+
+    // On a button: its own press, no drag.
+    await o.p.getByRole("button", { name: "Start tea" }).click();
+    await o.p.getByRole("button", { name: "Pause tea" }).click();
+    assert.deepEqual(await drags(), []);
+
+    // On its words (the label, the time): a drag starts, and ends when it lets go.
+    const box = await o.p.getByText("Tea", { exact: true }).boundingBox();
+    await o.p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await o.p.mouse.down();
+    await o.p.mouse.move(box.x + 60, box.y + 30);
+    await o.p.mouse.up();
+    assert.deepEqual(await drags(), [{ id: "t1", phase: "start" }, { id: "t1", phase: "end" }], "where it goes is the shell's job, from the OS pointer");
+    assert.ok(!(await o.sent()).some(([c]) => c === "parts:click"));
+  });
+});
+
+test("parts: a stopped countdown's time is set with − and +, a minute at a time, and kept", async (t) => {
+  await withPage(t, "parts", async (o) => {
+    await o.emit("morse:parts", { parts: [
+      { id: "t1", rect: { x: 20, y: 20, width: 480, height: 56 }, overlay: { elements: [{ type: "timer", key: "tea", mode: "countdown", seconds: 120, label: "Tea" }] } },
+      { id: "t2", rect: { x: 20, y: 120, width: 480, height: 56 }, overlay: { elements: [{ type: "timer", key: "egg", mode: "countdown", seconds: 30, label: "Egg" }] } },
+      { id: "t3", rect: { x: 20, y: 220, width: 480, height: 56 }, overlay: { elements: [{ type: "timer", key: "sw" }] } },
+    ] });
+    const shown = (prefix) => o.p.evaluate((p) => document.querySelector(`[role=timer][aria-label^="${p}: "]`)?.textContent, prefix);
+    const sets = async () => (await o.sent()).filter(([c]) => c === "parts:set").map(([, p]) => p);
+    const more = o.p.getByRole("button", { name: "More time on tea" }), less = o.p.getByRole("button", { name: "Less time on tea" });
+    await more.waitFor();
+    assert.equal(await shown("Tea"), "2:00");
+    await more.click(); await more.click();
+    assert.equal(await shown("Tea"), "4:00");
+    await o.p.waitForFunction(() => window.__sent.some(([c]) => c === "parts:set"), null, { timeout: 3000 });
+    assert.deepEqual(await sets(), [{ id: "t1", key: "tea", seconds: 240 }], "kept once the clicks settle, not on every click");
+    await less.click(); await less.click(); await less.click();
+    assert.equal(await shown("Tea"), "1:00");
+    assert.ok(await less.isDisabled(), "a minute is the shortest");
+
+    // Running: no − and +; Reset goes back to the time chosen.
+    await o.p.getByRole("button", { name: "Start tea" }).click();
+    assert.equal(await o.p.getByRole("button", { name: "Less time on tea" }).count(), 0);
+    await o.p.getByRole("button", { name: "Reset tea" }).click();
+    assert.equal(await shown("Tea"), "1:00");
+
+    // Morse made it shorter than a minute: it can go back down to that.
+    const eggLess = o.p.getByRole("button", { name: "Less time on egg" });
+    assert.ok(await eggLess.isDisabled());
+    await o.p.getByRole("button", { name: "More time on egg" }).click();
+    assert.equal(await shown("Egg"), "1:00");
+    await eggLess.click();
+    assert.equal(await shown("Egg"), "0:30");
+
+    // The shell sends the part again with the kept time: it shows that.
+    await o.emit("morse:parts", { parts: [
+      { id: "t1", rect: { x: 20, y: 20, width: 480, height: 56 }, overlay: { elements: [{ type: "timer", key: "tea", mode: "countdown", seconds: 600, label: "Tea" }] } },
+    ] });
+    await o.p.waitForFunction(() => document.querySelector('[role=timer][aria-label^="Tea: "]')?.textContent === "10:00", null, { timeout: 3000 });
+    // A stopwatch has no time to set.
+    assert.equal(await o.p.getByRole("button", { name: /time on stopwatch/ }).count(), 0);
   });
 });
 

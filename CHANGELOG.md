@@ -7,6 +7,39 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+### Getting Morse
+
+- **Install with one command.** On a Mac or Linux, `curl -fsSL
+  https://getmorse.vercel.app/install.sh | sh` in Terminal; on Windows, `irm
+  https://getmorse.vercel.app/install.ps1 | iex` in PowerShell. It downloads
+  the newest Morse for your computer, checks it, installs it and opens it,
+  without an admin password and without macOS or Windows asking for
+  permission to open it. "Or with your agent" on the site copies a request
+  you can paste into Claude Code, Codex or Cursor.
+- **Macs update themselves too.** Morse now installs its own updates on a
+  Mac, the way it already did on Windows and Linux: it downloads the new
+  version in the background, checks it, and swaps it in when you quit or
+  choose Restart to update. Updates come from Morse's releases on GitHub.
+- **Mac permissions stay after an update.** Morse for Mac is now signed with
+  Morse's own certificate, so macOS knows each new version is the same app and
+  keeps Accessibility and Screen Recording. Morse also installs only updates
+  signed with that certificate.
+
+### The website
+
+- **Bolder home page.** "Move faster than the team that builds your apps",
+  with the install command up top and a "Go further" section of real
+  requests: rip out the AI buttons, hide the For you tab, turn paste back on,
+  skip "Are you sure?", build in synced lyrics. Plus where Morse stops.
+- **82 ideas on the home page.** The Morse bar types them the way it does in
+  the app, moving from app to app (Ghostty, Spotify, Slack, Chrome, Figma and
+  more), with the full list below by kind of app. It's the same list Morse
+  suggests in the app.
+- **Prices are final.** The pricing page reads them from the same place
+  Morse charges from, and says the 250 free credits come with a new account.
+- **After paying**, the site says the payment went through and that your
+  credits arrive in Morse in a moment.
+
 ### Speed
 
 - **Morse stays quick with many saved changes.** Morse checks your running
@@ -82,6 +115,71 @@ version number with the date when you cut a release.
 
 ### Building features
 
+- **Timers over any app.** Morse can add a stopwatch, a countdown or a clock
+  to any app, in the bar it draws over the app's window. It keeps counting by
+  itself, with start, pause and reset, and nothing is added to the app's own
+  program. Before, asking for a timer in an app like Ghostty showed one for a
+  moment, then Morse took it away and said it couldn't be done: it looked for
+  the timer among the app's own buttons, where Morse's bar never shows, and
+  gave up. It now checks with a picture of the screen.
+- **Move what Morse adds.** Drag a bar or panel Morse added over an app to
+  another spot by its edge or its words (not its buttons). It stays inside the
+  app's window, and stays where you put it: when you keep the feature, and
+  each time the app opens again.
+- **Set a countdown's time.** A stopped countdown has − and + to make it a
+  minute shorter or longer, up to a day. Morse remembers the time you set.
+- **Your keys, in one place.** The Morse window has a Keys page: add your own
+  key for OpenAI, Anthropic, Google Gemini, ElevenLabs and other services, or
+  any key by name, for the features Morse builds to use. It shows each key by
+  its last four characters and which features use it; replace or remove one
+  there (Morse says which features stop working). When a feature asks for a
+  key you saved, the bar says "Use your saved OpenAI key" and asks only for
+  the keys you haven't saved.
+- **Keys are locked, and each feature gets only its own.** Saved keys are
+  encrypted, and what unlocks them is kept in your Mac's Keychain (on Windows
+  your sign-in, on Linux your keyring). Keys you typed in before move there
+  by themselves. A feature can only read the keys you allowed it, even if
+  another feature asks for the same one, and removing a key or a feature
+  takes that access away at once. Keys are wiped from feature logs and from
+  anything Morse's models read back, and voice to text no longer sees them.
+- **The new feature stays on screen.** Keep, Change and Undo stayed up for
+  about a second before: Morse went on checking its work and the bar went
+  back to "Building". It now stays until you choose.
+- **Ideas while the box is empty.** The bar types ideas for the app in front
+  and deletes them again, one after another: "Explain every error in plain
+  words the moment a command fails" in a terminal, "Translate the lyrics line
+  by line as the song plays" in Spotify. Press Tab to use the one shown. With
+  reduced motion they change without typing.
+- **Steps made for your request.** While Morse works, the bar lists the steps
+  Morse planned for what you asked (for example "Add a 5-minute countdown at
+  the top right"), and ticks each one only when Morse has done it. Before, it
+  showed the same five steps for every request and ticked ones it never did,
+  such as "Building the server part" for a timer. Until Morse has planned,
+  the bar shows only what it is doing now.
+- **Morse's own icon.** The app has its icon now: Morse's mark from the menu
+  bar on a dark tile, in the Dock, Finder, the installer and the Windows and
+  Linux packages. The website uses the same mark: in its header and footer,
+  its tab icon, its home-screen icon and its link preview.
+- **The shortcut over every app.** With the bar open over one app, pressing
+  the shortcut in another app opens the bar there. Before, it only closed the
+  bar, and you had to press again. Back in the same app, it brings the bar
+  back as it was. While Morse is building, or a change waits for Keep or
+  Undo, it brings that bar forward instead, so switching apps never throws
+  the work away.
+- **Quit always quits.** If Morse's background part stopped answering, Quit
+  could wait for it for ever and Morse stayed open. Quitting now waits a few
+  seconds at most.
+- **Move Morse's bar.** Drag the bar by its top (the app's name) to see what
+  is under it. It stays on the screen.
+- **The app's own icon.** The bar shows the app's real icon again on macOS
+  26, where it showed a blank one for every app.
+- **Plain words while Morse reads an app.** "Reading what REA learned" now
+  says "Reading what Morse learned about this app".
+- **Morse's whole reply, when nothing was added.** When Morse finishes without
+  adding a feature (it answered a question, or it couldn't add it), the bar
+  shows its reply in full, with a way to close it. Before, the reply was cut
+  off after one line and had a tick next to it, even when it said it couldn't
+  be done.
 - **Abliteration's models on credits.** The model menu lists GLM 5.3
   (abliterated) under Top models and Abliterated Large Flash under Fast
   models, from [abliteration.ai](https://abliteration.ai/), with the Z.ai
@@ -119,6 +217,35 @@ version number with the date when you cut a release.
 
 ### Accounts and credits
 
+- **A downloaded Morse finds its account and server.** Each release carries
+  where Morse's account service and server are, so signing in and Morse's
+  models work without setting anything up.
+- **Out of credits says how to fix it.** When a request stops because the
+  credits ran out, the bar offers Add credits, which opens your account,
+  instead of Try again.
+- **Credits show up after you pay.** After the payment page opens, the
+  account page checks every few seconds, for up to 3 minutes, and shows the
+  new credits or plan as soon as they arrive.
+- **No credits you can't use.** Signed out, the account page and the bar no
+  longer show credits on this computer that Morse's models can't spend: they
+  ask you to sign in, and new accounts start with free credits.
+- **Changing plans pays for what you paid.** Moving from Starter to Pro in
+  the middle of a month adds Pro's credits for the share of the month you
+  paid for (2,200 for $20 of Pro). Before, it added a full month, or
+  Starter's credits instead of Pro's.
+- **No payment goes missing.** A payment Morse can't match to a plan or
+  pack (another price, amount or currency) no longer disappears: it is kept
+  for the owner to settle, and nothing is charged twice.
+- **One plan at a time.** Choosing a plan while you have one sends you to
+  Manage plan to change it, instead of starting a second subscription.
+- **Tax and terms at checkout.** Checkout adds sales tax where it is owed
+  and asks you to accept the terms before paying. After paying you land on a
+  page that says your credits are on the way.
+- **Refunds take back their share.** A refund takes back the same share of
+  the credits that payment added (all 3,300 for a refunded Pro month, not
+  3,000), and partial refunds add up. A refund that fails gives them back.
+- **Prices are final:** Starter $10 a month for 1,000 credits, Pro $30 for
+  3,300, packs $10 for 1,000 and $25 for 2,600.
 - **A Morse account.** Sign in with your email and a 6-digit code (Settings,
   Account). Your credits live on your account, and you can buy more there.
 - **Prices.** Starter is $10 a month for 1,000 credits and Pro $30 a month for

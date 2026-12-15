@@ -1,7 +1,7 @@
 {
   "id": "lyrics",
   "title": "Synced Lyrics",
-  "description": "Adds time-synced lyrics to a track that has none. The client part captures the audio the user is already playing and posts it in chunks with their position in the track; this feature transcribes exactly those bytes into timed lines and keeps them per track. It never fetches audio from anywhere: permissions.hosts is empty.",
+  "description": "Adds time-synced lyrics to a track that has none. Morse hears the app as it plays (capability app_audio, which the person allows once for this feature and app) and posts what it heard, in WAV chunks with their position in the track, to /transcribe; this feature transcribes exactly those bytes into timed lines and keeps them per track. It never fetches audio from anywhere: permissions.hosts is empty. The client part (client.js) tells Morse where playback is and shows the lines in the app's own lyrics view.",
   "handler": "handler.js",
   "routes": [
     {
@@ -24,12 +24,14 @@
     "hosts": [],
     "secrets": [],
     "capabilities": [
-      "transcribe"
+      "transcribe",
+      "app_audio"
     ]
   },
   "limits": {
     "bodyBytes": 26214400,
     "timeoutMs": 120000,
     "memoryMb": 256
-  }
+  },
+  "audio": "/transcribe"
 }

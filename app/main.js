@@ -19,14 +19,16 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce } from "./shell.js";
+import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, draggedBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
+import { createAppIcon } from "./app-icon.js";
 import { createClient, ping } from "../src/service/client.js";
 import { createSettings } from "../src/service/settings.js";
 import { createTelemetry, noopTelemetry } from "../src/telemetry/index.js";
 import { VERSION } from "../src/service/version.js";
 import { ensureService, stopService } from "./daemon.js";
 import { createUpdater } from "./updater.js";
+import { createMacUpdater } from "./mac-updater.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(HERE, "preload.cjs");
@@ -114,6 +116,8 @@ async function reconnect() {
 
 function onNotification(method, params) {
   if (method === "session.event" && current && params.sessionId === current.sessionId) {
+    const type = params.event?.type;
+    current.state = type === "done" ? (params.event?.mod ? "preview" : "idle") : stateAfter(current.state, type);
     overlay?.webContents.send("session.event", { event: params.event });
     if (params.event?.type === "kept") refreshTray();
   } else if (method === "mods.changed") {
@@ -124,6 +128,8 @@ function onNotification(method, params) {
     syncHotkey(); applyLoginItem(params); refreshSettings(params);
   } else if (method === "account.changed") {
     sendAccount(params);
+  } else if (method === "keys.changed") {
+    if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("keys:changed");
   } else if (method === "ui.overlay") {
     // An overlay part the ui adapter wants drawn over an app, moved, or removed:
     // the parts layer draws it in a window of its own over that app (parts.js).
@@ -148,15 +154,31 @@ function ensureOverlay() {
   return overlay;
 }
 
-function toggleOverlay() {
-  if (current && overlay?.isVisible()) return hideOverlay();
+async function toggleOverlay() {
+  const visible = !!(current && overlay && !overlay.isDestroyed() && overlay.isVisible());
+  const focused = visible && overlay.isFocused();
+  // Only when it matters: which app the person is in now.
+  const frontPid = visible && !focused ? (await quiet("targets.frontmost"))?.pid : undefined;
+  const action = shortcutAction({ visible, focused, frontPid, session: current && { pid: current.target?.pid, busy: BUSY.has(current.state) } });
+  if (action === "hide") return hideOverlay();
+  if (action === "focus") { overlay.showInactive(); overlay.focus(); return; }
   return openOverlay();
 }
 
+// A run on the go, or a change waiting for Keep or Undo: what the shortcut keeps.
+const BUSY = new Set(["working", "question", "permission", "preview"]);
+const stateAfter = (prev, type) => ({
+  progress: "working", tool: "working", plan: "working", question: "question", permission: "permission", preview: "preview",
+  done: null, error: "idle", cancelled: "idle", reverted: "idle", kept: "idle",
+})[type] ?? prev;
+
 async function sendMods() {
-  if (!current) return;
+  const open = current;
+  if (!open) return;
   const all = await quiet("mods.list") || [];
-  const mine = all.filter((m) => (m.match?.id && m.match.id === current.target.id) || (!m.match?.id && m.match?.name === current.target.name));
+  // The overlay may have closed, or opened over another app, while the list came.
+  if (current !== open) return;
+  const mine = all.filter((m) => (m.match?.id && m.match.id === open.target.id) || (!m.match?.id && m.match?.name === open.target.name));
   overlay?.webContents.send("morse:mods", { mods: mine });
 }
 
@@ -187,7 +209,7 @@ async function openOverlay() {
     settings = got.settings;
     const open = got.open;
     open.target = { ...open.target, icon: await appIcon(open.target) };
-    current = { sessionId: open.sessionId, target: open.target };
+    current = { sessionId: open.sessionId, target: open.target, state: "idle" };
     win.setBounds(overlayBoundsFor({ screen }, open.target.window?.bounds ? open.target.window : null).bounds);
     win.focus(); // so the person can type straight away
     win.webContents.send("morse:open", { target: open.target, capabilities: open.capabilities, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: open.sessionId });
@@ -204,17 +226,8 @@ async function openOverlay() {
   }
 }
 
-// The app's own icon, from its bundle (macOS) or executable (Windows), as a
-// data URL the overlay draws beside its name. On Linux the OS only has a
-// generic file icon for an executable, so the overlay shows a plain window.
-async function appIcon(target) {
-  const file = target?.bundle || target?.exe;
-  if (!file || process.platform === "linux") return undefined;
-  try {
-    const img = await app.getFileIcon(file, { size: "normal" });
-    return img.isEmpty() ? undefined : img.toDataURL();
-  } catch { return undefined; }
-}
+// The app's own icon beside its name in the overlay (app-icon.js says how).
+const appIcon = createAppIcon({ getFileIcon: (file) => app.getFileIcon(file, { size: "normal" }) });
 
 async function closeSession() {
   const s = current;
@@ -247,7 +260,7 @@ function wireIpc() {
   const onSettingsHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromSettings(e)) throw new Error("blocked"); return fn(e, p); });
   const sid = () => current?.sessionId;
 
-  onOverlay("morse:submit", ({ text }) => { const t = str(text); if (t?.trim() && sid()) quiet("session.request", { sessionId: sid(), text: t }); });
+  onOverlay("morse:submit", ({ text }) => { const t = str(text); if (t?.trim() && sid()) { current.state = "working"; quiet("session.request", { sessionId: sid(), text: t }); } });
   onOverlay("morse:cancel", () => { if (sid()) quiet("session.cancel", { sessionId: sid() }); });
   onOverlay("morse:answer", ({ id, answer, grant, secrets }) => {
     if (!sid()) return;
@@ -272,6 +285,9 @@ function wireIpc() {
   // the part says on the app; what happened goes back to the part.
   ipcMain.on("parts:click", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.click(e.sender, p || {}); });
   ipcMain.on("parts:shape", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.shape(e.sender, p || {}); });
+  // Dragging a part, and a countdown's new length: checked against the parts that window draws.
+  ipcMain.on("parts:drag", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.drag(e.sender, p || {}); });
+  ipcMain.on("parts:set", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.set(e.sender, p || {}); });
   ipcMain.on("parts:ready", () => {});
   // The renderer reports how tall its card is; the window follows, keeping its
   // bottom edge, so no empty transparent area sits over the app.
@@ -280,6 +296,18 @@ function wireIpc() {
     const b = overlay.getBounds();
     const h = Math.max(120, Math.min(Math.round(height), OVERLAY_SIZE.height));
     if (h !== b.height) overlay.setBounds({ ...b, y: b.y + b.height - h, height: h });
+  });
+  // The person drags the overlay by its header. The page only says when the
+  // press starts, moves and ends; where the window goes comes from the OS
+  // cursor, so nothing the page sends can place the window.
+  let drag = null;
+  onOverlay("morse:drag", ({ phase } = {}) => {
+    if (phase === "start") { drag = { from: screen.getCursorScreenPoint(), start: overlay.getBounds() }; return; }
+    if (!drag || (phase !== "move" && phase !== "end")) return;
+    const to = screen.getCursorScreenPoint();
+    const next = draggedBounds(drag.start, drag.from, to, screen.getDisplayNearestPoint(to)?.workArea);
+    if (next) overlay.setBounds(next);
+    if (phase === "end") drag = null;
   });
   onOverlay("morse:mod", async ({ action, id }) => {
     if (!str(id, 200)) return;
@@ -313,6 +341,20 @@ function wireIpc() {
   onSettings("update:check", () => { updater?.check(); });
   // The Morse account, from the Morse window: each action is one service call;
   // a Stripe page it returns opens in the browser. The answer is { ok, ... } or { error }.
+  // The Keys page. Only the Morse window reaches these; a value goes to the
+  // service and is never sent back to any page.
+  onSettingsHandle("keys:list", () => call("keys.list"));
+  onSettingsHandle("keys:set", (_e, p = {}) => {
+    const name = str(p?.name, 128), value = str(p?.value, 8192);
+    if (!name || value == null) throw new Error("Give the key a name and paste the key.");
+    const provider = p?.provider == null ? null : str(p.provider, 40);
+    return client.call("keys.set", { name, value, provider }).then((r) => ({ ok: true, name: r.name }));
+  });
+  onSettingsHandle("keys:remove", (_e, p = {}) => {
+    const name = str(p?.name, 128);
+    if (!name) throw new Error("Which key?");
+    return call("keys.remove", { name });
+  });
   onSettingsHandle("account:action", async (e, p = {}) => {
     const { action } = p || {};
     try {
@@ -459,7 +501,9 @@ async function startUpdater() {
   else if ((built || feed) && !process.env.MORSE_FAKE) {
     try {
       const mod = await import("electron-updater");
-      autoUpdater = mod.autoUpdater || mod.default?.autoUpdater;
+      // On a Mac, Morse's own install step (app/mac-updater.js): Apple's updater
+      // needs a Developer ID signature that Morse's builds don't have.
+      autoUpdater = MAC ? createMacUpdater(mod, { log }) : mod.autoUpdater || mod.default?.autoUpdater;
       if (feed) { autoUpdater.forceDevUpdateConfig = !app.isPackaged; autoUpdater.setFeedURL({ provider: "generic", url: feed }); }
     } catch (e) { log("update", e?.message || e); autoUpdater = null; }
   }
@@ -514,16 +558,20 @@ function updateItems() {
 }
 
 // ---- lifecycle -------------------------------------------------------------
+// A step of quitting that waits on the service gets a deadline: a service
+// that went away (or stopped answering) mustn't keep Morse from quitting.
+const bounded = (p, ms) => Promise.race([Promise.resolve(p).catch(() => {}), sleep(ms)]);
+
 async function quit() {
   if (quitStarted) return;
   quitStarted = quitting = true;
   try { globalShortcut.unregisterAll(); } catch {}
-  await closeSession();
+  await bounded(closeSession(), 3000);
   updater?.stop();
   // An update that is ready installs as Morse quits, if the service can stop.
   try { await updater?.beforeQuit(); } catch (e) { log("update", e?.message || e); }
   parts?.destroy();
-  try { if (ownService) await ownService.stop(); } catch {}
+  try { if (ownService) await bounded(ownService.stop(), 5000); } catch {}
   client?.close();
   await telemetry.shutdown(2000).catch(() => {});
   quitDone = true;
@@ -540,7 +588,8 @@ app.whenReady().then(async () => {
   electronSession.defaultSession.setPermissionRequestHandler((_wc, _p, done) => done(false));
   wireIpc();
   parts = createPartsLayer({ BrowserWindow, screen, preload: PRELOAD, url: PARTS_URL, log,
-    onClick: ({ id, key }) => client.call("ui.click", { id, key }) });
+    onClick: ({ id, key }) => client.call("ui.click", { id, key }),
+    onAdjust: (change) => client.call("ui.adjust", change) });
   ensureOverlay(); // pre-created hidden, so the overlay paints fast on the shortcut
   tray = new Tray(markImage(MAC ? 16 : 22));
   tray.setToolTip("Morse");

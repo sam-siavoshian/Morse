@@ -9,6 +9,30 @@
 // When one of those changes, change the schema here too, or the agent is told
 // to send fields nobody reads.
 
+// The steps the overlay shows while Morse works (the plan tool).
+export const PLAN_MAX_STEPS = 7;
+export const PLAN_TITLE_MAX = 80;
+export const PLAN_STATES = ["done", "now", "next"];
+
+// A plan as the overlay may show it: 1 to PLAN_MAX_STEPS steps, each a short
+// line of plain text with a known state, and at most one step "now". Returns
+// null when nothing usable is left. Used on the tool's input and again by the
+// service before anything reaches the overlay.
+export function normalisePlan(steps) {
+  if (!Array.isArray(steps)) return null;
+  const out = [];
+  for (const st of steps.slice(0, PLAN_MAX_STEPS)) {
+    const title = typeof st?.title === "string"
+      ? st.title.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim().slice(0, PLAN_TITLE_MAX).trim()
+      : "";
+    if (!title) continue;
+    out.push({ title, state: PLAN_STATES.includes(st.state) ? st.state : "next" });
+  }
+  let now = false;
+  for (const st of out) { if (st.state === "now") { if (now) st.state = "next"; now = true; } }
+  return out.length ? out : null;
+}
+
 const str = (description, extra = {}) => ({ type: "string", description, ...extra });
 const int = (description) => ({ type: "integer", description });
 const PAGE = str("Which page: an id from web_pages, or a URL pattern such as 'chrome://settings*' (the first page that matches). Default: the page the person is looking at.");
@@ -23,7 +47,7 @@ const PART = {
   description:
     "One part of a mod. web: { kind:'web', css?, js?, deep?, where? }. native: { kind:'native', target:{kind:'export',symbol,module?} | " +
     "{kind:'signature',module,pattern} | {kind:'offset',module,offset}, action:{kind:'observe',onEnter?,onLeave?} | " +
-    "{kind:'replace',retType,argTypes,body} | {kind:'call',retType,argTypes,args,thread?,when?,every?,times?,undo?} }. ui: { kind:'ui', overlay:{ anchor?, elements:[{type:'button'|'panel'|'text'|'label'|'toggle'|'group',…}] } }. " +
+    "{kind:'replace',retType,argTypes,body} | {kind:'call',retType,argTypes,args,thread?,when?,every?,times?,undo?} }. ui: { kind:'ui', overlay:{ anchor?, elements:[{type:'button'|'panel'|'text'|'label'|'toggle'|'group'|'timer',…}] } }; a timer is { type:'timer', mode?:'stopwatch'|'countdown'|'clock', seconds? (countdown, 1-86400), label?, autostart? } and Morse keeps it ticking itself. The person can drag any ui part to another spot, and set a stopped countdown's time with − and +; Morse keeps both. " +
     "backend: { kind:'backend', feature:'<id>', dir?:'<folder in your workspace>' }.",
   properties: {
     kind: { type: "string", enum: ["web", "native", "ui", "backend"] },
@@ -60,12 +84,15 @@ export const TOOL_DEFS = [
     label: "Reading what this app is",
     description:
       "Facts about the app you are changing: name, kind (electron, native, browser…), version, process ids, " +
-      "platform and arch, and which adapters (web, native, ui) can operate on it, with the reason when one cannot.",
+      "platform and arch, which adapters (web, native, ui) can operate on it, with the reason when one cannot, and " +
+      "savedKeys: the names of keys the person saved for services like OpenAI (never their values), and forFeatures: " +
+      "what a feature can do here: transcribe (speech or sung audio to timed text, with a backend feature's " +
+      "'transcribe' capability) and appAudio (hearing the app's own sound as it plays, to transcribe it).",
     inputSchema: obj({}),
   },
   {
     name: "dossier",
-    label: "Reading what REA learned",
+    label: "Reading what Morse learned about this app",
     description:
       "What REA already learned about this app version. Sections: summary, components, js (modules, IPC, bridges, " +
       "routes, commands), native (exports, imports, classes, hookable candidates), evidence, limits, or all. " +
@@ -90,6 +117,25 @@ export const TOOL_DEFS = [
       root: str("CSS selector to start the outline from (default body)."),
       depth: int("Outline depth, 1-6 (default 3)."),
       props: { type: "array", items: { type: "string" }, description: "CSS properties to read (computed)." },
+    }),
+  },
+  {
+    name: "web_modules",
+    label: "Reading the app's code",
+    description:
+      "Search the app's own JavaScript, live, read-only: the place to find where the app gets its data (the request, " +
+      "service or store behind a view) so a feature can feed the app's own components instead of drawing lookalikes. " +
+      "With `query` (text, or a regex with regex:true): the modules (webpack) or scripts that contain it, each with " +
+      "short excerpts. With `module` (an id from a search): that module's source, 20,000 characters at a time from " +
+      "`offset`. Works even when the dossier found no JavaScript (code in .spa bundles or a V8 snapshot).",
+    inputSchema: obj({
+      query: str("Text to find, e.g. a URL piece, an error string, a data-testid or a query key."),
+      regex: { type: "boolean", description: "Treat query as a regular expression." },
+      caseSensitive: { type: "boolean", description: "Match case (default: no)." },
+      module: str("A module or script id from a search, to read its source."),
+      offset: int("Where to start reading a module's source (default 0)."),
+      limit: int("Most modules to return from a search, 1-50 (default 15)."),
+      page: PAGE,
     }),
   },
   {
@@ -252,7 +298,10 @@ export const TOOL_DEFS = [
       "schedules?:[{job, every:'5m'}], database?: true | {migrations:'migrations'}, permissions:{hosts:[], secrets:[], " +
       "capabilities:[]}, limits? }), handler.js (route exports (req, res, ctx), job exports (job, ctx)) and, for a " +
       "database, migrations/NNN_name.sql. The full contract is .reference/backend-README.md in your workspace. " +
-      "Returns { ok, id, permissions }; a failed deploy is an error listing every problem.",
+      "Returns { ok, id, permissions }; a failed deploy is an error listing every problem. A feature that needs a " +
+      "service's key lists it in permissions.secrets by the name in target_info's savedKeys (e.g. 'openai_api_key'), " +
+      "or a new lowercase name the person will be asked for; the person allows it once per feature, and the handler " +
+      "reads it with ctx.secrets.get(name). Never return, log or send a key anywhere but its own service.",
     inputSchema: obj({ dir: str("The feature folder, relative to your workspace.") }, ["dir"]),
   },
   {
@@ -305,6 +354,28 @@ export const TOOL_DEFS = [
     label: null,
     description: "Show the person one short progress line in the overlay, e.g. 'Found where the playlist is drawn'.",
     inputSchema: obj({ message: str("One plain sentence.") }, ["message"]),
+  },
+  {
+    name: "plan",
+    label: null,
+    description:
+      "Show the person your steps for this request in the overlay, in their words: 2 to 7 short steps made for this " +
+      "request, e.g. 'Find where Ghostty draws its window', 'Add a 5-minute countdown at the top right', 'Check it on " +
+      "screen'. Call it before you start work, and again each time a step starts or ends, with every step and its " +
+      "state: done only for what you really did, now for the one you are on, next for the rest. When a step turns out " +
+      "not to be needed, leave it out of the list rather than marking it done.",
+    inputSchema: obj({
+      steps: {
+        type: "array",
+        minItems: 1,
+        maxItems: PLAN_MAX_STEPS,
+        description: "Every step, in order.",
+        items: obj({
+          title: str(`A few plain words, at most ${PLAN_TITLE_MAX} characters.`),
+          state: str("done, now or next.", { enum: PLAN_STATES }),
+        }, ["title", "state"]),
+      },
+    }, ["steps"]),
   },
   {
     name: "ask_user",
@@ -493,7 +564,7 @@ export function safeStringify(value) {
 // neutralised so app text can't close its block early. Errors from them are
 // fenced too: an exception message can carry page text.
 export const APP_DATA_TOOLS = new Set([
-  "target_info", "dossier", "web_inspect", "web_eval", "web_pages", "web_open", "web_close", "web_program",
+  "target_info", "dossier", "web_inspect", "web_modules", "web_eval", "web_pages", "web_open", "web_close", "web_program",
   "native_inspect", "native_hook", "native_find_function", "native_function_code", "native_resolve",
   "native_call", "native_events", "ui_tree", "ui_act", "backend_call", "backend_logs",
   "workspace_read", "workspace_list",

@@ -8,6 +8,7 @@
 
 import Stripe from "npm:stripe@17.7.0";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.49.4";
+import { DEFAULT_RETURN_URL } from "./billing-core.js";
 
 export const env = (k: string): string => {
   const v = Deno.env.get(k);
@@ -22,8 +23,8 @@ export const stripe = () =>
 export const admin = (): SupabaseClient =>
   createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
 
-/** Where Stripe sends the person back after paying or cancelling. */
-export const returnUrl = () => Deno.env.get("MORSE_RETURN_URL") || "https://getmorse.vercel.app/";
+/** The site Stripe sends the person back to (checkoutUrls adds /paid after paying). */
+export const returnUrl = () => Deno.env.get("MORSE_RETURN_URL") || DEFAULT_RETURN_URL;
 
 export const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });

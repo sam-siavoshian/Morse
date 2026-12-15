@@ -20,6 +20,7 @@ import * as modsArea from "../../src/mods/index.js";
 import { runAgent } from "../../src/agent/index.js";
 import { wrapMods } from "../../src/service/compose.js";
 import { RpcError, RPC } from "../../src/service/errors.js";
+import { vault } from "../../src/keys/index.js";
 
 // ---------------------------------------------------------------- targets
 export function fakeTarget(over = {}) {
@@ -122,9 +123,20 @@ function makeAdapters(opts) {
           handles.add(handle);
           page(target).set(handle.id, part);
           log.push([name, "apply", part.css || part.js || part.kind]);
+          // A ui overlay part is on screen: the shell hears of it (and can move it, adjust below).
+          if (name === "ui" && part.overlay) listeners.overlay?.({ id: handle.id, visible: true, overlay: part.overlay, bounds: { x: 0, y: 0, width: 800, height: 600 }, region: { x: 0, y: 0, width: 100, height: 40 } });
           return { handle };
         },
-        async revert(handle) { handles.delete(handle); page(target).delete(handle.id); log.push([name, "revert"]); return true; },
+        // ui: the person moved an overlay part on screen (as src/adapters/ui adjust does).
+        adjust(id, change) {
+          const part = page(target).get(id);
+          if (!part?.overlay) throw Object.assign(new Error("that overlay isn't shown any more"), { code: "gone" });
+          const next = { ...part, overlay: { ...part.overlay, ...(change.offset && { offset: change.offset }) } };
+          page(target).set(id, next);
+          listeners.overlay?.({ id, visible: true, overlay: next.overlay, bounds: { x: 0, y: 0, width: 800, height: 600 }, region: { x: 0, y: 0, width: 100, height: 40 } });
+          return change;
+        },
+        async revert(handle) { handles.delete(handle); page(target).delete(handle.id); if (name === "ui") listeners.overlay?.({ id: handle.id, visible: false }); log.push([name, "revert"]); return true; },
         async detach() {
           if (detached) return; detached = true; detaches++;
           for (const h of handles) page(target).delete(h.id);
@@ -151,6 +163,7 @@ function makeBackend() {
   let running = false;
   const features = new Set();
   const secrets = {};
+  const refreshed = { n: 0 };
   const ensureRunning = async () => { running = true; return { url: "http://127.0.0.1:8808", token: "tok", mode: "node", port: 8808 }; };
   return {
     ensureRunning,
@@ -158,8 +171,11 @@ function makeBackend() {
     async stop() { running = false; },
     async deployFeature(dir) { await ensureRunning(); const id = path.basename(String(dir)); features.add(id); return { ok: true, id }; },
     async removeFeature(id) { features.delete(id); return { ok: true }; },
-    async setSecrets(values) { Object.assign(secrets, values); return { changed: true }; },
+    // Like the real manager: typed keys go to the person's vault (a test home).
+    async setSecrets(values) { Object.assign(secrets, values); for (const [k, v] of Object.entries(values)) await vault().set(k, v); return { changed: true }; },
+    async refreshKeys() { refreshed.n++; return { sent: running }; },
     _secrets: secrets,
+    _refreshed: refreshed,
     async features() { return [...features].map((id) => ({ id, title: id, state: "idle" })); },
     async logs() { return [{ text: "hello" }]; },
     async call(feature, p) { return { status: 200, contentType: "application/json", body: { feature, path: p } }; },
@@ -226,22 +242,30 @@ export function appScript(opts = {}) {
     const css = r.includes("header") ? "header{opacity:.5}" : ".sidebar{display:none}";
     const steps = [];
     if (r.includes("ask")) steps.push(() => reply(tool("ask_user", { question: "Which sidebar — the left one or the right one?", choices: ["Left", "Right"] })));
-    steps.push(() => reply(tool("report", { message: "Found the sidebar" }), tool("web_inspect", { selector: ".sidebar", fields: ["styles"] })));
+    steps.push(() => reply(tool("plan", { steps: [{ title: "Find the sidebar", state: "now" }, { title: "Hide it", state: "next" }, { title: "\u0007", state: "done" }] }),
+      tool("report", { message: "Found the sidebar" }), tool("web_inspect", { selector: ".sidebar", fields: ["styles"] })));
     if (r.includes("backend")) {
       steps.push(() => reply(tool("workspace_write", { path: "csv-export/feature.json", content: JSON.stringify({ id: "csv-export", title: "CSV export", routes: [] }) })));
       steps.push(() => reply(tool("backend_deploy_feature", { dir: "csv-export" })));
     }
     // A feature that asks for a site and a key ("weather"), and later one more site ("more"); "radar" asks for one site.
-    for (const id of ["weather", "radar"]) {
+    // ...and "translate" asks for the OpenAI key the person may have saved.
+    // ...and "lyrics" asks to hear the app (app_audio).
+    for (const id of ["weather", "radar", "translate", "lyrics"]) {
       if (!r.includes(id)) continue;
       const permissions = id === "weather"
         ? { hosts: ["api.weather.example", ...(r.includes("more") ? ["tiles.weather.example"] : [])], secrets: ["weather_key"] }
+        : id === "translate" ? { hosts: ["api.openai.com"], secrets: ["openai_api_key"] }
+        : id === "lyrics" ? { capabilities: ["transcribe", "app_audio"] }
         : { hosts: ["radar.example"] };
-      steps.push(() => reply(tool("workspace_write", { path: `${id}/feature.json`, content: JSON.stringify({ id, title: id === "weather" ? "Weather" : "Radar", routes: [], permissions }) })));
+      const title = { weather: "Weather", radar: "Radar", translate: "Translate", lyrics: "Synced lyrics" }[id];
+      steps.push(() => reply(tool("workspace_write", { path: `${id}/feature.json`, content: JSON.stringify({ id, title, routes: [], permissions }) })));
       steps.push(() => reply(tool("backend_deploy_feature", { dir: id })));
     }
     if (r.includes("twice")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "first{}" }] })));
-    steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css }, ...(r.includes("backend") ? [{ kind: "backend", feature: "csv-export" }] : [])] })));
+    // "timer": a bar Morse draws over the app (a ui overlay part), which the person can move.
+    if (r.includes("timer")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "ui", overlay: { anchor: "top-right", elements: [{ type: "timer", id: "tea", mode: "countdown", seconds: 300 }] } }] })));
+    else steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css }, ...(r.includes("backend") ? [{ kind: "backend", feature: "csv-export" }] : [])] })));
     if (r.includes("slow")) steps.push(async () => { await opts.gate; return reply(tool("mod_preview", { parts: [{ kind: "web", css: "late{}" }] })); });
     if (r.includes("name it")) steps.push(() => reply(tool("mod_save", { title: "Hide the sidebar for good" })));
     steps.push(() => say(results.some((x) => x.error) ? `I couldn't: ${results.find((x) => x.error).text}` : "I hid the sidebar.\n\nIt's live now."));

@@ -103,6 +103,13 @@ function routeOverlayText(tx, sessions) {
 
 // { ok, failures:[{ adapter, index, error }] }. `sessions` defaults to the ones
 // the transaction was applied with.
+// Which of the mod's parts an applied adapter handle came from, or -1.
+export function partIndexOf(tx, adapter, handleId) {
+  if (typeof handleId !== "string") return -1;
+  const hit = (tx?.parts || []).find((p) => p.adapter === adapter && p.handle?.id === handleId);
+  return hit ? hit.index : -1;
+}
+
 export async function revertTransaction(tx, sessions) {
   if (!tx || !Array.isArray(tx.parts)) return { ok: false, failures: [{ error: "not a transaction from applyMod" }] };
   if (tx.parts.some(p => !p || !p.handle || !p.adapter)) return { ok: false, failures: [{ error: "that is a mod, not the transaction applyMod returned; nothing was reverted" }] };

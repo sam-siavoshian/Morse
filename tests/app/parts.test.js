@@ -111,3 +111,74 @@ test("the parts layer: a window per app window that never takes the keyboard, sh
   layer.reset([]);
   assert.equal(e.made[1].destroyed, true, "reset to nothing on screen clears every window");
 });
+
+test("dragging a part: it follows the OS pointer (not the page), stays in the app's window, and the spot goes to the service", async () => {
+  const e = fakeElectron();
+  const adjusts = [];
+  let pointer = { x: 500, y: 300 }, tick = null, stopped = 0, clock = 0;
+  const layer = createPartsLayer({ ...e, preload: "/p.cjs", url: "u", platform: "darwin", log: () => {},
+    onClick: async () => ({ ok: true }), onAdjust: async (c) => { adjusts.push(c); },
+    cursor: () => pointer, every: (fn) => { tick = fn; return () => { stopped++; tick = null; }; }, now: () => clock });
+  const p = { ...part("a", { x: 900, y: 100, width: 200, height: 48 }), overlay: { ...overlay, offset: { x: -10, y: 0 } } };
+  layer.update(p);
+  const w = e.made[0];
+  const settle = () => new Promise((r) => setImmediate(r));
+
+  // A press that doesn't move is a click, not a drag: nothing is sent.
+  layer.drag(w.webContents, { id: "a", phase: "start" });
+  assert.equal(layer.dragging, "a");
+  pointer = { x: 501, y: 301 }; tick();
+  layer.drag(w.webContents, { id: "a", phase: "end" });
+  await settle();
+  assert.equal(adjusts.length, 0);
+  assert.equal(stopped, 1, "the pointer is no longer read");
+
+  // A real drag: the part follows; past the window's edge it stops there.
+  pointer = { x: 500, y: 300 };
+  layer.drag(w.webContents, { id: "a", phase: "start" });
+  pointer = { x: 300, y: 420 }; tick();
+  assert.equal(w.bounds.x, 700 - PARTS_PAD, "moved with the pointer");
+  assert.equal(w.bounds.y, 220 - PARTS_PAD);
+  pointer = { x: 2000, y: 420 }; tick();
+  assert.equal(w.bounds.x, 1000 - PARTS_PAD, "kept inside the app's window (1200 wide)");
+  pointer = { x: 450, y: 350 };
+  layer.drag(w.webContents, { id: "a", phase: "end" });
+  await settle();
+  assert.deepEqual(adjusts, [{ id: "a", offset: { x: -60, y: 50 } }], "the offset from its anchor's spot, where it was let go");
+  assert.equal(layer.dragging, null);
+
+  // Only the window that draws the part can start a drag, only for its parts; junk is ignored.
+  layer.drag({ other: true }, { id: "a", phase: "start" });
+  layer.drag(w.webContents, { id: "someone-else", phase: "start" });
+  layer.drag(w.webContents, { id: 5, phase: "start" });
+  layer.drag(w.webContents, { id: "a", phase: "fly" });
+  assert.equal(layer.dragging, null);
+
+  // A drag the page never ends stops by itself, and saves nothing.
+  layer.drag(w.webContents, { id: "a", phase: "start" });
+  pointer = { x: 600, y: 300 }; tick();
+  clock = 61_000; tick();
+  assert.equal(layer.dragging, null);
+  await settle();
+  assert.equal(adjusts.length, 1);
+});
+
+test("a countdown's new length: only for a part that window draws, only a sane number of seconds", async () => {
+  const e = fakeElectron();
+  const adjusts = [];
+  const layer = createPartsLayer({ ...e, preload: "/p.cjs", url: "u", platform: "linux", onClick: async () => ({ ok: true }), onAdjust: async (c) => { adjusts.push(c); } });
+  layer.update(part("a", { x: 0, y: 0, width: 200, height: 48 }));
+  const w = e.made[0];
+  await layer.set(w.webContents, { id: "a", key: "tea", seconds: 420 });
+  for (const bad of [{ id: "a", key: "tea", seconds: 0 }, { id: "a", key: "tea", seconds: 86401 }, { id: "a", key: "tea", seconds: 1.5 }, { id: "a", key: "", seconds: 60 },
+    { id: "a", key: "x".repeat(201), seconds: 60 }, { id: "b", key: "tea", seconds: 60 }, { id: "a", seconds: 60 }]) await layer.set(w.webContents, bad);
+  await layer.set({ other: true }, { id: "a", key: "tea", seconds: 60 });
+  assert.deepEqual(adjusts, [{ id: "a", timer: { key: "tea", seconds: 420 } }]);
+});
+
+test("toScreenDelta: a pointer move in DIPs to the units window bounds are in", async () => {
+  const { toScreenDelta } = await import("../../app/parts.js");
+  assert.deepEqual(toScreenDelta({}, { x: 0, y: 0 }, { x: 10, y: -4 }, "darwin"), { x: 10, y: -4 });
+  assert.deepEqual(toScreenDelta({ getDisplayNearestPoint: () => ({ scaleFactor: 2 }) }, { x: 0, y: 0 }, { x: 10, y: -4 }, "linux"), { x: 20, y: -8 });
+  assert.deepEqual(toScreenDelta({ dipToScreenPoint: (p) => ({ x: p.x * 1.5, y: p.y * 1.5 }) }, { x: 100, y: 100 }, { x: 10, y: 10 }, "win32"), { x: 15, y: 15 });
+});

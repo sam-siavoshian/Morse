@@ -66,3 +66,12 @@ test("cli: status reports when Morse is not running, then when it is", async () 
     for (let i = 0; i < 5; i++) { try { await fs.rm(home, { recursive: true, force: true }); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
   }
 });
+
+test("cli: a feature's permission is said in full, hearing the app included", async () => {
+  const { describePermission } = await import("../../src/service/cli.js");
+  assert.equal(
+    describePermission({ kind: "feature", feature: "Synced lyrics", hosts: ["api.openai.com"], secrets: ["openai_api_key"], saved: ["openai_api_key"], labels: { openai_api_key: "OpenAI key" }, hear: { app: "Spotify", words: "Hear Spotify's sound while this feature is on" } }),
+    "Synced lyrics wants to connect to api.openai.com; use your OpenAI key (saved); hear Spotify's sound while this feature is on.",
+  );
+  assert.equal(describePermission({ kind: "feature", feature: "Notes" }), "Notes wants to run on the Morse server.");
+});

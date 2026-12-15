@@ -112,13 +112,14 @@ New accounts get 250 free credits. Free and promotional credits have no cash val
 
 - A monthly plan renews each month and charges your payment method at the start of each period until you cancel.
 - Each plan includes the credits shown when you choose it.
-- Plan credits that you don't use in a month carry over to the next month, up to one month's worth of your plan's credits, while the plan stays active. Plan credits older than that expire.
+- Plan credits that you don't use in a month stay in your balance. [OWNER TO CONFIRM: the earlier draft said unused plan credits expire after one month; Morse keeps one balance and nothing expires.]
+- If you change plans in the middle of a month, you pay for the new plan's share of the month and get the same share of its credits.
 
 ### Credit packs
 
 - Credit packs are prepaid. You pay first, then use the credits.
 - Pack credits don't expire while your account is open.
-- Morse uses up credits in this order: free credits, then plan credits, then pack credits.
+- All your credits, free, plan and pack, are one balance, and a request uses that balance. [OWNER TO CONFIRM: the earlier draft said free credits are used first, then plan, then pack; Morse keeps one balance, so there is no order.]
 
 ### Payments
 
@@ -137,6 +138,7 @@ Morse may change the price of plans and packs. Morse will tell you at least 30 d
 - **Unused packs.** You can get a refund for a credit pack within 14 days of buying it, if none of its credits have been used.
 - **Billing mistakes.** If Morse charged you by mistake, or charged credits for a request that failed because of a fault on Morse's side, tell Morse at [CONTACT EMAIL] within 60 days and Morse will correct it, with a refund or with credits.
 - **Plans.** Plan payments are not refunded for a part of a month, or for plan credits you didn't use.
+- **What a refund takes back.** When a payment is refunded, in full or in part, Morse takes back the same share of the credits that payment added. A refund of half a payment takes back half its credits. If your balance doesn't cover them, it goes below zero, and you can't use Morse's models until it is above zero again.
 - **Your legal rights.** If you are a consumer in the EU or UK, you may have a right to withdraw from a purchase within 14 days. When you start using credits or a plan straight after buying, you ask Morse to start providing the service in that period and accept that you lose that right once the service is fully provided.
 
 ## 10. Cancelling

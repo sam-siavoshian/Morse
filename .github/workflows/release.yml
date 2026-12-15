@@ -1,17 +1,21 @@
 name: Release
 
-# Builds the Morse app for macOS, Windows and Linux, and uploads the packages
-# and the latest*.yml files the app checks for updates to the update feed.
+# Builds the Morse app for macOS, Windows and Linux and publishes it as the
+# GitHub release v<version>: the packages, the latest*.yml files the app checks
+# for updates, and SHA256SUMS for the install scripts. Apps update from the
+# newest release (app/electron-builder.config.cjs); the install scripts
+# (site/install.sh, site/install.ps1) download from it.
 # Runs on a version tag (v2.0.1) or by hand, never on a pull request.
-# docs/dev/releasing.md says how to cut a release and what to set up.
+# docs/dev/releasing.md says how to cut a release.
 #
-# Settings (repository Settings → Secrets and variables → Actions):
-#   variables  MORSE_UPDATE_URL   the feed: the https:// folder the app reads
-#              FEED_S3_BUCKET, FEED_S3_PREFIX, FEED_S3_ENDPOINT, FEED_S3_REGION
-#   secrets    FEED_S3_ACCESS_KEY_ID, FEED_S3_SECRET_ACCESS_KEY   write access to the feed
+# Secrets (repository Settings → Secrets and variables → Actions), all optional:
+#              MORSE_MAC_SIGN_P12, MORSE_MAC_SIGN_PASSWORD         Morse's own Mac certificate (self-signed)
 #              MAC_CSC_LINK, MAC_CSC_KEY_PASSWORD                  Developer ID Application certificate
 #              APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID  notarization
 #              WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD                  Windows code signing certificate
+# Without the signing secrets the packages are unsigned. They install with the
+# install scripts and update themselves; a downloaded installer asks for
+# permission first.
 
 on:
   push:
@@ -19,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       upload:
-        description: "Upload to the update feed (off: build only, the packages stay on the run)"
+        description: "Publish as the GitHub release (off: build only, the packages stay on the run)"
         type: boolean
         default: false
 
@@ -43,14 +47,18 @@ jobs:
         name: app/package.json, src/service/version.js and the tag say the same version
         shell: bash
         env:
-          FEED: ${{ vars.MORSE_UPDATE_URL }}
+          MORSE_SUPABASE_URL: ${{ vars.MORSE_SUPABASE_URL }}
+          MORSE_SUPABASE_ANON_KEY: ${{ vars.MORSE_SUPABASE_ANON_KEY }}
+          MORSE_CLOUD_URL: ${{ vars.MORSE_CLOUD_URL }}
         run: |
           app=$(node -p "require('./app/package.json').version")
           svc=$(node --input-type=module -e "import('./src/service/version.js').then(m => console.log(m.VERSION))")
           echo "app $app, service $svc, ref $GITHUB_REF_NAME"
           [ "$app" = "$svc" ] || { echo "::error::app/package.json ($app) and src/service/version.js ($svc) differ"; exit 1; }
           if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$app" ]; then echo "::error::tag $GITHUB_REF_NAME isn't v$app"; exit 1; fi
-          case "$FEED" in https://*) ;; *) echo "::error::set the MORSE_UPDATE_URL variable to the feed's https:// address"; exit 1;; esac
+          # A package that can't sign in or reach Morse's server is no release.
+          for v in MORSE_SUPABASE_URL MORSE_CLOUD_URL; do case "${!v}" in https://*) ;; *) echo "::error::set the $v variable to its https:// address"; exit 1;; esac; done
+          [ -n "$MORSE_SUPABASE_ANON_KEY" ] || { echo "::error::set the MORSE_SUPABASE_ANON_KEY variable (the project's anon key)"; exit 1; }
           echo "version=$app" >> "$GITHUB_OUTPUT"
 
   build:
@@ -77,9 +85,17 @@ jobs:
         working-directory: app
         shell: bash
         env:
-          MORSE_UPDATE_URL: ${{ vars.MORSE_UPDATE_URL }}
-          GH_TOKEN: ""                       # electron-builder never publishes; scripts/upload-feed.mjs does
-          # macOS: signing and notarization. Empty secrets leave the package unsigned.
+          # Where the app signs in and runs Morse's models (config/services.json, src/shared/services.js).
+          # Public values: the anon key is a publishable key.
+          MORSE_SUPABASE_URL: ${{ vars.MORSE_SUPABASE_URL }}
+          MORSE_SUPABASE_ANON_KEY: ${{ vars.MORSE_SUPABASE_ANON_KEY }}
+          MORSE_CLOUD_URL: ${{ vars.MORSE_CLOUD_URL }}
+          GH_TOKEN: ""                       # electron-builder never publishes; scripts/publish-release.mjs does
+          # macOS: Morse's own certificate (app/scripts/sign-mac.cjs), so macOS
+          # keeps people's permissions across updates and updates are pinned to it.
+          MORSE_MAC_SIGN_P12: ${{ runner.os == 'macOS' && secrets.MORSE_MAC_SIGN_P12 || '' }}
+          MORSE_MAC_SIGN_PASSWORD: ${{ runner.os == 'macOS' && secrets.MORSE_MAC_SIGN_PASSWORD || '' }}
+          # Or a Developer ID: signing and notarization. Empty secrets leave the package unsigned.
           CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
           CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -104,13 +120,15 @@ jobs:
           retention-days: 30
 
   publish:
-    name: Upload to the update feed
+    name: Publish the GitHub release
     needs: [check, build]
     if: github.event_name == 'push' || inputs.upload
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Add required reviewers to this environment (Settings → Environments) to approve each release by hand.
     environment: release
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -121,20 +139,15 @@ jobs:
           pattern: morse-${{ needs.check.outputs.version }}-*
           path: release
           merge-multiple: true
-      - name: Upload (packages first, latest*.yml last)
+      - name: Publish (a draft with every file, then published and marked latest)
         env:
-          FEED_S3_BUCKET: ${{ vars.FEED_S3_BUCKET }}
-          FEED_S3_PREFIX: ${{ vars.FEED_S3_PREFIX }}
-          FEED_S3_ENDPOINT: ${{ vars.FEED_S3_ENDPOINT }}
-          AWS_REGION: ${{ vars.FEED_S3_REGION || 'auto' }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.FEED_S3_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.FEED_S3_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           ls -la release
-          node app/scripts/upload-feed.mjs release
+          node app/scripts/publish-release.mjs release
       - name: Check the feed answers with this version
         env:
-          FEED: ${{ vars.MORSE_UPDATE_URL }}
+          FEED: https://github.com/sam-siavoshian/Morse/releases/latest/download
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           for f in latest.yml latest-mac.yml latest-linux.yml; do
@@ -142,3 +155,4 @@ jobs:
             echo "$f: $got"
             [ "$got" = "$VERSION" ] || { echo "::error::$f says $got, not $VERSION"; exit 1; }
           done
+          for f in SHA256SUMS; do curl -fsSL "${FEED%/}/$f" >/dev/null || { echo "::error::$f isn't in the release"; exit 1; }; done

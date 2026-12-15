@@ -2,12 +2,16 @@
 // the management API, the per-feature event feed, and routing to features.
 // The same code runs as `node backend/server.js` and inside the Docker image.
 //
+//   GET    /proof?n=<hex>              no token: { proof: HMAC(token, nonce + instance) }, so the
+//                                       manager knows the server is its own before sending anything
 //   GET    /health                     { ok, version, pid, uptimeMs, features, transcribe }
 //   GET    /features                   every feature with state, routes, jobs, limits, lastError
 //   PUT    /features/:id[?dryRun=1]    deploy { files } (dryRun: validate only)
 //   DELETE /features/:id               unload; delete its code and all its data
 //   GET    /features/:id/logs[?limit]  recent log lines
 //   GET    /features/:id/jobs[?state]  its jobs
+//   PUT    /keys                       { features: { id: { name: value } } }: the saved keys the
+//                                       person allowed each feature, held in memory only
 //   GET    /f/:id/_morse/events        pushes from ctx.push: long-poll JSON, or SSE
 //   ANY    /f/:id/<path>               the feature's own routes
 
@@ -16,19 +20,24 @@ import { promises as fs } from "node:fs";
 import { Registry } from "./registry.js";
 import { Scheduler } from "./scheduler.js";
 import { ServerDb } from "./store.js";
-import { guard } from "./auth.js";
+import { guard, hostOk, originOk } from "./auth.js";
+import crypto from "node:crypto";
 import { transcribeStatus } from "./transcribe.js";
 import { RESERVED_SEGMENT } from "./manifest.js";
 
 export const VERSION = "2.1.1";
 const MGMT_BODY_CAP = 32 * 1024 * 1024;
+const KEYS_BODY_CAP = 1024 * 1024;
 const MAX_WAIT_MS = 30_000;
 const SSE_HEARTBEAT_MS = 15_000;
 // Headers never forwarded to a feature: the token is the server's, not the feature's.
 const STRIP_REQ_HEADERS = new Set(["authorization", "proxy-authorization"]);
 
 export async function createServer(config) {
-  const log = config.log || (() => {});
+  const rawLog = config.log || (() => {});
+  // Nothing this server writes down carries a key (registry.redact).
+  const log = (line) => rawLog(registry ? registry.redact(String(line)) : String(line));
+  let registry = null;
   await fs.mkdir(config.featuresDir, { recursive: true });
   const db = new ServerDb(config.dataDir);
   const waiters = new Map(); // feature id -> Set<fn(event)>
@@ -39,7 +48,7 @@ export async function createServer(config) {
     return () => { waiters.get(id)?.delete(fn); };
   };
   let scheduler;
-  const registry = new Registry({
+  registry = new Registry({
     featuresDir: config.featuresDir, dataDir: config.dataDir, db,
     secrets: config.secrets, transcribeCfg: config.transcribeCfg, env: config.env, log, lookup: config.lookup,
     onPush: notify, onJobsChanged: () => scheduler?.wake(),
@@ -59,6 +68,15 @@ export async function createServer(config) {
   });
 
   async function handle(req, res) {
+    // The one route without the token: proof that this server holds it,
+    // HMAC(token, "morse-proof:" + nonce + ":" + instance), for the manager
+    // to check before it sends the token or any key (src/backend/index.js proven).
+    if (req.method === "GET" && req.url.startsWith("/proof?")) {
+      if (!hostOk(req) || !originOk(req)) { req.resume(); return sendJson(res, 403, { error: "forbidden" }); }
+      const n = new URL(req.url, "http://127.0.0.1").searchParams.get("n") || "";
+      if (!/^[0-9a-f]{32,128}$/.test(n)) return sendJson(res, 400, { error: "n must be 32 to 128 hex characters" });
+      return sendJson(res, 200, { proof: crypto.createHmac("sha256", config.token).update(`morse-proof:${n}:${config.instance}`).digest("hex") });
+    }
     const denied = guard(req, config.token);
     if (denied) { req.resume(); return sendJson(res, denied.status, { error: denied.error }); }
     const url = new URL(req.url, "http://127.0.0.1");
@@ -73,6 +91,14 @@ export async function createServer(config) {
       });
     }
     if (req.method === "GET" && url.pathname === "/features") return sendJson(res, 200, { features: registry.list() });
+    if (req.method === "PUT" && url.pathname === "/keys") {
+      let body;
+      try { body = JSON.parse((await readBody(req, KEYS_BODY_CAP)).toString("utf8")); }
+      catch (e) { return sendJson(res, e.status || 400, { ok: false, error: e.status ? e.message : "body must be JSON" }); }
+      const n = registry.setKeys(body?.features);
+      if (n == null) return sendJson(res, 400, { ok: false, error: "features must be { id: { name: value } }" });
+      return sendJson(res, 200, { ok: true, features: n });
+    }
 
     if (parts[0] === "features" && parts[1]) {
       const id = parts[1];

@@ -26,6 +26,9 @@ export const refuse = {
   stepRate: () => r(429, "step_rate", "Morse is taking steps faster than your account allows. Try again in a minute.", { retryAfter: 60 }),
   concurrent: (n) => r(429, "concurrent", `You already have ${n} requests running. Wait for one to finish or stop it, then try again.`, { retryAfter: 30 }),
   maxSteps: (n) => r(429, "max_steps", `This request reached its limit of ${n} steps. Start a new request to keep going.`),
+  maxSummaries: (n) => r(429, "max_summaries", `This request summarized its earlier work ${n} times, its limit. Start a new request to keep going.`),
+  noRun: () => r(409, "no_run", "This step belongs to a request that hasn't started. Send your request again."),
+  summaryRate: () => r(429, "summary_rate", "Morse is summarizing faster than your account allows. Try again in a minute.", { retryAfter: 60 }),
   maxRunCredits: (n) => r(429, "max_request_credits", `This request reached its limit of ${n} credits. Start a new request to keep going.`),
   daily: (n, kind) => r(429, "daily_credits", kind === "newAccount"
     ? `New accounts can use ${n} credits on their first day. You've used them. Try again tomorrow.`

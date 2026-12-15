@@ -13,7 +13,8 @@
 // session's preview or the watcher's saved mod): every overlay event goes to
 // onOverlay (the service broadcasts it as ui.overlay for the shell to draw),
 // the ones on screen are listed by overlays(), and a click the shell reports
-// is routed to the attachment that owns the overlay (click()).
+// is routed to the attachment that owns the overlay (click()), as is a move or
+// a countdown's new length (adjust()).
 export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, onClick = () => {} }) {
   const pool = new Map(); // key -> { promise, refs }
   const shown = new Map(); // overlay id -> { session, targetId, payload }
@@ -74,9 +75,18 @@ export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, 
     return o.session.click(overlayId, key);
   }
 
+  // The person moved a part on screen, or set a countdown's length: the owning ui session changes it.
+  function adjust(overlayId, change) {
+    const o = shown.get(overlayId);
+    if (!o) throw Object.assign(new Error("That overlay isn't shown any more"), { code: "gone" });
+    if (typeof o.session.adjust !== "function") throw new Error("This part can't be moved");
+    return o.session.adjust(overlayId, change);
+  }
+
   return {
     acquire,
     click,
+    adjust,
     overlays: () => [...shown.values()].map((o) => ({ targetId: o.targetId, ...o.payload })),
     get size() { return pool.size; },
   };

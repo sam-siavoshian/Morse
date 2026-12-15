@@ -8,6 +8,7 @@ import path from "node:path";
 import { paths } from "../shared/paths.js";
 import { isMain } from "../shared/is-main.js";
 import { lockDownHome } from "../shared/private.js";
+import { applyServices } from "../shared/services.js";
 import { createService, VERSION } from "./service.js";
 import { createSettings } from "./settings.js";
 import { createTelemetry } from "../telemetry/index.js";
@@ -32,6 +33,10 @@ export async function startDaemon({ composition, log, telemetry } = {}) {
     write(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" "));
     if (process.env.MORSE_DEBUG) console.error("[morse]", ...a);
   });
+
+  // The account service and Morse's server: from the package's
+  // config/services.json, or the environment while developing.
+  applyServices({ log: logger });
 
   // Usage and crash reports follow the person's switch from the first event.
   const settings = createSettings();
