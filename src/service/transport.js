@@ -70,8 +70,7 @@ function readLine(sock, ms) {
   });
 }
 
-async function writeKey(keyPath) {
-  const key = crypto.randomBytes(32).toString("hex");
+async function writeKey(keyPath, key) {
   await fs.unlink(keyPath).catch(() => {}); // never write through something planted there
   const fh = await fs.open(keyPath, "wx", 0o600);
   try { await fh.writeFile(key); } finally { await fh.close(); }
@@ -129,8 +128,20 @@ export function probe(socketPath, { timeout = 800 } = {}) {
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
 const running = (msg = "A Morse service is already running.") => Object.assign(new Error(msg), { code: "ALREADY_RUNNING" });
 
+// Locks this process holds or is taking. A lock file with our own pid is
+// stale (an earlier process that had the same pid) unless it is in here.
+const held = new Set();
+
 // Take the lock, or throw ALREADY_RUNNING. Returns release().
 export async function acquireLock(lockPath, socketPath) {
+  const id = path.resolve(lockPath);
+  if (held.has(id)) throw running();
+  held.add(id);
+  try { return await takeLock(lockPath, socketPath, id); }
+  catch (e) { held.delete(id); throw e; }
+}
+
+async function takeLock(lockPath, socketPath, id) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const fh = await fs.open(lockPath, "wx", 0o600);
@@ -140,6 +151,7 @@ export async function acquireLock(lockPath, socketPath) {
         // Remove the lock only while it is still ours.
         const pid = Number(await fs.readFile(lockPath, "utf8").catch(() => ""));
         if (pid === process.pid) await fs.unlink(lockPath).catch(() => {});
+        held.delete(id);
       };
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
@@ -180,7 +192,12 @@ export async function listen(socketPath, onConnection, { lockPath = WIN ? null :
         await fs.unlink(socketPath);
       }
     }
-    const key = await writeKey(keyPathFor(socketPath));
+    // The key is written by the daemon that holds the socket. With a lock
+    // (macOS, Linux) that is already us. On Windows the pipe itself is the
+    // lock, so the key is written once the pipe is ours: a daemon that loses
+    // the race must not replace the winner's key.
+    const key = crypto.randomBytes(32).toString("hex");
+    if (!WIN) await writeKey(keyPathFor(socketPath), key);
     const server = net.createServer({ allowHalfOpen: false }, (sock) => {
       sock.on("error", () => {});
       serverHandshake(sock, key).then((rest) => {
@@ -193,6 +210,10 @@ export async function listen(socketPath, onConnection, { lockPath = WIN ? null :
       server.listen(endpoint(socketPath), () => { server.removeAllListeners("error"); resolve(); });
     });
     server.on("error", (e) => log("socket", e?.message || e));
+    if (WIN) {
+      try { await writeKey(keyPathFor(socketPath), key); }
+      catch (e) { await new Promise((r) => server.close(() => r())); throw e; }
+    }
     if (!WIN) await fs.chmod(socketPath, 0o600);
     let closed = false;
     return {

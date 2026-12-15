@@ -66,7 +66,18 @@ export function prepareLockDown() {
 
   module.registerHooks({
     resolve(specifier, context, next) {
-      const r = next(specifier, context);
+      let r;
+      try { r = next(specifier, context); }
+      catch (e) {
+        // Nothing is there (Windows has no /etc/hostname), but a path that
+        // leaves the folder is refused for that, not reported as missing.
+        if (root != null && context.parentURL && /^(\.{1,2}\/|\/|file:)/.test(specifier)) {
+          let url = null;
+          try { url = new URL(specifier, context.parentURL).href; } catch {}
+          if (url && !url.startsWith(root)) throw refuse(`"${specifier}" (outside its folder)`);
+        }
+        throw e;
+      }
       if (root != null && !allowedUrl(r.url, root)) {
         const name = String(r.url).replace(/^node:/, "");
         throw refuse(module.isBuiltin?.(name) ? `"node:${name}"` : `"${specifier}" (outside its folder)`, WAY[name]);

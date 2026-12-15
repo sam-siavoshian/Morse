@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { createPeer } from "../../src/service/jsonrpc.js";
-import { listen, probe } from "../../src/service/transport.js";
+import { listen, probe, connectAuthed } from "../../src/service/transport.js";
 import { createSettings, validHotkey } from "../../src/service/settings.js";
 import { doctor } from "../../src/service/doctor.js";
 import { installLoginItem } from "../../src/service/cli.js";
@@ -112,6 +112,12 @@ test("transport: one daemon at a time; a killed daemon's socket and lock are rec
   assert.equal(await probe(sock), true);
   await second.close();
 
+  // A lock left with our own pid, by an earlier process that had it, is stale too.
+  await fs.writeFile(sock + ".lock", String(process.pid));
+  const third = await listen(sock, (s) => s.end());
+  assert.equal(await probe(sock), true);
+  await third.close();
+
   // Something that isn't a socket is not deleted.
   await fs.writeFile(sock, "data");
   await assert.rejects(listen(sock, () => {}), /not a socket/);
@@ -119,15 +125,58 @@ test("transport: one daemon at a time; a killed daemon's socket and lock are rec
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test("transport: two daemons starting at the same moment, exactly one wins", async () => {
+test("transport: two daemons starting at the same moment, exactly one wins", async (t) => {
   const dir = await tmp("morse-race-");
   const sock = path.join(dir, "r.sock");
   const results = await Promise.allSettled([listen(sock, () => {}), listen(sock, () => {}), listen(sock, () => {})]);
   const won = results.filter((r) => r.status === "fulfilled");
+  // Close every winner even when a check below fails, so nothing keeps the file running.
+  t.after(async () => {
+    for (const w of won) await w.value.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
   assert.equal(won.length, 1);
-  assert.ok(results.filter((r) => r.status === "rejected").every((r) => r.reason.code === "ALREADY_RUNNING"));
-  await won[0].value.close();
-  await fs.rm(dir, { recursive: true, force: true });
+  const lost = results.filter((r) => r.status === "rejected");
+  assert.ok(lost.every((r) => r.reason.code === "ALREADY_RUNNING"), lost.map((r) => r.reason.code || r.reason.message).join(", "));
+});
+
+// The same race between three processes, as when the app and the CLI both
+// start the service. Only the winner writes the connection key, so a client
+// can still prove itself to the daemon that runs.
+test("transport: three daemon processes starting at once: one wins and its key is the one on disk", async (t) => {
+  const dir = await tmp("morse-race-proc-");
+  const sock = path.join(dir, "r.sock");
+  const transport = new URL("../../src/service/transport.js", import.meta.url).href;
+  const code = `
+    import { listen } from ${JSON.stringify(transport)};
+    import readline from "node:readline";
+    const lines = readline.createInterface({ input: process.stdin });
+    let server = null;
+    lines.on("line", async (l) => {
+      if (l !== "go") return;
+      try { server = await listen(process.argv[1], () => {}); console.log("won"); }
+      catch (e) { console.log(e.code || e.message); }
+    });
+    lines.on("close", async () => { await server?.close(); process.exit(0); });
+    console.log("ready");`;
+  const kids = [1, 2, 3].map(() => spawn(process.execPath, ["--input-type=module", "-e", code, sock], { stdio: ["pipe", "pipe", "inherit"] }));
+  t.after(async () => {
+    await Promise.all(kids.map((k) => (k.exitCode !== null ? null : new Promise((r) => { k.once("exit", r); k.stdin.end(); }))));
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const said = kids.map((k) => {
+    const out = [];
+    k.stdout.setEncoding("utf8").on("data", (d) => out.push(...d.split("\n").filter(Boolean)));
+    return out;
+  });
+  const until = async (ok) => { for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 50)); };
+  await until(() => said.every((o) => o.includes("ready")));
+  for (const k of kids) k.stdin.write("go\n");
+  await until(() => said.every((o) => o.length >= 2));
+  const results = said.map((o) => o[1]).sort();
+  assert.deepEqual(results, ["ALREADY_RUNNING", "ALREADY_RUNNING", "won"], JSON.stringify(said));
+  const s = await connectAuthed(sock);
+  s.destroy();
 });
 
 test("settings: defaults, validation, persist + reload, 0600", async () => {

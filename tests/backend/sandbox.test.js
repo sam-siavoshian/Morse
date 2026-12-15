@@ -36,6 +36,7 @@ test("a feature can't read files, start programs or open sockets through Node's 
     ["kill", `return process.kill(process.ppid ?? 1, 0);`],
     ["data", `const m = await import("data:text/javascript,export default 1"); return m.default;`],
     ["up", `const m = await import("../../../../../../../../etc/hostname"); return m;`],
+    ["up-missing", `const m = await import("../../../../../../../../morse-no-such-file.js"); return m;`],
   ]) {
     const out = await tryIt(id, body);
     assert.equal(out.ok, false, `${id} should be refused, got ${JSON.stringify(out)}`);

@@ -22,6 +22,10 @@ version number with the date when you cut a release.
   depend on each other: about 30 ms less per step.
 - **A fix:** a message to the Morse service with a character such as "é" or
   an emoji could arrive garbled if the character was split between two reads.
+- **A fix on Windows:** if the app and the `morse` command started the Morse
+  service at the same moment, the one that didn't start could replace the
+  running service's key, and then nothing could connect to it until Morse was
+  restarted.
 
 ### Building features
 
