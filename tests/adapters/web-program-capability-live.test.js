@@ -89,9 +89,10 @@ test("web program capability: a saved feature lists, opens, focuses and closes t
     };
     const pagesNow = async () => (await session.pages()).pages;
 
-    const first = await session.pages();
-    const start = first.pages.find(p => p.url === `${origin}/start`);
-    assert.ok(start, "the start page is listed");
+    // Chromium writes its DevTools port while it is still opening its first
+    // tab, so on a busy machine the start page can be listed a moment later.
+    const start = await until(async () => (await pagesNow()).find(p => p.url === `${origin}/start`));
+    assert.ok(start, `the start page is listed: ${JSON.stringify(await pagesNow())}`);
 
     // Two more tabs the person has open, so the feature's tab list isn't trivial.
     const t1 = await session.program({ kind: "open", url: `${origin}/a` });
