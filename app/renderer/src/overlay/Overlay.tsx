@@ -35,6 +35,7 @@ export function Overlay() {
       morse.on("morse:open", (p) => { dispatch({ type: "open", ...(p || {}) }); setOpened((n) => n + 1); }),
       morse.on("session.event", (p) => p?.event && dispatch({ type: "event", event: p.event })),
       morse.on("morse:mods", (p) => dispatch({ type: "mods", mods: p?.mods || [] })),
+      morse.on("morse:credits", (p) => p?.credits && dispatch({ type: "settings", patch: { credits: p.credits } })),
       morse.on("morse:show-mods", (p) => dispatch({ type: "show-mods", mods: p?.mods })),
       morse.on("morse:hide", () => dispatch({ type: "hide" })),
       morse.on("morse:render", (p) => p?.state && dispatch({ type: "render", state: p.state, data: p.data })),

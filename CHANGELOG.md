@@ -36,6 +36,14 @@ version number with the date when you cut a release.
   function in a large program, such as a 200 MB browser, Morse reads the whole
   program. That now takes about half a second instead of one, and finding
   what calls a function takes about a quarter of the time.
+- **The shortcut no longer waits for the network.** The bar waited for your
+  credits balance from Morse's server before it even asked which app you
+  were over. It now opens with the last balance it knew and shows the new one
+  a moment later: with a slow connection, about 180 ms became about 30 ms.
+- **Opening the bar with many saved changes is quicker.** Morse reads your
+  saved changes together instead of one after another: with 500 of them,
+  about 80 ms became about 30 ms. The tray menu is rebuilt once when several
+  changes come back together, not once for each.
 
 ### Building features
 

@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
-import { overlayBoundsFor, acceleratorFor } from "../../app/shell.js";
+import { overlayBoundsFor, acceleratorFor, openSession, coalesce } from "../../app/shell.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 
@@ -127,4 +127,47 @@ test("every IPC listener in main.js checks which of Morse's windows sent it", as
   assert.match(main, /onUi\("settings:set"/, "the overlay's model menu may set settings; the parts windows may not");
   assert.match(main, /const onUi = \(channel, fn\) => ipcMain\.on\(channel, \(e, p\) => \{ if \(fromSettings\(e\) \|\| fromOverlay\(e\)\)/);
   assert.match(main, /will-attach-webview/);
+});
+
+// The shortcut's open used to wait for the credits balance, which comes from
+// the account server over the network, before it even asked for the session:
+// every press was as slow as the network (~180 ms with 150 ms of latency).
+test("openSession: the bar doesn't wait for the credits balance; it shows the last one, then the fresh one", async () => {
+  const later = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+  const asked = [];
+  const call = async (m) => { asked.push(m); return m === "settings.get" ? later(20, { hotkey: "x" }) : later(30, { sessionId: "s1", target: { name: "App" } }); };
+  let fresh = null;
+  const quiet = (m) => { asked.push(m); return m === "credits.get" ? later(400, { balance: 7 }) : m === "models.list" ? later(10, [{ id: "m" }]) : Promise.resolve(null); };
+  const t = Date.now();
+  const got = await openSession({ call, quiet, lastCredits: { balance: 9 }, onCredits: (c) => { fresh = c; } });
+  assert.ok(Date.now() - t < 200, `opened in ${Date.now() - t} ms, not after the 400 ms credits call`);
+  assert.deepEqual(got.settings, { hotkey: "x", catalog: [{ id: "m" }], credits: { balance: 9 } }, "the last balance known, at once");
+  assert.equal(got.open.sessionId, "s1");
+  assert.deepEqual(asked.slice().sort(), ["credits.get", "models.list", "session.open", "settings.get"], "asked together");
+  assert.equal(fresh, null);
+  await later(450);
+  assert.deepEqual(fresh, { balance: 7 }, "then the fresh balance");
+
+  // No balance known yet: none shown until it arrives.
+  assert.equal((await openSession({ call, quiet })).settings.credits, undefined);
+});
+
+test("openSession: a failure says why, keeps the settings, and closes a session that opened anyway", async () => {
+  const closed = [];
+  const quiet = async (m, p) => { if (m === "session.close") closed.push(p.sessionId); return null; };
+  const noApp = Object.assign(new Error("Morse couldn't tell which app is in front."), { data: { hint: "Click it" } });
+  await assert.rejects(openSession({ call: async (m) => { if (m === "session.open") throw noApp; return { hotkey: "x" }; }, quiet }),
+    (e) => e === noApp && e.settings.hotkey === "x");
+  await assert.rejects(openSession({ call: async (m) => { if (m === "settings.get") throw new Error("service down"); return { sessionId: "s9" }; }, quiet }), /service down/);
+  assert.deepEqual(closed, ["s9"], "the session that opened without its settings is closed again");
+});
+
+test("coalesce: one run at a time; calls meanwhile make one more run, not one each", async () => {
+  let runs = 0, inFlight = 0, most = 0;
+  const run = coalesce(async () => { runs++; inFlight++; most = Math.max(most, inFlight); await new Promise((r) => setTimeout(r, 20)); inFlight--; });
+  await Promise.all(Array.from({ length: 10 }, () => run()));
+  assert.equal(most, 1);
+  assert.equal(runs, 2, "the first run, then one more for the nine that came in while it ran");
+  await run();
+  assert.equal(runs, 3);
 });

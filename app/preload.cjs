@@ -9,6 +9,8 @@
 //                                    permission{id,permission} preview{mod} done{summary,mod?}
 //                                    error{message,hint?} cancelled reverted{warning?} kept{mod}
 //   morse:mods      { mods }         this app's saved mods (on open and whenever they change)
+//   morse:credits   { credits }      the fresh credits balance, just after morse:open (which
+//                                    carries the last one known, so the network never holds it up)
 //   morse:show-mods { mods }         show the mods list
 //   morse:hide                       the overlay is going away
 //   morse:parts     { parts: [{ id, overlay, rect }] }   the parts window: the overlay parts to draw, at
@@ -39,7 +41,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 const FROM_MAIN = new Set([
-  "morse:open", "session.event", "morse:mods", "morse:show-mods", "morse:hide", "morse:parts",
+  "morse:open", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
   "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state",
 ]);
 const TO_MAIN = new Set([
