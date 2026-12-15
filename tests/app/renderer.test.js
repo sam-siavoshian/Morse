@@ -501,7 +501,14 @@ test("overlay: the first open after loading is about as quick as later ones, and
         const t0 = performance.now();
         window.__emit("morse:open", { target: { name: "Slack" }, capabilities: {}, settings: { catalog: { models: [{ id: "a", provider: "openai", label: "GPT", tier: "top", available: true, credits: null }], defaultModel: "a" }, credits: { balance: 50 } }, sessionId: "s" });
         window.__emit("morse:mods", { mods: [{ id: "m1", title: "Dark mode" }] });
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        // Until the bar is in the page and laid out. Waiting for frames instead
+        // measured mostly where the open fell in the 16 ms frame cycle.
+        await new Promise((r) => {
+          const done = () => { const d = document.querySelector("[role=dialog]"); if (d) { d.getBoundingClientRect(); mo.disconnect(); r(); } };
+          const mo = new MutationObserver(done);
+          mo.observe(document.body, { childList: true, subtree: true });
+          done();
+        });
         const ms = performance.now() - t0;
         window.__emit("morse:hide");
         await new Promise((r) => setTimeout(r, 150));
@@ -516,7 +523,9 @@ test("overlay: the first open after loading is about as quick as later ones, and
     });
     if (!ratios.length) return;   // skipped: no Chromium
   }
-  // Each run in a fresh browser; the middle one of three. Before: 2.5-3x.
+  // Each run in a fresh browser; the middle one of three. Without the warm-up:
+  // about 39 ms against 5 ms (8x).
+  t.diagnostic(`first/later open: ${times.join(", ")}`);
   const ratio = ratios.sort((a, b) => a - b)[1];
   assert.ok(ratio <= 2, `the first open took ${ratio.toFixed(2)}x as long as later ones (runs: ${ratios.map((r) => r.toFixed(2)).join(", ")}; first/later: ${times.join(", ")})`);
 });

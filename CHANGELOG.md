@@ -44,11 +44,11 @@ version number with the date when you cut a release.
   saved changes together instead of one after another: with 500 of them,
   about 80 ms became about 30 ms. The tray menu is rebuilt once when several
   changes come back together, not once for each.
-- **The first shortcut press after Morse starts is as quick as the rest.** It
-  used to take about three times as long, because the bar was drawn for the
-  first time then. Morse now draws it once, hidden, while it waits. The
-  Morse window and the bar also keep their compiled code between openings, so
-  the Morse window opens about a quarter sooner.
+- **The first shortcut press after Morse starts is as quick as the rest.**
+  Drawing the bar took about 39 ms the first time and 5 ms after that. Morse
+  now draws it once, hidden, while it waits, so the first time takes about
+  7 ms. The Morse window and the bar also keep their compiled code between
+  openings, so the Morse window opens about a quarter sooner.
 
 ### Building features
 

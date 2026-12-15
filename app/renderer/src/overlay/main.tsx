@@ -17,7 +17,8 @@ createRoot(document.getElementById("root") as HTMLElement).render(
 );
 
 // Draw the bar once, hidden, while the overlay waits, then drop it: the first
-// shortcut press after Morse starts is then as quick as the rest (47 -> 15 ms).
+// shortcut press after Morse starts is then as quick as the rest (39 -> 7 ms to
+// draw and lay out the bar; later ones take 5 ms).
 // It has to be in the page, so styles, layout and fonts are warmed too. If the
 // bar opens for real first, the warm-up is dropped (or never started), so the
 // shortcut never waits behind it.
