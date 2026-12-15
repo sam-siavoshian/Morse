@@ -4,7 +4,8 @@
 // this, a handler could `import "node:fs"` and read the server's token or
 // another feature's data, `import "node:child_process"` and run programs, or
 // call the global fetch and reach any host, whatever its feature.json says.
-// lockDown() runs in the worker just before the handler module loads:
+// lockDown() runs in the worker just before the handler module loads (the
+// globals may already be blocked by prepareLockDown(), in a spare worker):
 //
 //  - Imports (ESM and require) may name only the feature's own files and the
 //    pure built-in modules in ALLOWED_BUILTINS. Files, the network, processes,
@@ -51,17 +52,22 @@ export function allowedUrl(url, root) {
   return u.startsWith(root);
 }
 
-let locked = false;
+let prepared = false;
+let root = null; // the feature's folder as a file URL, once locked; until then imports are not checked
 
-export function lockDown({ dir }) {
-  if (locked) return;
-  locked = true;
-  const root = pathToFileURL(path.resolve(dir) + path.sep).href;
+// Everything that doesn't depend on which feature runs here: the globals are
+// blocked and the import hook is in place, ready for lockDown to switch on.
+// A spare worker does this while it waits for a feature (defining the
+// globals takes ~15 ms in a fresh thread), so a deploy doesn't wait for it.
+// The worker's own code uses none of the blocked globals.
+export function prepareLockDown() {
+  if (prepared) return;
+  prepared = true;
 
   module.registerHooks({
     resolve(specifier, context, next) {
       const r = next(specifier, context);
-      if (!allowedUrl(r.url, root)) {
+      if (root != null && !allowedUrl(r.url, root)) {
         const name = String(r.url).replace(/^node:/, "");
         throw refuse(module.isBuiltin?.(name) ? `"node:${name}"` : `"${specifier}" (outside its folder)`, WAY[name]);
       }
@@ -88,4 +94,11 @@ export function lockDown({ dir }) {
       return getBuiltin(id);
     });
   }
+}
+
+// From here on, imports may name only files under `dir` and ALLOWED_BUILTINS.
+export function lockDown({ dir }) {
+  prepareLockDown();
+  if (root != null) return;
+  root = pathToFileURL(path.resolve(dir) + path.sep).href;
 }

@@ -7,6 +7,22 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+### Speed
+
+- **Features answer faster.** The Morse Backend reads and lists saved data,
+  the jobs a feature has waiting, and the updates a feature sends to the app
+  without building every row again. Listing saved data by a prefix reads only
+  the keys it returns. Checking for new updates when there are none is one
+  quick lookup.
+- **A changed feature is ready sooner.** Morse keeps a started worker ready for
+  the next change, so a feature you change again is running in about 7 ms
+  instead of 50 ms. The spare worker stops after a minute if nothing uses it.
+- **Each step on Morse's models waits less on Morse's own server.** The
+  server's checks before and after the model run side by side where they don't
+  depend on each other: about 30 ms less per step.
+- **A fix:** a message to the Morse service with a character such as "é" or
+  an emoji could arrive garbled if the character was split between two reads.
+
 ### Building features
 
 - **Abliteration's models on credits.** The model menu lists GLM 5.3

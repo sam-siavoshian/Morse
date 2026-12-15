@@ -10,6 +10,7 @@
 // error, invalid request, unknown method, invalid params); a line longer than
 // `maxLine` is a protocol error and the caller should drop the connection.
 
+import { StringDecoder } from "node:string_decoder";
 import { RpcError, RPC } from "./errors.js";
 
 export const MAX_LINE = 8 * 1024 * 1024;
@@ -18,7 +19,10 @@ export function createPeer({ send, methods = {}, onNotify = () => {}, onError = 
   let nextId = 1;
   const pending = new Map();
   let buffer = "";
+  let scanned = 0; // buffer[0, scanned) holds no newline: a chunk is searched once, not again with every later one
   let closed = false;
+  // A character whose bytes arrive in two chunks is kept whole.
+  const decoder = new StringDecoder("utf8");
 
   const post = (obj) => { try { send(JSON.stringify(obj) + "\n"); } catch (e) { onError(e); } };
   const fail = (id, code, message) => post({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
@@ -81,18 +85,22 @@ export function createPeer({ send, methods = {}, onNotify = () => {}, onError = 
 
   function feed(chunk) {
     if (closed) return;
-    buffer += chunk.toString("utf8");
-    let nl;
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, nl).trim();
-      buffer = buffer.slice(nl + 1);
+    buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
+    let start = 0, nl;
+    while ((nl = buffer.indexOf("\n", Math.max(start, scanned))) >= 0) {
+      const line = buffer.slice(start, nl).trim();
+      start = nl + 1;
+      scanned = 0;
       if (!line) continue;
       let msg;
       try { msg = JSON.parse(line); } catch { fail(null, RPC.parse, "Parse error"); continue; }
       handle(msg);
     }
+    if (start) buffer = buffer.slice(start);
+    scanned = buffer.length;
     if (buffer.length > maxLine) {
       buffer = "";
+      scanned = 0;
       onProtocolError(new RpcError("message too large", RPC.invalidRequest));
     }
   }

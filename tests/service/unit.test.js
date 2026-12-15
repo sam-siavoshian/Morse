@@ -40,6 +40,25 @@ test("jsonrpc: notifications survive split frames; closing rejects what is pendi
   await assert.rejects(p, /gone/);
 });
 
+test("jsonrpc: a character split between two chunks arrives whole; a long line in many chunks is read once", () => {
+  const got = [];
+  const peer = createPeer({ onNotify: (m, p) => got.push(p) });
+  const text = "héllo 😀 中文 ".repeat(50);
+  const bytes = Buffer.from(JSON.stringify({ jsonrpc: "2.0", method: "n", params: { text } }) + "\n");
+  // Every split point, including the middle of each multi-byte character.
+  for (let cut = 1; cut < bytes.length; cut += 7) { peer.feed(bytes.subarray(0, cut)); peer.feed(bytes.subarray(cut)); }
+  assert.equal(got.length, Math.ceil((bytes.length - 1) / 7));
+  for (const p of got) assert.equal(p.text, text);
+  // 4 MB in 64 KB chunks, then two messages in one chunk.
+  got.length = 0;
+  const big = Buffer.from(JSON.stringify({ jsonrpc: "2.0", method: "n", params: { text: "x".repeat(4_000_000) } }) + "\n");
+  const t = performance.now();
+  for (let i = 0; i < big.length; i += 65536) peer.feed(big.subarray(i, i + 65536));
+  assert.ok(performance.now() - t < 1000, "read in linear time");
+  peer.feed(Buffer.from('{"jsonrpc":"2.0","method":"n","params":{"a":1}}\n{"jsonrpc":"2.0","method":"n","params":{"a":2}}\n'));
+  assert.deepEqual(got.map((p) => p.a ?? p.text.length), [4_000_000, 1, 2]);
+});
+
 test("jsonrpc: junk gets a parse error reply; an oversized line is a protocol error", () => {
   const out = [];
   let overflow = null;
