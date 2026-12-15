@@ -144,9 +144,13 @@ export async function acquireLock(lockPath, socketPath) {
 async function takeLock(lockPath, socketPath, id) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const fh = await fs.open(lockPath, "wx", 0o600);
-      await fh.writeFile(String(process.pid));
-      await fh.close();
+      // The lock appears with our pid already in it (written aside, then
+      // linked into place, which fails if a lock is there), so no one reads
+      // an empty lock and takes it for a stale one.
+      const aside = `${lockPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+      await fs.writeFile(aside, String(process.pid), { mode: 0o600 });
+      try { await fs.link(aside, lockPath); }
+      finally { await fs.unlink(aside).catch(() => {}); }
       return async () => {
         // Remove the lock only while it is still ours.
         const pid = Number(await fs.readFile(lockPath, "utf8").catch(() => ""));

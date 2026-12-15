@@ -23,6 +23,7 @@
 
 import module from "node:module";
 import path from "node:path";
+import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const ALLOWED_BUILTINS = new Set([
@@ -44,16 +45,16 @@ function refuse(what, way) {
   return new SandboxError(`A Morse Backend feature can't use ${what}${way ? `; use ${way}` : ""}. Only the feature's own files and Morse's ctx are reachable.`);
 }
 
-// May code under `root` load this resolved URL?
+// May code under `root` (one folder URL, or several) load this resolved URL?
 export function allowedUrl(url, root) {
   const u = String(url);
   if (u.startsWith("node:")) return ALLOWED_BUILTINS.has(u.slice(5));
   if (module.isBuiltin?.(u)) return ALLOWED_BUILTINS.has(u);
-  return u.startsWith(root);
+  return [].concat(root).some((r) => u.startsWith(r));
 }
 
 let prepared = false;
-let root = null; // the feature's folder as a file URL, once locked; until then imports are not checked
+let root = null; // the feature's folder as file URLs, once locked; until then imports are not checked
 
 // Everything that doesn't depend on which feature runs here: the globals are
 // blocked and the import hook is in place, ready for lockDown to switch on.
@@ -74,7 +75,7 @@ export function prepareLockDown() {
         if (root != null && context.parentURL && /^(\.{1,2}\/|\/|file:)/.test(specifier)) {
           let url = null;
           try { url = new URL(specifier, context.parentURL).href; } catch {}
-          if (url && !url.startsWith(root)) throw refuse(`"${specifier}" (outside its folder)`);
+          if (url && !allowedUrl(url, root)) throw refuse(`"${specifier}" (outside its folder)`);
         }
         throw e;
       }
@@ -111,5 +112,10 @@ export function prepareLockDown() {
 export function lockDown({ dir }) {
   prepareLockDown();
   if (root != null) return;
-  root = pathToFileURL(path.resolve(dir) + path.sep).href;
+  // Node resolves imports through links (on macOS the temp folder /var is a
+  // link to /private/var), so the folder is allowed by its real path too.
+  const given = path.resolve(dir);
+  let real = given;
+  try { real = realpathSync(given); } catch {}
+  root = [...new Set([given, real])].map((d) => pathToFileURL(d + path.sep).href);
 }

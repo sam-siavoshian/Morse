@@ -26,6 +26,9 @@ version number with the date when you cut a release.
   service at the same moment, the one that didn't start could replace the
   running service's key, and then nothing could connect to it until Morse was
   restarted.
+- **A fix:** a Morse Backend feature kept in a folder reached through a link
+  (on macOS, `/tmp` and `/var` are links) failed to load, saying its own
+  handler was outside its folder.
 
 ### Building features
 

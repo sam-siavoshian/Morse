@@ -377,6 +377,8 @@ test("the Morse window's account: sign in with a code, then credits, packs, plan
     // The shell can send the window to a page (the overlay's "Add credits").
     await o.p.getByRole("radio", { name: "Settings" }).click();
     await o.emit("settings:page", { page: "account" });
+    // The page asks once it has switched, which can be a moment after the event.
+    await o.p.waitForFunction(() => window.__sent.filter(([c]) => c === "account:action").at(-1)?.[1]?.action === "status", null, { timeout: 5000 }).catch(() => {});
     assert.deepEqual(await o.last("account:action"), { action: "status" }, "the page asks again when it opens");
     await o.emit("account:state", { account: { configured: true, signedIn: false, balance: 12 }, offers: OFFERS });
     await o.p.getByText("Credits on this computer").waitFor();
