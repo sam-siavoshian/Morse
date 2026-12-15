@@ -485,7 +485,16 @@ test("overlay: the first open after loading is about as quick as later ones, and
   const ratios = [];
   for (let run = 0; run < 3; run++) {
     await withPage(t, "overlay", async (o) => {
-      await o.p.waitForTimeout(2500);   // the warm-up runs when the page is idle (at most 2 s)
+      // The warm-up starts a second after load, at an idle moment: wait for it
+      // to come and go (a fixed wait missed it on a busy Windows runner).
+      await o.p.evaluate(() => new Promise((resolve, reject) => {
+        let came = false;
+        const look = () => { if (document.querySelector("body > [inert]")) came = true; else if (came) { mo.disconnect(); resolve(); } };
+        const mo = new MutationObserver(look);
+        mo.observe(document.body, { childList: true });
+        look();
+        setTimeout(() => reject(new Error("the warm-up didn't run within 10 s")), 10_000);
+      }));
       assert.equal(await o.p.locator("body > [inert]").count(), 0, "the hidden bar is gone");
       assert.deepEqual((await o.sent()).map(([c]) => c), ["morse:ready"], "the warm-up sends nothing to the shell");
       const openOnce = () => o.p.evaluate(async () => {
