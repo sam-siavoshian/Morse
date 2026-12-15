@@ -39,11 +39,27 @@ async function onPath(name, env) {
 
 export async function detectWhisper(env = process.env) {
   if (env.MORSE_WHISPER_BIN) return { bin: env.MORSE_WHISPER_BIN, model: env.MORSE_WHISPER_MODEL || null };
-  for (const name of CLI_BINS) {
-    const bin = await onPath(name, env);
-    if (bin) return { bin, model: env.MORSE_WHISPER_MODEL || null };
+  // Every name is looked up at once; the first in CLI_BINS order that exists wins.
+  const found = await Promise.all(CLI_BINS.map((name) => onPath(name, env)));
+  const bin = found.find(Boolean);
+  return bin ? { bin, model: env.MORSE_WHISPER_MODEL || null } : null;
+}
+
+// GET /health asks what transcription would use on every call. The PATH
+// search behind it is shared by calls made at the same time and reused for
+// STATUS_TTL_MS, so a busy /health does not search PATH each time; a whisper
+// installed or removed shows within that time.
+const STATUS_TTL_MS = 5_000;
+let detected = null; // { key, at, promise }
+function detectWhisperShared(env) {
+  const key = `${env.PATH}\0${env.MORSE_WHISPER_BIN}\0${env.MORSE_WHISPER_MODEL}`;
+  const now = Date.now();
+  if (!detected || detected.key !== key || now - detected.at > STATUS_TTL_MS) {
+    const promise = detectWhisper(env);
+    detected = { key, at: now, promise };
+    promise.catch(() => { if (detected?.promise === promise) detected = null; });
   }
-  return null;
+  return detected.promise;
 }
 const isCpp = (bin) => /whisper-(cli|cpp)(\.exe)?$/i.test(path.basename(bin)) || /^main(\.exe)?$/i.test(path.basename(bin));
 
@@ -53,7 +69,7 @@ function provider(cfg) { return ({ whisper: "local", node: "local" })[cfg.provid
 export async function transcribeStatus(cfg = {}, env = process.env) {
   const want = provider(cfg);
   const hasKey = !!cfg.openai?.apiKey;
-  const w = want === "off" || want === "openai" || want === "fake" ? null : await detectWhisper(env);
+  const w = want === "off" || want === "openai" || want === "fake" ? null : await detectWhisperShared(env);
   const usable = w && (!isCpp(w.bin) || w.model);
   const providers = [];
   if (want === "fake") providers.push("fake");

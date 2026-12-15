@@ -49,7 +49,7 @@ export async function build(outDir = path.join(ROOT, "cloud", ".build")) {
     await fs.copyFile(f, path.join(outDir, rel));
   }
   await fs.writeFile(path.join(outDir, "package.json"), JSON.stringify({ name: "morse-cloud-lambda", private: true, type: "module" }, null, 2) + "\n");
-  return files.map((f) => path.relative(ROOT, f));
+  return files.map((f) => path.relative(ROOT, f).split(path.sep).join("/"));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

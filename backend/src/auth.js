@@ -32,12 +32,14 @@ export function originOk(req) {
   } catch { return false; }
 }
 
+const sha256 = (s) => crypto.createHash("sha256").update(s).digest();
+let known = { token: null, digest: null }; // the server's token hashes the same every time
 export function tokenOk(req, token) {
   const m = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(String(req.headers.authorization || ""));
   if (!m || !token) return false;
-  const a = crypto.createHash("sha256").update(m[1]).digest();
-  const b = crypto.createHash("sha256").update(String(token)).digest();
-  return crypto.timingSafeEqual(a, b);
+  const t = String(token);
+  if (known.token !== t) known = { token: t, digest: sha256(t) };
+  return crypto.timingSafeEqual(sha256(m[1]), known.digest);
 }
 
 // null when the request may proceed, else { status, error }.

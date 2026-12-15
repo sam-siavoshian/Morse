@@ -7,6 +7,39 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+### Speed
+
+- **Features answer faster.** The Morse Backend reads and lists saved data,
+  the jobs a feature has waiting, and the updates a feature sends to the app
+  without building every row again. Listing saved data by a prefix reads only
+  the keys it returns. Checking for new updates when there are none is one
+  quick lookup.
+- **A changed feature is ready sooner.** Morse keeps a started worker ready for
+  the next change, so a feature you change again is running in about 7 ms
+  instead of 50 ms. The spare worker stops after a minute if nothing uses it.
+- **Each step on Morse's models waits less on Morse's own server.** The
+  server's checks before and after the model run side by side where they don't
+  depend on each other: about 30 ms less per step.
+- **A change you turn off comes off at once.** It no longer waits for Morse to
+  list every running app first, which on Windows could take several seconds.
+  Turning it back on doesn't make Morse list every app again either, so it
+  comes back in about a second instead of over 15 seconds on Windows.
+- **Morse no longer stops answering while it looks through your apps.**
+  Finding and checking running apps now happens on the side. On Windows this
+  could take over 15 seconds, and Morse didn't respond to anything meanwhile.
+- **A fix:** a message to the Morse service with a character such as "é" or
+  an emoji could arrive garbled if the character was split between two reads.
+- **A fix on Windows:** if the app and the `morse` command started the Morse
+  service at the same moment, the one that didn't start could replace the
+  running service's key, and then nothing could connect to it until Morse was
+  restarted.
+- **A fix:** a Morse Backend feature kept in a folder reached through a link
+  (on macOS, `/tmp` and `/var` are links) failed to load, saying its own
+  handler was outside its folder.
+- **A fix:** after Morse reopened an app so it could change it, the change
+  could fail with "this program shows no page right now" when Morse got there
+  before the app had opened its first page.
+
 ### Building features
 
 - **Abliteration's models on credits.** The model menu lists GLM 5.3

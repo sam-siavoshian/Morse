@@ -51,10 +51,14 @@ export function readSkill(skill) {
 }
 
 // Every skill as one block of text, for the end of the model's instructions.
+// The files ship with the code and don't change while it runs, so they are
+// read once per process, not on every model step.
+let allText = null;
 export function skillsText() {
-  return SKILLS
+  allText ??= SKILLS
     .map((s) => `===== SKILL: ${s.title} =====\n\n${readSkill(s)}`)
     .join("\n\n");
+  return allText;
 }
 
 export default { SKILLS, skillRef, skillPath, readSkill, skillsText };

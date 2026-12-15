@@ -20,7 +20,7 @@ import { guard } from "./auth.js";
 import { transcribeStatus } from "./transcribe.js";
 import { RESERVED_SEGMENT } from "./manifest.js";
 
-export const VERSION = "2.1.0";
+export const VERSION = "2.1.1";
 const MGMT_BODY_CAP = 32 * 1024 * 1024;
 const MAX_WAIT_MS = 30_000;
 const SSE_HEARTBEAT_MS = 15_000;
@@ -96,7 +96,7 @@ export async function createServer(config) {
         if (!sup) return sendJson(res, 404, { error: `no feature "${id}"` });
         const limit = Math.max(1, Math.min(500, Number(q.get("limit")) || 100));
         if (parts[2] === "logs") return sendJson(res, 200, { id, logs: sup.logs.slice(-limit) });
-        return sendJson(res, 200, { id, jobs: db.listJobs(id, { state: q.get("state"), limit }) });
+        return sendText(res, 200, `{"id":${JSON.stringify(id)},"jobs":${db.listJobsJson(id, { state: q.get("state"), limit })}}`);
       }
       return sendJson(res, 404, { error: "not found" });
     }
@@ -145,8 +145,8 @@ export async function createServer(config) {
       res.write("retry: 2000\n\n");
       const flush = () => {
         for (;;) {
-          const { events: evs, last } = db.events(id, since, channels);
-          for (const ev of evs) res.write(`id: ${ev.seq}\nevent: ${ev.channel}\ndata: ${JSON.stringify({ ...ev })}\n\n`);
+          const { text, last } = db.eventsText(id, since, channels, { format: "sse" });
+          if (text) res.write(text);
           if (last === since) return;
           since = last;
         }
@@ -159,9 +159,9 @@ export async function createServer(config) {
     }
 
     const wait = Math.max(0, Math.min(MAX_WAIT_MS, Number(q.get("wait")) || 0));
-    const answer = () => { const r = db.events(id, since, channels); sendJson(res, 200, { events: r.events, next: r.last }); };
-    const first = db.events(id, since, channels);
-    if (first.events.length || !wait) return sendJson(res, 200, { events: first.events, next: first.last });
+    const answer = () => sendEvents(res, db.eventsText(id, since, channels));
+    const first = db.eventsText(id, since, channels);
+    if (first.count || !wait) return sendEvents(res, first);
     since = first.last;
     let off = null, timer = null;
     const finish = () => { if (res.writableEnded) return; off(); clearTimeout(timer); answer(); };
@@ -231,9 +231,11 @@ function readBody(req, limit) {
   });
 }
 
-function sendJson(res, status, obj) {
+function sendJson(res, status, obj) { sendText(res, status, JSON.stringify(obj)); }
+function sendText(res, status, text) {
   if (res.headersSent || res.destroyed) return;
-  const body = Buffer.from(JSON.stringify(obj));
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": body.length });
-  res.end(body);
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text) });
+  res.end(text);
 }
+// { events, next } from ServerDb.eventsText, the same bytes JSON.stringify writes.
+function sendEvents(res, { text, last }) { sendText(res, 200, `{"events":[${text}],"next":${last}}`); }

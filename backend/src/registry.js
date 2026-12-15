@@ -9,7 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import net from "node:net";
 import dns from "node:dns/promises";
-import { Supervisor } from "./supervisor.js";
+import { Supervisor, dropSpares } from "./supervisor.js";
 import { validateManifest, ID_RE } from "./manifest.js";
 import { transcribe as runTranscribe } from "./transcribe.js";
 
@@ -142,7 +142,7 @@ export class Registry {
     return true;
   }
 
-  async stopAll() { await Promise.all([...this.features.values()].map((s) => s.stop())); }
+  async stopAll() { await Promise.all([...this.features.values()].map((s) => s.stop()), dropSpares()); }
 
   #dbFile(id) { return path.join(this.dataDir, "db", `${id}.sqlite`); }
 
@@ -159,14 +159,16 @@ export class Registry {
   async #hostOp(manifest, op, a) {
     const id = manifest.id, db = this.db;
     switch (op) {
-      case "kv.get": return db.kvGet(id, a.k);
+      // kv.get, kv.list, blob.list, jobs.get and jobs.list answer with JSON
+      // text; the feature's worker parses it (handler-api.js), so this thread doesn't.
+      case "kv.get": return db.kvGetJson(id, a.k);
       case "kv.set": return db.kvSet(id, a.k, a.v);
       case "kv.delete": return db.kvDelete(id, a.k);
-      case "kv.list": return db.kvList(id, a.prefix || "");
+      case "kv.list": return db.kvListJson(id, a.prefix || "");
       case "blob.put": return db.blobPut(id, a.k, Buffer.from(a.buf instanceof ArrayBuffer ? a.buf : new ArrayBuffer(0)));
       case "blob.get": { const b = await db.blobGet(id, a.k); return b ? b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) : null; }
       case "blob.delete": return db.blobDelete(id, a.k);
-      case "blob.list": return db.blobList(id, a.prefix || "");
+      case "blob.list": return db.blobListJson(id, a.prefix || "");
       case "jobs.schedule": {
         if (!manifest.jobs.includes(a.job)) throw new Error(`"${a.job}" is not in this feature's jobs (feature.json "jobs")`);
         const o = a.opts && typeof a.opts === "object" ? a.opts : {};
@@ -177,8 +179,8 @@ export class Registry {
         return jid;
       }
       case "jobs.cancel": return db.cancelJob(id, String(a.id));
-      case "jobs.get": return db.getJob(id, String(a.id));
-      case "jobs.list": return db.listJobs(id, a.filter || {});
+      case "jobs.get": return db.getJobJson(id, String(a.id));
+      case "jobs.list": return db.listJobsJson(id, a.filter || {});
       case "push": { const ev = db.pushEvent(id, a.channel, a.data); this.onPush(id, ev); return ev.seq; }
       case "secrets.get": {
         const name = String(a.name).toLowerCase();

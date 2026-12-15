@@ -90,6 +90,12 @@ programs. `backend/src/sandbox.js` closes that:
   `process.kill` throw;
 - the feature's `process.env` is empty.
 
+A worker may be started ahead of time as a spare (`supervisor.js`), so a
+deploy doesn't wait for a thread to boot. A spare is blank: it blocks the
+globals as it boots, but loads no feature code until it is given one, and the
+import rule switches on, for that feature's folder, before the feature's
+handler loads. A spare is never given a second feature.
+
 The way out is `ctx`, and the parent checks it against `feature.json`:
 `ctx.fetch` reaches only declared hosts (each redirect re-checked), refuses a
 declared name that resolves to a loopback, private or link-local address,

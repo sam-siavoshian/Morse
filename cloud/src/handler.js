@@ -56,6 +56,18 @@ const bearer = (headers = {}) => {
   return m ? m[1] : null;
 };
 
+// A promise that never rejects, and its value or error again, so a read can
+// start early and fail only where it is used.
+const settle = (p) => p.then((value) => ({ value }), (error) => ({ error }));
+const settled = (r) => { if ("error" in r) throw r.error; return r.value; };
+// Like Promise.all, but waits for every one (nothing left running when the
+// answer goes out), then throws the first error, if any.
+async function allDone(ps) {
+  const rs = await Promise.allSettled(ps);
+  const bad = rs.find((r) => r.status === "rejected");
+  if (bad) throw bad.reason;
+}
+
 // OpenAI's per-user abuse signal: a stable, one-way id, never the account id itself.
 const safetyId = (userId) => crypto.createHash("sha256").update(`morse:${userId}`).digest("hex").slice(0, 32);
 
@@ -95,13 +107,27 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
     if (seen?.state === "running" && seen.claimUntil > now()) throw refuse.stepRunning();
 
     await guard.rate(userId, { newRun: s.step === 0 });
-    const account = await accounts.state(userId);
+    // Past the rate limit (so a refused step still costs one write and no
+    // more), every read the checks below need goes out at once: the account,
+    // the spend so far and the run slots. The checks still run in their order,
+    // and a read that failed fails the step only where its check would have run.
+    const accountP = settle(accounts.state(userId));
+    const spendP = settle(guard.spendReads(userId, s.runId));
+    const slotsP = settle(guard.slotReads(userId));
+    const account = settled(await accountP);
     if (!account.exists) throw refuse.noAccount();
     if (account.suspended) throw refuse.suspended();
     if (!(account.balance > 0)) throw refuse.outOfCredits();
-    await guard.spend({ userId, runId: s.runId, account });
-    await guard.slot(userId, s.runId);
-    if (!(await guard.claim(key))) throw refuse.stepRunning();
+    await guard.spend({ userId, runId: s.runId, account, reads: Promise.resolve(settled(await spendP)) });
+    // The run's slot and the step's claim are separate items: take both at
+    // once. A refused slot gives the claim back.
+    const [slot, claim] = await Promise.allSettled([guard.slot(userId, s.runId, Promise.resolve(settled(await slotsP))), guard.claim(key)]);
+    if (slot.status === "rejected") {
+      if (claim.status === "fulfilled" && claim.value) await guard.abandon(key).catch(() => {});
+      throw slot.reason;
+    }
+    if (claim.status === "rejected") throw claim.reason;
+    if (!claim.value) throw refuse.stepRunning();
 
     let res;
     try {
@@ -126,25 +152,27 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
     const credits = creditsFor(s.model, usage);
     const usd = costUsd(s.model, usage);
     let balance = null, charged = credits;
-    if (credits > 0) {
-      try {
-        const c = await accounts.charge({ userId, amount: credits, model: s.model, usage, requestId: `step:${userId}:${s.runId}:${s.step}` });
+    // The charge (Supabase) and the spend record (the store) at once. Both
+    // finish before the answer goes out, so neither is cut off when Lambda
+    // freezes the instance after the response.
+    if (!(credits > 0)) balance = account.balance;
+    const charging = credits > 0
+      ? accounts.charge({ userId, amount: credits, model: s.model, usage, requestId: `step:${userId}:${s.runId}:${s.step}` }).then((c) => {
         balance = c.balance;
         charged = c.charged;
-      } catch (e) {
+      }, (e) => {
         // The step ran and cost Morse money. Keep the answer and say so loudly.
         log({ event: "charge_failed", ...base, credits, error: e?.message });
         log.metric({ ChargeFailures: 1 });
-      }
-    } else balance = account.balance;
-    await guard.record({ userId, runId: s.runId, credits, usd });
+      })
+      : null;
+    await allDone([charging, guard.record({ userId, runId: s.runId, credits, usd })]);
 
     const output = Array.isArray(res.output) ? res.output : [];
     const final = !output.some((o) => o?.type === "function_call");
     const answer = JSON.stringify({ runId: s.runId, step: s.step, output, status: res.status || "completed", usage, charged, balance });
     const packed = zlib.gzipSync(answer);
-    await guard.finish(key, packed.length <= limits.steps.maxStoredBytes ? packed : null);
-    if (final) await guard.release(userId, s.runId);
+    await allDone([guard.finish(key, packed.length <= limits.steps.maxStoredBytes ? packed : null), final ? guard.release(userId, s.runId) : null]);
 
     log({ event: "step", ...base, status: 200, ms: now() - t0, ...usage, credits, usd: Math.round(usd * 1e6) / 1e6, items: s.input.length, images: s.images, final });
     log.metric({ Steps: 1, CostUsd: usd });

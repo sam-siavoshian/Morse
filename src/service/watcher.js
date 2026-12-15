@@ -122,7 +122,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
   }
 
   // Make what is applied to this running target match `wanted`.
-  async function reconcile(target, wanted) {
+  async function reconcile(target, wanted, { recheck = false } = {}) {
     let entry = tracked.get(keyOf(target));
     if (!entry) { entry = { target, sessions: {}, applied: new Map(), unreachable: new Map() }; tracked.set(keyOf(target), entry); }
     entry.target = target;
@@ -140,6 +140,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
         continue;
       }
       entry.unreachable.delete(mod.id);
+      if (recheck && !(await stillWanted(mod))) continue;
       try {
         const tx = await comp.mods.apply(mod, sessions, comp.backend.forMods);
         entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now(), off: logNativeErrors(sessions.native, mod.id, tx) });
@@ -173,11 +174,31 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     emit({ type: "mods.cleanedUp", targetId: entry.target.id });
   }
 
+  // A mod turned off, removed or changed comes off every instance it is on,
+  // without waiting for a process listing (slow on Windows).
+  async function dropUnwanted(wanted) {
+    const byId = new Map(wanted.map((m) => [m.id, m]));
+    for (const entry of [...tracked.values()]) {
+      for (const [id, rec] of [...entry.applied]) if (!byId.has(id) || rec.key !== partsKey(byId.get(id))) await revertOne(entry, id);
+    }
+  }
+  // Is this mod, as it is now, still wanted? A pass that started before a
+  // change asks before it applies, so it can't bring back a mod just turned off.
+  async function stillWanted(mod) {
+    const m = (await wantedMods()).find((x) => x.id === mod.id);
+    return !!m && partsKey(m) === partsKey(mod);
+  }
+
   async function pass() {
     ticks++;
+    const t0 = Date.now();
     const wanted = await wantedMods();
     if (!wanted.length && !tracked.size) return;
+    await dropUnwanted(wanted);
+    const tp = Date.now();
     const procs = await comp.targets.processes().catch(() => []);
+    const processesMs = Date.now() - tp;
+    let listMs = 0;
     const live = new Set(procs.map((p) => p.pid));
     // Trust the listing; ask the OS directly only when the listing came back empty (it failed).
     const gone = (pid) => (procs.length ? !live.has(pid) : !alive(pid));
@@ -194,13 +215,18 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     const mains = procs.filter((p) => !HELPER.test(p.cmd || "") && !(p.exe && isSystemProcess(p.exe, platform, p)) && inSession(p.pid));
     // Re-list (the costly step) when the set of running executables changes,
     // or when an app with saved mods gains or loses a main process: a new
-    // instance of it started.
+    // instance of it started. Every saved mod counts, on or off: turning one
+    // off and on again changes no running app, so it doesn't re-list (16 s
+    // on the Windows runner, so a mod turned back on took that long).
+    const saved = modsCache || [];
     const keyFor = (apps) => {
-      const watchedExes = new Set(procs.filter((p) => apps.some((a) => wanted.some((m) => comp.mods.matches(m, a)) && (a.pids || []).includes(p.pid))).map(argv0));
+      const watchedExes = new Set(procs.filter((p) => apps.some((a) => saved.some((m) => comp.mods.matches(m, a)) && (a.pids || []).includes(p.pid))).map(argv0));
       return [...new Set(mains.map(argv0))].sort().join("\n") + "|" + mains.filter((p) => watchedExes.has(argv0(p))).length;
     };
     if (keyFor(lastTargets) !== lastKey) {
+      const tl = Date.now();
       lastTargets = await comp.targets.list().catch(() => []);
+      listMs = Date.now() - tl;
       lastKey = keyFor(lastTargets);
     }
 
@@ -210,7 +236,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
       const mine = wanted.filter((m) => comp.mods.matches(m, app));
       const known = [...tracked.values()].filter((e) => e.target.id === app.id);
       if (!mine.length && !known.length) continue;
-      for (const e of known) await reconcile(e.target, mine);
+      for (const e of known) await reconcile(e.target, mine, { recheck: true });
       if (!mine.length) continue;
       // Instances not tracked yet: a main process of this app (same
       // executable, or in the app's pid list) whose parent isn't one too.
@@ -222,22 +248,33 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
         const inst = await comp.targets.fromPid(p.pid).catch(() => null);
         if (!inst || inst.id !== app.id) continue;
         for (const pid of inst.pids || [inst.pid]) covered.add(pid);
-        await reconcile(inst, mine.filter((m) => comp.mods.matches(m, inst)));
+        await reconcile(inst, mine.filter((m) => comp.mods.matches(m, inst)), { recheck: true });
       }
     }
+    const ms = Date.now() - t0;
+    if (ms > 2000) log("watcher: slow pass", ms, "ms; listing processes", processesMs, "ms, apps", listMs, "ms");
   }
+
+  // At most one pass waits to start: the timer, kick() and tick() share it,
+  // so passes slower than the interval don't pile up behind each other.
+  let queued = null;
+  const nextPass = () => (queued ??= serial(() => { queued = null; return pass(); }));
 
   return {
     start() {
       if (timer) return;
-      const loop = () => serial(pass).catch((e) => log("watcher", e?.message || e));
+      const loop = () => nextPass().catch((e) => log("watcher", e?.message || e));
       timer = setInterval(loop, interval);
       timer.unref?.();
       return loop();
     },
-    // Run a pass now (after mods changed), without waiting for the timer.
-    kick() { return serial(pass).catch((e) => log("watcher", e?.message || e)); },
-    tick() { return serial(pass); },
+    // After mods changed: take off what is no longer wanted now, even while a
+    // pass is running, then run a pass without waiting for the timer.
+    kick() {
+      wantedMods().then(dropUnwanted).catch((e) => log("watcher", e?.message || e));
+      return nextPass().catch((e) => log("watcher", e?.message || e));
+    },
+    tick() { return nextPass(); },
     invalidate() { modsCache = null; },
     // A session kept a mod for a running target: apply it here and own it.
     // Resolves true when it is applied.
