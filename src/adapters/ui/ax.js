@@ -406,7 +406,7 @@ export function macKeysFor(kind, value) {
 
 // ---- platform scripts --------------------------------------------------------
 
-const JXA_PRELUDE = `
+export const JXA_PRELUDE = `
 function safe(f) { try { return f(); } catch (e) { return null; } }
 function proc(pid) {
   var ps = Application("System Events").applicationProcesses.whose({ unixId: pid });
@@ -419,20 +419,85 @@ function win(pid) {
   return ws.length ? ws[0] : null;
 }`;
 
-const JXA_TREE = `${JXA_PRELUDE}
-function node(el, d) {
-  var pos = safe(function () { return el.position(); }), size = safe(function () { return el.size(); });
-  var kids = d < ${MAX_DEPTH} ? (safe(function () { return el.uiElements(); }) || []).slice(0, ${MAX_KIDS}).map(function (k) { return node(k, d + 1); }) : [];
-  var secure = /SecureTextField/.test(String(safe(function () { return el.subrole(); }) || ""));
-  var v = secure ? null : safe(function () { return el.value(); });
-  return { role: safe(function () { return el.role(); }) || "unknown",
-    title: safe(function () { return el.name(); }) || safe(function () { return el.description(); }) || "",
-    value: v == null ? null : String(v),
-    frame: pos && size ? { x: pos[0], y: pos[1], w: size[0], h: size[1] } : null,
-    subrole: safe(function () { return el.subrole(); }) || null,
-    actions: safe(function () { return el.actions.name(); }) || [], children: kids };
+export const JXA_TREE = `${JXA_PRELUDE}
+// Each Apple Event is slow, so a node's children are read together: one
+// attribute of all of them in one call on the collection (el.uiElements.role()
+// and so on), not one call per child per attribute.
+var GET = {
+  role: function (s) { return s.role(); },
+  name: function (s) { return s.name(); },
+  description: function (s) { return s.description(); },
+  subrole: function (s) { return s.subrole(); },
+  value: function (s) { return s.value(); },
+  position: function (s) { return s.position(); },
+  size: function (s) { return s.size(); },
+  actions: function (s) { return s.actions.name(); }
+};
+var secureRe = /SecureTextField/;
+function own(el, key) { return safe(function () { return GET[key](el); }); }
+// One attribute of el's first n children (of total). The collection call can
+// fail (a child without the attribute) or answer for a different number of
+// children (they changed between calls); then the children are asked one by
+// one, for this attribute only. ask(i) false: child i is not asked (null), and
+// the collection call is not made at all.
+function every(el, total, n, key, ask) {
+  if (!ask) {
+    var all = safe(function () { return GET[key](el.uiElements); });
+    if (all && all.length === total) return all.slice(0, n);
+  }
+  var out = [];
+  for (var i = 0; i < n; i++) out.push(!ask || ask(i) ? safe(function () { return GET[key](el.uiElements[i]); }) : null);
+  return out;
 }
-function run(argv) { var w = win(Number(argv[0])); return w ? JSON.stringify(node(w, 0)) : ""; }`;
+function children(el, d) {
+  if (d >= ${MAX_DEPTH}) return [];
+  var role = safe(function () { return el.uiElements.role(); });
+  var total = role ? role.length : (safe(function () { return el.uiElements(); }) || []).length;
+  var n = Math.min(total, ${MAX_KIDS});
+  if (!n) return [];
+  role = role && role.length === total ? role.slice(0, n) : every(el, total, n, "role", function () { return true; });
+  var name = every(el, total, n, "name");
+  var position = every(el, total, n, "position"), size = every(el, total, n, "size"), actions = every(el, total, n, "actions");
+  // Subroles of all the children, past the first n too: the collection call
+  // for values below reads every child, so it is only made when none of them
+  // is a password field.
+  var subAll = safe(function () { return el.uiElements.subrole(); });
+  var known = !!subAll && subAll.length === total;
+  var subrole = known ? subAll.slice(0, n) : every(el, total, n, "subrole", function () { return true; });
+  var unnamed = false, secret = [], anySecret = !known;
+  for (var i = 0; i < n; i++) {
+    if (!name[i]) unnamed = true;
+    secret.push(secureRe.test(String(subrole[i] || "")));
+  }
+  for (var k = 0; known && k < total; k++) if (secureRe.test(String(subAll[k] || ""))) anySecret = true;
+  var description = unnamed ? every(el, total, n, "description") : [];
+  // A password field's value is never read: with one among the children (or
+  // their subroles unknown), the others are asked one by one.
+  var value = every(el, total, n, "value", anySecret ? function (i) { return !secret[i]; } : null);
+  var out = [];
+  for (var j = 0; j < n; j++) {
+    out.push(shape(el.uiElements[j], d + 1, { role: role[j], name: name[j], description: description[j], subrole: subrole[j],
+      value: secret[j] ? null : value[j], position: position[j], size: size[j], actions: actions[j] }));
+  }
+  return out;
+}
+function shape(el, d, a) {
+  var kids = children(el, d);
+  return { role: a.role || "unknown",
+    title: a.name || a.description || "",
+    value: a.value == null ? null : String(a.value),
+    frame: a.position && a.size ? { x: a.position[0], y: a.position[1], w: a.size[0], h: a.size[1] } : null,
+    subrole: a.subrole || null,
+    actions: a.actions || [], children: kids };
+}
+// The window itself, attribute by attribute.
+function single(el) {
+  var a = { role: own(el, "role"), name: own(el, "name"), subrole: own(el, "subrole"), position: own(el, "position"), size: own(el, "size"), actions: own(el, "actions") };
+  if (!a.name) a.description = own(el, "description");
+  if (!secureRe.test(String(a.subrole || ""))) a.value = own(el, "value");
+  return a;
+}
+function run(argv) { var w = win(Number(argv[0])); return w ? JSON.stringify(shape(w, 0, single(w))) : ""; }`;
 
 const JXA_BOUNDS = `${JXA_PRELUDE}
 function run(argv) { var w = win(Number(argv[0])); if (!w) return ""; var p = w.position(), s = w.size(); return JSON.stringify({ x: p[0], y: p[1], w: s[0], h: s[1] }); }`;

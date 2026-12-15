@@ -25,6 +25,12 @@ version number with the date when you cut a release.
 - **On a Mac, checking that an app is yours takes one step.** Morse asked
   about each of an app's processes in turn. A browser has dozens, so this
   held Morse up for about 90 ms each time it reached an app. It now asks once.
+- **On a Mac, reading an app's controls takes about a quarter of the
+  requests.** Morse reads the buttons, fields and text in an app's window
+  through System Events, one slow request at a time. It now asks for each
+  detail of all of a control's children together, instead of for each child
+  in turn: about 4 times fewer requests for the same result. A password
+  field's text is still never read.
 
 ### Building features
 
