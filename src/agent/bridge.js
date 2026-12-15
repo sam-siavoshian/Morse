@@ -271,29 +271,38 @@ function nativeCodeHandlers(deps, { need, required }) {
 // After native code went into the app: is the app still running, and what
 // does each hook report? { hooks, note } | { crashed: true, warning } | null.
 const GONE = /not running|detached|no longer|exited|process .* (is )?gone|has terminated|crash/i;
-export async function nativeCheck(deps, { waitMs = 1500 } = {}) {
+export async function nativeCheck(deps, { waitMs = 1500, everyMs = 100, graceMs = 250 } = {}) {
   const inspect = deps.sessions?.native?.inspect;
   if (typeof inspect !== "function") return null;
-  if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
-  try {
-    const r = await inspect({ what: "hooks" });
-    const hooks = Array.isArray(r?.hooks) ? r.hooks : null;
-    if (!hooks) return null;
-    const broken = hooks.filter((h) => h.errors > 0);
-    return {
-      hooks,
-      note: broken.length
-        ? `${broken.length} hook(s) threw: ${broken.map((h) => `${h.id}: ${h.lastError}`).join("; ")}. Fix the body and preview again.`
-        : "Installed. `hits` counts how often each hook has run. Now make the app do the thing (ui_act on the control that triggers it), then read native_events: hits still 0 means the hook is on a function that path doesn't call.",
-    };
-  } catch (e) {
-    const msg = e?.message || String(e);
-    if (!GONE.test(msg)) return null;
-    return {
-      crashed: true,
-      warning: `The app stopped right after this change (${msg}). The native code you just added most likely crashed it: a wrong argument or return type, reading a bad pointer, or calling UI functions off the app's main thread (an advanced script runs on Morse's thread; wrap UI work in morse.main(fn)). Nothing of it remains. Ask the person to reopen the app (ask_user); Morse follows the new process by itself. Then try a smaller change and confirm each step with native_events.`,
-    };
+  // Asked again every everyMs until waitMs is up, and done early once a hook
+  // has thrown, or every hook has run and the app is still up graceMs later.
+  const end = Date.now() + waitMs;
+  let hooks = null, allRanAt = null;
+  for (;;) {
+    try {
+      const r = await inspect({ what: "hooks" });
+      hooks = Array.isArray(r?.hooks) ? r.hooks : null;
+    } catch (e) {
+      const msg = e?.message || String(e);
+      if (!GONE.test(msg)) return null;
+      return {
+        crashed: true,
+        warning: `The app stopped right after this change (${msg}). The native code you just added most likely crashed it: a wrong argument or return type, reading a bad pointer, or calling UI functions off the app's main thread (an advanced script runs on Morse's thread; wrap UI work in morse.main(fn)). Nothing of it remains. Ask the person to reopen the app (ask_user); Morse follows the new process by itself. Then try a smaller change and confirm each step with native_events.`,
+      };
+    }
+    const now = Date.now();
+    if (!hooks || now >= end || hooks.some((h) => h.errors > 0)) break;
+    if (hooks.length && hooks.every((h) => h.hits > 0)) { allRanAt ??= now; if (now - allRanAt >= graceMs) break; }
+    await new Promise((r) => setTimeout(r, Math.min(everyMs, end - now)));
   }
+  if (!hooks) return null;
+  const broken = hooks.filter((h) => h.errors > 0);
+  return {
+    hooks,
+    note: broken.length
+      ? `${broken.length} hook(s) threw: ${broken.map((h) => `${h.id}: ${h.lastError}`).join("; ")}. Fix the body and preview again.`
+      : "Installed. `hits` counts how often each hook has run. Now make the app do the thing (ui_act on the control that triggers it), then read native_events: hits still 0 means the hook is on a function that path doesn't call.",
+  };
 }
 
 // The app's own libraries: loaded modules named after the executable (or

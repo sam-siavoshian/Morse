@@ -13,6 +13,18 @@ version number with the date when you cut a release.
   apps every few seconds to bring saved changes back. With hundreds of saved
   changes, each check held Morse up for about 160 ms. It now takes under 2 ms,
   so the shortcut and a running request no longer wait behind it.
+- **Apps that keep their pages to themselves no longer cost seconds.** When an
+  app won't hand Morse its pages as they open, Morse reaches each page at once
+  instead of waiting 1.5 seconds first. Opening a page went from about 5.5
+  seconds to under 0.1 seconds there, and attaching from 1.5 seconds to about
+  10 ms. Changes reach several open tabs together: 12 tabs take half the time.
+- **Native changes are checked sooner.** After native code goes into an app,
+  Morse used to wait 1.5 seconds before looking at it. It now looks every
+  tenth of a second and is done as soon as the code has run and the app is
+  still fine, about 0.3 seconds.
+- **On a Mac, checking that an app is yours takes one step.** Morse asked
+  about each of an app's processes in turn. A browser has dozens, so this
+  held Morse up for about 90 ms each time it reached an app. It now asks once.
 
 ### Building features
 
