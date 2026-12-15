@@ -155,13 +155,20 @@ async function startService(t) {
     agent: { runAgent: (o) => runAgent({ ...o, deps: { ...o.deps, fetch: sdk.fetch, openaiKey: "scripted", detectOpts: { openai: { apiKey: "scripted" } } } }) },
   };
   const sock = path.join(dir, "s.sock");
-  const service = await createService({ log: process.env.MORSE_DEBUG ? (...a) => console.error("[svc]", ...a) : undefined, composition, socketPath: sock, workRoot: path.join(dir, "work"), settings, watchInterval: 60_000 });
+  // The service's log, kept so a failure can show it (MORSE_DEBUG prints it as it goes).
+  const logs = [];
+  const log = (...a) => {
+    const line = `${new Date().toISOString().slice(11, 23)} ${a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ")}`;
+    logs.push(line); if (logs.length > 200) logs.shift();
+    if (process.env.MORSE_DEBUG) console.error("[svc]", line);
+  };
+  const service = await createService({ log, composition, socketPath: sock, workRoot: path.join(dir, "work"), settings, watchInterval: 60_000 });
   await service.start();
   const client = createClient({ socketPath: sock });
   await client.open();
   await client.call("subscribe");
   t.after(async () => { client.close(); await service.stop(); });
-  return { service, client, sdk, gate };
+  return { service, client, sdk, gate, logs };
 }
 
 test("a running Chromium page: preview, undo, keep, survive close and reload, toggle, cancel, shut down clean", { skip, timeout: 120_000 }, async (t) => {
@@ -169,7 +176,7 @@ test("a running Chromium page: preview, undo, keep, survive close and reload, to
   const { child, profile } = await startChromium(url);
   t.after(() => child.kill("SIGKILL"));
   await waitUntil(async () => (await seen(profile))?.ad === "block", 30000, "page loaded").catch((e) => { throw new Error(`${e.message} (${lastLook})`); });
-  const { service, client, sdk, gate } = await startService(t);
+  const { service, client, sdk, gate, logs } = await startService(t);
 
   const opened = await client.call("session.open", { pid: child.pid });
   assert.equal(opened.target.kind, "browser", "the real targets area classified the process");
@@ -210,8 +217,10 @@ test("a running Chromium page: preview, undo, keep, survive close and reload, to
   assert.equal((await looks(profile)).ad, "none");
 
   // 5. Off and on again, from the mods list.
+  const offAt = new Date().toISOString().slice(11, 23);
   await client.call("mods.toggle", { id: saved.id, active: false });
-  await waitUntil(async () => (await looks(profile)).ad === "block", 10000, "toggled off");
+  await waitUntil(async () => (await looks(profile)).ad === "block", 10000, "toggled off")
+    .catch((e) => { throw new Error(`${e.message} (turned off at ${offAt}; the service's log:\n${logs.join("\n")})`); });
   assert.deepEqual(await looks(profile), CLEAN);
   await client.call("mods.toggle", { id: saved.id, active: true });
   await waitUntil(async () => (await looks(profile)).ad === "none", 15000, "toggled on");

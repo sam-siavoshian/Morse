@@ -611,6 +611,31 @@ test("watcher: a mod turned off comes off at once, even while listing processes 
   assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
 });
 
+test("watcher: a mod turned off while a pass is busy listing apps comes off at once, and that pass doesn't put it back", async (t) => {
+  const targets = [fakeTarget()];
+  const comp = fakeComposition({ targets });
+  await comp.mods.save({ morse: 2, id: "mb", title: "Hide ads", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: ".ad{display:none}" }] });
+  const { service, client, stop } = await startTestService({ composition: comp, watchInterval: 60_000 });
+  t.after(stop);
+  await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2000, "applied on start");
+  // A new program starts, so the next pass lists the apps again, slowly.
+  const baseProcesses = comp.targets.processes;
+  comp.targets.processes = async () => [...(await baseProcesses()), { pid: 7000, ppid: 1, exe: "/usr/bin/new-app", cmd: "/usr/bin/new-app" }];
+  const baseList = comp.targets.list;
+  let listing = false;
+  comp.targets.list = async () => { listing = true; await new Promise((r) => setTimeout(r, 2500)); return baseList(); };
+  const busy = service.watcher.tick();
+  await waitUntil(() => listing, 2000, "the pass is listing apps");
+  const t0 = Date.now();
+  await client.call("mods.toggle", { id: "mb", active: false });
+  await waitUntil(() => comp.adapters._page("app:spotify").length === 0, 1000, "off while the pass is still listing");
+  assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+  await busy;
+  assert.equal(comp.adapters._page("app:spotify").length, 0, "the busy pass didn't apply it again");
+  await service.watcher.tick();
+  assert.equal(comp.adapters._page("app:spotify").length, 0, "and it stays off");
+});
+
 test("watcher: passes that take longer than the interval don't pile up", async () => {
   const { createWatcher } = await import("../../src/service/watcher.js");
   const comp = fakeComposition();
