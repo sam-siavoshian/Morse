@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+### Speed
+
+- **Morse stays quick with many saved changes.** Morse checks your running
+  apps every few seconds to bring saved changes back. With hundreds of saved
+  changes, each check held Morse up for about 160 ms. It now takes under 2 ms,
+  so the shortcut and a running request no longer wait behind it.
+
 ### Building features
 
 - **Abliteration's models on credits.** The model menu lists GLM 5.3
