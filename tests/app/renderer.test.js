@@ -475,3 +475,37 @@ test("parts: draws a mod's overlay parts at their rects, reports clicks and wher
     assert.equal(await o.p.getByRole("button").count(), 0, "removed when the shell says so");
   });
 });
+
+// The first shortcut press after Morse starts was ~5x slower than later ones
+// (47 vs 9 ms to a painted bar): the bar's code ran for the first time, and
+// styles, layout and fonts were worked out for the first time. The overlay now
+// draws the bar once, hidden, while it waits. Timed against later opens in the
+// same page, so a slow machine slows both.
+test("overlay: the first open after loading is about as quick as later ones, and the warm-up leaves nothing behind", async (t) => {
+  const ratios = [];
+  for (let run = 0; run < 3; run++) {
+    await withPage(t, "overlay", async (o) => {
+      await o.p.waitForTimeout(2500);   // the warm-up runs when the page is idle (at most 2 s)
+      assert.equal(await o.p.locator("body > [inert]").count(), 0, "the hidden bar is gone");
+      assert.deepEqual((await o.sent()).map(([c]) => c), ["morse:ready"], "the warm-up sends nothing to the shell");
+      const openOnce = () => o.p.evaluate(async () => {
+        const t0 = performance.now();
+        window.__emit("morse:open", { target: { name: "Slack" }, capabilities: {}, settings: { catalog: { models: [{ id: "a", provider: "openai", label: "GPT", tier: "top", available: true, credits: null }], defaultModel: "a" }, credits: { balance: 50 } }, sessionId: "s" });
+        window.__emit("morse:mods", { mods: [{ id: "m1", title: "Dark mode" }] });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const ms = performance.now() - t0;
+        window.__emit("morse:hide");
+        await new Promise((r) => setTimeout(r, 150));
+        return ms;
+      });
+      const first = await openOnce();
+      const later = [];
+      for (let i = 0; i < 5; i++) later.push(await openOnce());
+      ratios.push(first / later.sort((a, b) => a - b)[2]);
+    });
+    if (!ratios.length) return;   // skipped: no Chromium
+  }
+  // Each run in a fresh browser; the middle one of three. Before: 2.5-3x.
+  const ratio = ratios.sort((a, b) => a - b)[1];
+  assert.ok(ratio <= 2, `the first open took ${ratio.toFixed(2)}x as long as later ones (runs: ${ratios.map((r) => r.toFixed(2)).join(", ")})`);
+});

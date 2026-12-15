@@ -621,3 +621,22 @@ function useClickThrough() {
     return () => { document.removeEventListener("pointermove", move); document.documentElement.removeEventListener("pointerleave", leave); };
   }, [set]);
 }
+
+// ---------------------------------------------------------------- warm-up
+
+const WARM_STATE = reduce(initial, { type: "open", target: { name: "Morse" }, sessionId: "warm", settings: { catalog: { models: [{ id: "warm", provider: "openai", providerName: "OpenAI", label: "Model", tier: "top", available: true, credits: null }], defaultModel: "warm" }, credits: { balance: 100 } } });
+const noop: Dispatch = () => {};
+
+/**
+ * The bar, drawn once into a hidden element in the page while the overlay waits,
+ * so the first shortcut press doesn't pay for compiling and first-running it.
+ */
+export function Warmup() {
+  return (
+    <Card variant="solid" radius="panel" padding="none" className="motion-enter w-full">
+      <Header s={WARM_STATE} dispatch={noop} />
+      <Body s={WARM_STATE} dispatch={noop} />
+      <Working s={{ ...WARM_STATE, screen: "working" }} />
+    </Card>
+  );
+}
