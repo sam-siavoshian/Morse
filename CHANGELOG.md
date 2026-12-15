@@ -20,6 +20,8 @@ version number with the date when you cut a release.
 - **Each step on Morse's models waits less on Morse's own server.** The
   server's checks before and after the model run side by side where they don't
   depend on each other: about 30 ms less per step.
+- **A change you turn off comes off at once.** It no longer waits for Morse to
+  list every running app first, which on Windows could take several seconds.
 - **A fix:** a message to the Morse service with a character such as "é" or
   an emoji could arrive garbled if the character was split between two reads.
 - **A fix on Windows:** if the app and the `morse` command started the Morse

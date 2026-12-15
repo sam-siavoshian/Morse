@@ -593,6 +593,41 @@ test("closing a session stops its REA pass", async (t) => {
 // Seen on the Windows runner: each pass's own PowerShell (and its console host)
 // showed up in the next listing as a new "app", so every pass re-listed and
 // re-classified everything, and a toggled-off mod took over 10s to come off.
+// Listing processes is slow on Windows (PowerShell). A mod turned off comes
+// off the page without waiting for a listing, and passes don't queue up
+// behind each other when one takes longer than the interval.
+test("watcher: a mod turned off comes off at once, even while listing processes is slow", async (t) => {
+  const targets = [fakeTarget()];
+  const comp = fakeComposition({ targets });
+  await comp.mods.save({ morse: 2, id: "mt", title: "Hide ads", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: ".ad{display:none}" }] });
+  const { service, client, stop } = await startTestService({ composition: comp, watchInterval: 60_000 });
+  t.after(stop);
+  await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2000, "applied on start");
+  const base = comp.targets.processes;
+  comp.targets.processes = async () => { await new Promise((r) => setTimeout(r, 3000)); return base(); };
+  const t0 = Date.now();
+  await client.call("mods.toggle", { id: "mt", active: false });
+  await waitUntil(() => comp.adapters._page("app:spotify").length === 0, 2000, "off before the slow listing ends");
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+});
+
+test("watcher: passes that take longer than the interval don't pile up", async () => {
+  const { createWatcher } = await import("../../src/service/watcher.js");
+  const comp = fakeComposition();
+  await comp.mods.save({ morse: 2, id: "m", title: "M", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:nobody" }, parts: [{ kind: "web", css: "b{}" }] });
+  const base = comp.targets.processes;
+  comp.targets.processes = async () => { await new Promise((r) => setTimeout(r, 100)); return base(); };
+  const watcher = createWatcher({ comp, attachments: { acquire: async () => ({}) }, interval: 10 });
+  await watcher.start();
+  await new Promise((r) => setTimeout(r, 1000));
+  const t0 = Date.now();
+  await watcher.kick();
+  const waited = Date.now() - t0;
+  await watcher.stop();
+  assert.ok(watcher.ticks <= 15, `${watcher.ticks} passes in about 1.1 s of 100 ms passes`);
+  assert.ok(waited < 400, `a kick waited ${waited} ms`);
+});
+
 test("watcher on Windows: OS plumbing coming and going doesn't make a pass re-list the apps", async () => {
   const { createWatcher } = await import("../../src/service/watcher.js");
   const comp = fakeComposition();

@@ -297,14 +297,21 @@ test("relaunch: the new instance starts once the old one's helper processes are 
   const started = [];
   t.after(() => { for (const p of [main.pid, helper.pid, ...started]) { try { process.kill(p, "SIGKILL"); } catch {} } });
   await new Promise((r) => setTimeout(r, 200));
-  let helperGoneAt = null;
-  helper.on("exit", () => { helperGoneAt = Date.now(); });
+  // Whether the OS still has the helper, as relaunch itself checks. Node's
+  // "exit" event can come after that on Windows, so it isn't the measure.
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+  let helperKilledAt = null;
   // Closing the app ends its main process at once and its helper 800ms later.
-  const close = (pid) => { process.kill(pid, "SIGKILL"); setTimeout(() => helper.kill("SIGKILL"), 800); };
-  let startedAt = null;
-  const fromPid = async (pid) => { startedAt ??= Date.now(); started.push(pid); return { pid, name: "App" }; };
+  const close = (pid) => { process.kill(pid, "SIGKILL"); setTimeout(() => { helperKilledAt = Date.now(); helper.kill("SIGKILL"); }, 800); };
+  let startedAt = null, helperAliveAtStart = null;
+  const fromPid = async (pid) => {
+    if (startedAt === null) { startedAt = Date.now(); helperAliveAtStart = alive(helper.pid); }
+    started.push(pid);
+    return { pid, name: "App" };
+  };
   const next = await relaunch({ pid: main.pid, pids: [main.pid, helper.pid], name: "App" }, { exe: process.execPath, args: idle }, { fromPid, close });
-  assert.ok(helperGoneAt && startedAt >= helperGoneAt, "started after the helper exited");
+  assert.ok(helperKilledAt && startedAt >= helperKilledAt, "started after the helper was closed");
+  assert.equal(helperAliveAtStart, false, "started after the helper exited");
   assert.notEqual(next.pid, main.pid);
 });
 

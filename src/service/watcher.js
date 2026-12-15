@@ -177,6 +177,12 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     ticks++;
     const wanted = await wantedMods();
     if (!wanted.length && !tracked.size) return;
+    // A mod turned off, removed or changed comes off every instance first,
+    // without waiting for the process listing (slow on Windows).
+    const byId = new Map(wanted.map((m) => [m.id, m]));
+    for (const entry of [...tracked.values()]) {
+      for (const [id, rec] of [...entry.applied]) if (!byId.has(id) || rec.key !== partsKey(byId.get(id))) await revertOne(entry, id);
+    }
     const procs = await comp.targets.processes().catch(() => []);
     const live = new Set(procs.map((p) => p.pid));
     // Trust the listing; ask the OS directly only when the listing came back empty (it failed).
@@ -227,17 +233,22 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     }
   }
 
+  // At most one pass waits to start: the timer, kick() and tick() share it,
+  // so passes slower than the interval don't pile up behind each other.
+  let queued = null;
+  const nextPass = () => (queued ??= serial(() => { queued = null; return pass(); }));
+
   return {
     start() {
       if (timer) return;
-      const loop = () => serial(pass).catch((e) => log("watcher", e?.message || e));
+      const loop = () => nextPass().catch((e) => log("watcher", e?.message || e));
       timer = setInterval(loop, interval);
       timer.unref?.();
       return loop();
     },
     // Run a pass now (after mods changed), without waiting for the timer.
-    kick() { return serial(pass).catch((e) => log("watcher", e?.message || e)); },
-    tick() { return serial(pass); },
+    kick() { return nextPass().catch((e) => log("watcher", e?.message || e)); },
+    tick() { return nextPass(); },
     invalidate() { modsCache = null; },
     // A session kept a mod for a running target: apply it here and own it.
     // Resolves true when it is applied.
