@@ -31,6 +31,11 @@ version number with the date when you cut a release.
   detail of all of a control's children together, instead of for each child
   in turn: about 4 times fewer requests for the same result. A password
   field's text is still never read.
+- **Finding the code behind a feature in a big app is about twice as fast.**
+  When the agent looks for the code that uses a piece of text or calls a
+  function in a large program, such as a 200 MB browser, Morse reads the whole
+  program. That now takes about half a second instead of one, and finding
+  what calls a function takes about a quarter of the time.
 
 ### Building features
 
