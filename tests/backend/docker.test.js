@@ -15,17 +15,20 @@ const docker = (...args) => new Promise((res, rej) => execFile("docker", args, (
 const available = await mgr.dockerAvailable();
 after(async () => { await mgr.stop().catch(() => {}); });
 
-const PROBE = {
+// What code in the container can touch, run as the server's own user. A
+// feature can't run this itself: the sandbox refuses node:fs in every mode.
+const PROBE = `const fs = require("node:fs");
+  const attempt = (fn) => { try { fn(); return "allowed"; } catch (e) { return e.code; } };
+  console.log(JSON.stringify({
+    writeApp: attempt(() => fs.writeFileSync("/app/x", "x")),
+    writeRoot: attempt(() => fs.writeFileSync("/x", "x")),
+    readToken: attempt(() => fs.readFileSync("/data/token")),
+    writeTmp: attempt(() => fs.writeFileSync("/tmp/x", "x")),
+  }));`;
+const FS_FEATURE = {
   "feature.json": JSON.stringify({ id: "probe", routes: [{ method: "GET", path: "/try", handler: "t" }] }),
   "handler.js": `import fs from "node:fs";
-    const attempt = (fn) => { try { fn(); return "allowed"; } catch (e) { return e.code; } };
-    export const t = (q, r) => r.json({
-      writeApp: attempt(() => fs.writeFileSync("/app/x", "x")),
-      writeRoot: attempt(() => fs.writeFileSync("/x", "x")),
-      readToken: attempt(() => fs.readFileSync("/data/token")),
-      writeTmp: attempt(() => fs.writeFileSync("/tmp/x", "x")),
-      uid: process.getuid(),
-    });`,
+    export const t = (q, r) => r.json({ read: fs.readFileSync("/data/token", "utf8") });`,
 };
 
 test("docker mode: build, run, deploy, persist", { skip: available ? false : "no Docker daemon answers `docker info`", timeout: 600_000 }, async () => {
@@ -55,8 +58,8 @@ test("docker mode: build, run, deploy, persist", { skip: available ? false : "no
   assert.equal(statSync(dbFile).uid, process.getuid(), "written on the host as the host user");
 
   // What feature code can touch inside the container.
-  await mgr.deployFeature({ files: PROBE });
-  const p = (await mgr.call("probe", "/try")).body;
+  await assert.rejects(mgr.deployFeature({ files: FS_FEATURE }), /can't use "node:fs"/, "the sandbox holds in the container too");
+  const p = JSON.parse(await docker("exec", name, "node", "-e", PROBE));
   assert.equal(p.writeApp, "EROFS");
   assert.equal(p.writeRoot, "EROFS");
   assert.equal(p.readToken, "ENOENT");
