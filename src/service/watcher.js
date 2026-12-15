@@ -218,9 +218,13 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     // instance of it started. Every saved mod counts, on or off: turning one
     // off and on again changes no running app, so it doesn't re-list (16 s
     // on the Windows runner, so a mod turned back on took that long).
+    // The apps with saved mods are worked out once per pass, not once per
+    // process: with hundreds of processes and many mods this ran every pass,
+    // on the service's event loop, ahead of everything else (157 ms at 500 mods).
     const saved = modsCache || [];
     const keyFor = (apps) => {
-      const watchedExes = new Set(procs.filter((p) => apps.some((a) => saved.some((m) => comp.mods.matches(m, a)) && (a.pids || []).includes(p.pid))).map(argv0));
+      const watchedPids = new Set(apps.filter((a) => saved.some((m) => comp.mods.matches(m, a))).flatMap((a) => a.pids || []));
+      const watchedExes = new Set(procs.filter((p) => watchedPids.has(p.pid)).map(argv0));
       return [...new Set(mains.map(argv0))].sort().join("\n") + "|" + mains.filter((p) => watchedExes.has(argv0(p))).length;
     };
     if (keyFor(lastTargets) !== lastKey) {

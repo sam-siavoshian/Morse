@@ -270,3 +270,22 @@ test("applyMod: a native part's overlay text goes to this mod's ui overlay, unti
   bus.emit("ui", { id: "native1", key: "total", text: "Total: 50" });
   assert.equal(shown.length, 1, "nothing after revert");
 });
+
+// list() runs on every shortcut press (the app's saved mods). It read each
+// file only after the one before: 500 mods took ~80 ms. They are read together.
+test("store.list reads the saved mods together, not one after another", async () => {
+  const { promises: fsp } = await import("node:fs");
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "morse-mods-par-"));
+  const store = createStore({ dir });
+  for (let i = 0; i < 20; i++) await store.save(createMod({ request: `r${i}`, title: `M${i}`, parts: [{ kind: "web", css: "b{}" }], match: { id: "app:x" } }));
+  await fsp.writeFile(path.join(dir, "broken.json"), "{ not json");
+  const readFile = fsp.readFile;
+  let inFlight = 0, most = 0;
+  fsp.readFile = async (...a) => { inFlight++; most = Math.max(most, inFlight); try { await new Promise((r) => setTimeout(r, 5)); return await readFile(...a); } finally { inFlight--; } };
+  try {
+    const { mods, skipped } = await store.list();
+    assert.equal(mods.length, 20);
+    assert.deepEqual(skipped.map((s) => s.file), ["broken.json"], "a broken file is still reported, not dropped");
+    assert.ok(most > 1, `at most ${most} file read at a time`);
+  } finally { fsp.readFile = readFile; await fsp.rm(dir, { recursive: true, force: true }); }
+});

@@ -479,3 +479,57 @@ test("parts: draws a mod's overlay parts at their rects, reports clicks and wher
     assert.equal(await o.p.getByRole("button").count(), 0, "removed when the shell says so");
   });
 });
+
+// The first shortcut press after Morse starts was ~5x slower than later ones
+// (47 vs 9 ms to a painted bar): the bar's code ran for the first time, and
+// styles, layout and fonts were worked out for the first time. The overlay now
+// draws the bar once, hidden, while it waits. Timed against later opens in the
+// same page, so a slow machine slows both.
+test("overlay: the first open after loading is about as quick as later ones, and the warm-up leaves nothing behind", async (t) => {
+  const ratios = [], times = [];
+  for (let run = 0; run < 3; run++) {
+    await withPage(t, "overlay", async (o) => {
+      // The warm-up starts a second after load, at an idle moment: wait for it
+      // to come and go (a fixed wait missed it on a busy Windows runner).
+      await o.p.evaluate(() => new Promise((resolve, reject) => {
+        let came = false;
+        const look = () => { if (document.querySelector("body > [inert]")) came = true; else if (came) { mo.disconnect(); resolve(); } };
+        const mo = new MutationObserver(look);
+        mo.observe(document.body, { childList: true });
+        look();
+        setTimeout(() => reject(new Error("the warm-up didn't run within 10 s")), 10_000);
+      }));
+      assert.equal(await o.p.locator("body > [inert]").count(), 0, "the hidden bar is gone");
+      assert.deepEqual((await o.sent()).map(([c]) => c), ["morse:ready"], "the warm-up sends nothing to the shell");
+      const openOnce = () => o.p.evaluate(async () => {
+        const t0 = performance.now();
+        window.__emit("morse:open", { target: { name: "Slack" }, capabilities: {}, settings: { catalog: { models: [{ id: "a", provider: "openai", label: "GPT", tier: "top", available: true, credits: null }], defaultModel: "a" }, credits: { balance: 50 } }, sessionId: "s" });
+        window.__emit("morse:mods", { mods: [{ id: "m1", title: "Dark mode" }] });
+        // Until the bar is in the page and laid out. Waiting for frames instead
+        // measured mostly where the open fell in the 16 ms frame cycle.
+        await new Promise((r) => {
+          const done = () => { const d = document.querySelector("[role=dialog]"); if (d) { d.getBoundingClientRect(); mo.disconnect(); r(); } };
+          const mo = new MutationObserver(done);
+          mo.observe(document.body, { childList: true, subtree: true });
+          done();
+        });
+        const ms = performance.now() - t0;
+        window.__emit("morse:hide");
+        await new Promise((r) => setTimeout(r, 150));
+        return ms;
+      });
+      const first = await openOnce();
+      const later = [];
+      for (let i = 0; i < 5; i++) later.push(await openOnce());
+      const mid = later.sort((a, b) => a - b)[2];
+      ratios.push(first / mid);
+      times.push(`${first.toFixed(0)}/${mid.toFixed(0)} ms`);
+    });
+    if (!ratios.length) return;   // skipped: no Chromium
+  }
+  // Each run in a fresh browser; the middle one of three. Without the warm-up:
+  // about 39 ms against 5 ms (8x).
+  t.diagnostic(`first/later open: ${times.join(", ")}`);
+  const ratio = ratios.sort((a, b) => a - b)[1];
+  assert.ok(ratio <= 2, `the first open took ${ratio.toFixed(2)}x as long as later ones (runs: ${ratios.map((r) => r.toFixed(2)).join(", ")}; first/later: ${times.join(", ")})`);
+});

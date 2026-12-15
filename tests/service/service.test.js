@@ -25,7 +25,7 @@ test("status over the socket", async (t) => {
   const { client, stop } = await startTestService();
   t.after(stop);
   const s = await client.call("status");
-  assert.equal(s.version, "2.0.4");
+  assert.equal(s.version, "2.0.5");
   assert.ok(s.hotkey);
   assert.equal(s.sessions, 0);
 });
@@ -60,7 +60,7 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   const closed = new Promise((r) => raw.once("close", r));
   raw.write("x".repeat(9 * 1024 * 1024));
   await closed;
-  assert.equal((await client.call("status")).version, "2.0.4");
+  assert.equal((await client.call("status")).version, "2.0.5");
 });
 
 test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
@@ -486,7 +486,7 @@ test("a second daemon on the same socket refuses to start; the first keeps servi
   const { createService } = await import("../../src/service/service.js");
   const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
   await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
-  assert.equal((await s.client.call("status")).version, "2.0.4");
+  assert.equal((await s.client.call("status")).version, "2.0.5");
   assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
 });
 
@@ -696,4 +696,32 @@ test("watcher on Windows: OS plumbing coming and going doesn't make a pass re-li
   comp.targets._calls.list = 0;
   for (let i = 0; i < 3; i++) await linux.tick();
   assert.equal(comp.targets._calls.list, 3, "(the same churn as unknown programs does re-list: the filter is what saves it)");
+});
+
+// A pass runs every 4 s on the service's event loop. Matching saved mods to
+// apps used to run once per process: 400 processes and 100 mods cost ~33 ms a
+// pass, 500 mods ~160 ms, and everything else the service does waited. It is
+// counted here rather than timed, so a slow machine can't make it flaky.
+test("watcher: a pass matches mods to apps once per pass, not once per process", async () => {
+  const { createWatcher } = await import("../../src/service/watcher.js");
+  const { createAttachments } = await import("../../src/service/attach.js");
+  const { createMod, matchFor } = await import("../../src/mods/index.js");
+  const A = 20, N = 20, P = 300;
+  const apps = Array.from({ length: A }, (_, i) => fakeTarget({ name: `App${i}`, id: `app:${i}`, pid: 10000 + i * 10, pids: [10000 + i * 10, 10000 + i * 10 + 1], exe: `/opt/app${i}/bin/app${i}` }));
+  const comp = fakeComposition({ targets: apps });
+  const procs = [{ pid: 1, ppid: 0, exe: "/sbin/init", cmd: "/sbin/init" }];
+  for (const a of apps) for (const pid of a.pids) procs.push({ pid, ppid: pid === a.pid ? 1 : a.pid, exe: a.exe, cmd: a.exe + (pid === a.pid ? "" : " --type=renderer") });
+  for (let i = procs.length; i < P; i++) procs.push({ pid: 50000 + i, ppid: 1, exe: `/opt/tool${i}`, cmd: `/opt/tool${i}` });
+  comp.targets.processes = async () => procs.map((p) => ({ ...p }));
+  for (let i = 0; i < N; i++) await comp.mods.save(createMod({ request: `m${i}`, title: `M${i}`, parts: [{ kind: "web", css: `.a${i}{}` }], match: matchFor(apps[i % 5]), active: true }));
+  const watcher = createWatcher({ comp, attachments: createAttachments({ comp }), interval: 1e9, platform: "linux" });
+  await watcher.tick();   // applies the mods
+  let calls = 0;
+  const matches = comp.mods.matches;
+  comp.mods.matches = (...a) => { calls++; return matches(...a); };
+  await watcher.tick();   // a steady pass: nothing new
+  await watcher.stop();
+  assert.equal(comp.targets._calls.list, 1, "nothing changed, so the apps were not listed again");
+  // Each app is checked against each mod a bounded number of times, whatever the number of processes.
+  assert.ok(calls <= 3 * A * N, `${calls} mod-to-app checks for ${A} apps and ${N} mods (at most ${3 * A * N})`);
 });

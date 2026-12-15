@@ -31,7 +31,7 @@ function fileFor(pathname) {
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'";
 
 export function registerScheme(electron) {
-  electron.protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+  electron.protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } }]);
 }
 
 export function serveScheme(session) {
@@ -135,4 +135,40 @@ export function spawnDaemon() {
   const child = spawn(process.execPath, [daemon], { detached: true, stdio: "ignore", env });
   child.unref();
   return child;
+}
+
+// What the overlay needs when the shortcut is pressed, asked of the service
+// together: the settings, Morse's models and the session over the app in
+// front. The credits balance comes from the account server over the network,
+// so it isn't waited for: the overlay opens with the last balance known
+// (`lastCredits`), and `onCredits` gets the fresh one when it arrives. Waiting
+// for it made every press of the shortcut as slow as the network.
+//   → { settings, open }  (throws when settings.get or session.open fails; a
+//                          session that opened anyway is closed again)
+export async function openSession({ call, quiet, lastCredits = null, onCredits = () => {} }) {
+  quiet("credits.get").then((credits) => { if (credits) onCredits(credits); }, () => {});
+  const [settings, catalog, open] = await Promise.allSettled([call("settings.get"), quiet("models.list"), call("session.open", {})]);
+  if (settings.status === "rejected" || open.status === "rejected") {
+    if (open.status === "fulfilled" && open.value?.sessionId) quiet("session.close", { sessionId: open.value.sessionId });
+    throw Object.assign(settings.status === "rejected" ? settings.reason : open.reason, { settings: settings.value || {} });
+  }
+  const cat = catalog.status === "fulfilled" ? catalog.value : null;
+  return { settings: { ...settings.value, ...(cat ? { catalog: cat } : {}), ...(lastCredits ? { credits: lastCredits } : {}) }, open: open.value };
+}
+
+// fn, run at most once at a time: calls that come in while it runs make it
+// run once more afterwards, not once each. The tray menu is rebuilt this way:
+// an app starting with K saved mods sent K changes, each one a full rebuild
+// (and the last to finish was not always the newest).
+export function coalesce(fn) {
+  let running = null, again = false;
+  const run = () => {
+    if (running) { again = true; return running; }
+    running = (async () => {
+      try { do { again = false; await fn(); } while (again); }
+      finally { running = null; }
+    })();
+    return running;
+  };
+  return run;
 }

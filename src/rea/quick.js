@@ -15,7 +15,8 @@
 // target: RIP-relative LEA/MOV and rel32 CALL/JMP on x86-64; ADRP+ADD/LDR pairs
 // and BL/B on arm64. A hit is a candidate (scanning ignores instruction
 // boundaries), so callers confirm it at runtime or with REA. It is linear in
-// the size of the code: about a second for 240 MB of x86-64 text.
+// the size of the code: about half a second for 216 MB of x86-64 text, and a
+// quarter of that for calls and jumps alone.
 
 import { readImage } from "./image.js";
 
@@ -72,48 +73,124 @@ export function findRefs(img, buf, targets, { kinds = ["data", "call", "jump"], 
   return out;
 }
 
+// The targets as a range plus a test: most candidates fall outside [lo, hi],
+// and one target (the usual case) needs no Set lookup.
+function targetTest(want) {
+  const list = [...want];
+  let lo = Infinity, hi = -Infinity;
+  for (const t of list) { if (t < lo) lo = t; if (t > hi) hi = t; }
+  return { lo, hi, one: list.length === 1, t0: list[0] };
+}
+
+// A 64K table indexed by two adjacent bytes (b[j] | b[j+1] << 8): 1 = call
+// (E8) at j, 2 = jmp (E9) at j, 3 = lea/mov reg, [rip+disp32] with its opcode
+// at j (8D/8B/89, then a modrm with mod=00 rm=101), so the REX byte is at j-1.
+// One lookup per byte rejects about 97% of positions. Cached per kinds.
+const PAIRS = new Map();
+function pairTable(call, jump, data) {
+  const key = (call ? 1 : 0) | (jump ? 2 : 0) | (data ? 4 : 0);
+  let t = PAIRS.get(key);
+  if (t) return t;
+  t = new Uint8Array(65536);
+  for (let n = 0; n < 256; n++) { if (call) t[0xe8 | n << 8] = 1; if (jump) t[0xe9 | n << 8] = 2; }
+  if (data) for (const op of [0x8d, 0x8b, 0x89]) for (let m = 0; m < 256; m++) if ((m & 0xc7) === 0x05) t[op | m << 8] = 3;
+  PAIRS.set(key, t);
+  return t;
+}
+
 function scanX64(buf, from, to, delta, want, allow, out, limit) {
   const data = allow.has("data"), call = allow.has("call"), jump = allow.has("jump");
-  for (let i = from; i + 5 <= to && out.length < limit; i++) {
-    const b = buf[i];
-    if (data && (b & 0xf0) === 0x40 && i + 7 <= to) {
-      // [REX] 8D/8B/89 modrm(mod=00 rm=101) disp32: lea/mov reg, [rip+disp32]
-      const op = buf[i + 1];
-      if ((op === 0x8d || op === 0x8b || op === 0x89) && (buf[i + 2] & 0xc7) === 0x05) {
-        const t = i + delta + 7 + buf.readInt32LE(i + 3);
-        if (want.has(t)) out.push({ at: i + delta, target: t, kind: "data", insn: op === 0x8d ? "lea" : "mov" });
-        continue;
+  const { lo, hi, one, t0 } = targetTest(want);
+  const hit = t => t >= lo && t <= hi && (one ? t === t0 : want.has(t));
+  const last = to - 5;
+  if (!data) {
+    // Calls and jumps only: skip from one E8/E9 byte to the next with indexOf.
+    if (!call && !jump) return;
+    const view = buf.subarray(0, Math.max(0, to - 4));
+    let pc = call ? view.indexOf(0xe8, from) : -1, pj = jump ? view.indexOf(0xe9, from) : -1;
+    while (pc >= 0 || pj >= 0) {
+      let j, isCall;
+      if (pj < 0 || (pc >= 0 && pc < pj)) { j = pc; isCall = true; pc = view.indexOf(0xe8, pc + 1); }
+      else { j = pj; isCall = false; pj = view.indexOf(0xe9, pj + 1); }
+      if (j > last) break;
+      const t = j + delta + 5 + (buf[j + 1] | (buf[j + 2] << 8) | (buf[j + 3] << 16) | (buf[j + 4] << 24));
+      if (hit(t)) {
+        out.push({ at: j + delta, target: t, kind: isCall ? "call" : "jump", insn: isCall ? "call" : "jmp" });
+        if (out.length >= limit) return;
       }
     }
-    if ((call && b === 0xe8) || (jump && b === 0xe9)) {
-      const t = i + delta + 5 + buf.readInt32LE(i + 1);
-      if (want.has(t)) out.push({ at: i + delta, target: t, kind: b === 0xe8 ? "call" : "jump", insn: b === 0xe8 ? "call" : "jmp" });
+    return;
+  }
+  const T = pairTable(call, jump, data);
+  for (let j = from; j <= last; j++) {
+    const k = T[buf[j] | (buf[j + 1] << 8)];
+    if (k === 0) continue;
+    if (k === 3) {
+      // [REX] 8D/8B/89 modrm(mod=00 rm=101) disp32: lea/mov reg, [rip+disp32]
+      const i = j - 1;
+      if (i < from || j > to - 6 || (buf[i] & 0xf0) !== 0x40) continue;
+      const t = i + delta + 7 + (buf[j + 2] | (buf[j + 3] << 8) | (buf[j + 4] << 16) | (buf[j + 5] << 24));
+      if (hit(t)) {
+        out.push({ at: i + delta, target: t, kind: "data", insn: buf[j] === 0x8d ? "lea" : "mov" });
+        if (out.length >= limit) return;
+      }
+    } else {
+      const t = j + delta + 5 + (buf[j + 1] | (buf[j + 2] << 8) | (buf[j + 3] << 16) | (buf[j + 4] << 24));
+      if (hit(t)) {
+        out.push({ at: j + delta, target: t, kind: k === 1 ? "call" : "jump", insn: k === 1 ? "call" : "jmp" });
+        if (out.length >= limit) return;
+      }
     }
   }
 }
 
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
 function scanArm64(buf, from, to, delta, want, allow, out, limit) {
   const data = allow.has("data"), call = allow.has("call"), jump = allow.has("jump");
+  const { lo, hi, one, t0 } = targetTest(want);
   const start = from + ((4 - ((from + delta) & 3)) & 3);
-  for (let i = start; i + 4 <= to && out.length < limit; i += 4) {
-    const w = buf.readUInt32LE(i), pc = i + delta;
-    const top6 = (w & 0xfc000000) >>> 0;
-    if ((call || jump) && (top6 === 0x94000000 || top6 === 0x14000000)) {
-      const isCall = top6 === 0x94000000;
+  const n = to > start ? Math.floor((to - start) / 4) : 0;
+  // Whole words through a Uint32Array (copying the range first in the rare
+  // case it isn't 4-byte aligned in memory).
+  // A Uint32Array reads in the host's byte order: little-endian on every
+  // machine Morse runs on; read word by word anywhere else.
+  let W;
+  if (!LITTLE_ENDIAN) W = Uint32Array.from({ length: n }, (_, k) => buf.readUInt32LE(start + k * 4));
+  else {
+    const src = (buf.byteOffset + start) % 4 === 0 ? buf : Buffer.from(buf.subarray(start, start + n * 4));
+    W = new Uint32Array(src.buffer, src === buf ? buf.byteOffset + start : src.byteOffset, n);
+  }
+  const base = start + delta;
+  for (let k = 0; k < n; k++) {
+    const w = W[k];
+    const top6 = w >>> 26;
+    if (top6 === 0x25 || top6 === 0x05) { // BL / B
+      const isCall = top6 === 0x25;
       if (isCall ? !call : !jump) continue;
+      const pc = base + k * 4;
       const t = pc + (((w & 0x3ffffff) << 6) >> 4); // sign-extend imm26, ×4
-      if (want.has(t)) out.push({ at: pc, target: t, kind: isCall ? "call" : "jump", insn: isCall ? "bl" : "b" });
+      if (t >= lo && t <= hi && (one ? t === t0 : want.has(t))) {
+        out.push({ at: pc, target: t, kind: isCall ? "call" : "jump", insn: isCall ? "bl" : "b" });
+        if (out.length >= limit) return;
+      }
       continue;
     }
-    if (data && ((w & 0x9f000000) >>> 0) === 0x90000000 && i + 8 <= to) { // ADRP
-      const rd = w & 31;
+    if (data && ((w & 0x9f000000) >>> 0) === 0x90000000 && k + 1 < n) { // ADRP
+      const pc = base + k * 4, rd = w & 31;
       const imm = (((w >>> 29) & 3) | (((w >>> 5) & 0x7ffff) << 2)) << 11 >> 11; // sign-extend 21 bits
       const page = Math.floor(pc / 4096) * 4096 + imm * 4096;
-      const n = buf.readUInt32LE(i + 4);
-      let lo = null;
-      if (((n & 0xffc00000) >>> 0) === 0x91000000 && ((n >>> 5) & 31) === rd) lo = (n >>> 10) & 0xfff;              // ADD Xd, Xn, #imm
-      else if (((n & 0xffc00000) >>> 0) === 0xf9400000 && ((n >>> 5) & 31) === rd) lo = ((n >>> 10) & 0xfff) * 8;   // LDR Xt, [Xn, #imm]
-      if (lo != null && want.has(page + lo)) out.push({ at: pc, target: page + lo, kind: "data", insn: "adrp" });
+      const nw = W[k + 1];
+      let off = -1;
+      if (((nw & 0xffc00000) >>> 0) === 0x91000000 && ((nw >>> 5) & 31) === rd) off = (nw >>> 10) & 0xfff;            // ADD Xd, Xn, #imm
+      else if (((nw & 0xffc00000) >>> 0) === 0xf9400000 && ((nw >>> 5) & 31) === rd) off = ((nw >>> 10) & 0xfff) * 8; // LDR Xt, [Xn, #imm]
+      if (off >= 0) {
+        const t = page + off;
+        if (t >= lo && t <= hi && (one ? t === t0 : want.has(t))) {
+          out.push({ at: pc, target: t, kind: "data", insn: "adrp" });
+          if (out.length >= limit) return;
+        }
+      }
     }
   }
 }

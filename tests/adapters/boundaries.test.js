@@ -126,3 +126,23 @@ test("authorizeTarget: every process of the app must be the person's, not only t
   assert.match(r.reason, /process 102 .*uid 0/);
   assert.equal(authorizeTarget({ ...base, pids: [100, process.pid] }, { platform: "linux", uid: 501, liveOwner: () => 501 }).ok, false, "never Morse itself");
 });
+
+// On macOS each owner check started a ps, once per process of the app, and a
+// browser or an Electron app has dozens (helpers, renderers): 20 processes
+// were ~90 ms of blocked event loop on every probe and attach. Now one ps.
+test("authorizeTarget on macOS: one ps for all of an app's processes", () => {
+  const pids = Array.from({ length: 20 }, (_, i) => 500 + i);
+  let runs = 0;
+  const listOwners = (asked) => { runs++; return asked.map((p) => `  ${p}   501`).join("\n"); };
+  const ok = authorizeTarget({ pid: 500, pids }, { platform: "darwin", uid: 501, listOwners });
+  assert.equal(ok.ok, true, ok.reason);
+  assert.equal(runs, 1, "one ps for 20 processes");
+
+  // Same answers as asking one by one: another user's helper is refused, a pid ps doesn't list is gone.
+  const other = authorizeTarget({ pid: 500, pids }, { platform: "darwin", uid: 501, listOwners: (a) => a.map((p) => `${p} ${p === 507 ? 0 : 501}`).join("\n") });
+  assert.equal(other.ok, false);
+  assert.match(other.reason, /process 507 .* uid 0/);
+  const gone = authorizeTarget({ pid: 500, pids }, { platform: "darwin", uid: 501, listOwners: (a) => a.filter((p) => p !== 500).map((p) => `${p} 501`).join("\n") });
+  assert.match(gone.reason, /not running/);
+  assert.match(authorizeTarget({ pid: 500, pids }, { platform: "darwin", uid: 501, listOwners: () => null }).reason, /not running/, "ps failing refuses, as before");
+});

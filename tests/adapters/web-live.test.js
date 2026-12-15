@@ -182,6 +182,64 @@ test("web adapter: live attach, parts, revert, reload, backend, screenshot, deta
   }
 });
 
+// A program that won't hand Morse its pages as they open (Target.setAutoAttach
+// refused, as some embedders do): Morse attaches to each page itself straight
+// away. It used to wait out a 1.5 s poll per page first, and up to 4 s for a
+// page it opened, so attaching and applying took seconds instead of milliseconds.
+test("web adapter: a program that won't hand over its pages doesn't make Morse wait", async t => {
+  const chromium = loadChromium();
+  if (!chromium) return t.skip("playwright/Chromium not available");
+  const { BrowserConnection } = await import("../../src/adapters/web/transport.js");
+  const app = http.createServer((q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end("<!doctype html><title>App</title><body><h1 id=title>Hi</h1></body>"); });
+  await new Promise(r => app.listen(0, "127.0.0.1", r));
+  const appUrl = `http://127.0.0.1:${app.address().port}/`;
+  const PORT = 9400 + Math.floor(Math.random() * 90);
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), "morse-web-noauto-"));
+  let ctx;
+  try { ctx = await chromium.launchPersistentContext(profile, { headless: true, args: [`--remote-debugging-port=${PORT}`] }); }
+  catch (e) { app.close(); return t.skip("could not launch Chromium: " + e.message); }
+  // The same attach and apply twice: once as Chromium normally behaves, once
+  // with Target.setAutoAttach refused. Attaching also lists processes, which
+  // on Windows runs PowerShell and takes a second on its own, so the refused
+  // run is compared with the normal one rather than with a fixed time.
+  let refuse = false;
+  const connect = BrowserConnection.connect;
+  BrowserConnection.connect = async (...a) => {
+    const conn = await connect.apply(BrowserConnection, a);
+    const send = conn.root.send.bind(conn.root);
+    conn.root.send = (method, ...rest) => refuse && method === "Target.setAutoAttach" ? Promise.reject(new Error("not supported")) : send(method, ...rest);
+    return conn;
+  };
+  let session;
+  try {
+    const page = ctx.pages()[0] || await ctx.newPage();
+    await page.goto(appUrl);
+    const pid = await waitFor(() => browserPid(PORT));
+    const target = { id: "app", name: "App", pid, platform: process.platform, kind: "browser", owner: { isCurrentUser: true }, window: { title: "App - Chromium" } };
+    const run = async () => {
+      const t0 = Date.now();
+      session = await web.attach(target);
+      const h = await session.apply({ kind: "web", css: "#title{color:rgb(1, 2, 3)}" });
+      const took = Date.now() - t0;
+      assert.equal((await session.inspect({ what: "computed", selector: "#title", props: ["color"] })).computed?.color, "rgb(1, 2, 3)", "the part reached the page");
+      await session.revert(h.handle);
+      await session.detach();
+      session = null;
+      return took;
+    };
+    const normal = await run();
+    refuse = true;
+    const refused = await run();
+    assert.ok(refused < normal + 1000, `attach and apply took ${refused} ms with the pages kept back, ${normal} ms without (no fixed wait for a page the program won't hand over)`);
+  } finally {
+    BrowserConnection.connect = connect;
+    await session?.detach().catch(() => {});
+    await ctx.close().catch(() => {});
+    app.close();
+    await fs.rm(profile, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 // An app Morse has just reopened with a debugging port answers before it has
 // opened its first page. The page that comes next is the one the person looks
 // at, and Morse's changes go on it (before, every change failed with "this
