@@ -115,6 +115,31 @@ async function pageEval(where, expression) {
     return r.result.value;
   } finally { ws.close(); }
 }
+// Every page target of the browser, each with what it shows (for a failure's message).
+async function everyPage(where) {
+  try {
+    const port = await devtoolsPort(where);
+    const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const out = [];
+    for (const x of list) {
+      let shows = "?";
+      if (x.type === "page") {
+        try {
+          const ws = new WebSocket(x.webSocketDebuggerUrl);
+          await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+          shows = await new Promise((resolve) => {
+            ws.onmessage = (m) => resolve(JSON.parse(m.data).result?.result?.value);
+            ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "`${location.href} ${document.readyState}, ad ${document.getElementById('ad') && getComputedStyle(document.getElementById('ad')).display}`", returnByValue: true } }));
+            setTimeout(() => resolve("no answer"), 2000);
+          });
+          ws.close();
+        } catch (e) { shows = `unreachable: ${e?.message || e}`; }
+      }
+      out.push(`${x.type} ${x.id} ${x.url} -> ${shows}`);
+    }
+    return `port ${port}: ${out.length ? out.join("; ") : "no targets"}`;
+  } catch (e) { return `can't list the pages: ${e?.message || e}`; }
+}
 let lastLook = null; // the last reason looks() failed, for a timeout's message
 const seen = (where) => looks(where).catch((e) => { lastLook = e?.message || String(e); return null; });
 const looks = (where) => pageEval(where, `JSON.stringify({ ad: getComputedStyle(document.getElementById("ad")).display, banner: document.getElementById("morse-banner")?.textContent || null, title: getComputedStyle(document.getElementById("title")).color })`).then(JSON.parse);
@@ -263,5 +288,5 @@ test("an app started without a debugging port: Morse asks, reopens it once, and 
   const [info] = (await client.call("session.list")).filter((s) => s.id === opened.sessionId);
   assert.notEqual(info.target.pid, child.pid, "the session follows the reopened process");
   t.after(() => { try { process.kill(info.target.pid, "SIGKILL"); } catch {} });
-  await waitUntil(async () => (await seen({ pid: info.target.pid }))?.ad === "none", 10000, "the reopened app shows the change").catch((e) => { throw new Error(`${e.message} (${lastLook})${story()}`); });
+  await waitUntil(async () => (await seen({ pid: info.target.pid }))?.ad === "none", 10000, "the reopened app shows the change").catch(async (e) => { throw new Error(`${e.message} (${lastLook})\nthe browser's pages: ${await everyPage({ pid: info.target.pid })}${story()}`); });
 });
