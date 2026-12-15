@@ -36,4 +36,8 @@ const warm = () => {
   const done = () => requestAnimationFrame(() => requestAnimationFrame(() => drop()));
   startTransition(() => root.render(<TooltipProvider><Warmup onDrawn={done} /></TooltipProvider>));
 };
-if ("requestIdleCallback" in window) requestIdleCallback(warm, { timeout: 2000 }); else setTimeout(warm, 200);
+// It starts a second after the page has loaded, at an idle moment: a shortcut
+// pressed as the overlay loads is drawn on its own.
+const idle = () => ("requestIdleCallback" in window ? requestIdleCallback(warm, { timeout: 1000 }) : warm());
+const later = () => setTimeout(idle, 1000);
+if (document.readyState === "complete") later(); else addEventListener("load", later, { once: true });

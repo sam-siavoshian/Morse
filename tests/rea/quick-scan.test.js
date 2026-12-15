@@ -2,7 +2,8 @@
 // an address. The scan was rewritten to skip most bytes with one table lookup
 // (x86-64) and to read whole words (arm64): about 2-4x faster on a 216 MB
 // browser. The old scan is kept here as the reference: same hits, same order,
-// same cut-off, and the new one has to stay clearly faster than it.
+// same cut-off, and the new one has to stay clearly faster than it on
+// compiler-like code (on random bytes the two are close).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -81,6 +82,28 @@ function x64Image(size, hot) {
   }
   return { buf, img: { arch: "x86_64", segments: [{ exec: false, fileOff: 0, fileSize: 0x1000, vaddr: 0x3ff000 }, { exec: true, fileOff: 0x1000, fileSize: size - 0x1003, vaddr: 0x400000 }] } };
 }
+// Machine code as a compiler writes it: common x86-64 instructions back to
+// back (moves through the frame, REX prefixes, short jumps, calls, lea/mov
+// rip+disp32), a few aimed at `hot`. Random bytes don't look like this: in
+// real code REX bytes and opcodes come much more often.
+function x64Code(size, hot) {
+  const buf = Buffer.alloc(size, 0x90);
+  const delta = 0x400000 - 0x1000;
+  const far = (j, len) => (rnd(40) ? 0x400000 + rnd(size) : hot[rnd(hot.length)]) - (j + delta + len);
+  const ops = [
+    [0x48, 0x89, 0x7d, 0xf8], [0x48, 0x8b, 0x45, 0xf8], [0x55], [0x5d], [0xc3], [0x48, 0x89, 0xe5],
+    [0x48, 0x83, 0xec, 0x20], [0x85, 0xc0], [0x74, 0x0c], [0x75, 0xf2], [0x0f, 0xb6, 0x07], [0x41, 0x57],
+    [0x4c, 0x89, 0xf7], [0x0f, 0x1f, 0x44, 0x00, 0x00], [0x89, 0xc7], [0x31, 0xc0], [0x48, 0x8b, 0x07],
+    [0x4c, 0x8d, 0x64, 0x24, 0x08], [0x49, 0x89, 0xc6], [0x8b, 0x47, 0x10],
+  ];
+  for (let j = 0x1000; j < size - 16;) {
+    const r = rnd(24);
+    if (r < 20) { const op = ops[r]; for (let k = 0; k < op.length; k++) buf[j + k] = op[k]; j += op.length; }
+    else if (r < 22) { buf[j] = r === 20 ? 0xe8 : 0xe9; buf.writeInt32LE(far(j, 5), j + 1); j += 5; }
+    else { buf[j] = 0x48; buf[j + 1] = r === 22 ? 0x8d : 0x8b; buf[j + 2] = 0x05; buf.writeInt32LE(far(j, 7), j + 3); j += 7; }
+  }
+  return { buf, img: { arch: "x86_64", segments: [{ exec: true, fileOff: 0x1000, fileSize: size - 0x1003, vaddr: 0x400000 }] } };
+}
 // Random words with arm64 BL/B and ADRP+ADD/LDR pairs aimed at a few addresses.
 function armImage(size, hot, offset = 0) {
   const raw = Buffer.alloc(size + offset);
@@ -134,8 +157,17 @@ test("findRefs on arm64: the same hits as the old scan, aligned in memory or not
   assert.ok(all.filter((r) => r.kind === "data").length > 300 && all.filter((r) => r.kind !== "data").length > 300, "(the synthetic code holds plenty of references of each kind)");
 });
 
+test("findRefs on compiler-like x86-64: the same hits as the old scan", () => {
+  const hot = [0x400500, 0x480000];
+  const { buf, img } = x64Code(4 << 20, hot);
+  for (const kinds of KINDS) for (const limit of [3, 1e6]) {
+    assert.deepEqual(findRefs(img, buf, hot, { kinds, limit }), oldFindRefs(img, buf, hot, { kinds, limit }), `${kinds} limit ${limit}`);
+  }
+  assert.ok(oldFindRefs(img, buf, hot, { limit: 1e6 }).length > 1000, "(plenty of references)");
+});
+
 test("findRefs is clearly faster than the old scan (timed side by side)", () => {
-  const { buf, img } = x64Image(24 << 20, [0x400500]);
+  const { buf, img } = x64Code(24 << 20, [0x400500]);
   const med = (fn) => { const a = []; for (let i = 0; i < 5; i++) { const t = performance.now(); fn(); a.push(performance.now() - t); } return a.sort((x, y) => x - y)[2]; };
   for (const kinds of [["call", "jump"], ["data", "call", "jump"]]) {
     const before = med(() => oldFindRefs(img, buf, [0x400500], { kinds, limit: 1e6 }));
