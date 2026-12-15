@@ -36,6 +36,7 @@ test("a feature can't read files, start programs or open sockets through Node's 
     ["kill", `return process.kill(process.ppid ?? 1, 0);`],
     ["data", `const m = await import("data:text/javascript,export default 1"); return m.default;`],
     ["up", `const m = await import("../../../../../../../../etc/hostname"); return m;`],
+    ["up-missing", `const m = await import("../../../../../../../../morse-no-such-file.js"); return m;`],
   ]) {
     const out = await tryIt(id, body);
     assert.equal(out.ok, false, `${id} should be refused, got ${JSON.stringify(out)}`);
@@ -84,4 +85,27 @@ test("ctx.fetch: a declared name that resolves to this computer or its network i
     assert.match((await go("http://169.254.169.254/latest/meta-data")).err, /can't be reached/);
     assert.deepEqual(await go(`http://127.0.0.1:${port}/`), { ok: true, body: "LOCAL" });
   } finally { up.close(); await T.app.close(); }
+});
+
+// On macOS the temp folder /var is a link to /private/var, and Node resolves
+// imports through links: a feature kept under a linked folder still loads its
+// own files, and is still refused what is outside.
+test("a feature under a linked folder loads its own files and is still refused the rest", { skip: process.platform === "win32" && "folder links need extra rights on Windows" }, async () => {
+  const real = await fs.mkdtemp(path.join(S.root, "..", "morse-be-real-"));
+  const linked = `${real}-link`;
+  await fs.symlink(real, linked);
+  const T = await startServer({ root: linked });
+  try {
+    const handler = `import { two } from "./lib.js";
+      export const go = (q, r) => r.json({ two });
+      export async function fs(q, r) { try { await import("node:fs"); r.json({ ok: true }); } catch (e) { r.json({ ok: false, err: e.message }); } }`;
+    const out = await T.deploy("ln", bundle("ln", { routes: [route("GET", "/go", "go"), route("GET", "/fs", "fs")] }, handler, { "lib.js": "export const two = 2;" }));
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.deepEqual(await T.json("/f/ln/go"), { two: 2 });
+    assert.match((await T.json("/f/ln/fs")).err, /can't use "node:fs"/);
+  } finally {
+    await T.app.close();
+    await fs.rm(linked, { force: true });
+    await fs.rm(real, { recursive: true, force: true });
+  }
 });

@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { createPeer } from "../../src/service/jsonrpc.js";
-import { listen, probe } from "../../src/service/transport.js";
+import { listen, probe, connectAuthed } from "../../src/service/transport.js";
 import { createSettings, validHotkey } from "../../src/service/settings.js";
 import { doctor } from "../../src/service/doctor.js";
 import { installLoginItem } from "../../src/service/cli.js";
@@ -38,6 +38,25 @@ test("jsonrpc: notifications survive split frames; closing rejects what is pendi
   const p = client.request("never");
   client.close("gone");
   await assert.rejects(p, /gone/);
+});
+
+test("jsonrpc: a character split between two chunks arrives whole; a long line in many chunks is read once", () => {
+  const got = [];
+  const peer = createPeer({ onNotify: (m, p) => got.push(p) });
+  const text = "héllo 😀 中文 ".repeat(50);
+  const bytes = Buffer.from(JSON.stringify({ jsonrpc: "2.0", method: "n", params: { text } }) + "\n");
+  // Every split point, including the middle of each multi-byte character.
+  for (let cut = 1; cut < bytes.length; cut += 7) { peer.feed(bytes.subarray(0, cut)); peer.feed(bytes.subarray(cut)); }
+  assert.equal(got.length, Math.ceil((bytes.length - 1) / 7));
+  for (const p of got) assert.equal(p.text, text);
+  // 4 MB in 64 KB chunks, then two messages in one chunk.
+  got.length = 0;
+  const big = Buffer.from(JSON.stringify({ jsonrpc: "2.0", method: "n", params: { text: "x".repeat(4_000_000) } }) + "\n");
+  const t = performance.now();
+  for (let i = 0; i < big.length; i += 65536) peer.feed(big.subarray(i, i + 65536));
+  assert.ok(performance.now() - t < 1000, "read in linear time");
+  peer.feed(Buffer.from('{"jsonrpc":"2.0","method":"n","params":{"a":1}}\n{"jsonrpc":"2.0","method":"n","params":{"a":2}}\n'));
+  assert.deepEqual(got.map((p) => p.a ?? p.text.length), [4_000_000, 1, 2]);
 });
 
 test("jsonrpc: junk gets a parse error reply; an oversized line is a protocol error", () => {
@@ -93,6 +112,12 @@ test("transport: one daemon at a time; a killed daemon's socket and lock are rec
   assert.equal(await probe(sock), true);
   await second.close();
 
+  // A lock left with our own pid, by an earlier process that had it, is stale too.
+  await fs.writeFile(sock + ".lock", String(process.pid));
+  const third = await listen(sock, (s) => s.end());
+  assert.equal(await probe(sock), true);
+  await third.close();
+
   // Something that isn't a socket is not deleted.
   await fs.writeFile(sock, "data");
   await assert.rejects(listen(sock, () => {}), /not a socket/);
@@ -100,15 +125,58 @@ test("transport: one daemon at a time; a killed daemon's socket and lock are rec
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test("transport: two daemons starting at the same moment, exactly one wins", async () => {
+test("transport: two daemons starting at the same moment, exactly one wins", async (t) => {
   const dir = await tmp("morse-race-");
   const sock = path.join(dir, "r.sock");
   const results = await Promise.allSettled([listen(sock, () => {}), listen(sock, () => {}), listen(sock, () => {})]);
   const won = results.filter((r) => r.status === "fulfilled");
+  // Close every winner even when a check below fails, so nothing keeps the file running.
+  t.after(async () => {
+    for (const w of won) await w.value.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
   assert.equal(won.length, 1);
-  assert.ok(results.filter((r) => r.status === "rejected").every((r) => r.reason.code === "ALREADY_RUNNING"));
-  await won[0].value.close();
-  await fs.rm(dir, { recursive: true, force: true });
+  const lost = results.filter((r) => r.status === "rejected");
+  assert.ok(lost.every((r) => r.reason.code === "ALREADY_RUNNING"), lost.map((r) => r.reason.code || r.reason.message).join(", "));
+});
+
+// The same race between three processes, as when the app and the CLI both
+// start the service. Only the winner writes the connection key, so a client
+// can still prove itself to the daemon that runs.
+test("transport: three daemon processes starting at once: one wins and its key is the one on disk", async (t) => {
+  const dir = await tmp("morse-race-proc-");
+  const sock = path.join(dir, "r.sock");
+  const transport = new URL("../../src/service/transport.js", import.meta.url).href;
+  const code = `
+    import { listen } from ${JSON.stringify(transport)};
+    import readline from "node:readline";
+    const lines = readline.createInterface({ input: process.stdin });
+    let server = null;
+    lines.on("line", async (l) => {
+      if (l !== "go") return;
+      try { server = await listen(process.argv[1], () => {}); console.log("won"); }
+      catch (e) { console.log(e.code || e.message); }
+    });
+    lines.on("close", async () => { await server?.close(); process.exit(0); });
+    console.log("ready");`;
+  const kids = [1, 2, 3].map(() => spawn(process.execPath, ["--input-type=module", "-e", code, sock], { stdio: ["pipe", "pipe", "inherit"] }));
+  t.after(async () => {
+    await Promise.all(kids.map((k) => (k.exitCode !== null ? null : new Promise((r) => { k.once("exit", r); k.stdin.end(); }))));
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const said = kids.map((k) => {
+    const out = [];
+    k.stdout.setEncoding("utf8").on("data", (d) => out.push(...d.split("\n").filter(Boolean)));
+    return out;
+  });
+  const until = async (ok) => { for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 50)); };
+  await until(() => said.every((o) => o.includes("ready")));
+  for (const k of kids) k.stdin.write("go\n");
+  await until(() => said.every((o) => o.length >= 2));
+  const results = said.map((o) => o[1]).sort();
+  assert.deepEqual(results, ["ALREADY_RUNNING", "ALREADY_RUNNING", "won"], JSON.stringify(said));
+  const s = await connectAuthed(sock);
+  s.destroy();
 });
 
 test("settings: defaults, validation, persist + reload, 0600", async () => {
@@ -229,14 +297,21 @@ test("relaunch: the new instance starts once the old one's helper processes are 
   const started = [];
   t.after(() => { for (const p of [main.pid, helper.pid, ...started]) { try { process.kill(p, "SIGKILL"); } catch {} } });
   await new Promise((r) => setTimeout(r, 200));
-  let helperGoneAt = null;
-  helper.on("exit", () => { helperGoneAt = Date.now(); });
+  // Whether the OS still has the helper, as relaunch itself checks. Node's
+  // "exit" event can come after that on Windows, so it isn't the measure.
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+  let helperKilledAt = null;
   // Closing the app ends its main process at once and its helper 800ms later.
-  const close = (pid) => { process.kill(pid, "SIGKILL"); setTimeout(() => helper.kill("SIGKILL"), 800); };
-  let startedAt = null;
-  const fromPid = async (pid) => { startedAt ??= Date.now(); started.push(pid); return { pid, name: "App" }; };
+  const close = (pid) => { process.kill(pid, "SIGKILL"); setTimeout(() => { helperKilledAt = Date.now(); helper.kill("SIGKILL"); }, 800); };
+  let startedAt = null, helperAliveAtStart = null;
+  const fromPid = async (pid) => {
+    if (startedAt === null) { startedAt = Date.now(); helperAliveAtStart = alive(helper.pid); }
+    started.push(pid);
+    return { pid, name: "App" };
+  };
   const next = await relaunch({ pid: main.pid, pids: [main.pid, helper.pid], name: "App" }, { exe: process.execPath, args: idle }, { fromPid, close });
-  assert.ok(helperGoneAt && startedAt >= helperGoneAt, "started after the helper exited");
+  assert.ok(helperKilledAt && startedAt >= helperKilledAt, "started after the helper was closed");
+  assert.equal(helperAliveAtStart, false, "started after the helper exited");
   assert.notEqual(next.pid, main.pid);
 });
 
@@ -278,4 +353,57 @@ test("sameDisplay: a Linux process on another X display is another session", asy
   assert.equal(sameDisplay(1, { ...at, read: () => { throw new Error("EACCES"); } }), true);
   assert.equal(sameDisplay(1, { platform: "linux", env: {}, read: env(":72") }), true, "Morse without a display");
   assert.equal(sameDisplay(1, { platform: "darwin", env: { DISPLAY: ":0" }, read: env(":72") }), true);
+});
+
+// The targets area runs in its own thread for the service (targets/worker.js):
+// a slow listing (PowerShell on Windows) must not freeze the service.
+test("targets thread: answers from the thread; a slow call there doesn't hold this one; a thread that dies or can't start falls back", async (t) => {
+  const { threadCalls } = await import("../../src/service/compose.js");
+  const dir = await tmp("morse-thread-");
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "w.mjs");
+  await fs.writeFile(file, `import { parentPort, threadId } from "node:worker_threads";
+    parentPort.on("message", ({ id, op, args }) => {
+      if (op === "die") process.exit(3);
+      // blocks this thread, as a synchronous PowerShell run does
+      if (op === "block") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, args[0]);
+      parentPort.postMessage(op === "fail" ? { id, ok: false, error: "no such app" } : { id, ok: true, value: { op, args, threadId } });
+    });`);
+  const calls = threadCalls(pathToFileURL(file));
+  t.after(() => calls.stop());
+  const here = () => ({ here: true });
+
+  const a = await calls.call("echo", [1, 2], here);
+  assert.deepEqual([a.op, a.args], ["echo", [1, 2]]);
+  assert.ok(a.threadId > 0, "answered by the thread");
+  await assert.rejects(calls.call("fail", [], here), /no such app/);
+
+  // While the thread is blocked for 600 ms, this thread keeps running timers.
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 20);
+  const t0 = Date.now();
+  await calls.call("block", [600], here);
+  clearInterval(timer);
+  assert.ok(Date.now() - t0 >= 550, "the call waited for the thread");
+  assert.ok(ticks >= 15, `this thread ran on meanwhile (${ticks} ticks)`);
+
+  // A thread that dies: the call waiting on it runs here instead, and the next call gets a new thread.
+  assert.deepEqual(await calls.call("die", [], here), { here: true });
+  const b = await calls.call("echo", [], here);
+  assert.ok(b.threadId > a.threadId, "a new thread");
+
+  // A thread that can't start: every call runs here.
+  const none = threadCalls(pathToFileURL(path.join(dir, "missing.mjs")));
+  assert.deepEqual(await none.call("echo", [], here), { here: true });
+});
+
+test("targets thread: the real targets worker lists this process", async (t) => {
+  const { threadCalls } = await import("../../src/service/compose.js");
+  const calls = threadCalls(new URL("../../src/targets/worker.js", import.meta.url));
+  t.after(() => calls.stop());
+  const direct = () => { throw new Error("ran here, not in the thread"); };
+  const procs = await calls.call("processes", [], direct);
+  assert.ok(procs.some((p) => p.pid === process.pid), "this process is in the thread's listing");
+  const me = await calls.call("fromPid", [process.pid], direct);
+  assert.ok(me && !me.error, JSON.stringify(me));
 });

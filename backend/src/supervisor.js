@@ -18,6 +18,56 @@ const MAX_FAULTS = 5;
 const BACKOFF = [250, 500, 1000, 2000, 5000];
 const READY_TIMEOUT_MS = 15_000;
 const MAX_LOG_LINES = 500;
+const SPARE_IDLE_MS = 60_000;
+
+// A booted, blank worker thread kept ready for the next start. Booting a
+// thread is most of what a deploy waits for (~30 ms); with a spare, a deploy
+// only sends it the feature. One spare per shape (memory limits and env),
+// made whenever a start takes one, unreffed so it never keeps the process up, and
+// ended after SPARE_IDLE_MS unused so an idle server holds no extra thread.
+const spares = new Map(); // shape key -> { worker, timer }
+
+function workerOptions(manifest, workerEnv) {
+  return {
+    env: workerEnv || {},
+    execArgv: [], // not the parent's flags (--inspect, --input-type...)
+    resourceLimits: { maxOldGenerationSizeMb: manifest.limits.memoryMb, maxYoungGenerationSizeMb: Math.min(32, manifest.limits.memoryMb) },
+    stdout: true, stderr: true,
+  };
+}
+const shapeKey = (opts) => JSON.stringify([opts.resourceLimits, opts.env]);
+
+function takeSpare(key) {
+  const s = spares.get(key);
+  if (!s) return null;
+  spares.delete(key);
+  clearTimeout(s.timer);
+  s.worker.off("exit", s.onExit);
+  s.worker.off("error", s.onExit);
+  s.worker.ref();
+  return s.worker;
+}
+
+function makeSpare(key, opts) {
+  if (spares.has(key)) return;
+  let w;
+  try { w = new Worker(WORKER, { ...opts, workerData: { spare: true } }); } catch { return; }
+  w.unref();
+  const entry = { worker: w, timer: null, onExit: null };
+  entry.onExit = () => { if (spares.get(key) === entry) { spares.delete(key); clearTimeout(entry.timer); } };
+  entry.timer = setTimeout(() => { if (spares.get(key) === entry) { spares.delete(key); w.terminate().catch(() => {}); } }, SPARE_IDLE_MS);
+  entry.timer.unref();
+  w.on("exit", entry.onExit);
+  w.on("error", entry.onExit);
+  spares.set(key, entry);
+}
+
+// Ends every spare (on server close, so no thread outlives it).
+export function dropSpares() {
+  const all = [...spares.values()];
+  spares.clear();
+  return Promise.all(all.map((s) => { clearTimeout(s.timer); return s.worker.terminate().catch(() => {}); }));
+}
 
 export class Supervisor {
   constructor(manifest, dir, deps) {
@@ -66,13 +116,13 @@ export class Supervisor {
     if (this.starting) return this.starting;
     if (this.state === "stopped" || this.state === "disabled") return Promise.reject(new Error(`feature "${this.id}" is ${this.state}`));
     this.state = "starting";
-    const w = new Worker(WORKER, {
-      workerData: { id: this.id, dir: this.dir, manifest: this.manifest, dbFile: this.deps.dbFile },
-      env: this.deps.workerEnv || {},
-      execArgv: [], // not the parent's flags (--inspect, --input-type...)
-      resourceLimits: { maxOldGenerationSizeMb: this.manifest.limits.memoryMb, maxYoungGenerationSizeMb: Math.min(32, this.manifest.limits.memoryMb) },
-      stdout: true, stderr: true,
-    });
+    const opts = workerOptions(this.manifest, this.deps.workerEnv);
+    const key = shapeKey(opts);
+    const w = takeSpare(key) || new Worker(WORKER, { ...opts, workerData: { spare: true } });
+    w.postMessage({ type: "init", data: { id: this.id, dir: this.dir, manifest: this.manifest, dbFile: this.deps.dbFile } });
+    // Boot the next spare alongside this one (another thread, so another core),
+    // ready for the next deploy or restart.
+    if (this.deps.spares !== false) makeSpare(key, opts);
     this.worker = w;
     this.starting = new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.#loadFailed(w, "the feature did not become ready within 15s"), READY_TIMEOUT_MS);

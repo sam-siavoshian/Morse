@@ -4,7 +4,8 @@
 // this, a handler could `import "node:fs"` and read the server's token or
 // another feature's data, `import "node:child_process"` and run programs, or
 // call the global fetch and reach any host, whatever its feature.json says.
-// lockDown() runs in the worker just before the handler module loads:
+// lockDown() runs in the worker just before the handler module loads (the
+// globals may already be blocked by prepareLockDown(), in a spare worker):
 //
 //  - Imports (ESM and require) may name only the feature's own files and the
 //    pure built-in modules in ALLOWED_BUILTINS. Files, the network, processes,
@@ -22,6 +23,7 @@
 
 import module from "node:module";
 import path from "node:path";
+import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const ALLOWED_BUILTINS = new Set([
@@ -43,25 +45,41 @@ function refuse(what, way) {
   return new SandboxError(`A Morse Backend feature can't use ${what}${way ? `; use ${way}` : ""}. Only the feature's own files and Morse's ctx are reachable.`);
 }
 
-// May code under `root` load this resolved URL?
+// May code under `root` (one folder URL, or several) load this resolved URL?
 export function allowedUrl(url, root) {
   const u = String(url);
   if (u.startsWith("node:")) return ALLOWED_BUILTINS.has(u.slice(5));
   if (module.isBuiltin?.(u)) return ALLOWED_BUILTINS.has(u);
-  return u.startsWith(root);
+  return [].concat(root).some((r) => u.startsWith(r));
 }
 
-let locked = false;
+let prepared = false;
+let root = null; // the feature's folder as file URLs, once locked; until then imports are not checked
 
-export function lockDown({ dir }) {
-  if (locked) return;
-  locked = true;
-  const root = pathToFileURL(path.resolve(dir) + path.sep).href;
+// Everything that doesn't depend on which feature runs here: the globals are
+// blocked and the import hook is in place, ready for lockDown to switch on.
+// A spare worker does this while it waits for a feature (defining the
+// globals takes ~15 ms in a fresh thread), so a deploy doesn't wait for it.
+// The worker's own code uses none of the blocked globals.
+export function prepareLockDown() {
+  if (prepared) return;
+  prepared = true;
 
   module.registerHooks({
     resolve(specifier, context, next) {
-      const r = next(specifier, context);
-      if (!allowedUrl(r.url, root)) {
+      let r;
+      try { r = next(specifier, context); }
+      catch (e) {
+        // Nothing is there (Windows has no /etc/hostname), but a path that
+        // leaves the folder is refused for that, not reported as missing.
+        if (root != null && context.parentURL && /^(\.{1,2}\/|\/|file:)/.test(specifier)) {
+          let url = null;
+          try { url = new URL(specifier, context.parentURL).href; } catch {}
+          if (url && !allowedUrl(url, root)) throw refuse(`"${specifier}" (outside its folder)`);
+        }
+        throw e;
+      }
+      if (root != null && !allowedUrl(r.url, root)) {
         const name = String(r.url).replace(/^node:/, "");
         throw refuse(module.isBuiltin?.(name) ? `"node:${name}"` : `"${specifier}" (outside its folder)`, WAY[name]);
       }
@@ -88,4 +106,16 @@ export function lockDown({ dir }) {
       return getBuiltin(id);
     });
   }
+}
+
+// From here on, imports may name only files under `dir` and ALLOWED_BUILTINS.
+export function lockDown({ dir }) {
+  prepareLockDown();
+  if (root != null) return;
+  // Node resolves imports through links (on macOS the temp folder /var is a
+  // link to /private/var), so the folder is allowed by its real path too.
+  const given = path.resolve(dir);
+  let real = given;
+  try { real = realpathSync(given); } catch {}
+  root = [...new Set([given, real])].map((d) => pathToFileURL(d + path.sep).href);
 }

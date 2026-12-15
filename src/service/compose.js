@@ -41,23 +41,81 @@ import { RpcError, RPC } from "./errors.js";
 // ---------------------------------------------------------------- targets
 // The real functions answer a miss with { error, hint }; the daemon throws it
 // so the overlay can say why (e.g. "install xdotool").
-export function wrapTargets(m) {
+// With { worker }, the calls run in that thread (targets/worker.js), so a
+// slow listing doesn't freeze the service; realComposition passes one.
+export function wrapTargets(m, { worker = null } = {}) {
   const must = (r) => {
     if (r && !r.error) return r;
     throw new RpcError(r?.error || "Couldn't find that app", RPC.app, r?.hint ? { hint: r.hint } : undefined);
   };
   const host = m.createHost();
+  const direct = {
+    list: () => m.list(),
+    fromPid: (pid) => m.fromPid(pid),
+    frontmost: () => m.frontmost(),
+    processes: () => host.process.listProcesses(),
+  };
+  const call = (op, ...args) => (worker ? worker.call(op, args, () => direct[op](...args)) : direct[op](...args));
   return {
-    frontmost: async () => must(await m.frontmost()),
-    fromPid: async (pid) => must(await m.fromPid(pid)),
-    list: async () => m.list(),
-    processes: async () => host.process.listProcesses(),
+    frontmost: async () => must(await call("frontmost")),
+    fromPid: async (pid) => must(await call("fromPid", pid)),
+    list: async () => call("list"),
+    processes: async () => call("processes"),
     // Whether a process still runs (one of another user still counts as running).
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } },
     // Whether a process belongs to this desktop session (the watcher applies
     // kept mods only there): on Linux, the X display it shows on.
     sameSession: (pid) => sameDisplay(pid),
     relaunch: (target, spec, opts) => relaunch(target, spec, { ...opts, fromPid: async (pid) => must(await m.fromPid(pid)) }),
+  };
+}
+
+// A thread that runs a module's calls for this one: call(op, args, direct)
+// resolves with the thread's answer. If the thread can't start or dies, the
+// calls waiting on it, and later ones once it has failed 3 times, run
+// direct() here instead, as they would without a thread. The thread keeps the
+// process up only while a call waits on it.
+export function threadCalls(url, { Worker: W = null, log = () => {} } = {}) {
+  let w = null, failures = 0, seq = 0;
+  const pending = new Map(); // id -> { resolve, reject, direct }
+  const idle = () => { if (w && !pending.size) w.unref(); };
+  const failed = (e) => {
+    const was = w; w = null; failures++;
+    if (was) was.terminate().catch(() => {});
+    log("targets thread", e?.message || e);
+    const waiting = [...pending.values()]; pending.clear();
+    for (const p of waiting) Promise.resolve().then(p.direct).then(p.resolve, p.reject);
+  };
+  const start = async () => {
+    const Worker = W || (await import("node:worker_threads")).Worker;
+    const t = new Worker(url);
+    t.on("message", ({ id, ok, value, error }) => {
+      const p = pending.get(id);
+      if (!p) return;
+      pending.delete(id);
+      if (ok) p.resolve(value); else p.reject(new Error(error));
+      idle();
+    });
+    t.on("error", (e) => { if (w === t) failed(e); });
+    t.on("exit", (code) => { if (w === t) failed(new Error(`stopped (${code})`)); });
+    return t;
+  };
+  let starting = null;
+  return {
+    async call(op, args, direct) {
+      if (failures >= 3) return direct();
+      if (!w) {
+        try { w = await (starting ??= start()); } catch (e) { failures++; log("targets thread", e?.message || e); return direct(); }
+        finally { starting = null; }
+      }
+      const id = ++seq;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject, direct });
+        w.ref();
+        w.postMessage({ id, op, args });
+      });
+    },
+    async stop() { const t = w; w = null; if (t) await t.terminate().catch(() => {}); },
   };
 }
 
@@ -270,7 +328,7 @@ export async function realComposition({ settings = null, log = () => {} } = {}) 
     import("../mods/index.js"), import("../agent/index.js"), import("../backend/index.js"),
   ]);
   return {
-    targets: wrapTargets(targets),
+    targets: wrapTargets(targets, { worker: threadCalls(new URL("../targets/worker.js", import.meta.url), { log }) }),
     rea: wrapRea(rea),
     adapters: wrapAdapters(adapters),
     mods: wrapMods(mods, { log }),

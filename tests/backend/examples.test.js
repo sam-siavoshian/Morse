@@ -87,8 +87,9 @@ test("send-later: a message falling due while the server is down and the app clo
   await S.app.close();
 });
 
-test("send-later: the recurring sweep re-pushes a due message nobody confirmed", async () => {
+test("send-later: the recurring sweep re-pushes a due message nobody confirmed", async (t) => {
   const S = await startServer();
+  t.after(() => S.app.close()); // closed even when a check fails, so nothing keeps the file running
   await S.deploy("send-later", await bundleDir(path.join(EXAMPLES, "send-later")));
   const h = bridgeHandle(S, "send-later");
   const { body: m } = await h.post("/messages", { conversation: "c", text: "hello", sendAt: Date.now() });
@@ -102,9 +103,10 @@ test("send-later: the recurring sweep re-pushes a due message nobody confirmed",
   S.app.db.db.prepare("UPDATE jobs SET run_at = ? WHERE feature = 'send-later' AND job = 'sweep'").run(Date.now());
   S.app.scheduler.wake();
   await until(async () => (await h.get("/_morse/events?since=0")).body.events.length === before + 1);
-  const sweep = (await S.json("/features/send-later/jobs")).jobs.find((j) => j.job === "sweep");
+  // The sweep pushes while it runs; its result is stored once it returns, a moment later.
+  let sweep;
+  await until(async () => (sweep = (await S.json("/features/send-later/jobs")).jobs.find((j) => j.job === "sweep"))?.result != null);
   assert.deepEqual(sweep.result, { repushed: 1, deleted: 0 });
-  await S.app.close();
 });
 
 test("lyrics: transcribes exactly the posted audio, chunk by chunk, in track time", async () => {

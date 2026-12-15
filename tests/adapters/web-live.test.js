@@ -181,3 +181,39 @@ test("web adapter: live attach, parts, revert, reload, backend, screenshot, deta
     await fs.rm(profile, { recursive: true, force: true });
   }
 });
+
+// An app Morse has just reopened with a debugging port answers before it has
+// opened its first page. The page that comes next is the one the person looks
+// at, and Morse's changes go on it (before, every change failed with "this
+// program shows no page right now", seen on the macOS runner).
+test("web adapter: connected before the app opened any page, it works on the first page that opens", async t => {
+  const chromium = loadChromium();
+  if (!chromium) return t.skip("playwright/Chromium not available");
+  const app = http.createServer((_q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end("<!doctype html><title>Late</title><div id=ad>AD</div>"); });
+  await new Promise(r => app.listen(0, "127.0.0.1", r));
+  const PORT = 9500 + Math.floor(Math.random() * 90);
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), "morse-web-late-"));
+  let ctx, session;
+  try {
+    try { ctx = await chromium.launchPersistentContext(profile, { headless: true, args: [`--remote-debugging-port=${PORT}`] }); }
+    catch (e) { return t.skip("could not launch Chromium: " + e.message); }
+    for (const p of ctx.pages()) await p.close();
+    const pid = await waitFor(() => browserPid(PORT));
+    assert.ok(pid, "found the browser process");
+    const target = { id: "late", name: "Late", pid, platform: process.platform, kind: "browser", owner: { isCurrentUser: true } };
+    session = await web.attach(target, { endpoint: { port: PORT } });
+    assert.equal((await session.pages()).current, null, "no page yet");
+
+    const page = await ctx.newPage();
+    await page.goto(`http://127.0.0.1:${app.address().port}/`);
+    const computed = await waitFor(() => session.inspect({ what: "computed", selector: "#ad", props: ["display"] }).catch(() => null));
+    assert.equal(computed?.computed?.display, "block", "Morse reads the page that opened");
+    await session.apply({ kind: "web", css: "#ad{display:none!important}" });
+    assert.equal(await page.evaluate("getComputedStyle(document.getElementById('ad')).display"), "none", "and changes it");
+  } finally {
+    if (session) await session.detach().catch(() => {});
+    if (ctx) await ctx.close().catch(() => {});
+    app.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  }
+});

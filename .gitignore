@@ -31,3 +31,6 @@ docs/launch/*.gif
 # The PostHog project key a release build writes (src/telemetry). Not committed:
 # config/telemetry.example.json shows its shape.
 /config/telemetry.json
+
+# gstack browser state (local only)
+.gstack/

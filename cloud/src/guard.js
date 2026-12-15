@@ -3,8 +3,10 @@
 //   const guard = createGuard({ store, limits, now? })
 //   await guard.ip(ip)                          per-IP limit on calls without a valid sign-in
 //   await guard.rate(userId, { newRun })        requests and steps a minute
-//   await guard.spend({ userId, runId, account }) today's credits, everyone's spend, this request's steps and credits
-//   await guard.slot(userId, runId)             one of the user's concurrent-run slots
+//   await guard.spend({ userId, runId, account, reads? }) today's credits, everyone's spend, this request's steps and credits
+//   await guard.slot(userId, runId, items?)     one of the user's concurrent-run slots
+//   spendReads(userId, runId) / slotReads(userId)  the reads behind spend and slot, to start
+//                                               early, alongside other reads, and pass in
 //   await guard.release(userId, runId)          give the slot back
 //   await guard.record({ userId, runId, credits, usd })   after a step: add what it cost
 //   steps: peek(key) / claim(key) / finish(key, bytes) / abandon(key)
@@ -59,10 +61,12 @@ export function createGuard({ store, limits, now = () => Date.now() }) {
       if (!(await counter(`st#${userId}#${minute()}`, limits.user.stepsPerMinute))) throw refuse.stepRate();
     },
 
-    async spend({ userId, runId, account }) {
-      const [all, today, run] = await Promise.all([
-        store.get(`all#${day()}`), store.get(`day#${userId}#${day()}`), store.get(`run#${userId}#${runId}`),
-      ]);
+    spendReads(userId, runId) {
+      return Promise.all([store.get(`all#${day()}`), store.get(`day#${userId}#${day()}`), store.get(`run#${userId}#${runId}`)]);
+    },
+
+    async spend({ userId, runId, account, reads }) {
+      const [all, today, run] = await (reads || this.spendReads(userId, runId));
       if ((all?.usd || 0) >= limits.global.dailyUsd) throw refuse.busy();
       const { limit, kind } = dailyLimit(account);
       if ((today?.credits || 0) >= limit) throw refuse.daily(limit, kind);
@@ -71,11 +75,15 @@ export function createGuard({ store, limits, now = () => Date.now() }) {
       return { usedToday: today?.credits || 0, dailyLimit: limit };
     },
 
-    async slot(userId, runId) {
+    slotReads(userId) { return Promise.all(slotKeys(userId).map((k) => store.get(k))); },
+
+    // items: what slotReads read. Every write is conditional, so items read a
+    // moment earlier only decide which slot to try first.
+    async slot(userId, runId, items) {
       const keys = slotKeys(userId);
       const lease = { runId, expiresAt: now() + limits.user.runLeaseSeconds * 1000 };
       const ttl = sec() + limits.user.runLeaseSeconds + 3600;
-      const items = await Promise.all(keys.map((k) => store.get(k)));
+      items = await (items || this.slotReads(userId));
       const mine = items.findIndex((it) => it?.runId === runId);
       if (mine >= 0 && await store.put(keys[mine], lease, { ttl, when: { field: "runId", eq: runId } })) return;
       for (let i = 0; i < keys.length; i++) {

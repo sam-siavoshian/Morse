@@ -133,6 +133,10 @@ export async function attach(target, opts = {}) {
     let p = pages.get(info.id);
     if (!p) { pages.set(info.id, p = { id: info.id, info, session: null, ready: null, engaged: null, bridge: null, progBridge: null }); emit("page-opened", { page: info.id, url: info.url }); }
     else p.info = { ...p.info, ...info };
+    // Morse can connect before the program has opened any page (an app just
+    // reopened with a debugging port answers before its first tab exists):
+    // the first page that comes is the one the person looks at.
+    if (!current && !gone) current = pickCurrent();
     return p;
   }
   function drop(id) {

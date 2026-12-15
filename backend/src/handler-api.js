@@ -69,7 +69,9 @@ export function buildRes(rid, emit) {
   return res;
 }
 
-// ctx. `call(op, args, transfer?)` is the RPC to the parent.
+// ctx. `call(op, args, transfer?)` is the RPC to the parent. Reads answer
+// with JSON text (or null), parsed here, in the feature's own thread.
+const parsed = (p) => p.then((s) => (s == null ? null : JSON.parse(s)));
 export function buildCtx({ id, limits, call, emitLog, signal, db }) {
   return {
     id, limits, signal,
@@ -79,23 +81,23 @@ export function buildCtx({ id, limits, call, emitLog, signal, db }) {
       return db;
     },
     kv: {
-      get: (k) => call("kv.get", { k }),
+      get: (k) => parsed(call("kv.get", { k })),
       set: (k, v) => call("kv.set", { k, v }),
       delete: (k) => call("kv.delete", { k }),
-      list: (prefix) => call("kv.list", { prefix }),
+      list: (prefix) => parsed(call("kv.list", { prefix })),
     },
     blob: {
       put: (k, buf) => { const ab = toAb(buf); return call("blob.put", { k, buf: ab }, [ab]); },
       get: async (k) => { const r = await call("blob.get", { k }); return r ? Buffer.from(r) : null; },
       delete: (k) => call("blob.delete", { k }),
-      list: (prefix) => call("blob.list", { prefix }),
+      list: (prefix) => parsed(call("blob.list", { prefix })),
     },
     jobs: {
       // Run a declared job later (or now). opts: { at (Date | ms epoch | ISO), delayMs, key, attempts }.
       schedule: (job, payload, opts = {}) => call("jobs.schedule", { job, payload, opts: { ...opts, at: opts.at instanceof Date ? opts.at.getTime() : opts.at } }),
       cancel: (idOrKey) => call("jobs.cancel", { id: idOrKey }),
-      get: (idOrKey) => call("jobs.get", { id: idOrKey }),
-      list: (filter) => call("jobs.list", { filter: filter || {} }),
+      get: (idOrKey) => parsed(call("jobs.get", { id: idOrKey })),
+      list: (filter) => parsed(call("jobs.list", { filter: filter || {} })),
     },
     // Deliver an event to this feature's clients (GET /f/<id>/_morse/events).
     push: (channel, data) => call("push", { channel, data }),
