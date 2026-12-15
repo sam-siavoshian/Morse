@@ -631,7 +631,8 @@ const noop: Dispatch = () => {};
  * The bar, drawn once into a hidden element in the page while the overlay waits,
  * so the first shortcut press doesn't pay for compiling and first-running it.
  */
-export function Warmup() {
+export function Warmup({ onDrawn }: { onDrawn: () => void }) {
+  useEffect(() => { onDrawn(); }, [onDrawn]);
   return (
     <Card variant="solid" radius="panel" padding="none" className="motion-enter w-full">
       <Header s={WARM_STATE} dispatch={noop} />
