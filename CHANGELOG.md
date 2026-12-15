@@ -22,6 +22,8 @@ version number with the date when you cut a release.
   depend on each other: about 30 ms less per step.
 - **A change you turn off comes off at once.** It no longer waits for Morse to
   list every running app first, which on Windows could take several seconds.
+  Turning it back on doesn't make Morse list every app again either, so it
+  comes back in about a second instead of over 15 seconds on Windows.
 - **Morse no longer stops answering while it looks through your apps.**
   Finding and checking running apps now happens on the side. On Windows this
   could take over 15 seconds, and Morse didn't respond to anything meanwhile.

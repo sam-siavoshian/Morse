@@ -636,6 +636,28 @@ test("watcher: a mod turned off while a pass is busy listing apps comes off at o
   assert.equal(comp.adapters._page("app:spotify").length, 0, "and it stays off");
 });
 
+// Seen on the Windows runner: listing the apps took 16 s, and turning a mod off
+// and on again listed them again each time, so it took over 15 s to come back.
+// Whether a mod is on doesn't change which apps are running.
+test("watcher: a mod turned off and on again comes back without listing the apps again", async (t) => {
+  const targets = [fakeTarget()];
+  const comp = fakeComposition({ targets });
+  await comp.mods.save({ morse: 2, id: "mo", title: "Hide ads", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: ".ad{display:none}" }] });
+  const { client, stop } = await startTestService({ composition: comp, watchInterval: 60_000 });
+  t.after(stop);
+  await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2000, "applied on start");
+  const baseList = comp.targets.list;
+  let lists = 0;
+  comp.targets.list = async () => { lists++; await new Promise((r) => setTimeout(r, 3000)); return baseList(); };
+  await client.call("mods.toggle", { id: "mo", active: false });
+  await waitUntil(() => comp.adapters._page("app:spotify").length === 0, 2000, "off");
+  const t0 = Date.now();
+  await client.call("mods.toggle", { id: "mo", active: true });
+  await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2500, "on again before a slow listing could end");
+  assert.ok(Date.now() - t0 < 2500, `took ${Date.now() - t0} ms`);
+  assert.equal(lists, 0, "the apps weren't listed again");
+});
+
 test("watcher: passes that take longer than the interval don't pile up", async () => {
   const { createWatcher } = await import("../../src/service/watcher.js");
   const comp = fakeComposition();

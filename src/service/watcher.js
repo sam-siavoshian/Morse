@@ -215,9 +215,12 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     const mains = procs.filter((p) => !HELPER.test(p.cmd || "") && !(p.exe && isSystemProcess(p.exe, platform, p)) && inSession(p.pid));
     // Re-list (the costly step) when the set of running executables changes,
     // or when an app with saved mods gains or loses a main process: a new
-    // instance of it started.
+    // instance of it started. Every saved mod counts, on or off: turning one
+    // off and on again changes no running app, so it doesn't re-list (16 s
+    // on the Windows runner, so a mod turned back on took that long).
+    const saved = modsCache || [];
     const keyFor = (apps) => {
-      const watchedExes = new Set(procs.filter((p) => apps.some((a) => wanted.some((m) => comp.mods.matches(m, a)) && (a.pids || []).includes(p.pid))).map(argv0));
+      const watchedExes = new Set(procs.filter((p) => apps.some((a) => saved.some((m) => comp.mods.matches(m, a)) && (a.pids || []).includes(p.pid))).map(argv0));
       return [...new Set(mains.map(argv0))].sort().join("\n") + "|" + mains.filter((p) => watchedExes.has(argv0(p))).length;
     };
     if (keyFor(lastTargets) !== lastKey) {
