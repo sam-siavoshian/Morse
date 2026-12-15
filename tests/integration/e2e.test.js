@@ -248,10 +248,12 @@ test("an app started without a debugging port: Morse asks, reopens it once, and 
   const url = await pageServer(t);
   const { child } = await startChromium(url, { debugPort: false });
   t.after(() => child.kill("SIGKILL"));
-  const { client } = await startService(t);
+  const { client, logs } = await startService(t);
   const opened = await client.call("session.open", { pid: child.pid });
   const c = collect(client, opened.sessionId);
   await client.call("session.request", { sessionId: opened.sessionId, text: "hide the ad" });
+  // A failure below shows what the session did and what the service logged.
+  const story = () => `\nthe session's events: ${JSON.stringify(c.events)}\nthe service's log:\n${logs.join("\n")}`;
   const perm = await c.waitFor("permission", { timeout: 20000 });
   assert.equal(perm.permission.kind, "relaunch");
   await client.call("session.answer", { sessionId: opened.sessionId, id: perm.id, grant: true });
@@ -261,5 +263,5 @@ test("an app started without a debugging port: Morse asks, reopens it once, and 
   const [info] = (await client.call("session.list")).filter((s) => s.id === opened.sessionId);
   assert.notEqual(info.target.pid, child.pid, "the session follows the reopened process");
   t.after(() => { try { process.kill(info.target.pid, "SIGKILL"); } catch {} });
-  await waitUntil(async () => (await seen({ pid: info.target.pid }))?.ad === "none", 10000, "the reopened app shows the change").catch((e) => { throw new Error(`${e.message} (${lastLook})`); });
+  await waitUntil(async () => (await seen({ pid: info.target.pid }))?.ad === "none", 10000, "the reopened app shows the change").catch((e) => { throw new Error(`${e.message} (${lastLook})${story()}`); });
 });

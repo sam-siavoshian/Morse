@@ -34,6 +34,9 @@ version number with the date when you cut a release.
 - **A fix:** a Morse Backend feature kept in a folder reached through a link
   (on macOS, `/tmp` and `/var` are links) failed to load, saying its own
   handler was outside its folder.
+- **A fix:** after Morse reopened an app so it could change it, the change
+  could fail with "this program shows no page right now" when Morse got there
+  before the app had opened its first page.
 
 ### Building features
 
