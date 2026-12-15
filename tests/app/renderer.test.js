@@ -482,7 +482,7 @@ test("parts: draws a mod's overlay parts at their rects, reports clicks and wher
 // draws the bar once, hidden, while it waits. Timed against later opens in the
 // same page, so a slow machine slows both.
 test("overlay: the first open after loading is about as quick as later ones, and the warm-up leaves nothing behind", async (t) => {
-  const ratios = [];
+  const ratios = [], times = [];
   for (let run = 0; run < 3; run++) {
     await withPage(t, "overlay", async (o) => {
       // The warm-up starts a second after load, at an idle moment: wait for it
@@ -510,11 +510,13 @@ test("overlay: the first open after loading is about as quick as later ones, and
       const first = await openOnce();
       const later = [];
       for (let i = 0; i < 5; i++) later.push(await openOnce());
-      ratios.push(first / later.sort((a, b) => a - b)[2]);
+      const mid = later.sort((a, b) => a - b)[2];
+      ratios.push(first / mid);
+      times.push(`${first.toFixed(0)}/${mid.toFixed(0)} ms`);
     });
     if (!ratios.length) return;   // skipped: no Chromium
   }
   // Each run in a fresh browser; the middle one of three. Before: 2.5-3x.
   const ratio = ratios.sort((a, b) => a - b)[1];
-  assert.ok(ratio <= 2, `the first open took ${ratio.toFixed(2)}x as long as later ones (runs: ${ratios.map((r) => r.toFixed(2)).join(", ")})`);
+  assert.ok(ratio <= 2, `the first open took ${ratio.toFixed(2)}x as long as later ones (runs: ${ratios.map((r) => r.toFixed(2)).join(", ")}; first/later: ${times.join(", ")})`);
 });
