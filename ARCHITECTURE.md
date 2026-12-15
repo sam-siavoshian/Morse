@@ -96,7 +96,7 @@ and probed at runtime with a clear diagnostic when absent.
 
 Exports: `frontmost()`, `fromPid(pid)`, `find(nameOrPath)`, `list()`, `classify(exe)`.
 Pure header/plist/asar parsing goes through an injectable host context so every
-platform's logic runs against fixture trees on Linux CI.
+platform's logic runs against fixture trees on Linux.
 
 ### Dossier (`src/rea`)
 

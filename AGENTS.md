@@ -44,20 +44,21 @@ marketing that go past these limits.
    - Read every review comment.
    - Fix what's real, or answer why not.
    - Resolve each thread.
-   - Repeat until every thread is resolved and CI is green: Syntax check,
-     Tests (Xvfb + Chromium), Tests (macos-latest), Tests (windows-latest).
+   - Repeat until every thread is resolved and `npm run check` and `npm test`
+     (at the repo root) pass on your machine. There is no CI: these local runs
+     are the check.
    - Greptile must score the PR 5/5 before merging.
    - Never skip, disable or loosen a test to get green. Find the cause.
 
 ## Merging
 
 8. **Bring the branch up to date with `main`.** Merge `main` in (no rebase, no
-   force-push), push, and wait for CI to go green again.
-9. **Merge into `main`** once CI is green on the current head, every comment is
+   force-push), push, and run `npm run check` and `npm test` again.
+9. **Merge into `main`** once both pass on the current head, every comment is
    handled and Greptile gives 5/5.
-   - Never merge red, and never skip a check.
+   - Never merge with a failing test, and never skip one.
    - If two PRs touch the same thing, merge one. Then bring the other up to date
-     and let it go green first.
+     and run the tests again first.
 
 ## After merging
 
