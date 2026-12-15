@@ -35,6 +35,7 @@ export function Overlay() {
       morse.on("morse:open", (p) => { dispatch({ type: "open", ...(p || {}) }); setOpened((n) => n + 1); }),
       morse.on("session.event", (p) => p?.event && dispatch({ type: "event", event: p.event })),
       morse.on("morse:mods", (p) => dispatch({ type: "mods", mods: p?.mods || [] })),
+      morse.on("morse:credits", (p) => p?.credits && dispatch({ type: "settings", patch: { credits: p.credits } })),
       morse.on("morse:show-mods", (p) => dispatch({ type: "show-mods", mods: p?.mods })),
       morse.on("morse:hide", () => dispatch({ type: "hide" })),
       morse.on("morse:render", (p) => p?.state && dispatch({ type: "render", state: p.state, data: p.data })),
@@ -619,4 +620,24 @@ function useClickThrough() {
     document.documentElement.addEventListener("pointerleave", leave);
     return () => { document.removeEventListener("pointermove", move); document.documentElement.removeEventListener("pointerleave", leave); };
   }, [set]);
+}
+
+// ---------------------------------------------------------------- warm-up
+
+const WARM_STATE = reduce(initial, { type: "open", target: { name: "Morse" }, sessionId: "warm", settings: { catalog: { models: [{ id: "warm", provider: "openai", providerName: "OpenAI", label: "Model", tier: "top", available: true, credits: null }], defaultModel: "warm" }, credits: { balance: 100 } } });
+const noop: Dispatch = () => {};
+
+/**
+ * The bar, drawn once into a hidden element in the page while the overlay waits,
+ * so the first shortcut press doesn't pay for compiling and first-running it.
+ */
+export function Warmup({ onDrawn }: { onDrawn: () => void }) {
+  useEffect(() => { onDrawn(); }, [onDrawn]);
+  return (
+    <Card variant="solid" radius="panel" padding="none" className="motion-enter w-full">
+      <Header s={WARM_STATE} dispatch={noop} />
+      <Body s={WARM_STATE} dispatch={noop} />
+      <Working s={{ ...WARM_STATE, screen: "working" }} />
+    </Card>
+  );
 }

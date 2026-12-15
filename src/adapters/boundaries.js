@@ -65,13 +65,35 @@ export function liveOwnerUid(pid, { platform = process.platform, read = defaultR
   return null;
 }
 
+// The live owners of several pids at once -> Map(pid -> uid | "gone" | null).
+// macOS: ONE ps for all of them (ps is slow to start there, and an app such
+// as a browser has dozens of helper processes); a pid ps doesn't list is gone.
+// Elsewhere, liveOwnerUid per pid (Linux reads /proc: no process started).
+export function liveOwners(pids, { platform = process.platform, read = defaultRead, list = defaultList } = {}) {
+  const out = new Map();
+  if (platform !== "darwin") { for (const p of pids) out.set(p, liveOwnerUid(p, { platform, read })); return out; }
+  const text = list(pids);
+  for (const p of pids) out.set(p, "gone");
+  for (const line of String(text ?? "").split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (m && out.has(Number(m[1]))) out.set(Number(m[1]), Number(m[2]));
+  }
+  return out;
+}
+// ps exits 1 when some pid is gone; what it printed still counts.
+const defaultList = pids => {
+  const r = spawnSync("ps", ["-o", "pid=,uid=", "-p", pids.join(",")], { encoding: "utf8", timeout: 4000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+  return r.error ? null : (r.stdout || "");
+};
+
 // { ok, reason }. ok:true only when the target is a process the current user
 // owns. Order: the live owner when the OS gives it; otherwise the
 // TargetContext's owner ({ uid, isCurrentUser }); otherwise refuse.
 export function authorizeTarget(target, {
   platform = process.platform,
   uid = process.getuid?.(),
-  liveOwner = pid => liveOwnerUid(pid, { platform }),
+  liveOwner = null,
+  listOwners,   // tests: stands in for the one ps on macOS
 } = {}) {
   if (!target || typeof target !== "object") return { ok: false, reason: "no target" };
   const pid = target.pid;
@@ -83,6 +105,7 @@ export function authorizeTarget(target, {
   // OS can tell us about must be this user's as well.
   const others = Array.isArray(target.pids) ? target.pids.filter((p) => Number.isInteger(p) && p > 0 && p !== pid) : [];
   if (others.includes(process.pid)) return { ok: false, reason: "refusing to instrument Morse itself" };
+  if (!liveOwner) { const owners = liveOwners([pid, ...others], { platform, ...(listOwners && { list: listOwners }) }); liveOwner = p => owners.get(p) ?? null; }
   if (uid != null) {
     for (const p of others) {
       const o = liveOwner(p);

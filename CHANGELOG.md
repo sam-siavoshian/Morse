@@ -9,6 +9,46 @@ version number with the date when you cut a release.
 
 ### Speed
 
+- **Morse stays quick with many saved changes.** Morse checks your running
+  apps every few seconds to bring saved changes back. With hundreds of saved
+  changes, each check held Morse up for about 160 ms. It now takes under 2 ms,
+  so the shortcut and a running request no longer wait behind it.
+- **Apps that keep their pages to themselves no longer cost seconds.** When an
+  app won't hand Morse its pages as they open, Morse reaches each page at once
+  instead of waiting 1.5 seconds first. Opening a page went from about 5.5
+  seconds to under 0.1 seconds there, and attaching from 1.5 seconds to about
+  10 ms. Changes reach several open tabs together: 12 tabs take half the time.
+- **Native changes are checked sooner.** After native code goes into an app,
+  Morse used to wait 1.5 seconds before looking at it. It now looks every
+  tenth of a second and is done as soon as the code has run and the app is
+  still fine, about 0.3 seconds.
+- **On a Mac, checking that an app is yours takes one step.** Morse asked
+  about each of an app's processes in turn. A browser has dozens, so this
+  held Morse up for about 90 ms each time it reached an app. It now asks once.
+- **On a Mac, reading an app's controls takes about a quarter of the
+  requests.** Morse reads the buttons, fields and text in an app's window
+  through System Events, one slow request at a time. It now asks for each
+  detail of all of a control's children together, instead of for each child
+  in turn: about 4 times fewer requests for the same result. A password
+  field's text is still never read.
+- **Finding the code behind a feature in a big app is about twice as fast.**
+  When the agent looks for the code that uses a piece of text or calls a
+  function in a large program, such as a 200 MB browser, Morse reads the whole
+  program. That now takes about half a second instead of one, and finding
+  what calls a function takes about a quarter of the time.
+- **The shortcut no longer waits for the network.** The bar waited for your
+  credits balance from Morse's server before it even asked which app you
+  were over. It now opens with the last balance it knew and shows the new one
+  a moment later: with a slow connection, about 180 ms became about 30 ms.
+- **Opening the bar with many saved changes is quicker.** Morse reads your
+  saved changes together instead of one after another: with 500 of them,
+  about 80 ms became about 30 ms. The tray menu is rebuilt once when several
+  changes come back together, not once for each.
+- **The first shortcut press after Morse starts is as quick as the rest.**
+  Drawing the bar took about 39 ms the first time and 5 ms after that. Morse
+  now draws it once, hidden, while it waits, so the first time takes about
+  7 ms. The Morse window and the bar also keep their compiled code between
+  openings, so the Morse window opens about a quarter sooner.
 - **Features answer faster.** The Morse Backend reads and lists saved data,
   the jobs a feature has waiting, and the updates a feature sends to the app
   without building every row again. Listing saved data by a prefix reads only

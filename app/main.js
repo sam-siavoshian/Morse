@@ -19,7 +19,7 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon } from "./shell.js";
+import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createClient, ping } from "../src/service/client.js";
 import { createSettings } from "../src/service/settings.js";
@@ -40,6 +40,7 @@ registerScheme({ protocol });
 
 let overlay = null, tray = null, settingsWin = null, client = null, ownService = null, parts = null, updater = null;
 let current = null;          // { sessionId, target } of the open overlay session
+let lastCredits = null;      // the last credits balance the service gave, shown at once when the overlay opens
 let hotkey = "", hotkeyOk = true, quitting = false, quitStarted = false, quitDone = false;
 let telemetry = noopTelemetry();
 
@@ -172,20 +173,30 @@ async function openOverlay() {
   const tShown = performance.now();
   let settings = {};
   try {
-    settings = await call("settings.get");
-    // The overlay's model menu: Morse's models and the person's credits.
-    const [catalog, credits] = await Promise.all([quiet("models.list"), quiet("credits.get")]);
-    settings = { ...settings, ...(catalog ? { catalog } : {}), ...(credits ? { credits } : {}) };
-    const open = await call("session.open", {});
+    // The settings, the model menu and the session, together; the credits
+    // balance follows on its own (morse:credits) so the network never holds
+    // up the bar.
+    let opened = null;
+    const got = await openSession({
+      call, quiet, lastCredits,
+      onCredits: (credits) => {
+        lastCredits = credits;
+        if (opened && current?.sessionId === opened) win.webContents.send("morse:credits", { credits });
+      },
+    });
+    settings = got.settings;
+    const open = got.open;
     open.target = { ...open.target, icon: await appIcon(open.target) };
     current = { sessionId: open.sessionId, target: open.target };
     win.setBounds(overlayBoundsFor({ screen }, open.target.window?.bounds ? open.target.window : null).bounds);
     win.focus(); // so the person can type straight away
-    win.webContents.send("morse:open", { target: open.target, capabilities: open.capabilities, settings, sessionId: open.sessionId });
+    win.webContents.send("morse:open", { target: open.target, capabilities: open.capabilities, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: open.sessionId });
+    opened = open.sessionId;
     win.webContents.send("morse:mods", { mods: open.mods || [] });
     log("shortcut→overlay", `${(tShown - t0).toFixed(1)}ms`, "· session open", `${(performance.now() - t0).toFixed(1)}ms`);
   } catch (e) {
     // Say why, in the overlay, rather than showing a bar that can't do anything.
+    if (e?.settings) settings = e.settings;
     current = null;
     win.focus();
     win.webContents.send("morse:open", { target: { name: "This app" }, capabilities: {}, settings, sessionId: null });
@@ -399,7 +410,8 @@ async function buildTrayMenu() {
     { label: "Quit Morse", accelerator: MAC ? "Cmd+Q" : undefined, click: quit },
   ]);
 }
-async function refreshTray() { if (tray && !tray.isDestroyed()) tray.setContextMenu(await buildTrayMenu()); }
+// One rebuild at a time; changes that arrive meanwhile cause one more, not one each.
+const refreshTray = coalesce(async () => { if (tray && !tray.isDestroyed()) tray.setContextMenu(await buildTrayMenu()); });
 
 // ---- the Morse window --------------------------------------------------------
 function openSettings(page) {

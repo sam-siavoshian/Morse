@@ -116,6 +116,18 @@ export async function attach(target, opts = {}) {
   const limits = [];         // what this program's channel would not do
   const initial = new Set(); // pages open when Morse connected
   let current = null, gone = false, seq = 0;
+  let autoAttach = false;    // whether the program hands Morse its pages itself
+  // Waits on a page's state (its session, its setup), woken by the change
+  // instead of polled; each ends at its time limit.
+  const waiters = new Map(); // page id -> Set(check)
+  const wake = id => { const w = waiters.get(id); if (w) for (const f of [...w]) f(); };
+  const until = (id, test, ms) => test() ? Promise.resolve() : new Promise(resolve => {
+    const set = waiters.get(id) || waiters.set(id, new Set()).get(id);
+    const done = () => { clearTimeout(timer); set.delete(check); if (!set.size && waiters.get(id) === set) waiters.delete(id); resolve(); };
+    const check = () => { if (test()) done(); };
+    const timer = setTimeout(done, ms);
+    set.add(check);
+  });
 
   const ended = reason => {
     if (gone) return;
@@ -156,6 +168,7 @@ export async function attach(target, opts = {}) {
 
   function setSession(p, s) {
     p.session = s;
+    wake(p.id);
     s.on("close", () => { if (p.session === s) { p.session = null; p.ready = p.engaged = null; p.bridge = null; p.progBridge = null; } });
     s.on("Page.frameNavigated", ({ frame }) => {
       if (!frame || frame.parentId) return;
@@ -172,7 +185,7 @@ export async function attach(target, opts = {}) {
   async function sessionFor(id) {
     const p = pages.get(id);
     if (!p) throw new Error(`no page ${id}`);
-    for (let i = 0; !p.session && i < 30; i++) await sleep(50); // the program attaches it on its own
+    if (autoAttach) await until(id, () => !!p.session, 1500); // the program attaches it on its own
     if (!p.session) setSession(p, await conn.attachToTarget(id));
     return p.session;
   }
@@ -180,8 +193,7 @@ export async function attach(target, opts = {}) {
   function ready(p) {
     return p.ready ??= (async () => {
       const s = await sessionFor(p.id);
-      await s.send("Page.enable");
-      await s.send("Runtime.enable");
+      await Promise.all([s.send("Page.enable"), s.send("Runtime.enable")]);
       return s;
     })().catch(e => { p.ready = null; throw e; });
   }
@@ -192,10 +204,9 @@ export async function attach(target, opts = {}) {
     return p.engaged ??= (async () => {
       const s = await ready(p);
       const bridge = createBackendBridge(s, { endpoint: opts.backend || null, grants, allow: () => backendRefusal(p) });
-      await bridge.install();
-      p.bridge = bridge;
       const progBridge = createProgramBridge(s, { grants: programGrants, program, allow: () => backendRefusal(p) });
-      await progBridge.install();
+      await Promise.all([bridge.install(), progBridge.install()]);
+      p.bridge = bridge;
       p.progBridge = progBridge;
       return s;
     })().catch(e => { p.engaged = null; throw e; });
@@ -215,7 +226,7 @@ export async function attach(target, opts = {}) {
   }
   // Resolves once the adapter has the page and has set it up (parts installed).
   async function waitForPage(id, ms = 4000) {
-    for (let t = 0; !(pages.get(id)?.setup) && t < ms; t += 50) await sleep(50);
+    if (autoAttach) await until(id, () => !!pages.get(id)?.setup, ms);
     if (!pages.has(id)) {
       const t = (await conn.listTargets().catch(() => [])).find(x => x.id === id);
       if (t) upsert(t);
@@ -254,6 +265,7 @@ export async function attach(target, opts = {}) {
     if (p.info.url && classify(p.info).access !== "write") { await resume(); return; }
     let finish;
     p.setup = new Promise(r => { finish = r; });
+    wake(p.id);
     const work = (async () => {
       let win;
       for (const rec of parts.values()) {
@@ -302,14 +314,14 @@ export async function attach(target, opts = {}) {
     // every page, whoever minted it (the adapter here, or apply.js via
     // grantProgram). Idempotent with any release the caller also holds.
     if (rec.programToken) programGrants.delete(rec.programToken);
-    for (const [pageId, regs] of rec.on) {
+    await Promise.all([...rec.on].map(async ([pageId, regs]) => {
       const s = pages.get(pageId)?.session;
-      if (!s) continue;
+      if (!s) return;
       for (const r of regs) {
         await s.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: r.identifier }).catch(() => {});
         await evaluate(s, offSource(r.bodyId)).catch(() => {});
       }
-    }
+    }));
   }
 
   async function applyPart(part) {
@@ -352,15 +364,11 @@ export async function attach(target, opts = {}) {
 
     const rec = { id, where, programToken, bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map() };
     parts.set(id, rec);
-    try {
-      for (const p of targets) {
-        const runNow = classify(p.info).access === "write" && urlMatches(where, p.info.url);
-        await installOn(rec, p, { runNow });
-      }
-    } catch (e) {
-      await removePart(id);
-      throw e;
-    }
+    // Every page at once; wait for all to settle so a failure's cleanup sees
+    // everything that was installed.
+    const results = await Promise.allSettled(targets.map(p => installOn(rec, p, { runNow: classify(p.info).access === "write" && urlMatches(where, p.info.url) })));
+    const failed = results.find(r => r.status === "rejected");
+    if (failed) { await removePart(id); throw failed.reason; }
     return { handle: { adapter: name, id, ids: rec.bodies.map(b => b.id), pages: [...rec.on.keys()], ...(where && { where }), ...(programActions && { programActions }) } };
   }
 
@@ -433,6 +441,7 @@ export async function attach(target, opts = {}) {
     const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
     const ok = await root.send("Target.setAutoAttach", { ...auto, filter: [{ type: "page" }, { type: "webview" }, { exclude: true }] }).then(() => true, () => false)
       || await root.send("Target.setAutoAttach", auto).then(() => true, () => false);
+    autoAttach = ok;
     if (!ok) limits.push("this program won't hand Morse its new pages as they open; parts reach pages that are open now, and later ones after a reload");
 
     const infos = pageList().map(p => p.info);
