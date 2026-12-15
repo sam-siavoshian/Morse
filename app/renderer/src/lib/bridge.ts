@@ -31,4 +31,3 @@ const absent: MorseBridge = {
 };
 
 export const morse: MorseBridge = window.morse ?? absent;
-export const isMac = morse.platform === "darwin";

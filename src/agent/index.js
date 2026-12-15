@@ -49,12 +49,6 @@ export { TOOL_DEFS, TOOL_NAMES } from "./tools.js";
 
 const BACKEND_DIR = fileURLToPath(new URL("../../backend/", import.meta.url));
 
-// Can Morse's models run here? { cloud, local }: each { installed, signedIn, reason }.
-export async function detectModels(opts = {}, deps = {}) {
-  const [c, o] = await Promise.all([cloud.detect({ url: deps.cloudUrl, account: deps.account }), openai.detect(opts.openai)]);
-  return { cloud: c, local: o };
-}
-
 // Through Morse's server when the person is signed in to their Morse account
 // and the server is set up (MORSE_CLOUD_URL): the server holds the OpenAI key
 // and charges the account. Without that, an OPENAI_API_KEY on this computer

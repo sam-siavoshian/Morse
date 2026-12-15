@@ -454,8 +454,6 @@ export const FILE_TOOLS = [
 ];
 
 export const TOOL_NAMES = TOOL_DEFS.map((t) => t.name);
-const BY_NAME = new Map(TOOL_DEFS.map((t) => [t.name, t]));
-export const toolDef = (name) => BY_NAME.get(name) || null;
 
 // ---- result size bounding --------------------------------------------------
 // Every tool result that reaches the model is bounded, so one DOM dump or log
