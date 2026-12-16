@@ -48,8 +48,9 @@ version number with the date when you cut a release.
   Ghostty, Spotify, Slack, Chrome, Figma and more.
 - **The glass top bar is back**: Demos, Pricing and Download, floating over
   the sky and darkening as you scroll.
-- **A new pricing page.** Free, Starter and Pro side by side, with Pro
-  raised as the best value (it comes with 300 extra credits). A switch shows
+- **A new pricing page.** Free, Starter and Pro side by side under the same
+  sky as the home page, in white cards like the Morse bar. Pro is marked as
+  the best value (it comes with 300 extra credits). A switch shows
   every plan in dollars or in credits. Prices are read from the same place
   Morse charges from, and the 250 free credits come with a new account.
 - **After paying**, the site says the payment went through and that your

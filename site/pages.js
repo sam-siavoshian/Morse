@@ -240,7 +240,6 @@ export function home() {
 
 // The words of a heading, each in its own span so the CSS can slide them up
 // one after another.
-const cutWords = text => text.split(" ").map((w, i) => `<span class="cut"><span style="--i:${i}">${esc(w)}</span></span>`).join(" ");
 const CHECK = icon(`<path d="M20 6 9 17l-5-5"/>`);
 
 export function pricing() {
@@ -255,37 +254,35 @@ export function pricing() {
       heading: `Everything in ${k ? P.plans[k - 1].name : "Free"}, plus:`,
       items: [`${per(p.credits)} every month`, ...(extra(p) > 0 ? [`${count(extra(p))} of them extra, free`, "Room for the top models"] : ["Add a credit pack any time", "Credits left, in the Morse bar"])] })),
   ];
-  const card = (t, k) => `
-      <li class="plan${t.featured ? " plan-featured" : ""}" style="--i:${k + 2}">
-        ${t.featured ? `<span class="plan-tag">Best value</span>` : ""}
+  const card = t => `
+      <li class="plan${t.featured ? " plan-featured" : ""}">
+        <div class="plan-head"><h3>${esc(t.name)}</h3>${t.featured ? `<span class="plan-tag">Best value</span>` : ""}</div>
         <p class="price"><span class="amount" data-price="${t.price}" data-credits="${t.credits}">${money(t.price)}</span><span class="unit" data-unit-price="${esc(t.unit)}" data-unit-credits="${esc(t.creditUnit)}">${esc(t.unit)}</span></p>
-        <h3>${esc(t.name)}</h3>
         <p class="plan-blurb">${esc(t.blurb)}</p>
         <div class="plan-includes">
           <h4>${esc(t.heading)}</h4>
-          <ul>${t.items.map(i => `<li><span class="plan-check">${CHECK}</span>${esc(i)}</li>`).join("")}</ul>
+          <ul>${t.items.map(i => `<li>${CHECK}${esc(i)}</li>`).join("")}</ul>
         </div>
-        <a class="plan-btn" href="/download">${esc(t.button)}</a>
+        <a class="btn ${t.featured ? "btn-primary" : "btn-ghost"} plan-btn" href="/download">${esc(t.button)}</a>
       </li>`;
   const pack = k => `
       <li class="pack"><span class="pack-credits">${per(k.credits)}</span><span class="pack-price">${money(k.price)}</span>${extra(k) > 0 ? `<span class="pack-extra">${count(extra(k))} extra</span>` : ""}</li>`;
   const body = `
-<section class="price-head" aria-labelledby="pricing-title">
-  <div class="wrap price-head-row">
-    <div>
-      <h1 id="pricing-title">${cutWords("Plans and pricing")}</h1>
-      <p class="lead reveal" style="--i:1">Morse uses credits to build your features. Get them every month, or add a pack when you need more.</p>
-    </div>
-    <div class="price-switch reveal" role="group" aria-label="Show plans in" data-price-switch hidden style="--i:1">
-      <button type="button" aria-pressed="true" data-show="price">Price</button>
-      <button type="button" aria-pressed="false" data-show="credits">Credits <span class="price-switch-tag">1¢ each</span></button>
+<section class="hero hero-price" aria-labelledby="pricing-title">
+  <div class="hero-sky" aria-hidden="true"></div>
+  <div class="wrap hero-text">
+    <h1 id="pricing-title">Plans and pricing</h1>
+    <p class="lead">Morse uses credits to build your features. Get them every month, or add a pack when you need more.</p>
+    <div class="install-glass">
+      <div class="install-os" role="group" aria-label="Show plans in" data-price-switch hidden>
+        <button type="button" aria-pressed="true" data-show="price">Price</button>
+        <button type="button" aria-pressed="false" data-show="credits">Credits</button>
+      </div>
     </div>
   </div>
-</section>
-<section class="section-tight" aria-labelledby="plans-title">
-  <div class="wrap">
+  <div class="wrap plans-wrap">
     <h2 id="plans-title" class="visually-hidden">Plans</h2>
-    <ul class="plans reveal" style="--i:2">${tiers.map(card).join("")}
+    <ul class="plans">${tiers.map(card).join("")}
     </ul>
   </div>
 </section>

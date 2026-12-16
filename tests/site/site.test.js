@@ -260,7 +260,8 @@ test("the pricing cards switch between price and credits, with numbers from the 
     const extra = k.credits - Math.round(k.usd / CREDIT_USD);
     if (extra > 0) assert.match(page, new RegExp(`${k.credits.toLocaleString("en-US")} credits</span><span class="pack-price">\\$${k.usd}</span><span class="pack-extra">${extra} extra`));
   }
-  assert.match(page, /<div class="price-switch reveal" role="group" aria-label="[^"]+" data-price-switch hidden/, "the switch waits for the script");
+  assert.match(page, /<div class="install-os" role="group" aria-label="[^"]+" data-price-switch hidden/, "the switch waits for the script");
+  assert.match(page, /<section class="hero hero-price"[\s\S]*<div class="hero-sky"/, "the same sky as the home page");
   assert.doesNotMatch(visibleText(page), /popular/i, "no claim we can't back");
 });
 
