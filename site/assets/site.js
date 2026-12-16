@@ -1,3 +1,15 @@
+// The top bar (site/layout.js): it darkens once the page scrolls under it,
+// and the Download button drops Apple's logo on Windows and Linux.
+(() => {
+  const nav = document.querySelector(".nav");
+  if (!nav) return;
+  const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "";
+  if (!/mac|iphone|ipad/i.test(platform)) for (const g of nav.querySelectorAll("[data-os-glyph]")) g.remove();
+  const onScroll = () => nav.classList.toggle("scrolled", window.scrollY > 8);
+  window.addEventListener("scroll", onScroll, { passive: true });
+  onScroll();
+})();
+
 // The install box (site/pages.js installBox): shows the command for this
 // computer, copies it, and copies a request for a coding assistant ("Or with
 // your agent"). Without this script the page still shows both commands as

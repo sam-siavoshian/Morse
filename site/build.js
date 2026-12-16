@@ -41,7 +41,7 @@ export async function build({ out = path.join(root, "dist", "pages") } = {}) {
   const css = await fs.readFile(path.join(here, "assets", "site.css"));
   // Every script the pages load, so a change to any of them busts the cache.
   const hash = createHash("sha256").update(css);
-  for (const f of ["site.js", "ideas.js"]) hash.update(await fs.readFile(path.join(here, "assets", f)));
+  for (const f of ["site.js", "ideas.js", "scenes.js"]) hash.update(await fs.readFile(path.join(here, "assets", f)));
   const version = hash.digest("hex").slice(0, 10);
 
   const pages = [home(), pricing(), download(), paid()];

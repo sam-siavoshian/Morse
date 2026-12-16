@@ -1,12 +1,13 @@
-// The Morse bar on the home page (site/pages.js, #ideas): it types ideas the
+// The Morse bar in the home page's hero (site/pages.js): it types ideas the
 // way the app's empty box does (app/renderer/src/overlay/ideas.ts), while the
-// app name above it moves from app to app. The ideas come from the list below
-// it on the page, which the build makes from src/shared/ideas.json.
+// app name and icon above it move from app to app. The ideas come from the
+// JSON the build puts on the page (BAR_IDEAS in site/ideas.js, from
+// src/shared/ideas.json).
 //
 // Typing is decoration: the bar is aria-hidden and has a fixed label, so a
-// screen reader doesn't hear letters, and the list carries the words. It
-// stops while the bar is off screen or the tab is hidden. With reduced
-// motion, whole ideas swap every 4 seconds instead.
+// screen reader doesn't hear letters. It stops while the bar is off screen
+// or the tab is hidden. With reduced motion, whole ideas swap every 4
+// seconds instead.
 
 // The app's timing, in ms (TIMING in ideas.ts; tests/site/site.test.js checks they agree).
 export const TIMING = { type: 38, erase: 16, hold: 2400, gap: 350, first: 1500, swap: 4000 };
@@ -76,14 +77,11 @@ export function sequence(groups, any, random = Math.random) {
   return out;
 }
 
-// On the page.
-function start(bar) {
-  const groups = [...document.querySelectorAll("[data-idea-group]")].map((el) => ({
-    apps: (el.getAttribute("data-apps") || "").split("|").filter(Boolean),
-    ideas: [...el.querySelectorAll("li")].map((li) => li.textContent.trim()).filter(Boolean),
-  }));
-  const any = groups.filter((g) => !g.apps.length).flatMap((g) => g.ideas);
-  const steps = sequence(groups, any);
+// On the page. data: { groups: [{ app, icon, ideas }], any: [text] }.
+function start(bar, data) {
+  const groups = (data.groups || []).map((g) => ({ apps: [g.app], ideas: g.ideas || [] }));
+  const icons = new Map((data.groups || []).map((g) => [g.app, g.icon]));
+  const steps = sequence(groups, data.any || []);
   if (!steps.length) return;
   const appEl = bar.querySelector("[data-idea-app]");
   const iconEl = bar.querySelector("[data-idea-icon]");
@@ -104,7 +102,7 @@ function start(bar) {
     const app = now.index < 0 ? firstApp : steps[now.index].app;
     if (app !== shown.app) {
       appEl.textContent = app;
-      iconEl.textContent = app.charAt(0);
+      iconEl.setAttribute("src", `/assets/img/apps/${icons.get(app)}.png`);
       shown.app = app;
     }
     if (now.text !== shown.text) {
@@ -141,5 +139,8 @@ function start(bar) {
 
 if (typeof document !== "undefined") {
   const bar = document.querySelector("[data-ideas-bar]");
-  if (bar) start(bar);
+  const json = document.getElementById("bar-ideas");
+  if (bar && json) {
+    try { start(bar, JSON.parse(json.textContent)); } catch { /* the bar keeps its first text */ }
+  }
 }
