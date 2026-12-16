@@ -73,8 +73,8 @@ test("build scripts import files by file:// URL, never by a bare path", async ()
   for (const name of await fs.readdir(dir)) {
     if (!/\.(mjs|js|cjs)$/.test(name)) continue;
     const text = await fs.readFile(new URL(name, dir), "utf8");
-    for (const m of text.matchAll(/await import\(([^)]*\))?[^)]*)\)/g)) {
-      const arg = m[1];
+    for (const m of text.matchAll(/\bimport\((.*)$/gm)) {
+      const arg = m[1].trim();
       if (/^["'`]/.test(arg)) continue; // a package or a relative specifier
       assert.match(arg, /pathToFileURL\(|new URL\(/, `${name}: import(${arg}) needs a file:// URL`);
     }
