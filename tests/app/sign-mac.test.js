@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { cannotSign, makeApp, makeCertificate, signApp, signMac } from "../helpers/signing.js";
 
-const { afterPack, skipReason, p12Bytes, identities, signWithOwnCertificate } = signMac;
+const { afterPack, skipReason, p12Bytes, identities, keychainsIn, signWithOwnCertificate } = signMac;
 const temp = () => mkdtempSync(path.join(os.tmpdir(), "morse-sign-test-"));
 const P12 = { MORSE_MAC_SIGN_P12: Buffer.alloc(200, 1).toString("base64"), MORSE_MAC_SIGN_PASSWORD: "pw" };
 
@@ -72,6 +72,48 @@ test("a wrong password fails the build, and the error doesn't show the passwords
     assert.ok(!err.message.includes(wrong) && !err.message.includes(cert.password));
     assert.ok(!execFileSync("/usr/bin/security", ["list-keychains"], { encoding: "utf8" }).includes("morse-sign"), "the build's keychain is gone");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("reads the keychain search list security prints, one quoted path a line", () => {
+  const listing = '    "/Users/me/Library/Keychains/login.keychain-db"\n    "/Library/Keychains/System.keychain"\n';
+  assert.deepEqual(keychainsIn(listing), ["/Users/me/Library/Keychains/login.keychain-db", "/Library/Keychains/System.keychain"]);
+  assert.deepEqual(keychainsIn(""), []);
+  assert.deepEqual(keychainsIn('    "/a b/with space.keychain-db"\n  junk\n'), ["/a b/with space.keychain-db"]);
+});
+
+// codesign on GitHub's Mac runners finds an identity only in a keychain on the
+// search list ("no identity found"). The build adds its keychain there, and the
+// person's own list comes back exactly as it was.
+test("signing puts its keychain on the search list, then gives the old list back", async () => {
+  const calls = [];
+  const before = '    "/Users/me/Library/Keychains/login.keychain-db"\n';
+  const run = (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "list-keychains" && !args.includes("-s")) return before;
+    if (args[0] === "find-identity") return `  1) ${"C".repeat(40)} "Morse"\n`;
+    return "";
+  };
+  let listAtSign = null;
+  const sign = async () => { listAtSign = calls.filter((a) => a[0] === "list-keychains" && a.includes("-s")).at(-1); };
+  await signWithOwnCertificate("/nowhere/Morse.app", { p12: Buffer.alloc(200, 1), password: "pw", run, sign });
+  const sets = calls.filter((a) => a[0] === "list-keychains" && a.includes("-s"));
+  assert.equal(sets.length, 2);
+  assert.match(listAtSign.at(-2), /morse-sign\.keychain-db$/, "the build's keychain comes first while signing");
+  assert.equal(listAtSign.at(-1), "/Users/me/Library/Keychains/login.keychain-db", "the person's keychains stay on the list");
+  assert.deepEqual(sets[1], ["list-keychains", "-d", "user", "-s", "/Users/me/Library/Keychains/login.keychain-db"], "the old list comes back");
+  assert.ok(calls.indexOf(sets[1]) < calls.findIndex((a) => a[0] === "delete-keychain"), "the list is put back before the keychain is deleted");
+});
+
+test("the old search list comes back when signing fails too", async () => {
+  const calls = [];
+  const run = (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "list-keychains" && !args.includes("-s")) return '    "/k/login.keychain-db"\n';
+    if (args[0] === "find-identity") return `  1) ${"C".repeat(40)} "Morse"\n`;
+    return "";
+  };
+  await assert.rejects(signWithOwnCertificate("/nowhere/Morse.app", { p12: Buffer.alloc(200, 1), password: "pw", run, sign: async () => { throw new Error("codesign said no"); } }), /codesign said no/);
+  assert.deepEqual(calls.filter((a) => a[0] === "list-keychains" && a.includes("-s")).at(-1), ["list-keychains", "-d", "user", "-s", "/k/login.keychain-db"]);
 });
 
 test("signs with the certificate: hardened runtime, Morse's bundle id, pinned to the certificate", { skip: cannotSign }, async () => {
