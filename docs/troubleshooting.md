@@ -62,24 +62,18 @@ Run `morse apps` to see the exact names of open apps. Use that name with
 | web | The app is built like a web page inside. This is the easiest. |
 | code | Morse can change the app's own program while it runs (needs Frida). |
 | screen | Morse can use the app's buttons and menus, and draw on top of it. |
-| screen only | Only the last one. Morse can still help, but can do less. |
+| screen only | Morse uses the app's buttons and menus, and draws on top of it. |
 
 ## Morse asks before a step
 
 Morse asks first when it needs to close and reopen the app once to reach
-it. Allow or deny. If you deny, Morse tries another way or stops.
+it. Allow or deny. If you deny, Morse tries another way.
 
 On macOS, the system may also ask for permission the first time Morse uses an
 app's buttons and menus. Allow it in System Settings › Privacy & Security.
 
 In the terminal, `morse do` asks you each time. In a script, add `--yes` to
 allow this step.
-
-## Your computer's security blocks a change
-
-Some apps are protected by your computer. Morse won't get around that, and it
-won't turn your computer's security off. It tells you what blocked it and
-stops. Nothing is changed.
 
 ## Still stuck
 

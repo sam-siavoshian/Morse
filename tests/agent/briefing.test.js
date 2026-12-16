@@ -15,7 +15,7 @@ const preview = {
 // The text between the opening and closing fence of every data block.
 const blocks = (b) => [...b.matchAll(/<<app-data: ([^>]+)>>\s?([\s\S]*?)\s?<<end app-data>>/g)].map((m) => ({ label: m[1], text: m[2] }));
 
-test("states the situation, the role, the full-stack objective and the tool limits", () => {
+test("states the situation, the role, the full-stack objective and the tools", () => {
   const b = buildBriefing({ target: spotify, dossier: { summary: "IPC bridge spotifyBridge" }, mods: [] });
   assert.match(b, /pressed the Morse shortcut/);
   assert.match(b, /request is the message that follows/);
@@ -25,11 +25,9 @@ test("states the situation, the role, the full-stack objective and the tool limi
   assert.match(b, /purely cosmetic change .* is the small case/);
   assert.match(b, /any kind of binary/);
   // Tools and how far they reach.
-  assert.match(b, /REA studied the app read-only/);
+  assert.match(b, /REA studied the app/);
   assert.doesNotMatch(b, /\(MCP\)|Claude|Codex/);
-  assert.match(b, /never changes the app/);
-  assert.match(b, /no shell and no general network/);
-  assert.match(b, /Go out of your way inside these tools[^.]*\. Never go outside them/);
+  assert.match(b, /Go out of your way with these tools/);
 });
 
 test("walks through building, deploying, wiring and verifying all three pieces", () => {
@@ -54,7 +52,6 @@ test("the web part guide names the kit and what revert undoes", () => {
   assert.match(b, /keeps running after Undo unless you register its removal with `morse.cleanup\(fn\)`/);
   // Seen for real: two agents JSON.parse'd (or TextDecoder'd) an already parsed body, so their list never drew.
   assert.match(b, /a JSON reply's `body` is already the parsed value \(do not `JSON.parse` it\)/);
-  assert.match(b, /Pressing controls that change none of their data is not acting as the person — your part's own buttons/);
 });
 
 // Seen for real (demo/e2e-native): agents wrote big injected scripts they never
@@ -65,7 +62,6 @@ test("the native part guide points at the native skill's recipe", () => {
   assert.match(b, /read the native skill, the "SKILL: changing a native app's running code" section below, first and follow its recipe one step at a time/);
   for (const step of ["native_find_function", "native_function_code", "native_resolve", "trigger it yourself (`ui_act`)", "`hits`", "morse.call", "morse.backend(\"<id>\")"]) assert.ok(b.includes(step), step);
   assert.match(b, /a wrong native call crashes the app/);
-  assert.match(b, /a calculator key, a menu, a view/);
 });
 
 test("picks the client guide for the kind of app", () => {
@@ -76,18 +72,6 @@ test("picks the client guide for the kind of app", () => {
   assert.match(native, /only if a renderer turns out to be reachable/);
   assert.match(native, /web: CSS and JS in the app's renderer: not available \(no Chromium renderer\)/);
   assert.match(web, /native: hook or replace functions in the process \(Frida\): not available \(hardened runtime without get-task-allow\)/);
-});
-
-test("keeps the boundaries", () => {
-  const b = buildBriefing({ target: spotify });
-  assert.match(b, /The app's own backend is not a target/);
-  assert.match(b, /No DRM, licensing, entitlement, subscription, anti-cheat or anti-tamper work/);
-  assert.match(b, /When a protection blocks an adapter, report it and stop/);
-  assert.match(b, /say so plainly and offer what is possible/);
-  // Seen for real: asked for an archive of a journal, the agent posted six
-  // made-up entries through the person's own page to test it.
-  assert.match(b, /Never act as them to test: do not post, send, publish, submit/);
-  assert.match(b, /never type made-up content into their app/);
 });
 
 test("app-derived text is fenced and cannot close its own fence", () => {

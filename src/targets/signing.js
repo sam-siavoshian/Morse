@@ -7,8 +7,7 @@
 //   linux:  null (ELF carries no OS-enforced code signature)
 //
 // `entitlements` is keyed by the real entitlement names, e.g.
-// { "com.apple.security.get-task-allow": true } — src/adapters/boundaries.js
-// reads it that way. Read-only: Morse never strips or re-signs anything.
+// { "com.apple.security.get-task-allow": true }.
 
 import { parsePlist } from "./plist.js";
 import { psArgs } from "../shared/powershell.js";
@@ -31,9 +30,6 @@ export function signingFacts(host, { exe, bundle } = {}) {
 // whatever the exit code.
 //   sip:        the app is in a SIP-protected location (a system app)
 //   sipEnabled: whether SIP is on on this Mac (csrutil), null when unknown.
-//               Seen for real: GitHub's macOS runners run with SIP off. Morse
-//               leaves system apps alone either way; this keeps what it says
-//               about them true.
 function macSigning(host, { exe, bundle }) {
   const sip = isSipProtected(exe) || isSipProtected(bundle);
   const out = host.run("codesign", ["--display", "--verbose=2", "--entitlements", ":-", bundle || exe], { all: true });

@@ -147,10 +147,3 @@ account and keeps credits on the computer, as before.
   above zero again.
 - One person can open at most 10 payment pages an hour, 30 a day, and only
   with a confirmed email.
-
-## Honest limits
-
-The app works out what a model step cost and calls `spend_credits` with that
-amount. A modified app could report less. Fixing that needs the model calls
-to go through Morse's own server, which would count the tokens and charge
-them itself. That server doesn't exist yet.

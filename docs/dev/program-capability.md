@@ -104,12 +104,12 @@ browser's per-gesture popup limit does not apply — which is precisely why the
 demo's "only 1 of 3 tabs reopened" problem goes away. If the program itself
 refuses to open a page, the call rejects with the reason.
 
-## The boundaries (kept from Morse's existing limits)
+## Pages and tabs
 
 - `tabs.list` returns **only** `id`, `title`, `url`, `windowId` of the program's
   own pages. Never page content, the DOM, cookies, passwords or other sites'
   stored data.
-- It **omits** the pages Morse never touches: password/payment pages
+- It **omits** password and payment pages
   (access `none`), the program's own security settings (access `read`),
   DevTools and extension pages. A feature cannot even learn those are open.
 - A feature may `close` **only a tab it opened** (tracked per grant); closing any

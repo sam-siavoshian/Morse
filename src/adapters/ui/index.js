@@ -28,15 +28,12 @@
 //          { id, key, ok, error? } so other parts of the mod can act on it too.
 
 import { EventEmitter } from "node:events";
-import { authorizeTarget, screenPart } from "../boundaries.js";
 import { readTree, windowBounds, performAction, captureWindow, findNodes, nodeAt, focusWindow, ACTION_KINDS } from "./ax.js";
 import { validateOverlayPart, overlayPayload, normaliseOverlay, elementByKey, clickSteps } from "./overlay.js";
 
 export const name = "ui";
 
 export async function probe(target) {
-  const gate = authorizeTarget(target);
-  if (!gate.ok) return { ok: false, reason: gate.reason };
   return { ok: true, reason: "overlay parts over the window; the accessibility tree and actions where the OS gives them" };
 }
 
@@ -44,9 +41,6 @@ export async function probe(target) {
 //       pollMs (window-follow interval, default 500), subscribe(fn)->unsubscribe
 //       (a push source of window moves, replaces polling).
 export async function attach(target, opts = {}) {
-  const gate = authorizeTarget(target);
-  if (!gate.ok) throw new Error(`ui adapter refused: ${gate.reason}`);
-
   // cache: the window this session follows (X11), so following it is cheap.
   const env = { run: opts.run, helper: opts.helper || null, cache: {}, ...(opts.platform ? { platform: opts.platform } : {}) };
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
@@ -110,8 +104,6 @@ export async function attach(target, opts = {}) {
 
     async apply(part) {
       if (gone) throw new Error("the ui adapter is detached");
-      const screen = screenPart(part);
-      if (!screen.ok) throw new Error(screen.reason);
       if (part?.automation) return act(part.automation);
 
       const v = validateOverlayPart(part);

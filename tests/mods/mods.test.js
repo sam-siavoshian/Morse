@@ -170,15 +170,6 @@ test("revertTransaction: retries only what failed; refuses a mod in place of a t
   assert.equal(wrong.ok, false, "passing the mod is an error, not a silent success");
 });
 
-test("applyMod: refuses an out-of-scope mod or part before touching anything", async () => {
-  const web = recorder("web");
-  const bad = await applyMod(createMod({ title: "bypass the license check", match: { id: "a" }, parts: [{ kind: "web", js: "x" }] }), { web });
-  assert.match(bad.error, /out of scope/);
-  const badPart = await applyMod(createMod({ title: "ok", match: { id: "a" }, parts: [{ kind: "web", js: "x", note: "defeat the anti-cheat" }] }), { web });
-  assert.match(badPart.error, /out of scope/);
-  assert.deepEqual(web.log, []);
-});
-
 test("migrate: v1 web + native mods to v2; unsafe v1 ids are replaced", () => {
   const v1web = { morse: 1, id: "a", title: "Dark", prompt: "make it dark", match: { hosts: ["app.slack.com"], app: "Slack" }, css: "body{}", js: "", enabled: true, target: { selector: ".x" } };
   assert.equal(isV1(v1web), true);

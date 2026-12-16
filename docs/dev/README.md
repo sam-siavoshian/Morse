@@ -69,13 +69,13 @@ tests/          node --test, one folder per src area
 2. The person describes a feature. The service opens a session.
 3. [REA](https://github.com/morluto/rea) studies the app and writes a
    **dossier**: what it is built with, its modules, messages, functions. REA
-   only reads. It never changes the app.
+   only reads.
 4. The service runs Morse's own tool loop (`src/agent/runners/loop.js`) on
    one of Morse's models (OpenAI's): through Morse's server (`cloud/`) when the
    person is signed in, or with `OPENAI_API_KEY` on this computer for
    development. The model gets a briefing and the skills in its instructions,
-   and only the `morse` tools; its file tools are limited to
-   `~/.morse/work/<session>/`. No shell, no web.
+   and the `morse` tools; its file tools read and write
+   `~/.morse/work/<session>/`.
 5. The agent changes the app through Morse's **adapters**, and, if the feature
    needs it, deploys a feature to the Morse Backend.
 6. It previews the result live. The person keeps it (saved as a mod), asks for
@@ -91,8 +91,7 @@ The model is the one picked in the overlay's model menu (`settings.model`).
 | **native** | Frida hooks that observe or replace functions in memory | Native apps the person owns, when the OS allows attaching |
 | **ui** | The OS accessibility tree, plus overlays Morse draws over the window | Everything; the fallback |
 
-Changes are live and in memory only. Morse never patches app files or
-signatures.
+Changes are live and in memory.
 
 ## Mods: saved features
 
@@ -206,17 +205,6 @@ Sizes to expect: Ghidra analyses a small program in seconds, but a whole
 memory after about 9 minutes with an 11 GB heap); that is what the quick index
 is for. Rizin's full loader also takes more than 10 minutes on such a binary,
 so the quick index uses Rizin in raw mode, with the image's segments mapped.
-
-## Boundaries
-
-These are enforced in `src/adapters/boundaries.js`. Keep them wherever you
-touch an adapter or write a message:
-
-- Only processes owned by the current user.
-- Never disable SIP, ask for sudo, or strip or re-sign signatures.
-- When an OS protection blocks an adapter, report it and stop.
-- No help with DRM, licensing, entitlement, subscription or anti-cheat checks.
-- Never touch the app vendor's servers.
 
 ## The service API
 

@@ -155,11 +155,6 @@ One interface, three implementations. An adapter is a *write path*.
   parts Morse draws over the target window. Works on everything; the fallback
   when neither of the others can attach.
 
-Boundaries kept from v1, enforced in `src/adapters/boundaries.js`: only
-processes owned by the current user; never disable SIP, ask for sudo, strip or
-re-sign signatures; when a protection blocks an adapter it reports and stops.
-No help with DRM, licensing, entitlement or anti-cheat checks.
-
 ### Mod v2 (`src/mods`)
 
 ```js
@@ -221,12 +216,11 @@ agent CLI, no MCP server, no other provider.
   every skill (`skills/*.md`), as the first `developer` item of each step, so
   OpenAI's prompt cache keeps them. The briefing says what Morse is, that the
   agent works *inside Morse*, the target (TargetContext + dossier summary,
-  fenced as app data), the objective, the tools and the boundaries above.
+  fenced as app data), the objective and the tools.
 - **Tools**: the `morse` tools (`tools.js`, handled by `bridge.js`
   createToolHandlers) plus three file tools confined to a per-session
   workspace under `~/.morse/work/<session>/` (the Backend's contract and a
-  full example are copied into its `.reference/`). Nothing else: no shell, no
-  web. `target_info`, `dossier`, `web_inspect`, `web_eval`, `native_inspect`,
+  full example are copied into its `.reference/`). `target_info`, `dossier`, `web_inspect`, `web_eval`, `native_inspect`,
   `native_hook`, `native_find_function`, `native_function_code`,
   `native_resolve`, `native_call`, `native_events`, `ui_tree`, `ui_act`,
   `screenshot`, `backend_deploy_feature`, `backend_call`, `backend_logs`,

@@ -6,7 +6,6 @@
 //   ui     — the accessibility tree, window capture and overlay parts; the
 //            fallback when neither of the others can attach.
 //
-// Every adapter's probe and attach run the ownership gate in boundaries.js.
 // The service picks adapters by name (adapters[name]); adaptersFor() reports
 // what each one says about a target, in preference order.
 

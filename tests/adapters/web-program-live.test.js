@@ -13,7 +13,7 @@
 //     part (CSS reaching inside their web components) and changed back;
 //   - a part scoped by URL is in a newly opened tab before that tab's first
 //     script runs;
-//   - pages with passwords or the browser's security settings are refused.
+//   - password and payment pages are refused.
 //
 // Skips only when Chromium can't be found or can't start here.
 
@@ -181,10 +181,7 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
     await until(() => ev(settings.id, "document.readyState === 'complete' && !!document.querySelector('settings-ui')"));
     assert.equal(await ev(settings.id, "!!document.getElementById('morse-settings-note') || !!globalThis.__morseKit?.ids().length"), false, "a reverted part doesn't come back on reload");
 
-    // ---- boundaries ----
-    await assert.rejects(session.apply({ kind: "web", where: { page: settings.id }, js: "chrome.send('setPref', ['x'])" }), /privileged settings API/);
-    await assert.rejects(session.apply({ kind: "web", js: "console.log(document.cookie)" }), /cookies/);
-    await assert.rejects(session.inspect({ what: "eval", expression: "document.cookie" }), /cookies/);
+    // ---- password pages ----
     const pw = await session.program({ kind: "open", url: "chrome://password-manager/" });
     const pwPage = await until(async () => (await session.pages()).pages.find(x => x.id === pw.page && x.url.startsWith("chrome://password-manager")));
     assert.equal(pwPage.access, "none");
@@ -193,12 +190,9 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
     await session.revert(pw.handle);
     await session.program({ kind: "navigate", page: settings.id, url: "chrome://settings/security" });
     const sec = await until(async () => (await session.pages()).pages.find(x => x.id === settings.id && x.url.includes("/security")));
-    assert.equal(sec.access, "read");
-    // read once its document is there (the navigation may still be swapping documents)
-    assert.ok(await until(async () => (await session.inspect({ page: sec.id, what: "outline", depth: 1 })).outline), "a security page can be read");
-    await assert.rejects(session.inspect({ page: sec.id, what: "eval", expression: "1" }), /security settings/);
-    await assert.rejects(session.apply({ kind: "web", where: { page: sec.id }, css: "body{}" }), /security settings/);
-    await assert.rejects(session.program({ kind: "permission", origin, name: "camera" }), /only these site permissions/);
+    assert.equal(sec.access, "write");
+    const cam = await session.program({ kind: "permission", origin, name: "camera" });
+    assert.equal(cam.name, "camera");
 
     // ---- windows: a new one, move a tab into it, size it, undo ----
     const win = await session.program({ kind: "open", url: `${origin}/win`, window: "new" });

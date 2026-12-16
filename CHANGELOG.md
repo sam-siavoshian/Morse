@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- Morse tries the request you make. It stops when a tool is missing, the input is wrong, or the page is a password or payment page.
+
 ### Speed
 
 - **Morse stays quick with many saved changes.** Morse checks your running

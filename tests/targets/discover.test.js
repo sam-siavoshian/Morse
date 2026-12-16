@@ -60,11 +60,11 @@ test("fromPid: bad pid, missing pid, unreadable executable", () => {
   assert.match(fromPid(7, { host }).error, /couldn't read the executable/);
 });
 
-test("fromPid: another user's process is reported, with no capabilities", () => {
+test("fromPid: another user's process is reported, and adapters stay available", () => {
   const host = makeHost({ files: linuxElfApp(), procs: [{ pid: 9, ppid: 1, uid: 0, exe: "/opt/widget/widget", cmd: "/opt/widget/widget" }] });
   const ctx = fromPid(9, { host });
   assert.deepEqual(ctx.owner, { uid: 0, isCurrentUser: false });
-  assert.equal(ctx.capabilities.native.ok, false);
+  assert.equal(ctx.capabilities.native.ok, true);
 });
 
 test("ownerOf compares uids, not user names; unknown stays unknown", () => {

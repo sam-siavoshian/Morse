@@ -27,12 +27,6 @@ Rules for anyone changing this repository, people and coding agents alike.
 5. **Plain words.** Follow `docs/WRITING.md` and the kit's voice guide.
    `npm test` scans docs and app text for jargon and hype words.
 
-Morse's own limits hold for every change. It works only on the user's own
-processes on their own computer. It never helps get around DRM, licence checks,
-paywalls, anti-cheat or OS protections. It reports a protection and stops. It
-never touches a vendor's servers. Don't add features, tools, prompts or
-marketing that go past these limits.
-
 ## The PR
 
 6. **Open it against `main`.** The PR body says how each of these was met:

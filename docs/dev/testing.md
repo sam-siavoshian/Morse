@@ -9,7 +9,7 @@ That runs the whole suite with `node --test`, one folder per `src/` area:
 ```
 tests/targets/    discovery, classification, header/plist/asar parsing (fixtures)
 tests/rea/        ReaClient over a fake MCP server, dossier build/load, provisioning
-tests/adapters/   the adapter registry, boundaries, web discovery, live web/native/ui
+tests/adapters/   the adapter registry, web discovery, live web/native/ui
 tests/mods/       mod v2 schema, store, apply/revert, safe start, migrate
 tests/agent/      briefing, the `morse` MCP server, the runners
 tests/backend/    the Morse Backend server, manager, transcribe, Docker, lyrics example
@@ -162,10 +162,8 @@ December 2026. What they drive, with apps that ship with the OS:
 What the runners don't allow, so those tests skip with the reason:
 
 - macOS: Frida can't instrument any process as the runner user (spawn and
-  attach both time out). Morse doesn't escalate. On a Mac where Frida works,
-  the same test proves attach, replace and revert.
-- GitHub's macOS runners run with SIP off. Morse reads that (`signing.sipEnabled`)
-  and still leaves system apps alone.
+  attach both time out). On a Mac where Frida works, the same test proves
+  attach, replace and revert.
 - System Events works on the runners (the image allows Accessibility for the
   runner's tools). On a person's Mac, Morse needs the Accessibility permission
   for System Events / osascript; nothing here grants it.

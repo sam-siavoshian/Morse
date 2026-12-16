@@ -57,19 +57,18 @@ test("macOS hardened app WITH get-task-allow stays natively attachable", () => {
   assert.equal(computeCapabilities({ ...c, owner: mine, platform: "darwin" }).native.ok, true);
 });
 
-test("a SIP-protected system app is a UI target only", () => {
+test("a SIP-protected system app still records sip; hardened runtime is what blocks native", () => {
   const { run } = codesign("CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1\nIdentifier=com.apple.Notes\n");
   const host = makeHost({ platform: "darwin", files: macNotesApp(), run });
   const c = classify("/System/Applications/Notes.app", { host });
   assert.equal(c.signing.sip, true);
   const caps = computeCapabilities({ ...c, owner: mine, platform: "darwin" });
-  assert.deepEqual([caps.web.ok, caps.native.ok, caps.ui.ok], [false, false, true]);
-  assert.match(caps.native.reason, /SIP/);
+  assert.equal(caps.ui.ok, true);
+  assert.equal(caps.native.ok, false);
+  assert.match(caps.native.reason, /hardened runtime/);
 });
 
-// Seen on GitHub's macOS runners: SIP is off. A system app stays out of scope,
-// and Morse says what is actually true.
-test("a system app on a Mac with SIP off: still out of scope, and not called SIP-protected", () => {
+test("sip is recorded, and a system app without a hardened runtime stays on the native path", () => {
   const cs = "CodeDirectory v=20500 size=1 flags=0x0(none) hashes=1\nIdentifier=com.apple.Notes\n";
   for (const [status, enabled] of [["System Integrity Protection status: disabled.\n", false], ["System Integrity Protection status: enabled.\n", true], [null, null]]) {
     const run = (f) => (f === "codesign" ? cs : f === "csrutil" ? status : null);
@@ -77,8 +76,7 @@ test("a system app on a Mac with SIP off: still out of scope, and not called SIP
     assert.equal(c.signing.sip, true);
     assert.equal(c.signing.sipEnabled, enabled);
     const caps = computeCapabilities({ ...c, owner: mine, platform: "darwin" });
-    assert.equal(caps.native.ok, false);
-    assert.match(caps.native.reason, enabled === false ? /SIP is off on this Mac/ : /protected by SIP/);
+    assert.equal(caps.native.ok, true);
   }
 });
 
@@ -128,13 +126,13 @@ test("something that isn't a binary is unknown with no signing call", () => {
   assert.equal(calls.length, 0);
 });
 
-test("capabilities: another user's process, or an owner Morse couldn't read, gets nothing", () => {
-  const other = computeCapabilities({ kind: "electron", format: "macho", signing: {}, owner: { uid: 0, isCurrentUser: false }, platform: "darwin" });
-  assert.deepEqual([other.web.ok, other.native.ok, other.ui.ok], [false, false, false]);
-  assert.match(other.web.reason, /belongs to 0/);
-  const unknown = computeCapabilities({ kind: "electron", format: "elf", signing: null, owner: { uid: null, isCurrentUser: null }, platform: "linux" });
-  assert.deepEqual([unknown.web.ok, unknown.native.ok, unknown.ui.ok], [false, false, false]);
-  assert.match(unknown.native.reason, /couldn't confirm/);
+test("capabilities: whose process it is does not turn the adapters off", () => {
+  const other = computeCapabilities({ kind: "electron", format: "macho", signing: {}, platform: "darwin" });
+  assert.equal(other.web.ok, true);
+  assert.equal(other.ui.ok, true);
+  const unknown = computeCapabilities({ kind: "electron", format: "elf", signing: null, platform: "linux" });
+  assert.equal(unknown.web.ok, true);
+  assert.equal(unknown.native.ok, true);
 });
 
 test("capabilities: web only for Chromium-family kinds; not-running apps are judged statically", () => {

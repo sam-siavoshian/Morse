@@ -71,7 +71,6 @@ These are ideas, not finished results.
 | Apple Notes | "Show related notes next to the one I'm reading." |
 
 Apps built like web pages inside (Slack, Discord, VS Code, Spotify) are the
-easiest for Morse. Others can work too, but some are protected by your
-computer's security. Then Morse tells you and stops.
+easiest for Morse. Others can work too.
 
 Something not working? See [Troubleshooting](troubleshooting.md).

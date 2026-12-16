@@ -26,16 +26,16 @@ export function limiter(over = {}) {
   return {
     limits: lim,
     check({ credits = 0 } = {}) {
-      if (steps >= lim.steps) throw new LimitError("steps", `Morse stopped this request after ${lim.steps} steps without finishing. Ask again with a smaller change, or say what to do next.`);
-      if (Date.now() - started >= lim.ms) throw new LimitError("time", `Morse stopped this request after ${minutes(lim.ms)} minutes without finishing. Ask again with a smaller change.`);
-      if (credits >= lim.credits) throw new LimitError("credits", `Morse stopped this request at its limit of ${lim.credits} credits. What it built so far is still there; ask again to keep going.`);
+      if (steps >= lim.steps) throw new LimitError("steps", `Morse stopped this request after ${lim.steps} steps without finishing.`);
+      if (Date.now() - started >= lim.ms) throw new LimitError("time", `Morse stopped this request after ${minutes(lim.ms)} minutes without finishing.`);
+      if (credits >= lim.credits) throw new LimitError("credits", `Morse stopped this request at its limit of ${lim.credits} credits.`);
       steps++;
     },
     take(n) {
       const room = Math.max(0, Math.min(lim.perStep, lim.toolCalls - calls));
       const ok = Math.min(n, room);
       calls += ok;
-      if (ok === 0 && n > 0 && calls >= lim.toolCalls) throw new LimitError("tools", `Morse stopped this request after ${lim.toolCalls} actions without finishing. Ask again with a smaller change.`);
+      if (ok === 0 && n > 0 && calls >= lim.toolCalls) throw new LimitError("tools", `Morse stopped this request after ${lim.toolCalls} actions without finishing.`);
       return ok;
     },
     get steps() { return steps; },
@@ -44,10 +44,3 @@ export function limiter(over = {}) {
 }
 
 export const TOO_MANY_CALLS = (perStep) => `Not run: at most ${perStep} tool calls run in one step. Call fewer at a time.`;
-
-// When, and what, to tell the agent about its remaining steps. Seen for real: a
-// run spent its last steps on extras and ended with "used all 60 steps" although
-// its feature already worked.
-export const wrapUpAt = (maxSteps) => Math.max(2, Math.min(10, Math.floor(maxSteps / 6)));
-export const budgetNote = (left) =>
-  `[Morse] ${left} steps are left in this run. Stop exploring and adding extras now: make sure the preview you want the person to keep is applied (mod_preview with all its parts) and works, then end with your short summary. If it doesn't work yet, say plainly what is missing.`;

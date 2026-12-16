@@ -12,8 +12,7 @@
 // are src/agent/limits.js, checked here so every runner on this loop has them.
 // Also here for every runner: a step that fails with err.retryable (a busy or
 // briefly unreachable model service: 429, 5xx, a dropped connection) is sent
-// again after a wait (ctx.retryDelaysMs, ctx.sleep for tests); near the end of
-// the step budget the agent is told to wrap up (limits.js budgetNote); and an
+// again after a wait (ctx.retryDelaysMs, ctx.sleep for tests); and an
 // error after the first step carries the conversation as err.input, so a
 // follow-up ("keep going") resumes it.
 //
@@ -29,7 +28,7 @@
 // the first step carries the usage so far as err.usage: those steps were charged.
 
 import { resultText } from "../tools.js";
-import { limiter, TOO_MANY_CALLS, wrapUpAt, budgetNote } from "../limits.js";
+import { limiter, TOO_MANY_CALLS } from "../limits.js";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { ToolError, inWorkspace } from "../bridge.js";
@@ -170,10 +169,6 @@ export async function runToolLoop(ctx) {
       // Results first, then any pictures they carried (a user turn can't sit between a call and its result).
       const flat = results.flat();
       input.push(...flat.filter((r) => r.type === "function_call_output"), ...flat.filter((r) => r.role === "user"));
-      // Near the end of the budget, say so: a run that spent its last steps on
-      // extras ended with an error even though its feature already worked.
-      const left = limit.limits.steps - limit.steps;
-      if (left === wrapUpAt(limit.limits.steps)) input.push({ role: "user", content: [{ type: "input_text", text: budgetNote(left) }] });
     }
   }
 }

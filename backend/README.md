@@ -2,8 +2,8 @@
 
 A small server Morse runs on the user's own machine to host the **new
 features** the user adds to apps they don't control. An app is a client plus
-its vendor's backend, which Morse never touches and which keeps doing
-everything it already did. When a feature needs server-side code, a database,
+its vendor's backend, which keeps doing everything it already did. When a
+feature needs server-side code, a database,
 background work or pushes, that part lives here, and the modded client talks to
 both backends.
 

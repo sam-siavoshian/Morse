@@ -33,9 +33,6 @@ import { skillsText } from "../skills/index.js";
 import { developerMessage, modelTools } from "../instructions.js";
 import { DEFAULT_MODEL, MODELS, PROVIDERS, modelById, requestFor } from "../models.js";
 import { runToolLoop } from "./loop.js";
-import { wrapUpAt, budgetNote } from "../limits.js";
-
-export { wrapUpAt, budgetNote };
 
 export const name = "openai";
 export { DEFAULT_MODEL };

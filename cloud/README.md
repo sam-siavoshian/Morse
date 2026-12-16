@@ -155,39 +155,6 @@ the newer public-URL permission as well (`lambda:InvokeFunction` for the
 Function URL, besides `lambda:InvokeFunctionUrl`); add it with
 `aws lambda add-permission` as AWS's Function URL guide shows.
 
-## The limits
-
-All in `src/config.js`. `MORSE_LIMITS` (JSON, same shape) overrides any of
-them at deploy time; the template sets the daily spend from `GlobalDailyUsd`.
-
-| Limit | Default | Refusal the app shows |
-|---|---|---|
-| New requests a minute, per user | 6 | You're sending requests too fast. Try again in a minute. |
-| Model steps a minute, per user | 40 | Morse is taking steps faster than your account allows. Try again in a minute. |
-| Requests running at once, per user | 2 (a quiet run frees its slot after 10 minutes) | You already have 2 requests running. Wait for one to finish or stop it, then try again. |
-| Steps in one request | 60 | This request reached its limit of 60 steps. Start a new request to keep going. |
-| Credits in one request | 1,000 ($10) | This request reached its limit of 1000 credits. Start a new request to keep going. |
-| Credits a day, paid account | 5,000 ($50) | You've used today's limit of 5000 credits. It starts again at midnight UTC. |
-| Credits a day, free credits only | 200 | Accounts on free credits can use 200 credits a day… |
-| Credits a day, first 24 hours | 500 | New accounts can use 500 credits on their first day… |
-| OpenAI spend a day, everyone | $300 | Morse's models are busy right now. Try again later. |
-| Calls without a valid sign-in, per IP | 20 a minute | Too many requests from your network. Try again in a minute. |
-| Request size | 5.5 MB sent, 24 MB unpacked | This request has grown too large to send. Start a new request. |
-| Conversation | 2,000 items, 1.5M characters of text | (same) |
-| Pictures in one step | 4, each up to 4M base64 characters | Too many pictures in one step. The most is 4. |
-| Model | on the list in `src/agent/models.js` and available (optionally a shorter list) | GLM 5.3 isn't available. Pick another model. |
-| Output a step | 32,000 tokens | — |
-| Suspended account | checked every step | Your Morse account is suspended… |
-| Balance | must be above zero before a step | You're out of credits. Add credits in Morse's settings to keep going. |
-
-The spend limits are checked before a step and counted after it, so two steps
-that start together can each go over by one step. The run and concurrency
-limits keep that small.
-
-A retried step (same request id and step number) gets the same answer and is
-charged once. The answer is kept a day; `charge_credits` also takes one
-charge per step id, so even a lost answer isn't charged twice.
-
 ## Alarms
 
 All go to `AlertEmail` through one SNS topic.
@@ -255,15 +222,3 @@ stands in for the signed-in account.
 From the repository root, `npm test` runs these tests too, plus the app's
 cloud runner against a local server (`tests/agent/cloud-runner.test.js`) and
 a full tool loop through it (`tests/integration/cloud-e2e.test.js`).
-
-## Honest limits
-
-- A step's answer comes back whole; there is no streaming of the model's text.
-- Only the newest pictures go with each step (the app replaces older ones with
-  a short note), to stay under Lambda's 6 MB and to keep steps cheap.
-- If Supabase can't be reached after a step ran, the step isn't charged; it is
-  logged and the charge-failure alarm fires. Before a step, the same outage
-  refuses the step, so this can't run on for long.
-- The app still has `spend_credits` (`src/account/credits.js`) for running Morse's
-  models with its own key. Once every copy uses the server, revoke it from
-  `authenticated`.

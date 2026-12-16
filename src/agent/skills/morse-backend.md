@@ -13,8 +13,8 @@ is a complete feature to copy from.
 
 A Morse feature has up to three pieces: a **client part** inside the app, a
 **backend feature** on the Morse Backend, and the **data** that feature keeps.
-The app's own vendor backend is never touched; the Morse Backend is a separate
-little server Morse runs on the person's own machine for the features they add.
+The Morse Backend is a separate little server Morse runs on the person's own
+machine for the features they add.
 
 - It listens on `127.0.0.1` only, behind a per-install bearer token. A web page
   cannot read it (no CORS); loopback `Host`/`Origin` are required.
@@ -32,12 +32,11 @@ API with a secret, or transcription. A purely cosmetic change needs no backend.
 
 ## 2. Starting the server — Morse starts it, not you
 
-**You do not start, stop, build, or run the server.** There is no shell and no
-`node backend/server.js` for you. Morse's backend manager (`src/backend`) owns
+Morse's backend manager (`src/backend`) owns
 the lifecycle: it calls `ensureRunning()` the first time any feature is
 deployed, picks Docker or process mode, mints and 0600-stores the token, waits
 for `/health`, and hands your mod's backend part the `{ url, token }`. Deploying
-a feature (below) is what brings the server up; you never manage it directly.
+a feature (below) is what brings the server up.
 
 ## 3. Communicating with the server — your three tools
 

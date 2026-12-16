@@ -74,27 +74,9 @@ Signed out, Morse works as before: the credits live in `~/.morse/credits.json` o
 ### How it is built
 
 - **Supabase** holds the accounts (email code sign-in), the credit ledger and three small functions. **Stripe** takes the payments. Setup steps: [supabase/README.md](../supabase/README.md).
-- **Morse's server** (`cloud/`, on AWS Lambda) runs Morse's models for signed-in people. With `MORSE_CLOUD_URL` set, the app sends each step there (`src/agent/runners/cloud.js`); the server adds Morse's instructions, calls the model's maker (OpenAI or Abliteration) with its own key, and takes the step's credits from the account once, even if the step is sent again. The tools still run on your computer, because they work on your own apps. Its code, limits and how to put it online: [cloud/README.md](../cloud/README.md).
+- **Morse's server** (`cloud/`, on AWS Lambda) runs Morse's models for signed-in people. With `MORSE_CLOUD_URL` set, the app sends each step there (`src/agent/runners/cloud.js`); the server adds Morse's instructions, calls the model's maker (OpenAI or Abliteration) with its own key, and takes the step's credits from the account once, even if the step is sent again. The tools still run on your computer, because they work on your own apps. Its code and how to put it online: [cloud/README.md](../cloud/README.md).
 - **Plans and packs** are in one file, `src/billing/plans.js`, with the owner's prices. Each names the secret that holds its Stripe price id. Pro and the 2,600 pack give a little more than their price, so those credits keep a slightly smaller margin.
 - **The ledger** (`credit_ledger`) only ever gets new rows: + for the starter credits, a pack or a month of a plan, − for each model step. A person reads only their own rows and can't write any. Each Stripe grant carries its Stripe id, which is unique, so a payment Stripe reports twice is counted once.
 - **The app** (`src/account/`) keeps the session in `~/.morse/account.json` (0600), refreshes it, and charges each step with `spend_credits(amount, model, usage)`, which refuses once the balance is at zero. `src/account/credits.js` is the one place that picks the account's credits (signed in) or the local ledger (signed out).
 - **The service** has `account.status`, `account.sendCode`, `account.verify`, `account.signOut`, `billing.plans`, `billing.checkout` and `billing.portal`.
 - The app needs `SUPABASE_URL` and `SUPABASE_ANON_KEY` in the service's environment. Both are public settings, not secrets.
-
-## Honest limits
-
-- **Morse's server is written but not online yet.** Until it is, Morse's models run on your computer with `OPENAI_API_KEY`, and the app works out what each step cost and calls `spend_credits` with that amount. A changed copy of the app could report less. Through the server, the server counts the tokens and charges them itself, and the app holds no key.
-- **Refunds** aren't automatic: take credits back by adding a `refund` row in Supabase.
-- **Signed out**, the balance is a file on the person's computer, which anyone can edit.
-
-## Limits on Morse's server
-
-The server keeps its own limits, so nobody can run up the bill, even with a changed copy of the app:
-
-- A request stops after 60 steps or 1,000 credits. Start a new one to keep going.
-- Up to 2 requests at once, and 6 new requests a minute.
-- Up to 5,000 credits a day. Accounts on free credits only: 200 a day. New accounts, on their first day: 500.
-- If Morse's models are busy, a request is refused and you can try again later.
-- An account Morse has suspended can't use Morse's models.
-
-Each refusal says what happened and what to do, for example "You're sending requests too fast. Try again in a minute."
