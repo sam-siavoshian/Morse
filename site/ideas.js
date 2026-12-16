@@ -4,7 +4,7 @@
 // ideas.json says which apps a list is for with a pattern ("ghostty|terminal|
 // iterm|..."). The site needs real apps to show, so each kind of app gets a
 // heading and a few app names here, and `icon` names the one the bar shows,
-// with its icon in site/assets/img/apps/<file>.png. Every name must match its
+// with its icon in site/assets/img/apps/<file>.webp. Every name must match its
 // list's pattern and no other kind's names; the build stops if a list has no
 // heading, so a new kind of app in ideas.json can't go out without one.
 

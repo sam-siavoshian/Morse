@@ -39,7 +39,7 @@ const visibleText = src => src
 const wording = src => visibleText(src) + " " + [...src.matchAll(/(?:alt|content|aria-label|title)="([^"]*)"/g)].map(m => m[1]).join(" ");
 
 test("every page is built, with the sitemap and robots.txt", () => {
-  for (const p of [...PAGES, "404.html", "sitemap.xml", "robots.txt", "assets/site.css", "assets/og-image.png"]) {
+  for (const p of [...PAGES, "404.html", "sitemap.xml", "robots.txt", "assets/site.css", "assets/og-image.jpg"]) {
     assert.ok(existsSync(path.join(out, p)), `${p} is missing`);
   }
 });
@@ -53,7 +53,7 @@ test("each page has its own title, a description and link previews", () => {
     assert.ok(desc && desc.length >= 50 && desc.length <= 170, `${p} description should be 50 to 170 characters: ${desc}`);
     assert.ok(!titles.has(title), `${p} repeats the title ${title}`);
     titles.add(title);
-    assert.match(html[p], /<meta property="og:image" content="https:\/\/[^"]+\/assets\/og-image\.png">/, `${p} has no og:image`);
+    assert.match(html[p], /<meta property="og:image" content="https:\/\/[^"]+\/assets\/og-image\.jpg">/, `${p} has no og:image`);
     assert.match(html[p], /<link rel="canonical" href="https:\/\//, `${p} has no canonical link`);
     assert.match(html[p], /<meta name="viewport" content="width=device-width, initial-scale=1">/);
     assert.equal((html[p].match(/<h1[\s>]/g) || []).length, 1, `${p} should have exactly one h1`);
@@ -298,7 +298,7 @@ test("the bar types the ideas from src/shared/ideas.json, under each app's real 
   assert.ok(BAR_IDEAS.groups.length >= 10);
   for (const g of BAR_IDEAS.groups) {
     assert.match(g.icon, /^[a-z]+$/, g.icon);
-    assert.ok(existsSync(path.join(out, "assets", "img", "apps", `${g.icon}.png`)), `${g.icon}.png is missing`);
+    assert.ok(existsSync(path.join(out, "assets", "img", "apps", `${g.icon}.webp`)), `${g.icon}.webp is missing`);
     const kind = IDEAS.groups.find(k => k.ideas.includes(g.ideas[0]));
     assert.match(g.app, new RegExp(kind.match, "i"), `${g.app} shows ideas for /${kind.match}/`);
   }

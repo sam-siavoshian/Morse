@@ -102,7 +102,7 @@ function start(bar, data) {
     const app = now.index < 0 ? firstApp : steps[now.index].app;
     if (app !== shown.app) {
       appEl.textContent = app;
-      iconEl.setAttribute("src", `/assets/img/apps/${icons.get(app)}.png`);
+      iconEl.setAttribute("src", `/assets/img/apps/${icons.get(app)}.webp`);
       shown.app = app;
     }
     if (now.text !== shown.text) {

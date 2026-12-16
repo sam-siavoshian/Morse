@@ -46,7 +46,7 @@ const BAR_TOOLS = [
 const SEND = icon(`<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>`);
 
 const MARK = markSvg({ size: 18 });
-const appIcon = (file, size = 20) => `<img class="app-icon" src="/assets/img/apps/${file}.png" width="${size}" height="${size}" alt="">`;
+const appIcon = (file, size = 20) => `<img class="app-icon" src="/assets/img/apps/${file}.webp" width="${size}" height="${size}" alt="">`;
 
 // The Morse bar in the hero, typing the ideas from src/shared/ideas.json
 // (site/assets/ideas.js) while the app above it changes. The ideas ride along
@@ -57,7 +57,7 @@ function heroBar() {
   return `<figure class="hero-bar">
       <div class="ideas-bar" data-ideas-bar aria-hidden="true">
         <div class="ideas-bar-head">
-          <img class="app-icon" data-idea-icon src="/assets/img/apps/${esc(first.icon)}.png" width="24" height="24" alt="">
+          <img class="app-icon" data-idea-icon src="/assets/img/apps/${esc(first.icon)}.webp" width="24" height="24" alt="">
           <span class="ideas-app" data-idea-app>${esc(first.app)}</span>
           <span class="ideas-tools">${BAR_TOOLS}</span>
         </div>

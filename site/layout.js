@@ -4,7 +4,7 @@ import { SITE } from "./config.js";
 import { escapeHtml as esc } from "./markdown.js";
 import { markSvg } from "./mark.js";
 
-export const OG_IMAGE = { path: "assets/og-image.png", width: 1200, height: 630, alt: "Morse: add the features your apps are missing. The Morse Features list over Excalidraw, with a board archive that has a server part." };
+export const OG_IMAGE = { path: "assets/og-image.jpg", width: 1200, height: 630, alt: "Morse: add the features your apps are missing. The Morse Features list over Excalidraw, with a board archive that has a server part." };
 
 const mark = markSvg({ size: 20 });
 
