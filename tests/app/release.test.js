@@ -49,7 +49,7 @@ test("the install scripts, the release workflow and the app read the same releas
   const c = loadConfig({ MORSE_UPDATE_URL: undefined });
   assert.equal(c.artifactName, "Morse-${version}-${os}-${arch}.${ext}");
   for (const end of ["-mac-arm64.zip", "-mac-x64.zip", "-linux-x86_64.AppImage"]) assert.ok(sh.includes(`"${end}"`), `install.sh looks for ${end}`);
-  assert.ok(ps1.includes('"Morse-$version-win-x64.exe"'));
+  assert.ok(ps1.includes('"Morse-$($t.Substring(1))-win-x64.exe"'), "install.ps1 looks for Morse-<version>-win-x64.exe");
   assert.deepEqual(c.win.target, [{ target: "nsis", arch: ["x64"] }]);
 });
 

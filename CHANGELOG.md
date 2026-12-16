@@ -20,6 +20,10 @@ version number with the date when you cut a release.
   without an admin password and without macOS or Windows asking for
   permission to open it. "Or with your agent" on the site copies a request
   you can paste into Claude Code, Codex or Cursor.
+- **The install command works while a new version is still building.** If
+  the newest release doesn't have your computer's file yet, the command
+  installs the newest one that does, instead of failing. When there's none
+  yet, it says so, rather than telling you to check your connection.
 - **Macs update themselves too.** Morse now installs its own updates on a
   Mac, the way it already did on Windows and Linux: it downloads the new
   version in the background, checks it, and swaps it in when you quit or
@@ -34,17 +38,20 @@ version number with the date when you cut a release.
 - **New address: trymorse.xyz.** The site, the install command and the
   pages Stripe sends you back to after paying all use it.
 - **A home page with room to breathe.** The line, the install command and
-  the Morse bar, then five short demos that play as you scroll: a Zoom call
-  where the other person hears you in Japanese, iMessage bubbles that arrive
-  in English, a cheat window for Stardew Valley, a terminal that asks your
-  phone before a force push, and Spotify lyrics translated line by line. The
-  long idea list, the FAQ and the feature sections are gone.
+  the Morse bar, then five demos. Each one is the Morse overlay going through
+  its real steps (the request, Building, Try it with Keep, Change and Undo)
+  next to the app's real icon: a Zoom call that hears you in Japanese,
+  iMessage bubbles in English, a cheat window for Undertale, a terminal that
+  asks your phone before a force push, and Spotify lyrics translated as the
+  song plays. The long idea list, the FAQ and the feature sections are gone.
 - **The Morse bar shows each app's real icon** as it types ideas for
   Ghostty, Spotify, Slack, Chrome, Figma and more.
 - **The glass top bar is back**: Demos, Pricing and Download, floating over
   the sky and darkening as you scroll.
-- **Prices are final.** The pricing page reads them from the same place
-  Morse charges from, and says the 250 free credits come with a new account.
+- **A new pricing page.** Free, Starter and Pro side by side, with Pro
+  raised as the best value (it comes with 300 extra credits). A switch shows
+  every plan in dollars or in credits. Prices are read from the same place
+  Morse charges from, and the 250 free credits come with a new account.
 - **After paying**, the site says the payment went through and that your
   credits arrive in Morse in a moment.
 

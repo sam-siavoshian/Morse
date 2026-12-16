@@ -5,7 +5,9 @@
   if (!nav) return;
   const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "";
   if (!/mac|iphone|ipad/i.test(platform)) for (const g of nav.querySelectorAll("[data-os-glyph]")) g.remove();
-  const onScroll = () => nav.classList.toggle("scrolled", window.scrollY > 8);
+  // Over the sky the bar is clear glass; on a plain page it starts dark.
+  const plain = !document.querySelector(".hero");
+  const onScroll = () => nav.classList.toggle("scrolled", plain || window.scrollY > 8);
   window.addEventListener("scroll", onScroll, { passive: true });
   onScroll();
 })();
@@ -83,4 +85,41 @@
     });
   }
   show(os);
+})();
+
+// Pricing: show each plan in dollars or in credits. The numbers count to the
+// new value (straight there with reduced motion). Only writes text.
+(() => {
+  const group = document.querySelector("[data-price-switch]");
+  if (!group) return;
+  group.hidden = false;
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const cards = [...document.querySelectorAll(".plan")].map((card) => ({
+    amount: card.querySelector("[data-price]"),
+    unit: card.querySelector("[data-unit-price]"),
+  }));
+  const label = (show, n) => (show === "price" ? `$${n.toLocaleString("en-US")}` : n.toLocaleString("en-US"));
+  let frame = 0;
+  const show = (what) => {
+    for (const b of group.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.show === what));
+    cancelAnimationFrame(frame);
+    const from = cards.map((c) => Number(c.amount.dataset.now ?? c.amount.dataset.price));
+    const to = cards.map((c) => Number(what === "price" ? c.amount.dataset.price : c.amount.dataset.credits));
+    cards.forEach((c, i) => {
+      c.unit.textContent = what === "price" ? c.unit.dataset.unitPrice : c.unit.dataset.unitCredits;
+      c.amount.dataset.now = String(to[i]);
+    });
+    const start = performance.now();
+    const step = (now) => {
+      const t = reduced ? 1 : Math.min(1, (now - start) / 600);
+      const e = 1 - (1 - t) ** 3;
+      cards.forEach((c, i) => { c.amount.textContent = label(what, Math.round(from[i] + (to[i] - from[i]) * e)); });
+      if (t < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+  };
+  group.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-show]");
+    if (b) show(b.dataset.show);
+  });
 })();

@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 import IDEAS from "../../src/shared/ideas.json" with { type: "json" };
 import { KINDS, ideaGroups, BAR_IDEAS } from "../../site/ideas.js";
 import { createScene } from "../../site/assets/scenes.js";
-import { finalState } from "../../site/pages.js";
+import { finalState, overlayScene } from "../../site/pages.js";
 import { TIMING as SITE_TIMING, typingAt, sequence } from "../../site/assets/ideas.js";
 
 let out;
@@ -93,7 +93,7 @@ test("every picture has alt text", () => {
   for (const p of PAGES) {
     for (const m of html[p].matchAll(/<img\b[^>]*>/g)) {
       // An app's icon always sits beside the app's name, so it says nothing more.
-      if (/class="app-icon"/.test(m[0])) { assert.match(m[0], /alt=""/, m[0]); continue; }
+      if (/class="(app|demo)-icon"/.test(m[0])) { assert.match(m[0], /alt=""/, m[0]); continue; }
       assert.match(m[0], /alt="[^"]{10,}"/, `${p}: ${m[0].slice(0, 80)} needs real alt text`);
     }
   }
@@ -242,6 +242,28 @@ test("the prices on the site are the ones Morse charges (src/billing/plans.js), 
   assert.ok(!/new install/i.test(page));
 });
 
+test("the pricing cards switch between price and credits, with numbers from the billing plans", () => {
+  const page = html["pricing/index.html"];
+  const cards = [...page.matchAll(/<li class="plan[^"]*"[\s\S]*?<\/li>\s*(?=<li class="plan|<\/ul>)/g)].map(m => m[0]);
+  assert.equal(cards.length, 1 + PRICING.plans.length, "Free, then each plan");
+  const nums = cards.map(c => /data-price="(\d+)" data-credits="(\d+)"/.exec(c).slice(1).map(Number));
+  assert.deepEqual(nums, [[0, STARTER_CREDITS], ...PLANS.map(p => [p.usd, p.credits])]);
+  assert.equal(cards.filter(c => /plan-featured/.test(c)).length, 1, "one plan stands out");
+  // "Extra" is what a plan gives beyond its price at 1 credit = CREDIT_USD.
+  for (const p of PLANS) {
+    const extra = p.credits - Math.round(p.usd / CREDIT_USD);
+    const card = cards.find(c => c.includes(`<h3>${p.name}</h3>`));
+    if (extra > 0) assert.ok(card.includes(`${extra.toLocaleString("en-US")} of them extra`), `${p.name} says ${extra} extra`);
+    else assert.doesNotMatch(card, /extra/, `${p.name} has no extra credits`);
+  }
+  for (const k of PACKS) {
+    const extra = k.credits - Math.round(k.usd / CREDIT_USD);
+    if (extra > 0) assert.match(page, new RegExp(`${k.credits.toLocaleString("en-US")} credits</span><span class="pack-price">\\$${k.usd}</span><span class="pack-extra">${extra} extra`));
+  }
+  assert.match(page, /<div class="price-switch reveal" role="group" aria-label="[^"]+" data-price-switch hidden/, "the switch waits for the script");
+  assert.doesNotMatch(visibleText(page), /popular/i, "no claim we can't back");
+});
+
 test("after paying, people land on /paid; it isn't indexed or in the sitemap", async () => {
   assert.match(html["paid/index.html"], /<meta name="robots" content="noindex">/);
   assert.ok(visibleText(html["paid/index.html"]).includes("Your credits arrive in Morse in a moment. You can close this tab."));
@@ -372,7 +394,7 @@ test("the typing is hidden from screen readers, runs only on the home page, and 
 
 // The demos: looping scenes, each with one line under it.
 
-const DEMO_IDS = ["zoom", "messages", "stardew", "ghostty", "spotify"];
+const DEMO_IDS = ["zoom", "messages", "undertale", "ghostty", "spotify"];
 const demoOf = id => /<figure class="demo" id="demo-[^"]+">[\s\S]*?<\/figure>/g;
 
 test("each demo is a scene screen readers skip, with a caption they read", () => {
@@ -386,21 +408,37 @@ test("each demo is a scene screen readers skip, with a caption they read", () =>
   assert.match(home(), /Zoom thinks I speak Japanese\./);
   assert.match(home(), /iMessage translated the bubble\./);
   assert.match(home(), /<script type="module" src="\/assets\/scenes\.js\?v=[0-9a-f]{10}"><\/script>/);
-  for (const m of home().matchAll(/<img class="app-icon" src="([^"]+)"/g)) assert.ok(existsSync(path.join(out, m[1])), m[1]);
+  for (const m of home().matchAll(/<img class="(?:app|demo)-icon"[^>]* src="([^"]+)"|<img class="(?:app|demo)-icon" src="([^"]+)"/g)) assert.ok(existsSync(path.join(out, m[1] || m[2])), m[1] || m[2]);
+  assert.equal([...home().matchAll(/<img class="demo-icon" src="\/assets\/img\/apps\/[a-z]+-lg\.webp"/g)].length, DEMO_IDS.length, "each demo shows its app's real icon");
+});
+
+test("each demo plays the overlay's real states, with time to type the request", () => {
+  const d = { app: "Zoom", icon: "zoom", request: "Make it so", making: "Making it", steps: ["One", "Two", "Three"], title: "It", blurb: "Done.", parts: [["app", "In Zoom", "Here."], ["data", "Saved data", "There."]] };
+  const { html, steps } = overlayScene(d);
+  const t = steps.split(",").map(Number);
+  assert.equal(t.length, 3 + d.steps.length, "empty bar, typed, one step per line, Try it");
+  assert.ok(t[1] >= d.request.length * 42, "the typing finishes before Building");
+  assert.match(html, /data-at="0-1"/);
+  assert.match(html, new RegExp(`class="ob-panel ob-work" data-at="2-${1 + d.steps.length}"`));
+  assert.match(html, new RegExp(`class="ob-panel ob-done" data-at="${2 + d.steps.length}"`));
+  assert.equal([...html.matchAll(/<li data-at="(\d+)"><span class="ob-mark">/g)].map(m => Number(m[1])).join(), "3,4,5", "a line checks off each step");
+  // Text from the demo's data is escaped.
+  const evil = overlayScene({ ...d, request: '<img src=x onerror=alert(1)>"', title: "<b>x</b>" }).html;
+  assert.doesNotMatch(evil, /<img src=x|<b>x<\/b>/);
 });
 
 test("without the script, each scene shows how it ends", () => {
-  const zoom = [...home().matchAll(demoOf())][0][0];
-  assert.match(zoom, /<p class="on" data-at="4">/, "the last line shows");
-  assert.match(zoom, /class="zoom-tile on" data-at="3-3"|class="zoom-tile" data-at="3-3"/);
+  for (const [f] of home().matchAll(demoOf())) {
+    assert.match(f, /class="ob-panel ob-done on"/, "the overlay shows what was built");
+    assert.match(f, /class="ob-status ob-try on"/);
+    assert.doesNotMatch(f, /class="ob-panel ob-work on"|class="ob-panel on"/, "and only that");
+  }
   const steps = 5;
   assert.equal(finalState('<i data-at="1"></i><i data-at="1-2"></i><i class="a" data-at="4"></i>', steps), '<i class="on" data-at="1"></i><i data-at="1-2"></i><i class="a on" data-at="4"></i>');
   assert.equal(finalState('<span data-type-at="3" data-text="Hi"></span>', steps), '<span data-type-at="3" data-text="Hi">Hi</span>');
   assert.equal(finalState('<span data-type-at="3" data-until="3" data-text="Hi"></span>', steps), '<span data-type-at="3" data-until="3" data-text="Hi"></span>', "typing that clears stays clear");
   assert.equal(finalState('<b data-count-at="3" data-from="5" data-to="1200">5</b>', steps), '<b data-count-at="3" data-from="5" data-to="1200">1,200</b>');
   assert.equal(finalState('<b data-by-step="a|b|c"></b>', steps), '<b data-by-step="a|b|c">c</b>');
-  const stardew = [...home().matchAll(demoOf())][2][0];
-  assert.match(stardew, />999,999</);
 });
 
 // A small stand-in for the page, enough for scenes.js: elements with
