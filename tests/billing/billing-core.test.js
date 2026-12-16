@@ -273,7 +273,7 @@ test("a refunded Pro month or 2,600 pack takes back all its credits, not just it
 });
 
 test("after paying, Stripe sends people to the site's /paid page; after cancelling, back to the site", () => {
-  assert.deepEqual(checkoutUrls(undefined), { success: "https://getmorse.vercel.app/paid", cancel: "https://getmorse.vercel.app/" });
+  assert.deepEqual(checkoutUrls(undefined), { success: "https://trymorse.xyz/paid", cancel: "https://trymorse.xyz/" });
   assert.deepEqual(checkoutUrls("https://morse.example/"), { success: "https://morse.example/paid", cancel: "https://morse.example/" });
   assert.deepEqual(checkoutUrls("https://morse.example/app//"), { success: "https://morse.example/app/paid", cancel: "https://morse.example/app/" });
   const src = readFileSync(path.join(ROOT, "supabase/functions/create-checkout/index.ts"), "utf8");

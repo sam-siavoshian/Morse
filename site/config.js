@@ -7,7 +7,7 @@ export const SITE = {
   name: "Morse",
   // Full address of the site, with a trailing slash. Used for canonical
   // links, Open Graph and sitemap.xml.
-  url: "https://getmorse.vercel.app/",
+  url: "https://trymorse.xyz/",
   // Shown in the footer and on the legal pages when set. Leave empty to hide.
   contactEmail: "",
 };

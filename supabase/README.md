@@ -49,7 +49,7 @@ functions/_shared/plans.js             a copy of src/billing/plans.js (a test ke
    you're registered to collect). Checkout asks for tax with
    `automatic_tax`, so **without Stripe Tax on, every checkout fails**.
 4. Settings, Public details: set "Terms of service" to the URL of
-   `docs/legal/terms.md` as published (e.g. https://getmorse.vercel.app/terms).
+   `docs/legal/terms.md` as published (e.g. https://trymorse.xyz/terms).
    Checkout asks people to accept it (`consent_collection`), so **without that
    URL, every checkout fails**.
 5. Give the functions their secrets:
@@ -59,7 +59,7 @@ functions/_shared/plans.js             a copy of src/billing/plans.js (a test ke
      STRIPE_SECRET_KEY=sk_live_... \
      STRIPE_PRICE_STARTER=price_... STRIPE_PRICE_PRO=price_... \
      STRIPE_PRICE_PACK_1000=price_... STRIPE_PRICE_PACK_2600=price_... \
-     MORSE_RETURN_URL=https://getmorse.vercel.app/
+     MORSE_RETURN_URL=https://trymorse.xyz/
    ```
 
    `MORSE_RETURN_URL` is where Stripe sends people after paying (optional).
@@ -168,9 +168,26 @@ money moves. Needs Docker Desktop running, the Supabase CLI and the Stripe CLI.
    stripe prices create --currency usd --unit-amount 2500 -d "product_data[name]=Morse 2,600 credits"
    ```
 
-   Each prints an `id` (`price_...`). In the test-mode dashboard also turn on
-   Stripe Tax, set the terms URL (Settings, Public details) and the Customer
-   portal: checkout fails without the first two (step 2 above).
+   Each prints an `id` (`price_...`). Give each of the four products a tax
+   code, or Stripe Tax can't price them (`txcd_10000000` is "electronically
+   supplied services"; check it fits before going live):
+
+   ```sh
+   stripe products update prod_... -d tax_code=txcd_10000000   # once per product
+   ```
+
+   Then, in the test-mode dashboard, before the first checkout:
+   - **Settings, Managed Payments: off.** New Stripe accounts have it on, and
+     it doesn't work with the API version the functions pin
+     (`2025-02-24.acacia`): every checkout fails with a 500.
+   - **Settings, Tax:** add the head office address and turn Stripe Tax on.
+     Without it: "You must have a valid head office address to enable
+     automatic tax calculation".
+   - **Settings, Public details:** the terms of service URL. Without it
+     checkout refuses `consent_collection`.
+   - **Settings, Billing, Customer portal:** on, with plan switching between
+     Starter and Pro, prorated and invoiced at once, and one subscription per
+     customer.
 
 3. **The webhook, forwarded to this computer.** In its own terminal:
 
@@ -179,7 +196,11 @@ money moves. Needs Docker Desktop running, the Supabase CLI and the Stripe CLI.
      --events checkout.session.completed,checkout.session.async_payment_succeeded,invoice.paid,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,refund.created,refund.updated,charge.dispute.created,charge.dispute.funds_reinstated
    ```
 
-   It prints a signing secret (`whsec_...`) for this session.
+   It prints a signing secret (`whsec_...`) for this session. Each event it
+   passes on shows as a `<-- [200] POST` line. If a payment goes through and
+   no line appears, the CLI lost its connection ("Session expired"): stop it,
+   start it again (the secret stays the same) and send the event again with
+   `stripe events resend evt_...`.
 
 4. **The functions' secrets**, in `supabase/functions/.env.local` (git
    ignores it):
@@ -191,15 +212,20 @@ money moves. Needs Docker Desktop running, the Supabase CLI and the Stripe CLI.
    STRIPE_PRICE_PRO=price_...
    STRIPE_PRICE_PACK_1000=price_...
    STRIPE_PRICE_PACK_2600=price_...
-   MORSE_RETURN_URL=https://getmorse.vercel.app   # after paying: <this>/paid
+   MORSE_RETURN_URL=https://trymorse.xyz   # after paying: <this>/paid
    ```
 
-   Then serve them (the webhook skips the Supabase JWT check, as in
-   `config.toml`):
+   Then serve them:
 
    ```sh
-   supabase functions serve --env-file supabase/functions/.env.local
+   supabase functions serve --no-verify-jwt --env-file supabase/functions/.env.local
    ```
+
+   `--no-verify-jwt` is for this computer only. The local gateway rejects
+   signed-in users' tokens ("Invalid JWT") with the new signing keys.
+   `create-checkout` and `billing-portal` still check the token with Supabase
+   Auth themselves and answer 401 without a good one. When deployed, the
+   gateway check stays on for every function but the webhook (`config.toml`).
 
 5. **Point Morse at it**, then start Morse from that terminal:
 
@@ -223,6 +249,34 @@ money moves. Needs Docker Desktop running, the Supabase CLI and the Stripe CLI.
 
    Look at the ledger in Studio (http://127.0.0.1:54323), table
    `credit_ledger`, and at `billing_review`.
+
+   On the checkout page, pick **Card** first (the card fields stay hidden
+   until then). Untick "Save my information" or Link asks for a phone number.
+
+7. **What each check should show.** This is the run from 2026-12-15, one
+   buyer, in order. Read the ledger with:
+
+   ```sh
+   psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -c \
+     "select amount, kind, note, stripe_ref from credit_ledger where user_id = '<id>' order by id"
+   ```
+
+   | Step | Ledger | Balance |
+   | --- | --- | --- |
+   | Sign in by email code | `+250 grant`, `starter:<user id>` | 250 |
+   | Buy the 1,000 pack | `+1000 purchase`, the `cs_test_...` session | 1,250 |
+   | `stripe events resend` the checkout event | no new row | 1,250 |
+   | Buy Starter | `+1000 subscription`, the `in_...` invoice | 2,250 |
+   | Resend `invoice.paid` | no new row | 2,250 |
+   | Second plan checkout | 409 `{"portal": true}`, nothing charged | 2,250 |
+   | Refund $4 of the pack | `-400 refund`, `refund:re_...` | 1,850 |
+   | Refund the other $6 | `-600 refund` (1,000 back in all) | 1,250 |
+   | Resend `refund.created` | no new row | 1,250 |
+   | Spend: two 800-credit steps, then a third | 450, then -350, then `out_of_credits` | -350 |
+   | Starter to Pro (`proration_behavior=always_invoice`) | invoice $30 - $10 = $20 paid, `+2200 subscription` (Pro plan, change) | 1,850 |
+
+   A step is refused only once the balance is at zero or below, so the last
+   step that runs can take it under zero (by at most one step's cost).
 
 ## What it does
 

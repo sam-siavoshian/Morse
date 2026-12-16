@@ -1,6 +1,6 @@
 # Install Morse on Windows. In PowerShell:
 #
-#   irm https://getmorse.vercel.app/install.ps1 | iex
+#   irm https://trymorse.xyz/install.ps1 | iex
 #
 # What it does, in order:
 #   1. finds the newest Morse release on GitHub, and its Windows installer

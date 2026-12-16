@@ -25,7 +25,10 @@ Parameters:
     Description: Where the secrets are in Parameter Store (SecureString).
   AlertEmail:
     Type: String
-    Description: Who gets the budget and alarm emails.
+    Default: ""
+    Description: >-
+      Who gets the budget and alarm emails. Empty: the alarms still go to the
+      Alerts topic (subscribe to it later) and there is no budget.
   MonthlyAwsBudgetUsd:
     Type: Number
     Default: 25
@@ -50,6 +53,7 @@ Parameters:
 
 Conditions:
   HasReservedConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
 
 Resources:
   # Rate counters, run slots and step answers. Every item has a ttl; on-demand
@@ -114,9 +118,11 @@ Resources:
   Alerts:
     Type: AWS::SNS::Topic
     Properties:
-      Subscription:
-        - Protocol: email
-          Endpoint: !Ref AlertEmail
+      Subscription: !If
+        - HasAlertEmail
+        - - Protocol: email
+            Endpoint: !Ref AlertEmail
+        - !Ref AWS::NoValue
 
   # Server errors (5xx answers and crashes) as a share of steps, over 15 minutes.
   ErrorRateAlarm:
@@ -191,6 +197,7 @@ Resources:
   # usage limit there too.
   AwsBudget:
     Type: AWS::Budgets::Budget
+    Condition: HasAlertEmail
     Properties:
       Budget:
         BudgetName: !Sub ${AWS::StackName}-monthly

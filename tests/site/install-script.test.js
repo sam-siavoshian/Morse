@@ -175,7 +175,7 @@ test("on Linux: the x86_64 AppImage in ~/Applications, ready to run; other syste
     try {
       const w = run(win);
       assert.equal(w.status, 1);
-      assert.match(w.out, /irm https:\/\/getmorse\.vercel\.app\/install\.ps1 \| iex/);
+      assert.match(w.out, /irm https:\/\/trymorse\.xyz\/install\.ps1 \| iex/);
       assert.deepEqual(w.requests, [], "nothing downloaded");
     } finally { rmSync(win.dir, { recursive: true, force: true }); }
   } finally { rmSync(t.dir, { recursive: true, force: true }); }

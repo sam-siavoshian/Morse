@@ -1,0 +1,54 @@
+# Routes the three Supabase paths the Morse app and its server use to the
+# services on this box. Plain HTTP: TLS ends at CloudFront, which reaches the
+# box over AWS's own network (a VPC origin; the box has no public address).
+{
+	admin off
+	auto_https off
+	log {
+		format json
+	}
+}
+
+(routes) {
+	# Bodies stay small: sign-in, RPC calls, Stripe events.
+	request_body {
+		max_size 1MB
+	}
+	handle_path /auth/v1/* {
+		reverse_proxy auth:9999
+	}
+	handle_path /rest/v1/* {
+		reverse_proxy rest:3000
+	}
+	# Only Morse's own functions; the router's folder and _shared stay unreachable.
+	@fn path_regexp ^/functions/v1/(create-checkout|billing-portal|stripe-webhook)(/.*)?$
+	handle @fn {
+		uri strip_prefix /functions/v1
+		reverse_proxy functions:9000
+	}
+	# Real health: answers only when auth can reach the database.
+	handle /health {
+		rewrite * /health
+		reverse_proxy auth:9999
+	}
+	handle {
+		respond "Not found" 404
+	}
+}
+
+# CloudFront's way in. X-Morse-Client-IP comes from CloudFront's viewer-request
+# function, which replaces whatever the client sent.
+:80 {
+	import routes
+}
+
+# The same routes for the services on the box (the functions call auth here).
+:8000 {
+	import routes
+}
+
+# The sign-in email template, for auth only; this port isn't published.
+:8080 {
+	root * /srv/templates
+	file_server
+}

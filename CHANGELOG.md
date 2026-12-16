@@ -27,6 +27,8 @@ version number with the date when you cut a release.
 
 ### The website
 
+- **New address: trymorse.xyz.** The site, the install command and the
+  pages Stripe sends you back to after paying all use it.
 - **Bolder home page.** "Move faster than the team that builds your apps",
   with the install command up top and a "Go further" section of real
   requests: rip out the AI buttons, hide the For you tab, turn paste back on,
@@ -217,6 +219,9 @@ version number with the date when you cut a release.
 
 ### Accounts and credits
 
+- **Accounts live on Morse's own servers.** Signing in, your credits and
+  payments run at api.trymorse.xyz, on Morse's own AWS account, with daily
+  backups. The sign-in email comes from no-reply@trymorse.xyz.
 - **A downloaded Morse finds its account and server.** Each release carries
   where Morse's account service and server are, so signing in and Morse's
   models work without setting anything up.

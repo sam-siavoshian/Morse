@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install Morse on a Mac or on Linux:
 #
-#   curl -fsSL https://getmorse.vercel.app/install.sh | sh
+#   curl -fsSL https://trymorse.xyz/install.sh | sh
 #
 # What it does, in order:
 #   1. finds the newest Morse release on GitHub, and this computer's file in it
@@ -65,7 +65,7 @@ suffix() {
     Linux)
       [ "$arch" = "x86_64" ] || fail "Morse for Linux is only built for x86_64 (this computer is $arch)."
       echo "-linux-x86_64.AppImage" ;;
-    *) fail "this script is for macOS and Linux. On Windows, run in PowerShell: irm https://getmorse.vercel.app/install.ps1 | iex" ;;
+    *) fail "this script is for macOS and Linux. On Windows, run in PowerShell: irm https://trymorse.xyz/install.ps1 | iex" ;;
   esac
 }
 

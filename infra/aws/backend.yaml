@@ -1,0 +1,371 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Morse's accounts backend on AWS: sign-in (GoTrue), the credit ledger
+  (Postgres + PostgREST) and the Stripe functions (edge-runtime), on one
+  private EC2 box. CloudFront is the only way in (a VPC origin: the box has no
+  public address). Daily disk snapshots and nightly database dumps. See
+  infra/aws/README.md.
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t4g.medium
+    AllowedValues: [t4g.small, t4g.medium, t4g.large, t4g.xlarge]
+    Description: The box (Graviton). 4 GB fits Postgres, auth, REST and the functions with room.
+  DataVolumeGb:
+    Type: Number
+    Default: 20
+    MinValue: 10
+    Description: The database's own disk (gp3, encrypted). It can grow later; it never shrinks.
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+  ApiDomain:
+    Type: String
+    Default: ""
+    Description: >-
+      The backend's own name (api.trymorse.xyz). It goes into every copy of the
+      app, so it must never change; empty uses CloudFront's own address.
+  CertificateArn:
+    Type: String
+    Default: ""
+    Description: An ACM certificate in us-east-1 for ApiDomain (CloudFront only reads it there).
+  SiteUrl:
+    Type: String
+    Default: https://trymorse.xyz
+    AllowedPattern: "^https://[^/]+$"
+    Description: Morse's website; sign-in emails and Stripe pages link back to it.
+  MailFrom:
+    Type: String
+    Default: no-reply@trymorse.xyz
+    Description: The sign-in emails' sender. Its domain must be verified in SES (deploy.sh starts that).
+  CloudFrontPrefixList:
+    Type: String
+    AllowedPattern: "^pl-[0-9a-f]+$"
+    Description: >-
+      The id of com.amazonaws.global.cloudfront.origin-facing in this region
+      (deploy.sh looks it up). Only CloudFront may reach the box.
+  BucketName:
+    Type: String
+    Description: The bucket from bucket.yaml (the box's files, and the nightly dumps).
+  BundleKey:
+    Type: String
+    Default: box/bundle.tgz
+    Description: Where deploy.sh put the box's files in the bucket.
+
+Conditions:
+  HasApiDomain: !Not [!Equals [!Ref ApiDomain, ""]]
+
+Resources:
+  # ---------------------------------------------------------------- network
+  # One VPC, one zone: a public subnet for the NAT gateway, a private one for
+  # the box. CloudFront's VPC origin needs the VPC to have an internet gateway.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: morse-backend }]
+  Igw:
+    Type: AWS::EC2::InternetGateway
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw }
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{ Key: Name, Value: morse-backend-public }]
+  PrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{ Key: Name, Value: morse-backend-private }]
+  PublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  PublicDefault:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties: { RouteTableId: !Ref PublicRoutes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Igw }
+  PublicAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref PublicRoutes, SubnetId: !Ref PublicSubnet }
+  NatIp:
+    Type: AWS::EC2::EIP
+    DependsOn: IgwAttach
+    Properties: { Domain: vpc }
+  Nat:
+    Type: AWS::EC2::NatGateway
+    Properties: { AllocationId: !GetAtt NatIp.AllocationId, SubnetId: !Ref PublicSubnet }
+  PrivateRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  PrivateDefault:
+    Type: AWS::EC2::Route
+    Properties: { RouteTableId: !Ref PrivateRoutes, DestinationCidrBlock: 0.0.0.0/0, NatGatewayId: !Ref Nat }
+  PrivateAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref PrivateRoutes, SubnetId: !Ref PrivateSubnet }
+  # S3 without the NAT gateway's per-GB charge (the bundle and the dumps).
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref PrivateRoutes]
+
+  BoxSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Morse backend box. In from CloudFront only, on port 80. No SSH (Session Manager).
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourcePrefixListId: !Ref CloudFrontPrefixList
+          Description: CloudFront VPC origin
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: "HTTPS: images, packages, Stripe, AWS APIs" }
+        - { IpProtocol: tcp, FromPort: 587, ToPort: 587, CidrIp: 0.0.0.0/0, Description: SES SMTP (STARTTLS) }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: OS package mirrors }
+        - { IpProtocol: udp, FromPort: 123, ToPort: 123, CidrIp: 169.254.169.123/32, Description: Amazon Time Sync }
+
+  # ---------------------------------------------------------------- storage
+  # The database lives here, apart from the box: replacing the box keeps it.
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Size: !Ref DataVolumeGb
+      VolumeType: gp3
+      Encrypted: true
+      Tags:
+        - { Key: Name, Value: morse-backend-data }
+        - { Key: morse-backup, Value: daily }
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /morse/backend, RetentionInDays: 30 }
+
+  # ---------------------------------------------------------------- the box
+  BoxRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore]
+      Policies:
+        - PolicyName: morse-box
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: [ssm:GetParametersByPath, ssm:GetParameters]
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/morse/backend*
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${BucketName}/box/*"
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "arn:aws:s3:::${BucketName}/pg/*"
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: !Sub "${Logs.Arn}:*"
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition: { StringEquals: { cloudwatch:namespace: Morse/Backend } }
+  BoxProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref BoxRole] }
+
+  # Settings the box reads at every start (not secret; the secrets are
+  # SecureString parameters deploy.sh writes under the same path). The public
+  # URL exists only once CloudFront does, after the box: bootstrap.sh waits for it.
+  ConfigPublicUrl:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /morse/backend/config/public-url
+      Type: String
+      Value: !If [HasApiDomain, !Sub "https://${ApiDomain}", !Sub "https://${Cdn.DomainName}"]
+  ConfigSiteUrl:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /morse/backend/config/site-url, Type: String, Value: !Ref SiteUrl }
+  ConfigMailFrom:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /morse/backend/config/mail-from, Type: String, Value: !Ref MailFrom }
+  ConfigSmtpHost:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /morse/backend/config/smtp-host, Type: String, Value: !Sub "email-smtp.${AWS::Region}.amazonaws.com" }
+  ConfigBucket:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /morse/backend/config/bucket, Type: String, Value: !Ref BucketName }
+  ConfigVolume:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /morse/backend/config/data-volume, Type: String, Value: !Ref DataVolume }
+
+  Box:
+    Type: AWS::EC2::Instance
+    DependsOn: [PrivateDefault, ConfigSiteUrl, ConfigMailFrom, ConfigSmtpHost, ConfigBucket, ConfigVolume]
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PrivateSubnet
+      SecurityGroupIds: [!Ref BoxSg]
+      IamInstanceProfile: !Ref BoxProfile
+      DisableApiTermination: true
+      Monitoring: false
+      # Hop limit 1: the containers can't reach the box's own AWS credentials.
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 30, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags: [{ Key: Name, Value: morse-backend }]
+      # The first start only fetches the box's files and runs bootstrap.sh;
+      # deploy.sh runs it again through Session Manager after every change.
+      # (Changing UserData would make CloudFormation stop and restart the box.)
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          mkdir -p /srv/morse
+          aws s3 cp --region ${AWS::Region} s3://${BucketName}/${BundleKey} /srv/morse/bundle.tgz
+          tar -xzf /srv/morse/bundle.tgz -C /srv/morse
+          REGION=${AWS::Region} bash /srv/morse/bootstrap.sh
+  DataAttach:
+    Type: AWS::EC2::VolumeAttachment
+    Properties: { InstanceId: !Ref Box, VolumeId: !Ref DataVolume, Device: /dev/sdf }
+
+  # The box restarts on a host failure, keeping its address and disks.
+  RecoverAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The host under the Morse backend box failed; EC2 moves it to a healthy one.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_System
+      Dimensions: [{ Name: InstanceId, Value: !Ref Box }]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions: [!Sub "arn:aws:automate:${AWS::Region}:ec2:recover"]
+
+  # ---------------------------------------------------------------- the front door
+  # The viewer's own address, set by CloudFront (anything the client sent is
+  # replaced), so auth's per-IP limits can't be dodged with a forged header.
+  ClientIpFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: morse-backend-client-ip
+      AutoPublish: true
+      FunctionConfig: { Comment: Pass the viewer's IP to the origin, Runtime: cloudfront-js-2.0 }
+      FunctionCode: |
+        function handler(event) {
+          var r = event.request;
+          r.headers['x-morse-client-ip'] = { value: event.viewer.ip };
+          return r;
+        }
+  VpcOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    Properties:
+      VpcOriginEndpointConfig:
+        Name: morse-backend
+        Arn: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Box}
+        HTTPPort: 80
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+  Cdn:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: Morse backend (auth, REST, functions)
+        Aliases: !If [HasApiDomain, [!Ref ApiDomain], !Ref AWS::NoValue]
+        ViewerCertificate: !If
+          - HasApiDomain
+          - { AcmCertificateArn: !Ref CertificateArn, SslSupportMethod: sni-only, MinimumProtocolVersion: TLSv1.2_2021 }
+          - !Ref AWS::NoValue
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: box
+            DomainName: !GetAtt Box.PrivateDnsName
+            VpcOriginConfig:
+              VpcOriginId: !GetAtt VpcOrigin.Id
+              OriginReadTimeout: 60
+              OriginKeepaliveTimeout: 5
+        DefaultCacheBehavior:
+          TargetOriginId: box
+          ViewerProtocolPolicy: https-only
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # Nothing is cached; every header (Authorization, apikey, Stripe's
+          # signature) goes to the box.
+          ForwardedValues:
+            QueryString: true
+            Cookies: { Forward: all }
+            Headers: ["*"]
+          MinTTL: 0
+          DefaultTTL: 0
+          MaxTTL: 0
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt ClientIpFunction.FunctionMetadata.FunctionARN
+
+  # ---------------------------------------------------------------- backups
+  BackupVault:
+    Type: AWS::Backup::BackupVault
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties: { BackupVaultName: morse-backend }
+  BackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Properties:
+      BackupPlan:
+        BackupPlanName: morse-backend-daily
+        BackupPlanRule:
+          - RuleName: daily-14-days
+            TargetBackupVault: !Ref BackupVault
+            ScheduleExpression: cron(0 10 * * ? *)
+            StartWindowMinutes: 60
+            Lifecycle: { DeleteAfterDays: 14 }
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{ Effect: Allow, Principal: { Service: backup.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup
+        - arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores
+  BackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Properties:
+      BackupPlanId: !Ref BackupPlan
+      BackupSelection:
+        SelectionName: morse-data-volume
+        IamRoleArn: !GetAtt BackupRole.Arn
+        ListOfTags:
+          - { ConditionType: STRINGEQUALS, ConditionKey: morse-backup, ConditionValue: daily }
+
+Outputs:
+  PublicUrl:
+    Description: MORSE_SUPABASE_URL for the app, and SupabaseUrl for the cloud stack.
+    Value: !If [HasApiDomain, !Sub "https://${ApiDomain}", !Sub "https://${Cdn.DomainName}"]
+  CloudFrontDomain:
+    Description: Point ApiDomain's CNAME here.
+    Value: !GetAtt Cdn.DomainName
+  InstanceId:
+    Value: !Ref Box
+  DataVolumeId:
+    Value: !Ref DataVolume
