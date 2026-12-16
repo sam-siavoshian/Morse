@@ -3,32 +3,13 @@
 // numbers as digits, no exclamation marks.
 
 import { PRICING, INSTALL, AGENT_PROMPT } from "./config.js";
-import { IDEA_GROUPS, ANY_APP, IDEA_COUNT } from "./ideas.js";
-import { shot } from "./layout.js";
+import { BAR_IDEAS } from "./ideas.js";
 import { escapeHtml as esc, renderMarkdown } from "./markdown.js";
+import { markSvg } from "./mark.js";
 
 const money = n => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 const count = n => n.toLocaleString("en-US");
 const cents = v => (v < 1 ? `$${v.toFixed(2)}` : money(v));
-
-const FAQ = [
-  ["Which apps does Morse work with?",
-    "Apps on your Mac, Windows or Linux computer. Apps built like web pages inside, such as Slack, Discord, VS Code and Spotify, are the easiest. Other apps can work too."],
-  ["Do I need to know how to code?",
-    "No. You say what you want in plain words. Morse works out how the app is built and writes the feature. It may ask you a question, or ask before a step."],
-  ["What is the Morse Backend?",
-    "A small server that Morse runs on your own computer. When a feature needs to store data or do work in the background, that part runs there. Your boards, saved tab sets and logs stay on your computer."],
-  ["What leaves my computer?",
-    "When you ask for a feature, your request and what Morse learned about the app go to the AI model you picked, so it can build the feature. Your saved features and their data stay on your computer."],
-  ["Does Morse change the app's files?",
-    "No. Morse adds your features while the app is open. It never edits the app's files. A feature you keep comes back each time you open the app."],
-  ["Can I undo a feature?",
-    "Yes. After Morse builds a feature, you try it and choose keep, change or undo. Later you can turn a saved feature off, or remove it, from the Features list."],
-  ["How do credits work?",
-    `Each request uses credits for what the model uses, step by step. 1 credit is ${cents(PRICING.creditValue)}. The bar shows how many you have left. When you run out, the request stops and tells you.`],
-  ["Will the app maker mind?",
-    "Morse changes your copy of the app, on your computer, while it's open."],
-];
 
 // The install command, with Copy, a Mac and Linux / Windows switch, and "Or
 // with your agent". site/assets/site.js makes the buttons work; without it
@@ -44,7 +25,7 @@ function installBox(tone) {
         <code data-install-cmd>${esc(INSTALL.unix)}</code>
         <button type="button" class="install-copy" data-install-copy data-js hidden>Copy</button>
       </div>
-      <p class="install-where"><span data-install-where>Paste it in Terminal.</span> It installs Morse, opens it, and Morse keeps itself up to date.</p>
+      <p class="install-where" data-install-where>Paste it in Terminal.</p>
       <p class="install-alt" data-no-js>On Windows, in PowerShell: <code>${esc(INSTALL.windows)}</code></p>
       <button type="button" class="install-agent" data-install-agent data-js hidden>
         <span data-install-agent-label>Or with your agent</span>
@@ -53,18 +34,6 @@ function installBox(tone) {
       <p class="visually-hidden" role="status" data-install-status></p>
     </div>`;
 }
-
-// Bold requests, each one inside Morse's limits (AGENTS.md): your own copy,
-// on your computer, never around DRM, licence checks, paywalls, anti-cheat or
-// the computer's security.
-const DARES = [
-  ["Rip it out", "Delete every AI button they forced into this app.", "Gone from your copy. Undo brings them back."],
-  ["Rip it out", "Hide the stories, the shorts and the For you tab.", "Keep the app. Lose the parts built to keep you scrolling."],
-  ["Turn it back on", "Let me paste into this box again.", "Some apps block paste and right-click. Your copy doesn't have to."],
-  ["Skip it", "Stop asking me ‘Are you sure?’", "The box you click through 50 times a day, gone."],
-  ["Build it in", "Add synced lyrics to songs that don't have any.", "A part in Spotify, and a part on your computer that turns the song's audio into timed lyrics."],
-  ["Build it in", "Keep every board I draw and let me search old ones.", "It saves each board and finds it by the words on it, after a restart too."],
-];
 
 // The bar's small icons, the app's own (Lucide, as in Overlay.tsx): features,
 // settings, close; and send.
@@ -76,47 +45,158 @@ const BAR_TOOLS = [
 ].join("");
 const SEND = icon(`<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>`);
 
-// The ideas section: the Morse bar typing them (site/assets/ideas.js), then
-// every idea from src/shared/ideas.json, by kind of app.
-function ideasSection() {
-  const firstApp = IDEA_GROUPS[0].apps[0];
-  const group = (label, apps, ideas) => `      <div class="ideas-group" data-idea-group data-apps="${esc(apps.join("|"))}">
-        <h3>${esc(label)}</h3>
-        ${apps.length ? `<p class="ideas-apps">${esc(apps.join(", "))}</p>` : `<p class="ideas-apps">Whatever is in front</p>`}
-        <ul>
-${ideas.map(i => `          <li>${esc(i)}</li>`).join("\n")}
-        </ul>
-      </div>`;
-  return `
-<section class="section section-alt" id="ideas" aria-labelledby="ideas-title">
-  <div class="wrap">
-    <p class="eyebrow">Ideas</p>
-    <h2 id="ideas-title">Ideas for every app you use</h2>
-    <p class="section-lead">Open the Morse bar and it suggests what to build in the app in front. Here are all ${IDEA_COUNT}, by kind of app. Ask for any of them, or for your own.</p>
-    <figure class="ideas-stage">
+const MARK = markSvg({ size: 18 });
+const appIcon = (file, size = 20) => `<img class="app-icon" src="/assets/img/apps/${file}.webp" width="${size}" height="${size}" alt="">`;
+
+// The Morse bar in the hero, typing the ideas from src/shared/ideas.json
+// (site/assets/ideas.js) while the app above it changes. The ideas ride along
+// as JSON; "<" is escaped so no idea can close the script tag.
+function heroBar() {
+  const first = BAR_IDEAS.groups[0];
+  const json = JSON.stringify(BAR_IDEAS).replace(/</g, "\\u003c");
+  return `<figure class="hero-bar">
       <div class="ideas-bar" data-ideas-bar aria-hidden="true">
         <div class="ideas-bar-head">
-          <span class="ideas-icon" data-idea-icon>${esc(firstApp.charAt(0))}</span>
-          <span class="ideas-app" data-idea-app>${esc(firstApp)}</span>
+          <img class="app-icon" data-idea-icon src="/assets/img/apps/${esc(first.icon)}.webp" width="24" height="24" alt="">
+          <span class="ideas-app" data-idea-app>${esc(first.app)}</span>
           <span class="ideas-tools">${BAR_TOOLS}</span>
         </div>
         <div class="ideas-box">
-          <p class="ideas-text"><span data-idea-text>${esc(`Add a feature to ${firstApp}`)}</span><span class="ideas-caret"></span></p>
+          <p class="ideas-text"><span data-idea-text>Add a feature to ${esc(first.app)}</span><span class="ideas-caret"></span></p>
           <span class="ideas-send">${SEND}</span>
         </div>
       </div>
-      <figcaption class="visually-hidden">The Morse bar suggesting ideas for the app in front. All of them are in the list below.</figcaption>
-    </figure>
-    <div class="ideas-list">
-${IDEA_GROUPS.map(g => group(g.label, g.apps, g.ideas)).join("\n")}
-${group("Any app", [], ANY_APP)}
-    </div>
-  </div>
-</section>
-`;
+      <figcaption class="visually-hidden">The Morse bar over an app, suggesting features to build in it.</figcaption>
+      <script type="application/json" id="bar-ideas">${json}</script>
+    </figure>`;
 }
 
-const faqHtml = items => items.map(([q, a]) => `<details class="faq-item"><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("\n");
+// The demos: each a small looping scene (site/assets/scenes.js) and one line.
+// A scene is decoration (aria-hidden); the caption and a sentence for screen
+// readers say what happens. data-steps: how long each step shows, in ms.
+// data-at="2" (or "2-3"): on from that step (to that step). data-type-at:
+// typed at that step. data-count-at: counts up at that step.
+const DEMOS = [
+  {
+    id: "zoom",
+    caption: "Zoom thinks I speak Japanese.",
+    says: "On a Zoom call you speak English. The other person hears Japanese, in your voice. Their Japanese reaches your headphones as English.",
+    steps: "700,2400,2600,2600,3400",
+    scene: `<div class="win win-dark">
+        <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span>${appIcon("zoom", 16)}<span>Zoom Meeting</span></div>
+        <div class="zoom-tiles">
+          <div class="zoom-tile" data-at="3-3"><span class="zoom-face">KS</span><span class="zoom-name">Kenji Sato</span></div>
+          <div class="zoom-tile zoom-you" data-at="1-1"><span class="zoom-face">You</span><span class="zoom-name">You</span></div>
+        </div>
+        <div class="zoom-lines">
+          <p data-at="1-4"><span class="who">You say</span>Can we ship this on Friday?</p>
+          <p data-at="2-4"><span class="who">Kenji hears, in your voice</span><span lang="ja">金曜日に出荷できますか？</span></p>
+          <p data-at="3-4"><span class="who">Kenji says</span><span lang="ja">はい、大丈夫です。金曜日にしましょう。</span></p>
+          <p data-at="4"><span class="who">In your headphones</span>Yes, that works. Let's do Friday.</p>
+        </div>
+      </div>`,
+  },
+  {
+    id: "messages",
+    caption: "iMessage translated the bubble.",
+    says: "A Japanese text arrives in Messages and the bubble turns to English. You type English in the normal box, and the message goes out in Japanese.",
+    steps: "700,1500,2000,2600,3400",
+    scene: `<div class="win win-messages">
+        <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span>${appIcon("messages", 16)}<span>Yuki</span></div>
+        <div class="msgs">
+          <p class="msgs-time">Today 6:41 PM</p>
+          <div class="bubble bubble-in" data-at="1-4"><span class="bubble-was" lang="ja">今夜ごはん行かない？</span><span class="bubble-now" data-at="2-4">Want to get dinner tonight?</span></div>
+          <div class="bubble bubble-out" data-at="4" lang="ja">いいね。いつもの店で7時は？</div>
+          <p class="bubble-note" data-at="4">Sent in Japanese</p>
+        </div>
+        <div class="compose"><span class="compose-text" data-type-at="3" data-until="3" data-text="Sounds good. 7 at the usual place?"></span><span class="compose-hint">iMessage</span></div>
+      </div>`,
+  },
+  {
+    id: "stardew",
+    caption: "Stardew Valley got a cheat window.",
+    says: "A cheat window over Stardew Valley: energy that never runs out, a clock that stops, and the gold set to 999,999.",
+    steps: "900,1600,1600,2200,3400",
+    scene: `<div class="game">
+        <div class="game-hud">
+          <span class="game-clock"><span data-by-step="Mon. 6:00 pm|Mon. 6:10 pm|Mon. 6:10 pm|Mon. 6:10 pm|Mon. 6:10 pm"></span></span>
+          <span class="game-gold"><span data-count-at="3" data-from="500" data-to="999999">500</span>g</span>
+          <span class="game-energy"><i data-at="1"></i></span>
+        </div>
+        <div class="cheats">
+          <div class="cheats-head">${MARK}<span>Stardew Valley</span><span class="cheats-tag">Cheats</span></div>
+          <div class="cheat"><span>Energy never runs out</span><span class="switch" data-at="1"></span></div>
+          <div class="cheat"><span>Stop the clock</span><span class="switch" data-at="2"></span></div>
+          <div class="cheat"><span>Gold</span><span class="cheat-value"><span data-count-at="3" data-from="500" data-to="999999">500</span></span></div>
+          <div class="cheat"><span>Walk speed</span><span class="speed"><i class="speed-1"></i><i class="speed-3" data-at="4"></i><b>1x</b><b>2x</b><b>3x</b></span></div>
+        </div>
+      </div>`,
+  },
+  {
+    id: "ghostty",
+    caption: "My terminal asks my phone before a force push.",
+    says: "In Ghostty you type a force push. A notice reaches your phone, you tap Allow, and only then does the push run.",
+    steps: "600,2100,1700,900,3400",
+    scene: `<div class="win win-dark win-term">
+        <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span>${appIcon("ghostty", 16)}<span>Ghostty</span></div>
+        <div class="term">
+          <p><span class="term-dir">~/app</span> <span class="term-cmd" data-type-at="1" data-text="git push --force origin main"></span><span class="term-caret"></span></p>
+          <p class="term-out" data-at="2-3">Waiting for your phone</p>
+          <p class="term-out term-ok" data-at="4">Allowed on your phone. Pushing to main.</p>
+        </div>
+      </div>
+      <div class="phone-note" data-at="2-3">
+        <div class="phone-note-head">${appIcon("ghostty", 18)}<span>Ghostty</span><span class="phone-note-time">now</span></div>
+        <p>Run <b>git push --force origin main</b>?</p>
+        <div class="phone-note-actions"><span>Deny</span><span class="phone-allow" data-at="3">Allow</span></div>
+      </div>`,
+  },
+  {
+    id: "spotify",
+    caption: "Spotify translates the song as it plays.",
+    says: "Spotify plays a Japanese song. Under each line of the lyrics, its English appears as the line is sung.",
+    steps: "700,2200,2200,2200,3200",
+    scene: `<div class="win win-dark win-spotify">
+        <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span>${appIcon("spotify", 16)}<span>Spotify</span></div>
+        <div class="song">
+          <div class="song-meta"><div class="song-cover"></div><p class="song-title">Hoshizora</p><p class="song-artist">Sora</p></div>
+          <div class="song-lines">
+            <p data-at="1"><span lang="ja">夜空に浮かぶ星を数えて</span><span class="en">Counting the stars across the night sky</span></p>
+            <p data-at="2"><span lang="ja">君の名前をそっと呼んだ</span><span class="en">I softly called your name</span></p>
+            <p data-at="3"><span lang="ja">風が答えを運んでくる</span><span class="en">The wind carries back the answer</span></p>
+            <p data-at="4"><span lang="ja">明日もきっと会えるから</span><span class="en">Because I'll surely see you tomorrow</span></p>
+          </div>
+        </div>
+      </div>`,
+  },
+];
+
+// A scene's last step, written into the page: what shows without the script
+// (and what reduced motion shows). assets/scenes.js plays it from step 0.
+export function finalState(scene, steps) {
+  const last = steps - 1;
+  const on = (spec) => { const [a, b] = spec.split("-").map(Number); return last >= a && last <= (Number.isFinite(b) ? b : last); };
+  return scene
+    .replace(/<(\w+)([^>]*?) data-at="([\d-]+)"([^>]*)>/g, (m, tag, pre, spec, post) => {
+      if (!on(spec)) return m;
+      const attrs = pre + post;
+      return /class="/.test(attrs)
+        ? `<${tag}${pre.replace(/class="([^"]*)"/, 'class="$1 on"')} data-at="${spec}"${post.replace(/class="([^"]*)"/, 'class="$1 on"')}>`
+        : `<${tag}${pre} class="on" data-at="${spec}"${post}>`;
+    })
+    .replace(/(data-type-at="(\d+)"(?: data-until="(\d+)")? data-text="([^"]*)">)<\//g, (m, open, at, until, text) => (until !== undefined && Number(until) < last ? m : `${open}${text}</`))
+    .replace(/(data-count-at="\d+" data-from="\d+" data-to="(\d+)">)\d+/g, (m, open, to) => `${open}${Number(to).toLocaleString("en-US")}`)
+    .replace(/(data-by-step="([^"]*)">)<\//g, (m, open, values) => `${open}${values.split("|")[Math.min(last, values.split("|").length - 1)]}</`);
+}
+
+function demo(d) {
+  return `<figure class="demo" id="demo-${d.id}">
+        <div class="scene scene-${d.id}" data-scene data-steps="${d.steps}" aria-hidden="true">
+      ${finalState(d.scene, d.steps.split(",").length)}
+        </div>
+        <figcaption><span class="demo-caption">${esc(d.caption)}</span><span class="visually-hidden"> ${esc(d.says)}</span></figcaption>
+      </figure>`;
+}
 
 export function home() {
   const body = `
@@ -124,146 +204,30 @@ export function home() {
   <div class="hero-sky" aria-hidden="true"></div>
   <div class="wrap hero-text">
     <h1 id="hero-title">Move faster than the team that builds your apps.</h1>
-    <p class="lead">Their roadmap says next quarter. Press a shortcut over any app on your computer, say what's missing, and Morse builds it into your copy today.</p>
+    <p class="lead">Press a shortcut over any app. Say what's missing. Morse builds it in.</p>
     ${installBox("glass")}
-    <p class="hero-note">For Mac, Windows and Linux. <a href="/pricing">See pricing</a></p>
   </div>
+  <div class="wrap">${heroBar()}</div>
+</section>
+
+<section class="demos" id="demos" aria-label="Demos">
   <div class="wrap">
-    <figure class="hero-shot frame">
-      ${shot({ name: "hero", width: 1600, height: 1013, eager: true, narrow: { name: "hero-narrow", width: 1000, height: 363 }, alt: "Excalidraw with the Morse bar open at the bottom. Morse has built a board archive: a Boards button on the toolbar, a server part that saves each board and searches its words, and the saved boards on this computer. Buttons to keep, change or undo it." })}
-    </figure>
-  </div>
-</section>
-
-<section class="section" id="how" aria-labelledby="how-title">
-  <div class="wrap">
-    <p class="eyebrow">How it works</p>
-    <h2 id="how-title">3 steps, in the app you already use</h2>
-    <ol class="steps">
-      <li class="step">
-        <div class="step-text">
-          <span class="step-num" aria-hidden="true">1</span>
-          <h3>Press the shortcut and say what you want</h3>
-          <p>Press <kbd>Option</kbd>+<kbd>Space</kbd> on a Mac, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> on Windows and Linux. The Morse bar opens over the app in front. Type the feature you want.</p>
-        </div>
-        ${shot({ name: "ask", width: 1200, height: 270, alt: "The Morse bar over Excalidraw with the request: Keep every board I draw and let me search old ones by what's written on them." })}
-      </li>
-      <li class="step">
-        <div class="step-text">
-          <span class="step-num" aria-hidden="true">2</span>
-          <h3>Morse builds it</h3>
-          <p>Morse works out how the app works, then builds each part of the feature and tests it. You see every step, and you can stop it at any time.</p>
-        </div>
-        ${shot({ name: "working", width: 1200, height: 435, alt: "The Morse bar while it builds. Done: looking at Excalidraw, building the server part. Now: setting up saved data. Next: adding it to Excalidraw, testing it. A Stop button on the right." })}
-      </li>
-      <li class="step">
-        <div class="step-text">
-          <span class="step-num" aria-hidden="true">3</span>
-          <h3>Try it, then keep it</h3>
-          <p>Keep it, change it or undo it. A feature you keep comes back each time you open the app. Turn it off or remove it whenever you like.</p>
-        </div>
-        ${shot({ name: "keep", width: 1200, height: 570, alt: "The Features list for Excalidraw: Board archive, Share to my own server and Weekly board digest. Each has a server part and an on/off switch." })}
-      </li>
-    </ol>
-  </div>
-</section>
-
-${ideasSection()}
-<section class="section section-dark" id="go-further" aria-labelledby="go-further-title">
-  <div class="wrap">
-    <p class="eyebrow">Go further</p>
-    <h2 id="go-further-title">Their app. Your rules.</h2>
-    <p class="section-lead">Rip out what you hate. Turn back on what they took away. Build in what they haven't shipped. In your own copy, on your computer.</p>
-    <ul class="dares">
-${DARES.map(([tag, ask, what]) => `      <li class="dare"><span class="dare-tag">${esc(tag)}</span><q>${esc(ask)}</q><p>${esc(what)}</p></li>`).join("\n")}
-    </ul>
-    <p class="dares-note">Morse won't get around DRM, licence checks, paywalls, anti-cheat or your computer's security, and never touches the app maker's servers. <a href="#limits">What stays with you</a></p>
-  </div>
-</section>
-
-<section class="section section-alt" id="features" aria-labelledby="features-title">
-  <div class="wrap">
-    <p class="eyebrow">Real features</p>
-    <h2 id="features-title">Features that keep data and do real work</h2>
-    <p class="section-lead">A feature can have 3 parts. Together they let it store things, search them and remember them after a restart.</p>
-    <ul class="parts">
-      <li><h3>In the app</h3><p>What you see and use: a button, a panel, a search box.</p></li>
-      <li><h3>On the Morse Backend</h3><p>A server part that Morse runs on your own computer. It does the work behind the scenes.</p></li>
-      <li><h3>Its data</h3><p>What the feature keeps, stored on your computer.</p></li>
-    </ul>
-    <div class="examples">
-      <figure class="example">
-        <div class="frame">${shot({ name: "archive", themed: false, width: 1200, height: 756, alt: "A journal web page called Daybook. A new search box finds the word heron in an old entry. Below it, the Morse bar shows the feature with a server part and a part in the browser, and buttons to keep, change or undo." })}</div>
-        <figcaption><h3>A searchable archive</h3><p>Every entry you write on a journal site is kept by the Morse Backend. Search finds old ones, and they are still there after the browser restarts.</p></figcaption>
-      </figure>
-      <figure class="example">
-        <div class="frame">${shot({ name: "tabs", themed: false, width: 1400, height: 326, narrow: { name: "tabs-narrow", width: 740, height: 320 }, alt: "The Morse bar in a browser with the request to save all open tabs to a list, with a server part and a part in the browser. On the right, new Save all tabs and Saved lists buttons, and a saved list of 3 tabs with Reopen all and Delete." })}</div>
-        <figcaption><h3>Saved tab sets</h3><p>One button saves your open tabs as a list. Reopen the whole set later, or delete it.</p></figcaption>
-      </figure>
-    </div>
-    <div class="ideas">
-      <h3>More to ask for</h3>
-      <ul>
-        <li>“Keep every whiteboard I draw and let me search old ones.”</li>
-        <li>“Keep a log of every calculation I make.”</li>
-        <li>“Add a word count to this note.”</li>
-        <li>“Add a focus timer.”</li>
-      </ul>
-    </div>
-  </div>
-</section>
-
-<section class="section" id="models" aria-labelledby="models-title">
-  <div class="wrap split">
-    <div>
-      <p class="eyebrow">Models</p>
-      <h2 id="models-title">Pick the model that builds it</h2>
-      <p>Choose from OpenAI's top models for the best results, or the fast ones to spend fewer credits. Change it any time from the menu under the box where you type. The bar shows how many credits you have left.</p>
-      <p><a class="link" href="/pricing">See plans and credit packs</a></p>
-    </div>
-    <div class="frame frame-tight">
-      ${shot({ name: "models", width: 1200, height: 431, alt: "The model menu open in the Morse bar. Top models: GPT-6.2 Astra, best results; GPT-6.2 Sol, great results, lower cost, selected. Fast models: GPT-6.1 Terra, fast; GPT-6 Luna, fastest, cheapest. The bar shows 87 credits." })}
-    </div>
-  </div>
-</section>
-
-<section class="section section-alt" id="yours" aria-labelledby="yours-title">
-  <div class="wrap">
-    <p class="eyebrow">Your computer</p>
-    <h2 id="yours-title">Your apps, on your computer</h2>
-    <div class="card">
-      <h3>What stays with you</h3>
-      <ul class="ticks">
-        <li>Your features and their data stay on your computer.</li>
-        <li>The Morse Backend runs on your computer, not on ours.</li>
-        <li>You can turn any feature off, or undo it.</li>
-      </ul>
-    </div>
-  </div>
-</section>
-
-<section class="section" id="faq" aria-labelledby="faq-title">
-  <div class="wrap narrow">
-    <p class="eyebrow">FAQ</p>
-    <h2 id="faq-title">Questions</h2>
-    <div class="faq">
-${faqHtml(FAQ)}
-    </div>
+    ${DEMOS.map(demo).join("\n    ")}
   </div>
 </section>
 
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
-    <h2 id="cta-title">Pick the app that annoys you most. Fix it tonight.</h2>
+    <h2 id="cta-title">Your apps. Your rules.</h2>
     ${installBox("solid")}
   </div>
 </section>`;
   return {
     path: "/",
     file: "index.html",
-    scripts: ["ideas.js"],
+    scripts: ["ideas.js", "scenes.js"],
     title: "Morse: move faster than the team that builds your apps",
-    description: "Rip out what you hate and build in what's missing. Press a shortcut over any app on your Mac, Windows or Linux computer and Morse builds it into your copy.",
+    description: "Press a shortcut over any app on your Mac, Windows or Linux computer, say what's missing, and Morse builds it into your copy.",
     body,
   };
 }

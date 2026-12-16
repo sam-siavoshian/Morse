@@ -31,14 +31,16 @@ version number with the date when you cut a release.
 
 - **New address: trymorse.xyz.** The site, the install command and the
   pages Stripe sends you back to after paying all use it.
-- **Bolder home page.** "Move faster than the team that builds your apps",
-  with the install command up top and a "Go further" section of real
-  requests: rip out the AI buttons, hide the For you tab, turn paste back on,
-  skip "Are you sure?", build in synced lyrics. Plus where Morse stops.
-- **82 ideas on the home page.** The Morse bar types them the way it does in
-  the app, moving from app to app (Ghostty, Spotify, Slack, Chrome, Figma and
-  more), with the full list below by kind of app. It's the same list Morse
-  suggests in the app.
+- **A home page with room to breathe.** The line, the install command and
+  the Morse bar, then five short demos that play as you scroll: a Zoom call
+  where the other person hears you in Japanese, iMessage bubbles that arrive
+  in English, a cheat window for Stardew Valley, a terminal that asks your
+  phone before a force push, and Spotify lyrics translated line by line. The
+  long idea list, the FAQ and the feature sections are gone.
+- **The Morse bar shows each app's real icon** as it types ideas for
+  Ghostty, Spotify, Slack, Chrome, Figma and more.
+- **The glass top bar is back**: Demos, Pricing and Download, floating over
+  the sky and darkening as you scroll.
 - **Prices are final.** The pricing page reads them from the same place
   Morse charges from, and says the 250 free credits come with a new account.
 - **After paying**, the site says the payment went through and that your

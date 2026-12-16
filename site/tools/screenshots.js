@@ -24,7 +24,7 @@ const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args
 const OUT = path.resolve(opt("--out", path.join(root, "docs", "screenshots", "site")));
 const SCALE = Number(opt("--scale", 2));
 
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript; charset=utf-8", ".webp": "image/webp", ".png": "image/png", ".woff2": "font/woff2", ".xml": "application/xml", ".txt": "text/plain" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript; charset=utf-8", ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".xml": "application/xml", ".txt": "text/plain" };
 
 export function serve(dir) {
   const server = http.createServer(async (req, res) => {

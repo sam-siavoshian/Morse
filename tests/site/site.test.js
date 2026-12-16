@@ -12,7 +12,9 @@ import { renderMarkdown } from "../../site/markdown.js";
 import { CREDIT_USD, PACKS, PLANS, STARTER_CREDITS } from "../../src/billing/plans.js";
 import { pathToFileURL } from "node:url";
 import IDEAS from "../../src/shared/ideas.json" with { type: "json" };
-import { KINDS, IDEA_COUNT, ideaGroups } from "../../site/ideas.js";
+import { KINDS, ideaGroups, BAR_IDEAS } from "../../site/ideas.js";
+import { createScene } from "../../site/assets/scenes.js";
+import { finalState } from "../../site/pages.js";
 import { TIMING as SITE_TIMING, typingAt, sequence } from "../../site/assets/ideas.js";
 
 let out;
@@ -37,7 +39,7 @@ const visibleText = src => src
 const wording = src => visibleText(src) + " " + [...src.matchAll(/(?:alt|content|aria-label|title)="([^"]*)"/g)].map(m => m[1]).join(" ");
 
 test("every page is built, with the sitemap and robots.txt", () => {
-  for (const p of [...PAGES, "404.html", "sitemap.xml", "robots.txt", "assets/site.css", "assets/og-image.png"]) {
+  for (const p of [...PAGES, "404.html", "sitemap.xml", "robots.txt", "assets/site.css", "assets/og-image.jpg"]) {
     assert.ok(existsSync(path.join(out, p)), `${p} is missing`);
   }
 });
@@ -51,7 +53,7 @@ test("each page has its own title, a description and link previews", () => {
     assert.ok(desc && desc.length >= 50 && desc.length <= 170, `${p} description should be 50 to 170 characters: ${desc}`);
     assert.ok(!titles.has(title), `${p} repeats the title ${title}`);
     titles.add(title);
-    assert.match(html[p], /<meta property="og:image" content="https:\/\/[^"]+\/assets\/og-image\.png">/, `${p} has no og:image`);
+    assert.match(html[p], /<meta property="og:image" content="https:\/\/[^"]+\/assets\/og-image\.jpg">/, `${p} has no og:image`);
     assert.match(html[p], /<link rel="canonical" href="https:\/\//, `${p} has no canonical link`);
     assert.match(html[p], /<meta name="viewport" content="width=device-width, initial-scale=1">/);
     assert.equal((html[p].match(/<h1[\s>]/g) || []).length, 1, `${p} should have exactly one h1`);
@@ -90,6 +92,8 @@ test("every internal link and picture resolves", () => {
 test("every picture has alt text", () => {
   for (const p of PAGES) {
     for (const m of html[p].matchAll(/<img\b[^>]*>/g)) {
+      // An app's icon always sits beside the app's name, so it says nothing more.
+      if (/class="app-icon"/.test(m[0])) { assert.match(m[0], /alt=""/, m[0]); continue; }
       assert.match(m[0], /alt="[^"]{10,}"/, `${p}: ${m[0].slice(0, 80)} needs real alt text`);
     }
   }
@@ -108,7 +112,6 @@ const BANNED = [
   [/\bmagic/i, "magic"],
   [/remov\w* (the |a |any )?paywall/i, "remove paywalls"],
   [/premium features/i, "premium features"],
-  [/(?<!anti-)\bcheat/i, "cheats"],
   [/\bcrack/i, "cracks"],
   [/\bbypass/i, "bypass"],
   [/\bhack/i, "hack"],
@@ -258,21 +261,51 @@ test("the install scripts are served as plain text", async () => {
   assert.equal(get("X-Content-Type-Options"), "nosniff");
 });
 
-// The ideas section (#ideas): the same ideas as the Morse bar, typed the same way.
+// The home page: the Morse bar in the hero, then the demos.
 
-const ideasSection = () => html["index.html"].slice(html["index.html"].indexOf('id="ideas"'), html["index.html"].indexOf('id="go-further"'));
-const decode = t => t.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+const home = () => html["index.html"];
+const heroOf = () => home().slice(home().indexOf('<section class="hero"'), home().indexOf("</section>"));
 
-test("the home page lists every idea from src/shared/ideas.json, once, and nothing else", () => {
-  const section = ideasSection();
-  assert.ok(section.length > 0, "the home page has #ideas");
-  const shown = [...section.matchAll(/<li>([^<]*)<\/li>/g)].map(m => decode(m[1]));
-  const source = [...IDEAS.groups.flatMap(g => g.ideas), ...IDEAS.anyApp];
-  assert.deepEqual([...shown].sort(), [...source].sort());
-  assert.equal(new Set(shown).size, shown.length, "each idea once");
-  assert.equal(IDEA_COUNT, source.length);
-  assert.match(section, new RegExp(`Here are all ${source.length},`), "the count in the copy is the real one");
-  for (const idea of source) assert.ok(idea.length <= 80 && !idea.includes("!"), idea);
+test("the home page is the hero, the demos and the install command, nothing else", () => {
+  const sections = [...home().matchAll(/<section class="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(sections, ["hero", "demos", "cta"]);
+  assert.equal([...home().matchAll(/class="install install-\w+" data-install/g)].length, 2, "the install command at the top and at the end");
+  const words = /<h1[^>]*>([^<]+)<\/h1>\s*<p class="lead">([^<]+)<\/p>/.exec(heroOf());
+  assert.ok(words, "a line and a lead");
+  assert.ok((words[1] + " " + words[2]).split(/\s+/).length <= 25, "the hero stays short");
+});
+
+test("the top bar is the glass pill: brand, Demos, Pricing and Download, on every page", () => {
+  for (const p of [...PAGES, "404.html"]) {
+    const nav = /<header class="nav">[\s\S]*?<\/header>/.exec(html[p])?.[0];
+    assert.ok(nav, `${p} has no top bar`);
+    assert.match(nav, /<div class="nav-bar">/);
+    assert.deepEqual([...nav.matchAll(/class="nav-link[^"]*" href="([^"]+)"/g)].map(m => m[1]), ["/#demos", "/pricing"], p);
+    assert.match(nav, /class="nav-download" href="\/download"/);
+    assert.match(nav, /data-os-glyph/, "the Apple logo, which site.js takes away on other computers");
+  }
+  assert.match(home(), /id="demos"/, "Demos leads somewhere");
+});
+
+test("the bar types the ideas from src/shared/ideas.json, under each app's real icon", () => {
+  const json = /<script type="application\/json" id="bar-ideas">([\s\S]*?)<\/script>/.exec(home())?.[1];
+  assert.ok(json, "the ideas ride along with the page");
+  assert.doesNotMatch(json, /</, "no idea can close the script tag");
+  assert.deepEqual(JSON.parse(json), BAR_IDEAS);
+  const source = new Set([...IDEAS.groups.flatMap(g => g.ideas), ...IDEAS.anyApp]);
+  for (const idea of [...BAR_IDEAS.groups.flatMap(g => g.ideas), ...BAR_IDEAS.any]) assert.ok(source.has(idea), `${idea} isn't in ideas.json`);
+  assert.deepEqual(BAR_IDEAS.any, IDEAS.anyApp);
+  assert.ok(BAR_IDEAS.groups.length >= 10);
+  for (const g of BAR_IDEAS.groups) {
+    assert.match(g.icon, /^[a-z]+$/, g.icon);
+    assert.ok(existsSync(path.join(out, "assets", "img", "apps", `${g.icon}.webp`)), `${g.icon}.webp is missing`);
+    const kind = IDEAS.groups.find(k => k.ideas.includes(g.ideas[0]));
+    assert.match(g.app, new RegExp(kind.match, "i"), `${g.app} shows ideas for /${kind.match}/`);
+  }
+  // A JSON string that tries to end the script tag is escaped.
+  const evil = JSON.stringify({ x: "</script><img src=x onerror=alert(1)>" }).replace(/</g, "\\u003c");
+  assert.doesNotMatch(evil, /<\/script/i);
+  assert.deepEqual(JSON.parse(evil), { x: "</script><img src=x onerror=alert(1)>" });
 });
 
 test("each kind of app has a heading and app names that match its list in ideas.json", () => {
@@ -283,7 +316,6 @@ test("each kind of app has a heading and app names that match its list in ideas.
     for (const app of groups[i].apps) assert.ok(match.test(app), `${app} must match /${g.match}/`);
   });
   assert.equal(new Set(KINDS.map(k => k.label)).size, KINDS.length, "headings differ");
-  // A new kind of app in ideas.json can't go out without a heading, and a heading needs ideas.
   assert.throws(() => ideaGroups({ ...IDEAS, groups: [...IDEAS.groups, { match: "blender", ideas: ["x"] }] }), /blender.*exactly 1 heading/);
   assert.throws(() => ideaGroups({ ...IDEAS, groups: IDEAS.groups.slice(1) }), /no ideas in src\/shared\/ideas.json for Terminals/);
 });
@@ -323,16 +355,146 @@ test("the bar's order shows every idea once, changes app every time, and starts 
 });
 
 test("the typing is hidden from screen readers, runs only on the home page, and only writes text", async () => {
-  const section = ideasSection();
-  assert.match(section, /<div class="ideas-bar" data-ideas-bar aria-hidden="true">/);
-  assert.match(section, /<figcaption class="visually-hidden">[^<]+<\/figcaption>/, "a fixed label instead of the letters");
-  assert.match(html["index.html"], /<script type="module" src="\/assets\/ideas\.js\?v=[0-9a-f]{10}"><\/script>/);
-  for (const p of PAGES.filter(p => p !== "index.html")) assert.doesNotMatch(html[p], /ideas\.js/, p);
+  const hero = heroOf();
+  assert.match(hero, /<div class="ideas-bar" data-ideas-bar aria-hidden="true">/);
+  assert.match(hero, /<figcaption class="visually-hidden">[^<]+<\/figcaption>/, "a fixed label instead of the letters");
+  assert.match(home(), /<script type="module" src="\/assets\/ideas\.js\?v=[0-9a-f]{10}"><\/script>/);
+  for (const p of PAGES.filter(p => p !== "index.html")) assert.doesNotMatch(html[p], /ideas\.js|scenes\.js/, p);
   const js = await fs.readFile(path.join(out, "assets", "ideas.js"), "utf8");
   assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
   assert.match(js, /IntersectionObserver/);
   assert.match(js, /visibilitychange/);
   assert.match(js, /prefers-reduced-motion/);
+  assert.match(js, /setAttribute\("src", `\/assets\/img\/apps\/\$\{/, "the icon only ever points at our own app icons");
   const css = await fs.readFile(path.join(out, "assets", "site.css"), "utf8");
   assert.match(css, /\.ideas-box \{[^}]*height: calc\(/, "the box has a fixed height, so the page doesn't move as it types");
+});
+
+// The demos: looping scenes, each with one line under it.
+
+const DEMO_IDS = ["zoom", "messages", "stardew", "ghostty", "spotify"];
+const demoOf = id => /<figure class="demo" id="demo-[^"]+">[\s\S]*?<\/figure>/g;
+
+test("each demo is a scene screen readers skip, with a caption they read", () => {
+  const figures = [...home().matchAll(demoOf())].map(m => m[0]);
+  assert.deepEqual(figures.map(f => /id="demo-([^"]+)"/.exec(f)[1]), DEMO_IDS);
+  for (const f of figures) {
+    assert.match(f, /<div class="scene scene-[a-z]+" data-scene data-steps="(\d+,)+\d+" aria-hidden="true">/);
+    assert.match(f, /<span class="demo-caption">[^<]{10,}<\/span>/);
+    assert.match(f, /<span class="visually-hidden">[^<]{20,}<\/span>/, "what happens, in words");
+  }
+  assert.match(home(), /Zoom thinks I speak Japanese\./);
+  assert.match(home(), /iMessage translated the bubble\./);
+  assert.match(home(), /<script type="module" src="\/assets\/scenes\.js\?v=[0-9a-f]{10}"><\/script>/);
+  for (const m of home().matchAll(/<img class="app-icon" src="([^"]+)"/g)) assert.ok(existsSync(path.join(out, m[1])), m[1]);
+});
+
+test("without the script, each scene shows how it ends", () => {
+  const zoom = [...home().matchAll(demoOf())][0][0];
+  assert.match(zoom, /<p class="on" data-at="4">/, "the last line shows");
+  assert.match(zoom, /class="zoom-tile on" data-at="3-3"|class="zoom-tile" data-at="3-3"/);
+  const steps = 5;
+  assert.equal(finalState('<i data-at="1"></i><i data-at="1-2"></i><i class="a" data-at="4"></i>', steps), '<i class="on" data-at="1"></i><i data-at="1-2"></i><i class="a on" data-at="4"></i>');
+  assert.equal(finalState('<span data-type-at="3" data-text="Hi"></span>', steps), '<span data-type-at="3" data-text="Hi">Hi</span>');
+  assert.equal(finalState('<span data-type-at="3" data-until="3" data-text="Hi"></span>', steps), '<span data-type-at="3" data-until="3" data-text="Hi"></span>', "typing that clears stays clear");
+  assert.equal(finalState('<b data-count-at="3" data-from="5" data-to="1200">5</b>', steps), '<b data-count-at="3" data-from="5" data-to="1200">1,200</b>');
+  assert.equal(finalState('<b data-by-step="a|b|c"></b>', steps), '<b data-by-step="a|b|c">c</b>');
+  const stardew = [...home().matchAll(demoOf())][2][0];
+  assert.match(stardew, />999,999</);
+});
+
+// A small stand-in for the page, enough for scenes.js: elements with
+// attributes, classes and text, and timers we move by hand.
+function fakeScene(steps, children) {
+  const make = attrs => {
+    const el = { attrs: { ...attrs }, textContent: "", classes: new Set(),
+      getAttribute: k => (k in el.attrs ? el.attrs[k] : null), hasAttribute: k => k in el.attrs,
+      setAttribute: (k, v) => { el.attrs[k] = String(v); } };
+    el.classList = { toggle: (c, on) => (on ? el.classes.add(c) : el.classes.delete(c)), add: c => el.classes.add(c), remove: c => el.classes.delete(c) };
+    return el;
+  };
+  const root = make({ "data-steps": steps });
+  const kids = children.map(make);
+  root.querySelectorAll = sel => kids.filter(k => k.hasAttribute(sel.slice(1, -1)));
+  let now = 0; let id = 0; const timers = new Map();
+  const clock = {
+    setTimer: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
+    clearTimer: t => timers.delete(t),
+    tick(ms) { const end = now + ms; for (;;) { const due = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0]; if (!due) break; timers.delete(due[0]); now = due[1].at; due[1].fn(); } now = end; },
+    pending: () => timers.size,
+  };
+  return { root, kids, clock };
+}
+
+test("a scene plays its steps, types, counts, loops, and stops when paused", () => {
+  const { root, kids: [shown, range, typed, counted, byStep], clock } = fakeScene("100,100,2000", [
+    { "data-at": "1" }, { "data-at": "0-1" }, { "data-type-at": "1", "data-until": "1", "data-text": "abc" },
+    { "data-count-at": "2", "data-from": "0", "data-to": "5000" }, { "data-by-step": "x|y|z" },
+  ]);
+  const scene = createScene(root, clock);
+  scene.play();
+  assert.equal(scene.step, 0);
+  assert.ok(!shown.classes.has("on") && range.classes.has("on"));
+  assert.equal(byStep.textContent, "x");
+  clock.tick(100);
+  assert.equal(scene.step, 1);
+  assert.ok(shown.classes.has("on") && range.classes.has("on"));
+  clock.tick(60);
+  assert.ok(typed.textContent.length > 0 && typed.textContent.length < 3, "it types letter by letter");
+  clock.tick(40);
+  assert.equal(scene.step, 2);
+  assert.equal(typed.textContent, "", "typing clears after data-until");
+  assert.ok(!range.classes.has("on"));
+  clock.tick(500);
+  assert.ok(Number(counted.textContent.replace(/,/g, "")) > 0 && counted.textContent !== "5,000", "it counts up");
+  clock.tick(700);
+  assert.equal(counted.textContent, "5,000");
+  assert.equal(byStep.textContent, "z");
+  clock.tick(1300);
+  assert.equal(root.attrs["data-step"], "0", "it loops back to the start");
+  assert.equal(counted.textContent, "0");
+  scene.pause();
+  assert.equal(clock.pending(), 0, "nothing runs while paused");
+  const at = scene.step;
+  clock.tick(10_000);
+  assert.equal(scene.step, at);
+  scene.play(); scene.play();
+  clock.tick(100);
+  assert.equal(scene.step, at + 1, "playing twice doesn't double the speed");
+});
+
+test("typing left over from one step never writes into the next", () => {
+  const { root, kids: [typed], clock } = fakeScene("50,50,50", [{ "data-type-at": "1", "data-until": "1", "data-text": "a long line that takes a while" }]);
+  const scene = createScene(root, clock);
+  scene.play();
+  clock.tick(120);
+  assert.equal(scene.step, 2);
+  assert.equal(typed.textContent, "");
+  clock.tick(25);
+  assert.equal(typed.textContent, "", "the rest of the letters were cancelled");
+});
+
+test("with reduced motion a scene shows its last step and stays", () => {
+  const { root, kids: [last, counted], clock } = fakeScene("100,100,100", [{ "data-at": "2" }, { "data-count-at": "2", "data-from": "1", "data-to": "9" }]);
+  const scene = createScene(root, { ...clock, reduced: true });
+  scene.play();
+  assert.equal(scene.step, 2);
+  assert.ok(last.classes.has("on"));
+  assert.equal(counted.textContent, "9");
+  assert.equal(clock.pending(), 0);
+  // A scene without steps does nothing.
+  const empty = fakeScene("", []);
+  createScene(empty.root, empty.clock).play();
+  assert.equal(empty.clock.pending(), 0);
+});
+
+test("the scenes only write text, pause off screen and in a hidden tab, and keep their size", async () => {
+  const js = await fs.readFile(path.join(out, "assets", "scenes.js"), "utf8");
+  assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
+  assert.match(js, /IntersectionObserver/);
+  assert.match(js, /visibilitychange/);
+  assert.match(js, /prefers-reduced-motion/);
+  const css = await fs.readFile(path.join(out, "assets", "site.css"), "utf8");
+  assert.match(css, /\.scene \{[^}]*height: \d+px/, "a scene has a fixed height, so the page doesn't move as it plays");
+  assert.match(css, /prefers-reduced-motion: reduce/);
 });
