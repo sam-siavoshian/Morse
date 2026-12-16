@@ -18,6 +18,10 @@ version number with the date when you cut a release.
   without an admin password and without macOS or Windows asking for
   permission to open it. "Or with your agent" on the site copies a request
   you can paste into Claude Code, Codex or Cursor.
+- **The install command works while a new version is still building.** If
+  the newest release doesn't have your computer's file yet, the command
+  installs the newest one that does, instead of failing. When there's none
+  yet, it says so, rather than telling you to check your connection.
 - **Macs update themselves too.** Morse now installs its own updates on a
   Mac, the way it already did on Windows and Linux: it downloads the new
   version in the background, checks it, and swaps it in when you quit or
