@@ -45,13 +45,12 @@
 
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import { authorizeTarget, screenPart } from "../boundaries.js";
 import { BrowserConnection, targetInfo } from "./transport.js";
 import { discoverEndpoint, versionAt } from "./discovery.js";
 import { runNowSource, onNewDocumentSource, offSource, DISPOSE_SOURCE } from "./kit.js";
 import { createBackendBridge } from "./backend-bridge.js";
 import { createProgramBridge, PROGRAM_ACTIONS } from "./program-bridge.js";
-import { classify, writableUrl, normalizeWhere, reachesNewPages, matches, urlMatches, globsSource, screenCode, primaryTarget, resolvePageRef, PROTECTED_PAGE, SECURITY_PAGE } from "./pages.js";
+import { classify, writableUrl, normalizeWhere, reachesNewPages, matches, urlMatches, globsSource, screenCode, primaryTarget, resolvePageRef, PROTECTED_PAGE } from "./pages.js";
 import { createProgram } from "./program.js";
 import { Worker } from "node:worker_threads";
 import { TOO_SLOW, SCAN_MAX } from "./regex-scan.js";
@@ -62,7 +61,7 @@ export const name = "web";
 
 const PAGE_TYPES = new Set(["page", "webview"]);
 // Where no part ever runs (pages.js): the guard every registered part carries.
-const BLOCK = [PROTECTED_PAGE.source, SECURITY_PAGE.source, "^devtools:"].join("|");
+const BLOCK = PROTECTED_PAGE.source;
 
 // Whether this target has a Chromium renderer we could reach at all.
 export function isChromium(target, platform = target?.platform || process.platform) {
@@ -77,8 +76,6 @@ export function isChromium(target, platform = target?.platform || process.platfo
 
 export async function probe(target, opts = {}) {
   if (!isChromium(target)) return { ok: false, reason: "not a Chromium-family app (no renderer to reach)" };
-  const gate = authorizeTarget(target);
-  if (!gate.ok) return { ok: false, reason: gate.reason };
   const ep = await discoverEndpoint(target, opts);
   if (ep.ok) return { ok: true, reason: `reachable via ${ep.how}` };
   return { ok: false, reason: ep.reason, needsRelaunch: true, relaunch: ep.relaunch };
@@ -93,8 +90,6 @@ const PAUSE_BUDGET_MS = 1500; // how long a new page may be held while Morse set
 // opts.features: features allowed from the start.
 // opts.pickPage: (pages, target) => page, to override which page is current.
 export async function attach(target, opts = {}) {
-  const gate = authorizeTarget(target);
-  if (!gate.ok) throw new Error(`web adapter refused: ${gate.reason}`);
   let ep = opts.endpoint || null;
   if (!ep) {
     ep = await discoverEndpoint(target, opts);
@@ -217,7 +212,7 @@ export async function attach(target, opts = {}) {
   // The page the person looks at may call granted features; any other page
   // only while a part of Morse's is installed on it.
   function backendRefusal(p) {
-    if (p.info.url && !writableUrl(p.info.url)) return classify(p.info).why || "Morse doesn't work on this page.";
+    if (p.info.url && !writableUrl(p.info.url)) return classify(p.info).why || "this page has no document to change";
     if (p.id === current) return null;
     for (const rec of parts.values()) if (rec.on.has(p.id)) return null;
     return "Morse has no part on this page, so it may not call the Morse Backend.";
@@ -329,8 +324,6 @@ export async function attach(target, opts = {}) {
 
   async function applyPart(part) {
     alive();
-    const screen = screenPart(part);
-    if (!screen.ok) throw new Error(screen.reason);
     const bodies = normalize(part);
     if (!bodies.length) throw new Error("a web part needs css or js");
     const where = normalizeWhere(part.where);
@@ -347,7 +340,7 @@ export async function attach(target, opts = {}) {
       targets = [p];
     } else {
       const wins = where.window != null ? new Map(await Promise.all(pageList().map(async p => [p.id, (await windowOf(p.id))?.windowId ?? null]))) : new Map();
-      // Pages Morse won't change aren't touched at all (not even set up); the
+      // Password and security pages aren't touched at all (not even set up); the
       // guard keeps the part off them if another page navigates there.
       targets = pageList().filter(p => classify(p.info).access === "write" && matches(where, p, { current, windowOf: id => wins.get(id) ?? null }));
     }

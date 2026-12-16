@@ -2,7 +2,7 @@
 // ship with it. Each runs only on macOS (CI: macos-latest) and skips
 // elsewhere; on macOS a test skips only when the OS withholds what it needs
 // (Accessibility for System Events, a debugger's rights for Frida), and says
-// exactly that. Nothing here changes an OS protection: no SIP, no TCC edits.
+// exactly that. Nothing here changes an OS protection.
 //
 //   targets   classify real .apps (TextEdit, Calculator, Safari): bundle facts,
 //             codesign (hardened runtime, team, authority), SIP; a running app
@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 
 import { classify, fromPid, list, find } from "../../src/targets/index.js";
 import { isSipProtected } from "../../src/targets/signing.js";
-import { assess } from "../../src/adapters/boundaries.js";
+import { computeCapabilities } from "../../src/targets/capabilities.js";
 import * as ax from "../../src/adapters/ui/ax.js";
 import * as web from "../../src/adapters/web/index.js";
 import { paths } from "../../src/shared/paths.js";
@@ -40,8 +40,6 @@ import { waitFor, exec, processes, browserPid, playwrightChromium, note, sleep }
 
 const MAC = process.platform === "darwin";
 const skip = !MAC && "macOS only";
-// The verdicts below are about the binary; the pid in them is a placeholder.
-const NO_LIVE = { liveOwner: () => null };
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APPS = {
   TextEdit: "/System/Applications/TextEdit.app",
@@ -80,23 +78,24 @@ for (const [name, bundle] of Object.entries(APPS)) {
     assert.match(c.signing.authority || "", /Software Signing|Apple/);
     assert.equal(c.signing.sip, true, "a system app is SIP-protected");
     assert.equal(isSipProtected(c.exe), true);
-    // and what that means: ui yes, native no, whatever the request
-    const v = assess({ pid: 1, exe: c.exe, platform: "darwin", signing: c.signing, owner: { isCurrentUser: true } }, NO_LIVE);
-    assert.equal(v.attachable, false);
+    const v = computeCapabilities({ format: c.format, platform: "darwin", signing: c.signing, owner: { isCurrentUser: true } });
+    const blocked = c.signing.hardened === true && c.signing.getTaskAllow !== true;
+    assert.equal(v.native.ok, !blocked, v.native.reason);
+    assert.equal(v.ui.ok, true);
   });
 }
 
-test("macOS: Morse reads whether SIP is on, and leaves system apps alone either way", { skip }, async (t) => {
+test("macOS: Morse reads whether SIP is on", { skip }, async (t) => {
   const out = await exec("csrutil", ["status"]);
   const text = String(typeof out === "string" ? out : `${out.stdout}${out.stderr}`).trim();
   note(t, "csrutil", text);
   const on = /status:\s*enabled/i.test(text) ? true : /status:\s*disabled/i.test(text) ? false : null;
   const c = classify(APPS.TextEdit);
   assert.equal(c.signing.sipEnabled, on, "signing.sipEnabled is what csrutil says");
-  const target = { pid: 1, exe: c.exe, platform: "darwin", kind: c.kind, format: c.format, signing: c.signing, owner: { isCurrentUser: true } };
-  const v = assess(target, NO_LIVE);
-  assert.equal(v.attachable, false, "a system app is out of scope whether or not SIP is on");
-  assert.match(v.text, on === false ? /SIP is off on this Mac, but Morse leaves system apps alone/ : /System Integrity Protection/);
+  const target = { platform: "darwin", kind: c.kind, format: c.format, signing: c.signing, owner: { isCurrentUser: true } };
+  const v = computeCapabilities(target);
+  const blocked = c.signing.hardened === true && c.signing.getTaskAllow !== true;
+  assert.equal(v.native.ok, !blocked, v.native.reason);
 });
 
 test("macOS: a running app: fromPid, list, find by name", { skip }, async (t) => {
@@ -152,17 +151,17 @@ test("macOS: a program compiled here: ad-hoc signed and attachable; with the har
   assert.equal(plain.kind, "native");
   assert.equal(plain.signing.sip, false);
   assert.notEqual(plain.signing.hardened, true, "no hardened runtime unless asked for");
-  const vPlain = assess({ pid: 1, exe: b.plain, platform: "darwin", signing: plain.signing, owner: { isCurrentUser: true } }, NO_LIVE);
-  assert.equal(vPlain.attachable, true, vPlain.text);
+  const vPlain = computeCapabilities({ format: plain.format, kind: plain.kind, platform: "darwin", signing: plain.signing, owner: { isCurrentUser: true } });
+  assert.equal(vPlain.native.ok, true, vPlain.native.reason);
   assert.ok(b.hardenedOk, "codesign -o runtime signed the second build");
   const hard = classify(b.hardened);
   note(t, "hardened", hard.signing);
   assert.equal(hard.signing.signed, true);
   assert.equal(hard.signing.hardened, true, "codesign's flags=…(runtime) is read");
   assert.equal(hard.signing.getTaskAllow, false);
-  const vHard = assess({ pid: 1, exe: b.hardened, platform: "darwin", signing: hard.signing, owner: { isCurrentUser: true } }, NO_LIVE);
-  assert.equal(vHard.attachable, false);
-  assert.match(vHard.text, /hardened runtime/);
+  const vHard = computeCapabilities({ format: hard.format, kind: hard.kind, platform: "darwin", signing: hard.signing, owner: { isCurrentUser: true } });
+  assert.equal(vHard.native.ok, false);
+  assert.match(vHard.native.reason, /hardened runtime/);
 });
 
 test("macOS: native adapter attaches to the running program, replaces a function, reverts, detaches", { skip, timeout: 120000 }, async (t) => {

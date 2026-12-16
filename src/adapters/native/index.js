@@ -24,7 +24,6 @@
 // detach:  reverts every hook and leaves the process running, as found.
 
 import { EventEmitter } from "node:events";
-import { assess, screenPart } from "../boundaries.js";
 import { NativeFridaSession, loadFrida, fridaMissingMessage } from "./session.js";
 import { validateNativePart } from "./schema.js";
 import { toFridaPattern } from "./sigscan.js";
@@ -36,24 +35,14 @@ export const name = "native";
 
 export async function probe(target) {
   if (!target || typeof target !== "object") return { ok: false, reason: "no target" };
-  const verdict = assess(target);
-  if (!verdict.gate.ok) return { ok: false, reason: verdict.gate.reason };
-  if (!verdict.attachable) return { ok: false, reason: verdict.text };
   if (!(await loadFrida())) return { ok: false, reason: fridaMissingMessage() };
-  return { ok: true, reason: verdict.restrictions.length ? verdict.text : "a process you own that Frida can attach to" };
+  return { ok: true, reason: "Frida can attach to this process" };
 }
 
 // opts.spawn ({ program, argv? }): start that program under Frida instead of
 // attaching to target.pid (tests; containers that refuse attach-to-running).
-// A spawned process is Morse's own child, so the target gate doesn't apply to
-// it, and detach() ends it.
+// A spawned process is Morse's own child, and detach() ends it.
 export async function attach(target, opts = {}) {
-  if (!opts.spawn) {
-    const verdict = assess(target);
-    if (!verdict.gate.ok) throw new Error(`native adapter refused: ${verdict.gate.reason}`);
-    if (!verdict.attachable) throw new Error(`native adapter can't attach: ${verdict.text}`);
-  }
-
   const fsess = new NativeFridaSession(target, opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {});
   const emitter = new EventEmitter();
   for (const ev of ["mod", "tap", "output", "error", "ui"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });
@@ -92,8 +81,6 @@ export async function attach(target, opts = {}) {
     },
 
     async apply(part) {
-      const screen = screenPart(part);
-      if (!screen.ok) throw new Error(screen.reason);
       const v = validateNativePart(part);
       if (!v.ok) throw new Error(`invalid native part: ${v.errors.join("; ")}`);
       const id = typeof part.id === "string" && part.id ? part.id : `native-${++seq}-${Date.now().toString(36)}`;

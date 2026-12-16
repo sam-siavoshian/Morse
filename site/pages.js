@@ -13,7 +13,7 @@ const cents = v => (v < 1 ? `$${v.toFixed(2)}` : money(v));
 
 const FAQ = [
   ["Which apps does Morse work with?",
-    "Apps on your Mac, Windows or Linux computer. Apps built like web pages inside, such as Slack, Discord, VS Code and Spotify, are the easiest. Other apps can work too. Some apps are protected by your computer's security. Then Morse tells you and stops."],
+    "Apps on your Mac, Windows or Linux computer. Apps built like web pages inside, such as Slack, Discord, VS Code and Spotify, are the easiest. Other apps can work too."],
   ["Do I need to know how to code?",
     "No. You say what you want in plain words. Morse works out how the app is built and writes the feature. It may ask you a question, or ask before a step."],
   ["What is the Morse Backend?",
@@ -27,9 +27,7 @@ const FAQ = [
   ["How do credits work?",
     `Each request uses credits for what the model uses, step by step. 1 credit is ${cents(PRICING.creditValue)}. The bar shows how many you have left. When you run out, the request stops and tells you.`],
   ["Will the app maker mind?",
-    "Morse changes only your copy of the app, on your computer, while it's open. It never edits the app's files and never touches the app maker's servers. If you're not sure an app allows changes, check its terms."],
-  ["What won't Morse do?",
-    "Morse works only on your own apps, on your own computer. It does not get around DRM, licence checks, paywalls, anti-cheat or your computer's security. It never touches the app maker's servers. If something like that blocks a change, Morse tells you and stops."],
+    "Morse changes your copy of the app, on your computer, while it's open."],
 ];
 
 // The install command, with Copy, a Mac and Linux / Windows switch, and "Or
@@ -229,29 +227,17 @@ ${DARES.map(([tag, ask, what]) => `      <li class="dare"><span class="dare-tag"
   </div>
 </section>
 
-<section class="section section-alt" id="limits" aria-labelledby="limits-title">
+<section class="section section-alt" id="yours" aria-labelledby="yours-title">
   <div class="wrap">
     <p class="eyebrow">Your computer</p>
-    <h2 id="limits-title">Your apps, on your computer</h2>
-    <div class="two">
-      <div class="card">
-        <h3>What stays with you</h3>
-        <ul class="ticks">
-          <li>Your features and their data stay on your computer.</li>
-          <li>The Morse Backend runs on your computer, not on ours.</li>
-          <li>Morse changes an app only while it's open. It never edits the app's files.</li>
-          <li>You can turn any feature off, or undo it.</li>
-        </ul>
-      </div>
-      <div class="card">
-        <h3>What Morse won't do</h3>
-        <ul class="crosses">
-          <li>Work on apps that aren't on your own computer.</li>
-          <li>Get around DRM, licence checks, paywalls or anti-cheat.</li>
-          <li>Get around your computer's security protections.</li>
-          <li>Touch the app maker's servers.</li>
-        </ul>
-      </div>
+    <h2 id="yours-title">Your apps, on your computer</h2>
+    <div class="card">
+      <h3>What stays with you</h3>
+      <ul class="ticks">
+        <li>Your features and their data stay on your computer.</li>
+        <li>The Morse Backend runs on your computer, not on ours.</li>
+        <li>You can turn any feature off, or undo it.</li>
+      </ul>
     </div>
   </div>
 </section>

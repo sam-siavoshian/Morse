@@ -89,16 +89,6 @@ and Morse's server isn't online yet.
 
 More: [Privacy policy](docs/legal/privacy.md) and [terms of service](docs/legal/terms.md).
 
-## Limits
-
-- Morse only changes apps you run, on your own computer.
-- It never touches the app company's servers.
-- It won't get around copy protection, licence checks, paid features or
-  anti-cheat. If something like that blocks a change, Morse tells you and
-  stops.
-- It changes the app only while the app is open. It never edits the app's
-  files.
-
 ## License
 
 Copyright (c) 2026 [COMPANY LEGAL NAME]. All rights reserved. Use of Morse is

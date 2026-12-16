@@ -171,7 +171,7 @@ test("runCloud: the app's own limits (src/agent/limits.js) apply in the shared l
   );
 });
 
-test("runCloud: the shared loop's retry on a busy server and its wrap-up note reach the cloud runner too", async () => {
+test("runCloud: the shared loop's retry on a busy server reaches the cloud runner too", async () => {
   let n = 0;
   const bodies = [];
   const f = async (_u, init) => {
@@ -187,8 +187,8 @@ test("runCloud: the shared loop's retry on a busy server and its wrap-up note re
     maxSteps: 12, retryDelaysMs: [5], sleep: async (ms) => { waits.push(ms); } }), (e) => e.code === "steps");
   assert.deepEqual(waits, [5], "the 502 was waited out once");
   assert.equal(bodies[0].step, 0, "and the same step was sent again");
-  const notes = (b) => b.input.filter((i) => i.role === "user" && /steps are left in this run/.test(i.content?.[0]?.text || ""));
-  assert.equal(notes(bodies.at(-1)).length, 1, "told to wrap up, once");
+  const notes = (b) => (b.input || []).filter((i) => i.role === "user" && /steps are left in this run/.test(i.content?.[0]?.text || ""));
+  assert.equal(bodies.some((b) => notes(b).length), false);
 });
 
 // Helpers through Morse's server, end to end: the app says the role, the server

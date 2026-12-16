@@ -214,23 +214,14 @@ test("runOpenAI: running out of steps hands back the conversation so far", async
   assert.equal(results.length, 2, "both tool results are kept for the follow-up");
 });
 
-// Seen for real: a run spent its last steps on extras and ended with "used all
-// 60 steps" although its feature already worked. A few steps before the end the
-// agent is told to settle on a working preview and finish.
-test("runOpenAI: near the end of its steps the agent is told to wrap up, once", async () => {
-  const { wrapUpAt, budgetNote } = await import("../../src/agent/runners/openai.js");
+test("runOpenAI: the loop does not tell the agent to stop early for a step budget", async () => {
   const dir = await tmp();
   const step = { status: "completed", output: [{ type: "function_call", call_id: "c", name: "report", arguments: "{}" }] };
   const bodies = [];
-  await runOpenAI({ handlers: { report: async () => ({}) }, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", maxSteps: 30,
+  await runOpenAI({ handlers: { report: async () => ({}) }, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", maxSteps: 6,
     fetch: async (_u, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, status: 200, text: async () => JSON.stringify(step) }; } }).catch(() => {});
-  assert.equal(wrapUpAt(30), 5);
-  assert.equal(wrapUpAt(60), 10);
-  assert.equal(wrapUpAt(6), 2);
   const notes = (b) => b.input.filter((i) => i.role === "user" && /steps are left in this run/.test(i.content?.[0]?.text || ""));
-  assert.equal(notes(bodies.at(-1)).length, 1, "said once");
-  assert.equal(bodies.findIndex((b) => notes(b).length), 30 - 5, "with five steps to go");
-  assert.match(budgetNote(5), /\[Morse\] 5 steps are left[\s\S]*mod_preview with all its parts[\s\S]*end with your short summary/);
+  assert.equal(bodies.some((b) => notes(b).length), false);
 });
 
 test("detect: usable with a key or a Morse models server, not otherwise", async () => {

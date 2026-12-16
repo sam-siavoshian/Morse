@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- Morse tries the request you make. It stops when a tool is missing, the input is wrong, or the page is a password or payment page.
+
 ### Getting Morse
 
 - **Install with one command.** On a Mac or Linux, `curl -fsSL

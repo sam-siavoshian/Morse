@@ -226,7 +226,7 @@ export async function discoverEndpoint(target, opts = {}) {
     ok: false,
     needsRelaunch: true,
     relaunch: buildRelaunch(target, { cmd, argv, port: opts.relaunchPort || await pickFreePort() }),
-    reason: "This app isn't exposing a local debugging endpoint, and Morse won't change its files to add one. Morse can reopen it once with a local debugging port; that's your choice.",
+    reason: "This app isn't exposing a local debugging endpoint. Morse can reopen it once with a local debugging port; that's your choice.",
   };
 }
 

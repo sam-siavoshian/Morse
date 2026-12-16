@@ -1,8 +1,8 @@
 // The host-side (Node) Frida runner for the native adapter.
 //
-// Attaches to a user-owned process the boundaries gate approved, loads the
-// agent (agent.js) into it, and drives inspect / apply / revert / detach over
-// Frida's rpc. It never patches files, re-signs or elevates.
+// Attaches to a process, loads the agent (agent.js) into it, and drives
+// inspect / apply / revert / detach over Frida's rpc. It never patches files
+// or elevates.
 //
 // `frida` is an OPTIONAL dependency, imported on first use. Absent ⇒ a clean
 // diagnostic, never a throw at import time.

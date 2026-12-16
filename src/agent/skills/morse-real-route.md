@@ -25,9 +25,6 @@ colours, its empty and loading states.
    pass everything else through untouched.
 4. Tell the app its data changed (invalidate its query cache key, or emit the
    event it listens for), so the view redraws now.
-5. Never answer for the vendor's servers in a way that unlocks what the
-   person hasn't paid for. You add data the app lacks; you don't change what
-   it charges for (Boundaries).
 
 Draw your own element only for something the app has no view for at all, and
 then build it from the app's own classes and CSS variables so it looks native.

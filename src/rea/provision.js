@@ -103,7 +103,7 @@ export async function ensureRea({ cwd = process.cwd(), env = process.env, timeou
   const present = engines.filter(e => e.available).map(e => e.id);
   const diagnostics = [];
   if (!present.length) {
-    diagnostics.push("No decompiler is set up for REA (Ghidra, Hopper, IDA or Kuna). REA still reads static facts — headers, exports, imports, hardening, Electron/JS graphs, .NET metadata — but not function boundaries or pseudocode. Install one and point REA at it (e.g. GHIDRA_INSTALL_DIR); Morse won't install it for you.");
+    diagnostics.push("No decompiler is set up for REA (Ghidra, Hopper, IDA or Kuna). REA still reads static facts — headers, exports, imports, hardening, Electron/JS graphs, .NET metadata — but not function boundaries or pseudocode. Install one and point REA at it (e.g. GHIDRA_INSTALL_DIR).");
   }
   for (const e of engines) if (!e.available && e.remediation) diagnostics.push(`${e.id}: ${e.remediation}`);
 

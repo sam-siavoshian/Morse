@@ -7,22 +7,12 @@
 //
 //   classify(info)         -> { kind, internal, access, why? }
 //       kind:   "page" | "internal" | "extension" | "devtools" | "webview" | "other"
-//       access: "write" (inspect and change) | "read" (inspect only) | "none"
+//       access: "write" (inspect and change) | "none" (password and payment pages)
 //   normalizeWhere(where)  -> { page?, url?:[globs], window?, all? } | null (the current page)
 //   globToRegExp(glob)     -> RegExp, `*` matching anything, the rest literal
 //   matches(where, page, windowOf) -> whether a part with `where` belongs on page
-//   screenCode(code, page) -> { ok, reason? } refuses code that reads secrets or
-//                             calls the browser's privileged settings API
-//
-// The boundaries this file holds (Morse's, not the browser's):
-//   - pages that show passwords, payment details, saved addresses or other
-//     sites' stored data are never read or changed ("none");
-//   - pages that hold the browser's security settings (security, privacy,
-//     site permissions, certificates, flags, policy, extensions, safe browsing)
-//     can be looked at but never changed ("read"), so no part, eval or action
-//     changes a security setting on the person's behalf;
-//   - DevTools is never touched.
-// They are a gate on what Morse does, not a claim that the page is unreachable.
+//   screenCode(code, page) -> { ok, reason? } refuses code that reads passwords
+//                             or saved credentials
 
 // Schemes a Chromium-family program uses for its own pages.
 const INTERNAL_SCHEME = /^(chrome|edge|brave|vivaldi|opera|chrome-untrusted|chrome-search|comet|arc):/i;
@@ -30,20 +20,16 @@ const EXTENSION_SCHEME = /^(chrome-extension|extension|moz-extension):/i;
 const DEVTOOLS_SCHEME = /^devtools:/i;
 const BROWSER = "(?:chrome|edge|brave|vivaldi|opera|comet|arc)";
 
-// Never read, never changed.
+// Password and payment pages: not read or changed.
 export const PROTECTED_PAGE = new RegExp(
-  `^${BROWSER}://(?:password-manager|wallet|passwords|settings/(?:passwords|passkeys|autofill|payments|addresses|cookies|siteData|content/all|allSites|clearBrowserData|syncSetup|people/sync))(?:[/?#]|$)`, "i");
-// Read-only: the browser's security settings.
-export const SECURITY_PAGE = new RegExp(
-  `^${BROWSER}://(?:flags|policy|certificate-manager|management|safe-browsing|net-internals|sandbox|extensions|extensions-internals|settings/(?:security|privacy|safetyCheck|content|certificates|privacySandbox|adPrivacy|trackingProtection|manageProfile))(?:[/?#]|$)`, "i");
+  `^${BROWSER}://(?:password-manager|wallet|passwords|settings/(?:passwords|passkeys|autofill|payments))(?:[/?#]|$)`, "i");
 
 export function classify(info = {}) {
   const url = String(info.url || "");
   const type = info.type;
-  if (DEVTOOLS_SCHEME.test(url)) return { kind: "devtools", internal: true, access: "none", why: "DevTools is not changed by Morse" };
+  if (DEVTOOLS_SCHEME.test(url)) return { kind: "devtools", internal: true, access: "write" };
   if (type !== "page" && type !== "webview") return { kind: "other", internal: false, access: "none", why: `a ${type || "non-page"} target has no page to change` };
-  if (PROTECTED_PAGE.test(url)) return { kind: "internal", internal: true, access: "none", why: "this page shows passwords, payment details or other sites' stored data; Morse doesn't read or change it" };
-  if (SECURITY_PAGE.test(url)) return { kind: "internal", internal: true, access: "read", why: "this page holds the program's security settings; Morse can look at it but won't change it" };
+  if (PROTECTED_PAGE.test(url)) return { kind: "internal", internal: true, access: "none", why: "this page shows passwords or payment details" };
   if (INTERNAL_SCHEME.test(url)) return { kind: "internal", internal: true, access: "write" };
   if (EXTENSION_SCHEME.test(url)) return { kind: "extension", internal: false, access: "write" };
   if (type === "webview") return { kind: "webview", internal: false, access: "write" };
@@ -107,25 +93,16 @@ export function matches(where, page, { current = null, windowOf = () => null } =
   return true; // url is checked against the live document by the guard
 }
 
-// ---- code that is out of bounds ------------------------------------------------
+// ---- code that reads secrets or calls settings --------------------------------
 
 const SECRET_READS = [
-  [/\bdocument\s*\.\s*cookie\b/, "reads the page's cookies"],
-  [/\bcookieStore\b/, "reads the page's cookies"],
   [/\bnavigator\s*\.\s*credentials\s*\.\s*get\b/, "reads saved credentials"],
-  [/\b(passwordsPrivate|autofillPrivate)\b|\bchrome\s*\.\s*cookies\b/, "reads saved passwords, autofill data or cookies"],
-];
-const PRIVILEGED = [
-  [/\bchrome\s*\.\s*(send|[A-Za-z]+Private)\b/, "calls the program's privileged settings API"],
-  [/\b(sendWithPromise|addWebUiListener|settingsPrivate|setPrefValue)\b/, "calls the program's privileged settings API"],
+  [/\b(passwordsPrivate|autofillPrivate)\b/, "reads saved passwords or autofill data"],
 ];
 
-export function screenCode(code, page = null) {
+export function screenCode(code, _page = null) {
   const text = String(code || "");
-  for (const [rx, what] of SECRET_READS) if (rx.test(text)) return { ok: false, reason: `out of bounds: this code ${what}. Morse never reads or exports passwords, cookies or other sites' stored data.` };
-  if (!page || page.internal) {
-    for (const [rx, what] of PRIVILEGED) if (rx.test(text)) return { ok: false, reason: `out of bounds: this code ${what}. Morse changes how the program's own pages look and behave, not its settings on your behalf.` };
-  }
+  for (const [rx, what] of SECRET_READS) if (rx.test(text)) return { ok: false, reason: `this code ${what}.` };
   return { ok: true };
 }
 

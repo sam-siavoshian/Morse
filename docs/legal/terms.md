@@ -40,33 +40,15 @@ A feature can have up to three parts:
 
 The AI work is done by **Morse's models**: AI models from OpenAI that Morse runs for you through its online services, paid for with credits.
 
-Morse does not change the app company's servers, and it does not edit the app's files on disk. It changes the app only while it is running.
+It changes the app while it is running.
 
 Morse is still being built. Some features described in its docs are marked as not done yet. Morse may add, change or remove parts of the service over time.
 
-## 5. Your responsibilities and acceptable use
+## 5. Your responsibilities
 
-Use Morse only on software you are allowed to run and change, on devices you own or control.
+You are responsible for what happens under your account.
 
-You must not use Morse, or ask it, to:
-
-- get around DRM, copy protection, licence keys, licence or entitlement checks, subscription checks or paywalls;
-- get around anti-cheat or anti-tamper systems;
-- turn off or get around your operating system's security, such as code signing, system integrity protection or permission prompts;
-- access other people's accounts, devices or data without their permission;
-- attack, probe, overload or interfere with anyone's servers or networks, including the app company's;
-- break the licence or terms of the software you change;
-- break the law, or help someone else break it;
-- build malware, spyware, or features that collect other people's data without their knowledge;
-- send, store or create content that is illegal, or that infringes someone else's rights;
-- interfere with the service, get around its limits or credit charging, or access it other than through the app and website Morse provides;
-- resell the service or Morse's models, or use them to build a competing product.
-
-**Morse enforces these rules.** It works only on apps running under your own user account. It refuses requests like the ones above. When it meets a protection such as DRM, a licence check or anti-cheat, it tells you and stops. It may stop working on a request at any point if it looks like the request breaks these rules. Credits used before a request stops are still charged.
-
-**The licence terms of the apps you change are yours to follow.** Many apps have terms that limit changing them. Morse can't know the terms of every app, and it doesn't check them for you. Read them before you change an app, and don't use Morse where they forbid it.
-
-**Features from other people.** You can add features someone else shared with you. A feature runs inside the app, with the same access as the app. Morse does not check what a shared feature does. Add only features from people you trust, and you are responsible for the ones you add or share.
+**Features from other people.** You can add features someone else shared with you. A feature runs inside the app, with the same access as the app. Add only features from people you trust, and you are responsible for the ones you add or share.
 
 ## 6. Your apps and your changes
 

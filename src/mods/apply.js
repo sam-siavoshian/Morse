@@ -29,7 +29,6 @@
 // retries what didn't revert the first time.
 
 import { validateMod, adapterForPart } from "./schema.js";
-import { screenPart } from "../adapters/boundaries.js";
 import { applyBackendPart } from "./backend.js";
 
 const STATE = Symbol("morse.tx");
@@ -39,8 +38,6 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
     const v = validateMod(mod);
     if (!v.ok) return { ok: false, error: `invalid mod: ${[...v.errors, ...v.partErrors.map(p => `part ${p.index}: ${p.errors.join(", ")}`)].join("; ")}` };
   }
-  const modScreen = screenPart({ intent: mod.intent, title: mod.title, request: mod.request, description: mod.description });
-  if (!modScreen.ok) return { ok: false, error: modScreen.reason };
 
   const tx = { ok: true, mod, parts: [], backend: [], program: [] };
   Object.defineProperty(tx, STATE, { value: { sessions, releases: [] } });
@@ -49,8 +46,6 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
 
   for (const { part, index } of order) {
     try {
-      const screen = screenPart(part);
-      if (!screen.ok) throw new Error(screen.reason);
       if (part.kind === "backend") {
         const { feature, endpoint } = await applyBackendPart(part, backend);
         tx.backend.push({ index, feature });

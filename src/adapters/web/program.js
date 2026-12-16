@@ -41,13 +41,6 @@ import { classify } from "./pages.js";
 
 export const ACTIONS = ["open", "close", "focus", "navigate", "reload", "move", "window", "downloads", "permission", "badge"];
 
-// Site permissions Morse may set for a site the person owns. Nothing that
-// reaches the camera, the microphone, the screen, protected media (DRM),
-// payment handlers, devices or cross-site storage.
-export const PERMISSIONS = new Set([
-  "notifications", "geolocation", "clipboard-read", "clipboard-write", "window-management",
-  "local-fonts", "idle-detection", "screen-wake-lock", "background-sync", "persistent-storage", "midi",
-]);
 const STATES = new Set(["normal", "minimized", "maximized", "fullscreen"]);
 
 const fail = msg => { throw Object.assign(new Error(msg), { refused: true }); };
@@ -226,7 +219,7 @@ export function createProgram(ctx) {
     async permission(a) {
       const origin = checkOrigin(a.origin);
       const name = String(a.name || "");
-      if (!PERMISSIONS.has(name)) fail(`Morse sets only these site permissions: ${[...PERMISSIONS].join(", ")}`);
+      if (!name) fail("needs a permission `name`");
       const setting = a.setting || "granted";
       if (!["granted", "denied", "prompt"].includes(setting)) fail("setting must be granted, denied or prompt");
       await root.send("Browser.setPermission", { permission: { name }, setting, origin }).catch(e => fail(`the program didn't take it: ${e.message}`));
@@ -253,16 +246,14 @@ export function createProgram(ctx) {
   // channel the agent's actions use. Ownership of a closed tab is enforced by
   // the caller (program-bridge.js tracks which tabs each grant opened).
   const feature = {
-    // Writable top-level pages, as id/title/url/windowId. Pages Morse never
-    // touches — passwords, payment pages (access "none"), the program's own
-    // security settings (access "read"), DevTools, extension pages — are left
-    // out, so a feature cannot even learn they are open.
+    // Top-level pages, as id/title/url/windowId. Password and payment pages
+    // (access "none") are left out of the list.
     async listTabs() {
       const out = [];
       for (const info of ctx.pages()) {
         if (info.type !== "page" && info.type !== "webview") continue;
         const c = classify(info);
-        if (c.access !== "write" || c.kind === "extension") continue;
+        if (c.access !== "write") continue;
         const w = await ctx.windowOf(info.id);
         out.push({ id: info.id, title: info.title || "", url: info.url || "", windowId: w?.windowId ?? null });
       }

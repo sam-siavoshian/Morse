@@ -153,8 +153,8 @@ export const TOOL_DEFS = [
     description:
       "Every page the program shows and the windows they are in: tabs, other windows, <webview>s and the program's own " +
       "pages (for a browser: settings, new tab, history, downloads…). Each page has an id, url, title, window, kind " +
-      "(page, internal, extension, webview, devtools) and access: write (can be read and changed), read (look only: the " +
-      "program's security settings) or none (passwords, payment details, other sites' data: never touched). Read-only.",
+      "(page, internal, extension, webview, devtools) and access: write (can be read and changed) or none " +
+      "(password and payment pages). Read-only.",
     inputSchema: obj({}),
   },
   {

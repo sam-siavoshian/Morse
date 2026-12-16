@@ -27,8 +27,7 @@ test("a step: the server adds Morse's instructions and tools, calls the model, c
   assert.equal(sent.instructions, undefined);
   assert.equal(sent.input[0].role, "developer");
   assert.equal(sent.input[0].content[0].text, instructionsText(briefingContext(body.context)));
-  assert.match(sent.input[0].content[0].text, /## Boundaries — these are firm/);
-  assert.match(sent.input[0].content[0].text, /No DRM, licensing, entitlement/);
+  assert.match(sent.input[0].content[0].text, /You are working inside Morse/);
   assert.deepEqual(sent.input.slice(1), body.input);
   assert.deepEqual(sent.tools, stepTools("main"), "Morse's tools, retrieve_context and subagent");
   assert.equal(sent.store, false);
@@ -165,7 +164,7 @@ test("an Abliteration model: its own responder, its documented fields, its price
   const sent = abliteration.bodies[0];
   assert.deepEqual(Object.keys(sent).sort(), ["input", "instructions", "max_output_tokens", "model", "tools"]);
   assert.equal(sent.model, "abliterated-model-large-v2");
-  assert.match(sent.instructions, /## Boundaries — these are firm/);   // Morse's instructions, built here
+  assert.match(sent.instructions, /You are working inside Morse/);   // Morse's instructions, built here
   assert.ok(!sent.input.some((i) => i.role === "developer"));
   assert.ok(!JSON.stringify(sent.input).includes("input_image"));
   const out = parse(res);

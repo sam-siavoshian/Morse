@@ -1,28 +1,25 @@
-// The web adapter's page rules: which pages a part may reach, which pages are
-// out of bounds, and what code is refused. Pure; no browser needed.
+// The web adapter's page rules: which pages a part may reach, and what code
+// is refused. Pure; no browser needed.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classify, normalizeWhere, reachesNewPages, matches, urlMatches, globToRegExp, screenCode, resolvePageRef, primaryTarget } from "../../src/adapters/web/pages.js";
 import { onNewDocumentSource } from "../../src/adapters/web/kit.js";
-import { createProgram, PERMISSIONS } from "../../src/adapters/web/program.js";
+import { createProgram } from "../../src/adapters/web/program.js";
 
-test("classify: websites, the program's own pages, and the ones Morse won't touch", () => {
+test("classify: websites, the program's own pages, and password pages", () => {
   const c = url => classify({ type: "page", url });
   assert.deepEqual([c("https://a.example/").kind, c("https://a.example/").access], ["page", "write"]);
-  for (const u of ["chrome://settings/", "chrome://new-tab-page/", "chrome://history/", "chrome://downloads/", "edge://favorites/", "brave://newtab/"]) {
+  for (const u of ["chrome://settings/", "chrome://new-tab-page/", "chrome://history/", "chrome://downloads/", "edge://favorites/", "brave://newtab/", "chrome://settings/security", "chrome://flags/", "chrome://extensions/"]) {
     assert.deepEqual([c(u).kind, c(u).access], ["internal", "write"], u);
   }
-  for (const u of ["chrome://password-manager/passwords", "chrome://settings/passwords", "chrome://settings/autofill", "chrome://settings/payments", "chrome://settings/content/all", "edge://wallet/", "brave://wallet/"]) {
+  for (const u of ["chrome://password-manager/passwords", "chrome://settings/passwords", "chrome://settings/autofill", "chrome://settings/payments", "edge://wallet/", "brave://wallet/"]) {
     assert.equal(c(u).access, "none", u);
     assert.match(c(u).why, /passwords/);
   }
-  for (const u of ["chrome://settings/security", "chrome://settings/privacy", "chrome://settings/content/camera", "chrome://flags/", "chrome://policy/", "chrome://extensions/", "chrome://certificate-manager/"]) {
-    assert.equal(c(u).access, "read", u);
-  }
-  assert.equal(c("chrome://settings/appearance").access, "write", "the rest of settings can be changed");
+  assert.equal(c("chrome://settings/appearance").access, "write");
   assert.equal(c("chrome://settings/securityx").access, "write", "matches whole path segments only");
-  assert.equal(classify({ type: "page", url: "devtools://devtools/x" }).access, "none");
+  assert.equal(classify({ type: "page", url: "devtools://devtools/x" }).access, "write");
   assert.equal(classify({ type: "service_worker", url: "https://a/" }).access, "none");
   assert.equal(classify({ type: "webview", url: "https://a/" }).kind, "webview");
 });
@@ -56,17 +53,16 @@ test("page refs: an id or a URL pattern; the default page is a website, not an i
   assert.equal(primaryTarget(pages).id, "C");
 });
 
-test("code that reads secrets or drives the program's settings API is refused", () => {
-  for (const code of ["return document.cookie", "document . cookie.split(';')", "await cookieStore.getAll()", "navigator.credentials.get({password:true})", "chrome.passwordsPrivate.getSavedPasswordList()"]) {
+test("code that reads saved passwords or credentials is refused", () => {
+  for (const code of ["navigator.credentials.get({password:true})", "chrome.passwordsPrivate.getSavedPasswordList()", "chrome.autofillPrivate.getAddressList()"]) {
     assert.equal(screenCode(code, { internal: false }).ok, false, code);
   }
-  assert.match(screenCode("chrome.send('setPref', [])", { internal: true }).reason, /privileged settings API/);
-  assert.equal(screenCode("chrome.settingsPrivate.setPref('x', 1)", { internal: true }).ok, false);
-  assert.equal(screenCode("chrome.send('x')", { internal: false }).ok, true, "a website's own `chrome.send` is its business");
+  assert.equal(screenCode("return document.cookie", { internal: true }).ok, true);
+  assert.equal(screenCode("chrome.send('setPref', [])", { internal: true }).ok, true);
   assert.equal(screenCode("morse.css('body{}'); const cookies = 3;", { internal: true }).ok, true);
 });
 
-test("new-document source: guarded by URL and the out-of-bounds pages; idempotent; follows a blank window's next document", () => {
+test("new-document source: guarded by URL and the password-manager pages; idempotent; follows a blank window's next document", () => {
   const src = onNewDocumentSource("p", { kind: "css", css: "x" }, { url: "^https://a/.*$", block: "^chrome://password-manager" });
   assert.match(src, /^if \(globalThis\.top === globalThis\)/);
   assert.match(src, /__morseKit\.has\("p"\)/);
@@ -114,18 +110,18 @@ test("program actions: undo handles, refusals, and only safe site permissions", 
 
   await assert.rejects(prog.act({ kind: "open", url: "javascript:alert(1)" }), /javascript: URL/);
   await assert.rejects(prog.act({ kind: "open", url: "example.com" }), /full URL/);
-  await assert.rejects(prog.act({ kind: "permission", origin: "https://a.example", name: "camera" }), /only these site permissions/);
+  const camera = await prog.act({ kind: "permission", origin: "https://a.example", name: "camera" });
+  assert.equal(camera.name, "camera");
   await assert.rejects(prog.act({ kind: "permission", origin: "https://*.example", name: "notifications" }), /no wildcards/);
   await assert.rejects(prog.act({ kind: "downloads", behavior: "allow", path: "relative/dir" }), /absolute folder/);
   await assert.rejects(prog.act({ kind: "close-everything" }), /unknown program action/);
-  for (const p of ["camera", "microphone", "protected-media-identifier", "display-capture", "storage-access"]) assert.equal(PERMISSIONS.has(p), false, p);
 
   const p1 = await prog.act({ kind: "permission", origin: "https://a.example/path", name: "notifications" });
   assert.equal(p1.origin, "https://a.example");
   const p2 = await prog.act({ kind: "permission", origin: "https://a.example", name: "geolocation", setting: "denied" });
   sent.length = 0;
   await prog.undo(p1.handle.id);
-  assert.deepEqual(sent.map(([m, p]) => [m, p.permission?.name]), [["Browser.resetPermissions", undefined], ["Browser.setPermission", "geolocation"]], "undo takes one override back and keeps the others");
+  assert.deepEqual(sent.map(([m, p]) => [m, p.permission?.name]), [["Browser.resetPermissions", undefined], ["Browser.setPermission", "camera"], ["Browser.setPermission", "geolocation"]], "undo takes one override back and keeps the others");
   await prog.undoAll();
   assert.deepEqual(prog.live(), []);
   assert.ok(p2.handle);

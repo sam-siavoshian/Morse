@@ -300,7 +300,6 @@ money moves. Needs Docker Desktop running, the Supabase CLI and the Stripe CLI.
   can go below zero; spending stops until it is above zero again.
 - One person can open at most 10 payment pages an hour, 30 a day, and only
   with a confirmed email.
-
 ## Payments to review
 
 A payment the webhook can't match grants nothing and is kept in the
@@ -330,12 +329,3 @@ update public.billing_review set resolved_at = now(), resolution = 'granted 1000
 Add a log alert on `stripe-webhook REVIEW` (Logs, Edge Functions) so you hear
 about one the day it happens. Only the service role can read or write this
 table.
-
-## Honest limits
-
-Signed in, model calls go through Morse's server (`cloud/`), which counts the
-tokens and charges each step itself with `charge_credits` (service role only,
-once per step). `spend_credits`, which the app calls with its own figure, is
-still there for the developer runner (`OPENAI_API_KEY` on the computer); a
-modified app could report less through it. Revoke `spend_credits` from
-`authenticated` once every signed-in run goes through the server.

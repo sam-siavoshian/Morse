@@ -81,9 +81,4 @@ is working on a feature, it waits until it's done.
 Settings are kept in `~/.morse/settings.json`. The `morse` command uses the
 same ones.
 
-## Safety
-
-- The Morse window only shows Morse's own pages. It loads nothing from the
-  internet.
-- Morse never edits an app's files.
-- What Morse sends, and when: see the [privacy policy](legal/privacy.md).
+What Morse sends, and when: see the [privacy policy](legal/privacy.md).

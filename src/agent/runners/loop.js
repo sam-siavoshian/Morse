@@ -41,7 +41,7 @@ import { Agent, BeforeModelCallEvent, BeforeToolCallEvent, Message, TextBlock, t
 import { makeSubagent } from "@strands-agents/sdk/vended-tools/subagent";
 import { Fixed, Inherit, Preset } from "@strands-agents/sdk/multiagent";
 import { resultText, TOOL_DEFS, FILE_TOOLS } from "../tools.js";
-import { wrapUpAt, budgetNote, LimitError } from "../limits.js";
+import { LimitError } from "../limits.js";
 import { ToolError, inWorkspace } from "../bridge.js";
 import { contextWindowOf } from "../models.js";
 import { ROLES, SUBAGENT_TOOL, roleInstructionsText } from "../instructions.js";
@@ -213,15 +213,6 @@ export async function runToolLoop(ctx) {
     contextManager: "auto", printer: false, retryStrategy: null,
   });
   wire(agent, run, (name, input) => emit({ type: "tool", name, input }));
-  // Near the end of the step budget, say so: a run that spent its last steps
-  // on extras ended with an error even though its feature already worked.
-  let noted = false;
-  agent.addHook(BeforeModelCallEvent, () => {
-    const left = run.limit.limits.steps - run.limit.steps;
-    if (noted || left !== wrapUpAt(run.limit.limits.steps)) return;
-    noted = true;
-    agent.messages.push(new Message({ role: "user", content: [new TextBlock(budgetNote(left))] }));
-  });
 
   const prompt = [
     ...images.map((i) => imageData(`data:${i.mime};base64,${i.base64}`)).filter(Boolean).map(imageBlock),

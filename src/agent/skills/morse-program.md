@@ -32,8 +32,7 @@ morse.cleanup(fn) for anything you start (a tab watcher, a loop).
 
 ## What you get and don't
 - list gives ONLY id/title/url/windowId of the program's own tabs — never page
-  content, cookies, passwords or other sites' data; the program's password,
-  payment and security pages are not listed at all.
+  content. Password and payment pages are not listed.
 - close works ONLY on a tab this feature opened (track the ids open returns).
   focus can bring any tab you can see forward; it changes nothing else.
 - open goes through the program, not window.open, so you can reopen several
