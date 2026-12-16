@@ -11,6 +11,8 @@ version number with the date when you cut a release.
 
 ### Getting Morse
 
+- **The Windows download builds again.** The release stopped on Windows
+  before making the installer.
 - **Install with one command.** On a Mac or Linux, `curl -fsSL
   https://getmorse.vercel.app/install.sh | sh` in Terminal; on Windows, `irm
   https://getmorse.vercel.app/install.ps1 | iex` in PowerShell. It downloads
