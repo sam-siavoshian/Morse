@@ -1,0 +1,5 @@
+{
+  "supabaseUrl": "https://<project-ref>.supabase.co",
+  "supabaseAnonKey": "<the project's anon (publishable) key>",
+  "cloudUrl": "https://<function-url>.lambda-url.<region>.on.aws"
+}

@@ -16,6 +16,8 @@
 // executables changes, and a new instance of a known app costs one fromPid.
 
 import { isSystemProcess } from "../targets/discover.js";
+import { partIndexOf } from "../mods/apply.js";
+import { amendOverlayPart } from "../adapters/ui/overlay.js";
 
 export function createWatcher({ comp, attachments, emit = () => {}, log = () => {}, interval = 4000, crashWindowMs = 20_000, retryMs = 60_000, platform = process.platform } = {}) {
   const tracked = new Map();   // "<targetId>:<instance pid>" -> { target, sessions: {name: Promise<lease>}, applied: Map<modId, { tx, sessions, key, at }>, unreachable }
@@ -299,6 +301,27 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
           await detachAll(entry);
         }
         tracked.clear();
+      });
+    },
+    // The person moved a saved feature's part on screen, or set its countdown:
+    // the change is written into the saved mod, and this record takes the new
+    // parts as its own, so the next pass doesn't take the feature down and
+    // put it back (which would also restart its timers).
+    amendOverlay(overlayId, change) {
+      return serial(async () => {
+        for (const entry of tracked.values()) {
+          for (const [modId, rec] of entry.applied) {
+            const index = partIndexOf(rec.tx, "ui", overlayId);
+            if (index < 0) continue;
+            const saved = await comp.mods.amendPart(modId, index, (part) => (part?.overlay ? { ...part, overlay: amendOverlayPart(part.overlay, change) } : part));
+            if (!saved) return false;
+            rec.key = partsKey(saved);
+            modsCache = null;
+            emit({ type: "mod.changed", modId, targetId: entry.target.id });
+            return true;
+          }
+        }
+        return false;
       });
     },
     get tracked() { return tracked.size; },

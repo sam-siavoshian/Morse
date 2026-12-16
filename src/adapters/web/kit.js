@@ -116,6 +116,11 @@ function installKit() {
       // The Morse Backend, through the adapter (the token stays in Node). Only
       // features a mod declared (a backend part) are reachable.
       backend(featureId) { return backendApi(featureId); },
+      // Hearing the app, for a feature the person allowed to (capability
+      // app_audio): say where playback is and Morse sends what it hears to the
+      // feature's "audio" route. start({ track, positionMs }), mark({ track,
+      // positionMs, playing }) on play, pause, seek or a new track, stop().
+      audio(featureId) { return audioApi(featureId); },
     };
     // The program capability, through the adapter — list and open the program's
     // own tabs. Present ONLY when this part declared `program` on its web part:
@@ -185,6 +190,12 @@ function installKit() {
       return call(featureId, path, raw ? { method: "POST", body } : { method: "POST", body: body != null ? JSON.stringify(body) : undefined, headers: { "content-type": "application/json" } });
     },
   });
+
+  const audioApi = featureId => {
+    const say = (action, o) => call(featureId, "/_morse/audio", { method: "POST", body: JSON.stringify({ ...(o || {}), action }), headers: { "content-type": "application/json" } })
+      .then(r => (r && r.ok === false ? Promise.reject(new Error((r.body && r.body.error) || r.error || "Morse can't hear the app")) : r && r.body));
+    return { start: o => say("start", o), mark: o => say("mark", o), stop: () => say("stop") };
+  };
 
   // The program capability (program-bridge.js). Each call carries this part's
   // secret token; the Node side checks it, so a page script that never got the

@@ -92,6 +92,9 @@ test("request → plain progress → live preview → done with the mod → keep
 
   // Progress is plain words: the agent's report line and labelled tools, never raw tool names or token deltas.
   assert.ok(s.c.byType("progress").some((e) => e.line === "Found the sidebar"));
+  // Morse's own steps reach the overlay, checked: no control characters, no blank steps, no tool line for the plan itself.
+  assert.deepEqual(s.c.byType("plan")[0].steps, [{ title: "Find the sidebar", state: "now" }, { title: "Hide it", state: "next" }]);
+  assert.ok(!s.c.byType("tool").some((e) => /plan|Working/.test(e.label)), `the plan isn't shown as a tool line: ${s.c.byType("tool").map((e) => `${e.name}=${e.label}`).join(", ")}`);
   const tools = s.c.byType("tool");
   assert.ok(tools.length >= 2 && tools.every((e) => e.label && !/[_]|mcp/.test(e.label)), tools.map((e) => e.label).join("|"));
   assert.ok(!s.c.events.some((e) => /mcp__/.test(JSON.stringify(e))));
@@ -249,7 +252,7 @@ test("a feature's sites and secrets: the first deploy asks the person, the same 
   // First time: the overlay's permission prompt, with what the feature asks for.
   await s.client.call("session.request", { sessionId: s.sessionId, text: "weather in the sidebar" });
   const ask = await s.c.waitFor("permission");
-  assert.deepEqual(ask.permission, { kind: "feature", feature: "Weather", hosts: ["api.weather.example"], secrets: ["weather_key"] });
+  assert.deepEqual(ask.permission, { kind: "feature", feature: "Weather", hosts: ["api.weather.example"], secrets: ["weather_key"], saved: [], labels: { weather_key: "weather_key" } });
   assert.deepEqual((await s.client.call("backend.status")).features, [], "nothing is deployed before the person answers");
   await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: true, secrets: { weather_key: " k-123 ", other: "not asked for" } });
   await s.c.waitFor("done");
@@ -266,9 +269,92 @@ test("a feature's sites and secrets: the first deploy asks the person, the same 
   mark = s.c.mark();
   await s.client.call("session.request", { sessionId: s.sessionId, text: "more weather" });
   const again = await s.c.waitFor("permission", { from: mark });
-  assert.deepEqual(again.permission, { kind: "feature", feature: "Weather", hosts: ["tiles.weather.example"], secrets: [] });
+  assert.deepEqual(again.permission, { kind: "feature", feature: "Weather", hosts: ["tiles.weather.example"], secrets: [], saved: [], labels: {} });
   await s.client.call("session.answer", { sessionId: s.sessionId, id: again.id, grant: true });
   await s.c.waitFor("done", { from: mark });
+});
+
+test("hearing the app: a feature that asks for app_audio is allowed by the person once, for this app only", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "lyrics for songs without any" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission.hear, { app: s.target.name, words: `Hear ${s.target.name}'s sound while this feature is on` });
+  assert.deepEqual(ask.permission.hosts, []);
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: true });
+  await s.c.waitFor("done");
+  const { audioGrants, appKey } = await import("../../src/audio/index.js");
+  assert.equal(await audioGrants.allows("lyrics", appKey(s.target)), true);
+  assert.equal(await audioGrants.allows("lyrics", "some.other.app"), false, "only the app it was allowed for");
+  // The same again: not asked twice.
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "lyrics again" });
+  await s.c.waitFor("done", { from: mark });
+  assert.equal(s.c.byType("permission").length, 1);
+  // Removing the feature takes it away.
+  await s.client.call("backend.removeFeature", { id: "lyrics" }).catch(() => {});
+  await audioGrants.dropFeature("lyrics");
+  assert.equal(await audioGrants.allows("lyrics", appKey(s.target)), false);
+});
+
+test("hearing the app refused: nothing is deployed, nothing is allowed, and the model is told", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "lyrics please" });
+  const ask = await s.c.waitFor("permission");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  await s.c.waitFor("done");
+  const { audioGrants, appKey } = await import("../../src/audio/index.js");
+  assert.equal(await audioGrants.allows("lyrics", appKey(s.target)), false);
+  assert.ok(s.composition.agent.sdk.calls.some((c) => c.results.some((r) => /didn't allow Synced lyrics to hear/.test(r.text))));
+});
+
+test("saved keys: the Keys page saves one, a feature uses it without typing it again, removing it takes it away", async (t) => {
+  const s = await openSession(t);
+  const KEY = "sk-proj-SAVEDKEY-0123456789abcdef";
+  // The Keys page: bad names are plain words; a value never comes back.
+  await assert.rejects(s.client.call("keys.set", { name: "has space", value: KEY }), /letters, digits/);
+  await assert.rejects(s.client.call("keys.set", { name: "openai_api_key", value: "   " }), /Paste the key first/);
+  assert.deepEqual(await s.client.call("keys.set", { name: "openai_api_key", value: KEY, provider: "openai" }), { ok: true, name: "openai_api_key" });
+  const listed = await s.client.call("keys.list");
+  const mine = (l) => l.keys.find((k) => k.name === "openai_api_key"); // other tests share this test home
+  assert.deepEqual([mine(listed).provider, mine(listed).label, mine(listed).hint, mine(listed).usedBy], ["openai", "OpenAI key", "…cdef", []]);
+  assert.ok(listed.providers.some((p) => p.id === "anthropic" && p.name === "anthropic_api_key"));
+  assert.ok(["keychain", "file"].includes(listed.protection));
+  assert.ok(!JSON.stringify(listed).includes(KEY), "keys.list never carries a value");
+
+  // A feature that asks for it: the bar offers the saved key, nothing to type.
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "translate the chat" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission.saved, ["openai_api_key"]);
+  assert.deepEqual(ask.permission.labels, { openai_api_key: "OpenAI key" });
+  const before = s.composition.backend._refreshed.n;
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: true });
+  await s.c.waitFor("done");
+  assert.ok(s.composition.backend._refreshed.n > before, "the server got the new set of keys");
+  assert.deepEqual(mine(await s.client.call("keys.list")).usedBy, [{ id: "translate", title: "translate" }]);
+  // Morse's model sees the name, never the value.
+  const seen = JSON.stringify(s.composition.agent.sdk.calls);
+  assert.ok(!seen.includes(KEY), "the key never reaches the model");
+  assert.ok(!JSON.stringify(s.c.events).includes(KEY), "nor any event");
+
+  // Removing it: the feature loses it, and the page says which.
+  assert.deepEqual(await s.client.call("keys.remove", { name: "openai_api_key" }), { ok: true, revoked: ["translate"] });
+  assert.equal(mine(await s.client.call("keys.list")), undefined);
+  const grants = JSON.parse(await fs.readFile(path.join(process.env.MORSE_HOME, "backend", "granted.json"), "utf8"));
+  assert.deepEqual(grants.translate.secrets, [], "the grant went with it");
+});
+
+test("out of credits reaches the overlay with its code (it offers Add credits); other failures carry none", async (t) => {
+  const { createCredits } = await import("../../src/billing/credits.js");
+  // No credits left: the runner refuses the request before asking the model, with its code.
+  const s = await openSession(t, { credits: createCredits({ file: path.join(process.env.MORSE_HOME, "empty-credits.json"), starter: 0 }) });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "add a word count" });
+  const err = await s.c.waitFor("error");
+  assert.equal(err.code, "out_of_credits");
+  assert.match(err.message, /out of credits/);
+  const s2 = await openSession(t);
+  await s2.client.call("session.request", { sessionId: s2.sessionId, text: "fail please" });
+  const other = await s2.c.waitFor("error");
+  assert.equal(other.code, undefined);
 });
 
 test("a feature's sites refused: it isn't deployed, and the model is told why", async (t) => {
@@ -696,6 +782,43 @@ test("watcher on Windows: OS plumbing coming and going doesn't make a pass re-li
   comp.targets._calls.list = 0;
   for (let i = 0; i < 3; i++) await linux.tick();
   assert.equal(comp.targets._calls.list, 3, "(the same churn as unknown programs does re-list: the filter is what saves it)");
+});
+
+test("ui.adjust: a part the person moved keeps its spot in the preview, in the kept feature, and on disk after", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "add a timer" });
+  await s.c.waitFor("done");
+  const [shown] = await s.client.call("ui.overlays");
+  assert.ok(shown?.id, "the timer bar is on screen");
+  const bad = (e) => e.code === RPC.invalidParams;
+  await assert.rejects(s.client.call("ui.adjust", { id: shown.id, offset: { x: "1", y: 0 } }), bad);
+  await assert.rejects(s.client.call("ui.adjust", { id: shown.id, offset: { x: 1e9, y: 0 } }), bad);
+  await assert.rejects(s.client.call("ui.adjust", { id: shown.id }), bad);
+  await assert.rejects(s.client.call("ui.adjust", { id: shown.id, timer: { key: "tea", seconds: 0 } }), bad);
+  await assert.rejects(s.client.call("ui.adjust", { id: shown.id, timer: { key: "", seconds: 60 } }), bad);
+  await assert.rejects(s.client.call("ui.adjust", { id: "not-shown", offset: { x: 1, y: 1 } }), bad);
+
+  // The live preview: the spot is on screen, and Keep saves it there.
+  assert.deepEqual(await s.client.call("ui.adjust", { id: shown.id, offset: { x: -120, y: 40 } }), { ok: true, saved: true });
+  assert.deepEqual((await s.client.call("ui.overlays"))[0].overlay.offset, { x: -120, y: 40 });
+  assert.deepEqual(await s.client.call("ui.adjust", { id: shown.id, timer: { key: "tea", seconds: 420 } }), { ok: true, saved: true });
+  const saved = await s.client.call("session.keep", { sessionId: s.sessionId });
+  assert.deepEqual(saved.parts[0].overlay.offset, { x: -120, y: 40 });
+  assert.equal(saved.parts[0].overlay.elements[0].seconds, 420);
+
+  // A saved feature: a new spot and length go to disk, and it isn't taken down and put back for it.
+  const [kept] = await s.client.call("ui.overlays");
+  const applies = () => s.composition.adapters._log.filter(([n, op]) => n === "ui" && op === "apply").length;
+  const before = applies();
+  assert.deepEqual(await s.client.call("ui.adjust", { id: kept.id, offset: { x: 10, y: 20 } }), { ok: true, saved: true });
+  assert.deepEqual(await s.client.call("ui.adjust", { id: kept.id, timer: { key: "tea", seconds: 900 } }), { ok: true, saved: true });
+  const onDisk = await s.composition.mods.get(saved.id);
+  assert.deepEqual(onDisk.parts[0].overlay.offset, { x: 10, y: 20 });
+  assert.equal(onDisk.parts[0].overlay.elements[0].seconds, 900);
+  await s.service.watcher.kick();
+  await s.service.watcher.kick();
+  assert.equal(applies(), before, "the watcher's next passes leave it on screen as it is");
+  assert.deepEqual((await s.client.call("ui.overlays"))[0].overlay.offset, { x: 10, y: 20 });
 });
 
 // A pass runs every 4 s on the service's event loop. Matching saved mods to

@@ -27,6 +27,14 @@ on the person's computer, because they act on the person's own apps.
   system message is refused.
 - The credits a step costs are worked out on the server from OpenAI's own
   token counts (`src/agent/models.js`), not reported by the app.
+- Helpers and summaries ride the same route. A step may say `role` (a helper's
+  role from `src/agent/instructions.js` ROLES: the server builds that role's
+  fixed instructions and tool list; the app can't write them) and `kind:
+  "summary"` (older turns summarized by the app's context manager: charged,
+  but counted apart from `maxStepsPerRequest`/`stepsPerMinute` and capped by
+  `maxSummariesPerRequest`/`summariesPerMinute`). Helpers share the run's id and
+  slot; every call has its own step number, so each is charged once. Only the
+  main agent's last turn ends the run.
 - Each step is answered whole (a buffered Function URL). The app shows progress
   from the tool calls, and those only arrive when a step ends, so streaming
   the text would show nothing more.

@@ -16,7 +16,10 @@
 // accessToken() is the Supabase session's access token, which the server
 // checks. token / MORSE_CLOUD_TOKEN: a fixed token, for development.
 //
-// Each step is POST /v1/step { runId, step, model, context, input }, gzip'd.
+// Each step is POST /v1/step { runId, step, model, context, input, kind?, role? }, gzip'd:
+// kind "summary" for older turns summarized, role a helper's role (the server
+// builds that role's fixed instructions and tools). Step numbers are unique
+// across the main agent and its helpers (one counter for the request).
 // A step whose answer was lost on the way back is sent again with the same
 // runId and step: the server answers it from what it kept, charged once.
 
@@ -129,12 +132,14 @@ export async function runCloud(ctx) {
       // is charged once.
       retryDelaysMs: ctx.retryDelaysMs || (ctx.retryDelayMs != null ? [delay, delay * 2] : undefined),
       ...ctx, model,
-      async step({ input, index, signal }) {
-        const payload = { runId, step: index, model, context, input: trimImages(input) };
+      async step({ input, index, signal, kind = "step", role = "main" }) {
+        // kind and role only when they aren't the plain main step, which an older server takes as it is.
+        const payload = { runId, step: index, model, context, input: trimImages(input), ...(kind !== "step" && { kind }), ...(role !== "main" && { role }) };
         for (let attempt = 0; ; attempt++) {
           try {
             const res = await post(ctx, base, "/v1/step", payload, await t.get(), signal);
-            if (!res.output?.some?.((o) => o?.type === "function_call")) ended = true;   // the server freed the slot
+            // The main agent's last turn: the server freed the run's slot. A helper's or a summary's doesn't.
+            if (kind === "step" && role === "main" && !res.output?.some?.((o) => o?.type === "function_call")) ended = true;
             return res;
           } catch (e) {
             // A step that's still running on the server (its answer was lost) is waited for here, longer.

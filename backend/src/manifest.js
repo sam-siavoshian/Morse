@@ -9,7 +9,10 @@ const SECRET_RE = /^[a-z0-9_.-]{1,128}$/; // compared lowercased
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
 const EXPORT_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
 const METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "ALL"]);
-const CAPABILITIES = new Set(["transcribe"]);
+// transcribe: speech to text (transcribe.js). app_audio: the person allowed
+// the feature to hear the app it adds to; Morse POSTs what it hears, in WAV
+// chunks, to the route the feature names in "audio" (src/audio).
+const CAPABILITIES = new Set(["transcribe", "app_audio"]);
 // Paths under /f/<id>/_morse/ belong to the server (the event feed), not the feature.
 export const RESERVED_SEGMENT = "_morse";
 
@@ -119,6 +122,16 @@ export function validateManifest(raw) {
     if (CAPABILITIES.has(c)) capabilities.push(c); else errors.push(`permissions.capabilities: "${c}" is not a known capability`);
   }
 
+  // audio: the POST route Morse sends what it hears to, with app_audio.
+  let audio = null;
+  if (m.audio != null || capabilities.includes("app_audio")) {
+    const p = normPath(m.audio);
+    if (!capabilities.includes("app_audio")) errors.push('audio needs "app_audio" in permissions.capabilities');
+    else if (!p || /[:*]/.test(p)) errors.push('audio must name one of the feature\'s own POST routes, without parameters (e.g. "/transcribe")');
+    else if (!routes.some((r) => r.method === "POST" && r.path === p)) errors.push(`audio names ${p}, but routes has no POST ${p}`);
+    else audio = p;
+  }
+
   const lim = m.limits && typeof m.limits === "object" ? m.limits : {};
   const limits = {
     bodyBytes: clampInt(lim.bodyBytes, DEFAULT_LIMITS.bodyBytes, 1, MAX_LIMITS.bodyBytes),
@@ -126,7 +139,7 @@ export function validateManifest(raw) {
     memoryMb: clampInt(lim.memoryMb, DEFAULT_LIMITS.memoryMb, 32, MAX_LIMITS.memoryMb),
   };
 
-  const manifest = { id, title, description, handler, routes, jobs, schedules, database, permissions: { hosts, secrets, capabilities }, limits };
+  const manifest = { id, title, description, handler, routes, jobs, schedules, database, permissions: { hosts, secrets, capabilities }, limits, ...(audio && { audio }) };
   const summary = [
     hosts.length ? `reach ${hosts.join(", ")}` : null,
     secrets.length ? `use secrets: ${secrets.join(", ")}` : null,

@@ -52,6 +52,9 @@ import { createBackendBridge } from "./backend-bridge.js";
 import { createProgramBridge, PROGRAM_ACTIONS } from "./program-bridge.js";
 import { classify, writableUrl, normalizeWhere, reachesNewPages, matches, urlMatches, globsSource, screenCode, primaryTarget, resolvePageRef, PROTECTED_PAGE } from "./pages.js";
 import { createProgram } from "./program.js";
+import { Worker } from "node:worker_threads";
+import { TOO_SLOW, SCAN_MAX } from "./regex-scan.js";
+export { regexScan, TOO_SLOW } from "./regex-scan.js";
 
 export { primaryTarget };
 export const name = "web";
@@ -198,7 +201,7 @@ export async function attach(target, opts = {}) {
   function engage(p) {
     return p.engaged ??= (async () => {
       const s = await ready(p);
-      const bridge = createBackendBridge(s, { endpoint: opts.backend || null, grants, allow: () => backendRefusal(p) });
+      const bridge = createBackendBridge(s, { endpoint: opts.backend || null, grants, allow: () => backendRefusal(p), audio: opts.audio || null, onRelease: opts.onRelease || (() => {}) });
       const progBridge = createProgramBridge(s, { grants: programGrants, program, allow: () => backendRefusal(p) });
       await Promise.all([bridge.install(), progBridge.install()]);
       p.bridge = bridge;
@@ -566,6 +569,14 @@ function describeException(d) {
 //                          is NOT read-only: anything it changes is outside any
 //                          mod and is not undone by revert or detach.
 //   "screenshot"        — { mime, base64 } PNG of the page's viewport
+//   "modules"           — the app's own JavaScript, read-only: with query.query
+//                          (text, or a regex with query.regex), the modules that
+//                          contain it, each with short excerpts; with
+//                          query.module, that module's source (bounded, from
+//                          query.offset). Webpack apps (__webpack_modules__,
+//                          webpackChunk* globals) list their modules; anything
+//                          else is searched script by script over the debugger,
+//                          with pauses skipped so a `debugger;` can't stop the app.
 // A selector/at without `what` means "element".
 
 async function inspect(session, query) {
@@ -602,12 +613,232 @@ async function inspect(session, query) {
     }
     case "outline":
       return { outline: (await ev(`(${domOutline.toString()})(${Math.min(Number(query.depth) || 3, 6)}, ${JSON.stringify(query.root || "body")})`)).value };
+    case "modules": {
+      const q = moduleQuery(query);
+      if (q.error) return { error: q.error };
+      // A pattern the model wrote never runs in the app's page (it could freeze the app) or on
+      // this process's main thread: the page hands over module text, matched here in a vm with a
+      // timeout (regexScan). Plain text and reading one module stay in the page: linear and safe.
+      if (q.regex && q.module == null) {
+        const probe = (await ev(`(${pageModules.toString()})(${JSON.stringify({ ...q, dump: { start: 0, maxBytes: 1 } })})`)).value;
+        if (probe?.webpack) return webpackRegexSearch((start) => ev(`(${pageModules.toString()})(${JSON.stringify({ ...q, dump: { start, maxBytes: DUMP_BYTES } })})`).then((r) => r.value), q);
+        return scriptSearch(session, q);
+      }
+      const r = (await ev(`(${pageModules.toString()})(${JSON.stringify(q)})`)).value;
+      if (r?.webpack) return r;
+      return scriptSearch(session, q);
+    }
     default:
       throw new Error(`unknown web inspect query: ${what}`);
   }
 }
 
+const MODULE_SOURCE_MAX = 20000;
+const MODULE_EXCERPT = 120;
+
+/** A "modules" query, checked and bounded. */
+export function moduleQuery(query = {}) {
+  const module = query.module == null ? null : String(query.module).slice(0, 200);
+  const text = typeof query.query === "string" ? query.query.slice(0, 500) : "";
+  if (module == null && !text) return { error: "modules needs `query` (text to find) or `module` (an id from an earlier search)." };
+  if (query.regex && text) { try { new RegExp(text); } catch (e) { return { error: `query is not a valid regex: ${e.message}` }; } }
+  return {
+    query: text, regex: query.regex === true, caseSensitive: query.caseSensitive === true, module,
+    limit: Math.max(1, Math.min(Number(query.limit) || 15, 50)),
+    offset: Math.max(0, Math.floor(Number(query.offset) || 0)),
+    max: MODULE_SOURCE_MAX, excerpt: MODULE_EXCERPT,
+  };
+}
+
+// Short pieces of `src` around each match of `re` (a global RegExp), at most 3.
+export function excerpts(src, re, around = MODULE_EXCERPT) {
+  const out = [];
+  re.lastIndex = 0;
+  let m, total = 0;
+  while ((m = re.exec(src))) {
+    total++;
+    if (out.length < 3) out.push(src.slice(Math.max(0, m.index - around), Math.min(src.length, m.index + m[0].length + around)));
+    if (m[0].length === 0) re.lastIndex++;
+    if (total >= 1000) break;
+  }
+  return { out, total };
+}
+
+// Model-written patterns run only in a worker thread (regex-scan.js inside
+// regex-worker.js), each scan with a hard vm timeout: never in the app's page,
+// never on this process's main thread.
+const SEARCH_BUDGET_MS = 4000;
+const DUMP_BYTES = 2_000_000;
+
+/** A worker that scans sources with a pattern; scan() rejects with code "too_slow" past its time. */
+export function createScanner({ budgetMs = SEARCH_BUDGET_MS } = {}) {
+  const worker = new Worker(new URL("./regex-worker.js", import.meta.url));
+  worker.unref();
+  let seq = 0;
+  const waiting = new Map();
+  const fail = (e) => { for (const w of waiting.values()) w.reject(e); waiting.clear(); };
+  worker.on("message", ({ id, results, error }) => {
+    const w = waiting.get(id); if (!w) return;
+    waiting.delete(id);
+    if (error === "too_slow") w.reject(Object.assign(new Error(TOO_SLOW), { code: "too_slow" }));
+    else if (error) w.reject(new Error(error)); else w.resolve(results);
+  });
+  worker.on("error", fail);
+  return {
+    scan(items, q) {
+      const id = ++seq;
+      return new Promise((resolve, reject) => {
+        // The worker's own vm timeout stops a scan; this is the backstop if it ever doesn't.
+        const timer = setTimeout(() => { waiting.delete(id); worker.terminate(); reject(Object.assign(new Error(TOO_SLOW), { code: "too_slow" })); }, budgetMs + 2000);
+        timer.unref?.();
+        waiting.set(id, { resolve: (r) => { clearTimeout(timer); resolve(r); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+        worker.postMessage({ id, items, q: { query: q.query, caseSensitive: q.caseSensitive, excerpt: q.excerpt } });
+      });
+    },
+    close() { return worker.terminate(); },
+  };
+}
+
+// A regex search of a webpack app: module text in batches from the page,
+// matched here (regexScan), within the overall budget.
+async function webpackRegexSearch(batch, q) {
+  const started = Date.now();
+  const matches = [];
+  let scanned = 0, modules = 0, start = 0;
+  const scanner = createScanner();
+  try {
+    while (start != null && matches.length < q.limit && Date.now() - started < SEARCH_BUDGET_MS) {
+      const b = await batch(start);
+      if (!b?.webpack) break;
+      modules = b.modules;
+      const items = (b.batch || []).map(({ id, src }) => ({ id, src }));
+      const lengths = new Map((b.batch || []).map(({ id, length }) => [id, length]));
+      for (const r of await scanner.scan(items, q)) {
+        if (matches.length >= q.limit) break;
+        scanned++;
+        if (r.total) matches.push({ module: r.id, length: lengths.get(r.id), count: r.total, excerpts: r.out });
+      }
+      start = b.next;
+    }
+  } catch (e) {
+    if (e?.code === "too_slow") return { error: TOO_SLOW };
+    throw e;
+  } finally { scanner.close(); }
+  return { webpack: true, modules, scanned, matches, ...(scanned < modules && matches.length < q.limit && { note: "Stopped early (time); narrow the query." }) };
+}
+
+// Not webpack (or webpack that hides its modules): search each script the
+// page loaded, through the debugger. Pauses are skipped while it is on, so a
+// `debugger;` statement in the app can't stop it, and it is turned off after.
+async function scriptSearch(session, q) {
+  const scripts = [];
+  // Only scripts the page loaded (they have a URL): code evaluated over the debugging
+  // port, Morse's own search included, has none, and would match its own query.
+  const off = session.on("Debugger.scriptParsed", (p) => {
+    if (scripts.length < 3000 && p.url) scripts.push({ id: p.scriptId, url: p.url, length: p.length || 0 });
+  });
+  try {
+    await session.send("Debugger.enable", {}, { timeoutMs: 10000 });
+    await session.send("Debugger.setSkipAllPauses", { skip: true }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 250)); // the page's existing scripts are announced right after enable
+    if (q.module != null) {
+      const s = scripts.find((x) => x.id === q.module);
+      if (!s) return { webpack: false, script: q.module, found: false, scripts: scripts.length };
+      const { scriptSource = "" } = await session.send("Debugger.getScriptSource", { scriptId: s.id }, { timeoutMs: 15000 });
+      return { webpack: false, script: s.id, url: s.url, length: scriptSource.length, offset: q.offset, source: scriptSource.slice(q.offset, q.offset + q.max), more: q.offset + q.max < scriptSource.length };
+    }
+    // Plain text: the debugger's own search (no pattern runs), then excerpts here. A pattern:
+    // never handed to the app's debugger; each source is matched here (regexScan, with a timeout).
+    const plain = q.regex ? null : new RegExp(q.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), q.caseSensitive ? "g" : "gi");
+    const matches = [];
+    const started = Date.now();
+    let scanner = null;
+    try {
+    for (const s of scripts) {
+      if (matches.length >= q.limit || Date.now() - started >= SEARCH_BUDGET_MS) break;
+      if (plain) {
+        const found = await session.send("Debugger.searchInContent", { scriptId: s.id, query: q.query, caseSensitive: q.caseSensitive, isRegex: false }, { timeoutMs: 10000 }).catch(() => null);
+        if (!found?.result?.length) continue;
+      }
+      const { scriptSource = "" } = await session.send("Debugger.getScriptSource", { scriptId: s.id }, { timeoutMs: 15000 }).catch(() => ({}));
+      let hit;
+      try { hit = plain ? excerpts(scriptSource.slice(0, SCAN_MAX), plain, q.excerpt) : (await (scanner ||= createScanner()).scan([{ id: s.id, src: scriptSource }], q))[0]; }
+      catch (e) { if (e?.code === "too_slow") return { error: TOO_SLOW }; throw e; }
+      if (hit.total) matches.push({ script: s.id, url: s.url, length: scriptSource.length, count: hit.total, excerpts: hit.out });
+    }
+    } finally { scanner?.close(); }
+    return { webpack: false, scripts: scripts.length, matches, note: "Not webpack: these are the page's scripts; pass a script id as `module` to read one." };
+  } finally {
+    off();
+    await session.send("Debugger.disable").catch(() => {});
+  }
+}
+
 // These run in the page.
+
+// The app's webpack modules (a factory per id), read without running any of
+// them: __webpack_modules__, a global __webpack_require__.m, and the module
+// tables in webpackChunk*/webpackJsonp* arrays. { webpack:false } when none.
+function pageModules({ query, regex, caseSensitive, module, limit, offset, max, excerpt, dump }) {
+  const tables = [];
+  const seen = new Set();
+  const add = (t, from) => { if (t && typeof t === "object" && !seen.has(t)) { seen.add(t); tables.push([t, from]); } };
+  try { add(window.__webpack_modules__, "__webpack_modules__"); } catch {}
+  try { if (typeof window.__webpack_require__ === "function") add(window.__webpack_require__.m, "__webpack_require__.m"); } catch {}
+  for (const k of Object.getOwnPropertyNames(window)) {
+    if (!/^(webpackChunk|webpackJsonp)/.test(k)) continue;
+    let arr; try { arr = window[k]; } catch { continue; }
+    if (Array.isArray(arr)) for (const chunk of arr) if (Array.isArray(chunk) && chunk[1] && typeof chunk[1] === "object") add(chunk[1], k);
+  }
+  const mods = new Map();
+  for (const [t, from] of tables) {
+    for (const id of Object.keys(t)) if (!mods.has(id) && typeof t[id] === "function") mods.set(id, { fn: t[id], from });
+  }
+  if (!mods.size) return { webpack: false };
+  if (module != null) {
+    const m = mods.get(String(module));
+    if (!m) return { webpack: true, module: String(module), found: false, modules: mods.size };
+    const src = Function.prototype.toString.call(m.fn);
+    return { webpack: true, module: String(module), from: m.from, length: src.length, offset, source: src.slice(offset, offset + max), more: offset + max < src.length };
+  }
+  // Module text in batches for Morse to search (no pattern runs in the page): ids from
+  // `start`, until about maxBytes; each source capped at 400,000 characters.
+  if (dump) {
+    const ids = [...mods.keys()];
+    const batch = [];
+    let bytes = 0, i = dump.start;
+    for (; i < ids.length && bytes < dump.maxBytes; i++) {
+      let src; try { src = Function.prototype.toString.call(mods.get(ids[i]).fn); } catch { continue; }
+      batch.push({ id: ids[i], length: src.length, src: src.slice(0, 400000) });
+      bytes += Math.min(src.length, 400000);
+    }
+    return { webpack: true, modules: ids.length, batch, next: i < ids.length ? i : null };
+  }
+  if (regex) return { webpack: true, modules: mods.size, scanned: 0, matches: [], note: "Patterns are searched by Morse, not in the page." };
+  const flags = caseSensitive ? "g" : "gi";
+  const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
+  const matches = [];
+  const started = Date.now();
+  let scanned = 0;
+  for (const [id, m] of mods) {
+    if (matches.length >= limit || Date.now() - started > 4000) break;
+    let src;
+    try { src = Function.prototype.toString.call(m.fn); } catch { continue; }
+    scanned++;
+    re.lastIndex = 0;
+    const ex = [];
+    let hit, total = 0;
+    while ((hit = re.exec(src))) {
+      total++;
+      if (ex.length < 3) ex.push(src.slice(Math.max(0, hit.index - excerpt), Math.min(src.length, hit.index + hit[0].length + excerpt)));
+      if (hit[0].length === 0) re.lastIndex++;
+      if (total >= 1000) break;
+    }
+    if (total) matches.push({ module: id, length: src.length, count: total, excerpts: ex });
+  }
+  return { webpack: true, modules: mods.size, scanned, matches, ...(scanned < mods.size && matches.length < limit && { note: "Stopped early (time); narrow the query." }) };
+}
+
 function pageElements({ selector, at, fields, limit, deep }) {
   const want = new Set(fields && fields.length ? fields : ["text", "rect", "attributes"]);
   let els = [];

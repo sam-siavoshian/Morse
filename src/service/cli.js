@@ -117,6 +117,7 @@ async function cmdDo(f) {
     const interactive = !!(process.stdin.isTTY && process.stdout.isTTY) && !f.yes;
     const rl = interactive ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
     try {
+      let lastStep = null;
       await new Promise((resolve) => {
         client.on(async (method, params) => {
           if (method !== "session.event" || params.sessionId !== sessionId) return;
@@ -124,6 +125,11 @@ async function cmdDo(f) {
           try {
             if (e.type === "progress") console.log(P.d(`  … ${shown(e.line)}`));
             else if (e.type === "tool") console.log(P.d(`  · ${shown(e.label || e.name)}`));
+            else if (e.type === "plan") {
+              // Morse's own steps for this request: say each one as it starts.
+              const now = (e.steps || []).find((st) => st?.state === "now")?.title;
+              if (now && now !== lastStep) { lastStep = now; console.log(`  ${P.b("→")} ${shown(now)}`); }
+            }
             else if (e.type === "preview") console.log(`  ${P.g("✓")} Ready to try in the app: ${P.b(shown(e.mod?.title || "change"))}`);
             else if (e.type === "permission") {
               const grant = interactive ? /^y/i.test(await prompt(rl, `  ${P.y("?")} ${shown(describePermission(e.permission))} Allow? [y/N] `)) : f.yes === true;
@@ -286,7 +292,15 @@ function fmtDuration(ms) {
   const h = Math.floor(m / 60); return `${h}h ${m % 60}m`;
 }
 function prompt(rl, q) { return new Promise((resolve) => rl.question(q, (a) => resolve(a.trim()))); }
-function describePermission(p = {}) {
+export function describePermission(p = {}) {
+  if (p.kind === "feature") {
+    // Everything the feature asks for, said in full: the person allows it knowingly or not at all.
+    const asks = [];
+    if ((p.hosts || []).length) asks.push(`connect to ${p.hosts.join(", ")}`);
+    for (const n of p.secrets || []) asks.push(`use your ${p.labels?.[n] || n}${(p.saved || []).includes(n) ? " (saved)" : ""}`);
+    if (p.hear) asks.push((p.hear.words || `hear ${p.hear.app || "the app"}'s sound while it is on`).replace(/^Hear/, "hear"));
+    return `${p.feature || "This feature"} wants to ${asks.length ? asks.join("; ") : "run on the Morse server"}.`;
+  }
   const map = {
     relaunch: "Morse needs to reopen this app once to change it.",
     accessibility: "Morse needs macOS permission to use this app's buttons and menus.",

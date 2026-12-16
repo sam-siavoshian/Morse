@@ -169,12 +169,14 @@ test("one place picks the credits: the account when signed in, this computer's l
   const credits = accountCredits({ account: ctx.account, local });
   assert.equal(await credits.source(), "local");
   assert.equal((await credits.get()).balance, 40);
+  assert.equal((await credits.get()).needsSignIn, true, "accounts set up, signed out: this computer's credits can't run Morse's models");
   await credits.charge({ model: "gpt-6-luna", usage: { inputTokens: 1_000_000 } });
   assert.ok((await local.get()).balance < 40);
 
   await signIn(ctx);
   assert.equal(await credits.source(), "account");
   assert.equal((await credits.get()).balance, 100);
+  assert.equal((await credits.get()).needsSignIn, undefined);
   const localBefore = (await local.get()).balance;
   await credits.charge({ model: "gpt-6-luna", usage: { inputTokens: 1_000_000 } });
   assert.equal((await local.get()).balance, localBefore, "the local ledger isn't touched while signed in");
@@ -185,6 +187,7 @@ test("one place picks the credits: the account when signed in, this computer's l
   // Not set up at all: always local.
   const none = accountCredits({ account: createAccount({ url: "", anonKey: "", file: path.join(tempDir(), "x.json") }), local });
   assert.equal(await none.source(), "local");
+  assert.equal((await none.get()).needsSignIn, undefined, "a developer's copy (no accounts) spends this computer's credits as before");
 });
 
 test("the account and billing methods: status, send code, verify, checkout, portal, sign out", async () => {

@@ -4,6 +4,8 @@
 //   createRemoteCredits(account)          the balance view + spend_credits()
 //   accountCredits({ account, local })    signed in: the account's credits;
 //                                         signed out: the ledger on this computer
+//                                         (get() says needsSignIn when accounts are
+//                                         set up: that balance can't run Morse's models)
 //
 // Remote: get() reads account_summary() and the last runs; canSpend() asks the
 // balance (or uses the one the last charge returned, if it's fresh); charge()
@@ -74,7 +76,13 @@ export function accountCredits({ account, local, remote = account ? createRemote
   const pick = async () => (account && remote && (await account.signedIn()) ? remote : local);
   return {
     async source() { return (await pick()) === local ? "local" : "account"; },
-    async get() { return (await pick()).get(); },
+    // Accounts set up but signed out: this computer's credits can't be spent on
+    // Morse's models, so the balance is marked, and the app asks to sign in instead.
+    async get() {
+      const p = await pick();
+      const r = await p.get();
+      return p === local && account?.configured ? { ...r, needsSignIn: true } : r;
+    },
     async canSpend() { return (await pick()).canSpend(); },
     async charge(args) { return (await pick()).charge(args); },
     async grant(amount, note) { return (await pick()).grant(amount, note); },

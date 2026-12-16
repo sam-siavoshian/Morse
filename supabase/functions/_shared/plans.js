@@ -5,23 +5,21 @@
 // under supabase/functions); a test fails when the two differ, so edit this
 // file and copy it over.
 //
-// PLACEHOLDERS the owner sets before charging anyone:
-//   - the names, prices and credit amounts below;
-//   - one Stripe Price per plan (recurring, monthly) and per pack (one-off),
-//     created in the Stripe dashboard. Their ids are NOT in the repo: each
-//     entry names the edge-function secret that holds its id (`priceEnv`),
-//     set with `supabase secrets set STRIPE_PRICE_STARTER=price_...`.
+// The launch prices, final (the owner, 2026-12-15). Each plan and pack has
+// one Stripe Price (recurring monthly for plans, one-off for packs) made in
+// the Stripe dashboard. Their ids are NOT in the repo: each entry names the
+// edge-function secret that holds its id (`priceEnv`), set with
+// `supabase secrets set STRIPE_PRICE_STARTER=price_...`. A Stripe Price must
+// cost exactly `usd` here, or what people pay for it goes to billing_review
+// instead of their balance (supabase/README.md).
 //
-// The owner's prices. Starter and the 1,000 pack give exactly what they cost.
-// Pro and the 2,600 pack give more credits than their price (3,300 for $30,
-// 2,600 for $25): a credit there earns $0.0091 and $0.0096, so the margin on
-// those credits is about 56% and 58% instead of 60% (src/agent/models.js).
+// Starter and the 1,000 pack give exactly what they cost. Pro and the 2,600
+// pack give more credits than their price (3,300 for $30, 2,600 for $25): a
+// credit there earns $0.0091 and $0.0096, so the margin on those credits is
+// about 56% and 58% instead of 60% (src/agent/models.js).
 //
-// Plan credits you don't use carry over one month, up to one month's worth;
-// pack credits never expire. NOT ENFORCED YET: the ledger is one balance, so
-// the Stripe webhook can't tell plan credits from pack or starter credits, and
-// grants each paid month in full. Enforcing it needs the ledger to keep plan
-// credits apart (docs/pricing.md).
+// Credits don't expire and aren't kept apart by where they came from: the
+// ledger is one balance per person (docs/legal/terms.md says the same).
 //
 // No imports: this file is loaded by Node (the app) and by Deno (the edge
 // functions) as it is.

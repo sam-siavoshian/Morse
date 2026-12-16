@@ -70,11 +70,16 @@ const FEATURES = [
 ];
 
 const ev = (event) => ({ event });
+// Morse's own steps for this request (its plan tool), as it moves through them.
+const step = (titles, now) => ({ type: "plan", steps: titles.map((title, i) => ({ title, state: i < now ? "done" : i === now ? "now" : "next" })) });
+const BOARD_STEPS = ["Find how Excalidraw saves a board", "Keep every board on this computer", "Add a Boards button to the toolbar", "Check it on screen"];
 const WORKING = [
-  { type: "progress", line: "Thinking", step: "read" },
+  { type: "progress", line: "Thinking" },
+  step(BOARD_STEPS, 0),
   { type: "tool", name: "dossier", label: "Reading how Excalidraw saves a board" },
+  step(BOARD_STEPS, 1),
   { type: "tool", name: "backend_deploy_feature", label: "Building the board archive server" },
-  { type: "progress", line: "Making room for your boards", step: "storage" },
+  { type: "progress", line: "Making room for your boards" },
 ];
 const PREVIEW = {
   type: "preview",
@@ -98,6 +103,7 @@ const OVERLAY = [
   ["overlay-question", "Morse asks a question with choices", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
   ["overlay-question-text", "Morse asks a question you answer in words", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q2", question: "What should search look at besides the text on a board?" }]); }],
   ["overlay-permission-feature", "A feature asks for what it needs: saved data, a site, a key", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p1", permission: { kind: "feature", feature: "Board archive", storage: "Up to 500 MB for your boards.", hosts: ["api.openai.com"], secrets: ["OpenAI API key"] } }]); }],
+  ["overlay-permission-saved-key", "A feature asks for a key you saved: no field for it, only for the one you haven't", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p3", permission: { kind: "feature", feature: "Read aloud", hosts: ["api.elevenlabs.io"], secrets: ["elevenlabs_api_key", "deepl_key"], saved: ["elevenlabs_api_key"], labels: { elevenlabs_api_key: "ElevenLabs key", deepl_key: "DeepL key" } } }]); }],
   ["overlay-permission-reopen", "Morse asks to reopen the app once", async (o) => { await open(o); await events(o, [WORKING[0], { type: "permission", id: "p2", permission: { kind: "relaunch" } }]); }],
   ["overlay-preview", "The new feature to try: Keep, Change, Undo, and its parts", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); }],
   ["overlay-change", "Change: the next request refines the new feature", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); await click(o.win, "Change"); }],
@@ -109,6 +115,8 @@ const OVERLAY = [
   ["overlay-mods-remove", "Removing a mod asks first", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); await click(o.win, "More for Board archive"); await sleep(300); await click(o.win, "Remove", "[role=menuitem]"); }],
   ["overlay-mods-empty", "No features in this app yet", async (o) => { await open(o, { mods: [] }); await click(o.win, "Features in Excalidraw"); }],
   ["overlay-add-credits", "Credits are low: the label at the composer's foot becomes Add credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 4.2, spent: 95.8 } } }); }],
+  ["overlay-sign-in-for-credits", "Signed out of accounts that are set up: no balance, a way to sign in for the free credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); }],
+  ["overlay-out-of-credits", "The run stopped for want of credits: Add credits, not Try again", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 0 } } }); await events(o, [...WORKING.slice(0, 2), { type: "error", code: "out_of_credits", message: "You're out of credits. Add credits in Morse's settings to keep going." }]); }],
 ];
 
 const WINDOW = [
@@ -119,8 +127,11 @@ const WINDOW = [
   ["window-backend-empty", "No features yet", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true }, features: [] }); }],
   ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
   ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
+  ["window-keys", "Keys: the keys features use, by name and last four, locked with the Keychain", async (w) => { keysNow = { protection: "keychain", keys: SAVED_KEYS, providers: KEY_PROVIDERS }; await settingsState(w, SETTINGS); await click(w, "Keys", "[role=radio],[role=tab],button"); await sleep(500); }],
+  ["window-keys-empty", "Keys: none yet, what keys are for", async (w) => { keysNow = { protection: "keychain", keys: [], providers: KEY_PROVIDERS }; await settingsState(w, SETTINGS); await click(w, "Keys", "[role=radio],[role=tab],button"); await sleep(500); }],
+  ["window-keys-file", "Keys without a keychain: only file permissions protect them", async (w) => { keysNow = { protection: "file", keys: SAVED_KEYS.slice(0, 1), providers: KEY_PROVIDERS }; await settingsState(w, SETTINGS); await click(w, "Keys", "[role=radio],[role=tab],button"); await sleep(500); }],
   ["window-settings", "Settings: shortcut, voice to text, server, sign in, motion, reports", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
-  ["window-account-signed-out", "Account, signed out: an email for the sign-in code, and the credits on this computer", async (w) => { await accountPage(w, SIGNED_OUT); }],
+  ["window-account-signed-out", "Account, signed out: an email for the sign-in code, and the free credits a new account starts with", async (w) => { await accountPage(w, SIGNED_OUT); }],
   ["window-account-code-sent", "Account: the code was sent; type it to sign in", async (w) => { await accountPage(w, SIGNED_OUT); await fill(w, "Email", "ada@example.com"); await click(w, "Send code"); }],
   ["window-account-signed-in", "Account, signed in: the plan, the credits left, Buy credits and Manage plan", async (w) => { await accountPage(w, SIGNED_IN); }],
   ["window-account-buy", "Account with no plan: Buy credits opens the packs", async (w) => { await accountPage(w, SIGNED_IN_NO_PLAN); await click(w, "Buy credits"); await sleep(400); }],
@@ -149,6 +160,22 @@ ipcMain.on("morse:size", (_e, { height }) => {
 for (const ch of ["morse:answer", "morse:keep", "morse:undo", "morse:cancel", "morse:close", "morse:mod", "morse:interactive", "tray:action", "settings:ready", "morse:ready", "morse:settings", "update:restart", "update:check"]) ipcMain.on(ch, (_e, p) => sent.push([ch, p]));
 let settingsNow = { ...SETTINGS };
 ipcMain.handle("settings:set", (_e, patch) => (settingsNow = { ...settingsNow, ...patch }));
+// The Keys page, as main.js answers it from the service (keys.list / set / remove). Values never come back.
+const KEY_PROVIDERS = [
+  { id: "openai", label: "OpenAI", name: "openai_api_key", hint: "Starts with sk-" },
+  { id: "anthropic", label: "Anthropic", name: "anthropic_api_key", hint: "Starts with sk-ant-" },
+  { id: "gemini", label: "Google Gemini", name: "gemini_api_key" },
+  { id: "elevenlabs", label: "ElevenLabs", name: "elevenlabs_api_key" },
+];
+const SAVED_KEYS = [
+  { name: "openai_api_key", provider: "openai", label: "OpenAI key", hint: "…Q7rT", addedAt: Date.UTC(2026, 10, 2), updatedAt: Date.UTC(2026, 10, 2), usedBy: [{ id: "lyrics", title: "Synced lyrics" }, { id: "board-archive", title: "Board archive" }] },
+  { name: "elevenlabs_api_key", provider: "elevenlabs", label: "ElevenLabs key", hint: "…m2Kd", addedAt: Date.UTC(2026, 10, 9), updatedAt: Date.UTC(2026, 10, 9), usedBy: [{ id: "read-aloud", title: "Read aloud" }] },
+  { name: "weather_api_key", provider: null, label: "weather_api_key", hint: "…88aZ", addedAt: Date.UTC(2026, 10, 20), updatedAt: Date.UTC(2026, 10, 20), usedBy: [] },
+];
+let keysNow = { protection: "keychain", keys: SAVED_KEYS, providers: KEY_PROVIDERS };
+ipcMain.handle("keys:list", () => keysNow);
+ipcMain.handle("keys:set", (_e, p) => { sent.push(["keys:set", { name: p?.name }]); return { ok: true, name: p?.name }; });
+ipcMain.handle("keys:remove", (_e, p) => { sent.push(["keys:remove", p]); return { ok: true, revoked: [] }; });
 // The Account page, as main.js answers it: each action is { ok }, and the state follows on account:state.
 let accountNow = SIGNED_OUT;
 ipcMain.handle("account:action", (e, p) => {

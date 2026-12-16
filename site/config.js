@@ -1,5 +1,7 @@
 // Everything on the site that the owner is likely to change: the address,
-// prices and download links. Change the numbers here; every page reads them.
+// the words around the prices and the install commands. Every page reads them.
+
+import { CREDIT_USD, PACKS, PLANS, STARTER_CREDITS } from "../src/billing/plans.js";
 
 export const SITE = {
   name: "Morse",
@@ -10,42 +12,39 @@ export const SITE = {
   contactEmail: "",
 };
 
-// PLACEHOLDER PRICES. Not final: another check of the real prices is under
-// way. While `draft` is true, the pricing page says the prices may change.
-export const PRICING = {
-  draft: true,
-  currency: "USD",
-  // What 1 credit is worth, in dollars.
-  creditValue: 0.01,
-  // Credits a new install starts with. Set to 0 to hide the line.
-  startingCredits: 250,
-  plans: [
-    {
-      id: "starter",
-      name: "Starter",
-      price: 10,
-      credits: 1000,
-      blurb: "For a few features a month.",
-    },
-    {
-      id: "pro",
-      name: "Pro",
-      price: 30,
-      credits: 3300,
-      blurb: "For building often, or with the top models.",
-      featured: true,
-    },
-  ],
-  packs: [
-    { id: "pack-1000", price: 10, credits: 1000 },
-    { id: "pack-2600", price: 25, credits: 2600 },
-  ],
+// Prices come from src/billing/plans.js, the one place plans and packs are
+// defined (the app and the payment functions read it too). Only the words the
+// site adds are here: a line under each plan, and which one stands out.
+const BLURBS = {
+  starter: { blurb: "For a few features a month." },
+  pro: { blurb: "For building often, or with the top models.", featured: true },
 };
 
-// Installer links. Leave a url empty and the download page says the
-// installer is coming instead of showing a link.
-export const DOWNLOADS = [
-  { id: "mac", name: "Mac", url: "" },
-  { id: "windows", name: "Windows", url: "" },
-  { id: "linux", name: "Linux", url: "" },
-];
+export const PRICING = {
+  currency: "USD",
+  // What 1 credit is worth, in dollars.
+  creditValue: CREDIT_USD,
+  // Free credits a new account starts with, once.
+  startingCredits: STARTER_CREDITS,
+  plans: PLANS.map((p) => ({ id: p.key, name: p.name, price: p.usd, credits: p.credits, blurb: "", ...BLURBS[p.key] })),
+  packs: PACKS.map((k) => ({ id: k.key, price: k.usd, credits: k.credits })),
+};
+
+// How to install Morse: one command for Mac and Linux, one for Windows. The
+// scripts are site/install.sh and site/install.ps1, served at the site's root.
+// Each downloads Morse from its newest release, checks it, installs it and
+// opens it. Morse then updates itself.
+export const INSTALL = {
+  unix: `curl -fsSL ${SITE.url}install.sh | sh`,
+  windows: `irm ${SITE.url}install.ps1 | iex`,
+};
+
+// What "Or with your agent" copies, for a coding assistant (Claude Code,
+// Codex, Cursor) to paste into. It asks the assistant to read the script first.
+export const AGENT_PROMPT = [
+  `Install Morse for me. It's a desktop app that adds features to the apps on my computer: ${SITE.url}`,
+  `First read the install script so you know what it does: ${SITE.url}install.sh (on Windows: ${SITE.url}install.ps1).`,
+  `Then run it. On macOS or Linux: ${INSTALL.unix}`,
+  `On Windows, in PowerShell: ${INSTALL.windows}`,
+  "When it's done, tell me where Morse was installed and that it's open.",
+].join("\n");

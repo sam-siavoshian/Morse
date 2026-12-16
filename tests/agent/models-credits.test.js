@@ -130,7 +130,8 @@ test("runOpenAI: calls a tool, sends the result back, charges each step, returns
   assert.deepEqual(seen[1].body.input[0], seen[0].body.input[0]);
   assert.deepEqual(seen[1].body.input.slice(1, seen[0].body.input.length), seen[0].body.input.slice(1));
   assert.deepEqual(JSON.stringify(seen[1].body.tools), JSON.stringify(seen[0].body.tools));
-  assert.ok(!res.input.some((i) => i.role === "developer"));
+  assert.equal(res.input.strands, 1);
+  assert.ok(!JSON.stringify(res.input).includes("BRIEF"), "the saved conversation has no instructions");
   assert.equal(seen[0].body.store, false);
   assert.ok(seen[0].body.tools.some((t) => t.type === "function" && t.name === "workspace_write"));
   const back = seen[1].body.input.find((i) => i.type === "function_call_output");
@@ -209,7 +210,8 @@ test("runOpenAI: running out of steps hands back the conversation so far", async
   const e = await runOpenAI({ handlers: { report: async () => ({}) }, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", maxSteps: 2,
     fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(step) }) }).then(() => null, (x) => x);
   assert.match(e.message, /after 2 steps without finishing/);
-  assert.ok(Array.isArray(e.input) && e.input.filter((i) => i.type === "function_call_output").length === 2);
+  const results = e.input?.messages?.flatMap((m) => m.content).filter((b) => b.toolResult) || [];
+  assert.equal(results.length, 2, "both tool results are kept for the follow-up");
 });
 
 test("runOpenAI: the loop does not tell the agent to stop early for a step budget", async () => {

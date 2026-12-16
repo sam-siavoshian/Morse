@@ -22,9 +22,10 @@
 // "node" | "off") and transcription ("auto" | "local" | "openai" | "off").
 // Keys come from the service's environment: MORSE_OPENAI_API_KEY (or
 // OPENAI_API_KEY), MORSE_OPENAI_BASE_URL, MORSE_WHISPER_BIN/MODEL, and
-// MORSE_SECRET_<NAME> for feature secrets. A secret the person typed in when a
-// feature asked for it is kept in ~/.morse/backend/secrets.json (0600) and
-// reaches the server as MORSE_SECRETS_JSON (setSecrets).
+// MORSE_SECRET_<NAME> for feature secrets (development). The person's saved
+// keys live in the vault (src/keys); each feature's allowed ones reach the
+// server over its token-guarded PUT /keys, after it starts and after every
+// change (refreshKeys): never through the environment, argv or a file.
 
 import { spawn, execFile } from "node:child_process";
 import { promises as fs, openSync, closeSync, readdirSync, readFileSync } from "node:fs";
@@ -33,6 +34,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { paths } from "../shared/paths.js";
+import { vault, featureSecrets } from "../keys/index.js";
+import { KEY_NAME } from "../keys/providers.js";
 
 const BACKEND_DIR = fileURLToPath(new URL("../../backend/", import.meta.url));
 const SERVER_ENTRY = path.join(BACKEND_DIR, "server.js");
@@ -40,28 +43,77 @@ const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CALL_BODY_LIMIT = 64 * 1024;
 const dataDir = () => path.join(paths.backend, "data");
 const stateFile = () => path.join(paths.backend, "manager.json");
-const secretsFile = () => path.join(paths.backend, "secrets.json");
-
-function readSecrets() {
-  try { const v = JSON.parse(readFileSync(secretsFile(), "utf8")); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; }
-}
-
-/** Keep the secrets the person typed in ({ name: value }), and restart a running server so features get them. */
+/** Save keys the person typed in ({ name: value }) to the vault; a running server gets them at once. */
 export async function setSecrets(values = {}) {
-  const next = { ...readSecrets() };
+  // All or nothing: one bad name saves none of them.
+  for (const k of Object.keys(values || {})) {
+    if (!KEY_NAME.test(String(k).toLowerCase())) throw new Error("A key's name can only use letters, digits, . _ and -.");
+  }
   let changed = false;
   for (const [k, v] of Object.entries(values || {})) {
-    if (typeof v !== "string" || !v || v.length > 8192 || !/^[a-z0-9_.-]{1,128}$/i.test(k)) continue;
-    const name = k.toLowerCase();
-    if (next[name] !== v) { next[name] = v; changed = true; }
+    if (typeof v !== "string" || !v.trim()) continue;
+    const name = String(k).toLowerCase();
+    if ((await vault().get(name)) === v.trim()) continue;
+    await vault().set(name, v);
+    changed = true;
   }
-  if (!changed) return { changed: false };
-  await fs.mkdir(paths.backend, { recursive: true, mode: 0o700 });
-  const tmp = `${secretsFile()}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(next), { mode: 0o600 });
-  await fs.rename(tmp, secretsFile());
-  if (state || (await readState())) { await stop(); await ensureRunning(); }
-  return { changed: true };
+  if (changed) await refreshKeys();
+  return { changed };
+}
+
+// Which server last got the keys (its url and token): a server that outlived
+// a service restart gets them again the first time the service reaches it.
+let keysSentTo = null;
+let keysError = null;
+const serverKey = (s) => `${s.url}|${s.token}`;
+
+/**
+ * Hand a running server each feature's allowed, saved keys (it keeps them in
+ * memory only). With { revoke: true } (a key or a feature was taken away) a
+ * server that can't be given the new set is stopped, which wipes the keys it
+ * held: access is never left in place because a message didn't get through.
+ */
+export async function refreshKeys({ revoke = false, server } = {}) {
+  keysSentTo = null; // until this succeeds, the next reach of the server sends them again
+  const s = server || state || (await readState()); // server: a record to use instead of the running one (tests)
+  if (!s) return { sent: false };
+  if (!(await proven(s))) {
+    // Not ours, or not up. On a revoke, end anything Morse can be sure is its own (a
+    // child it started, its own container), so no Morse server keeps the key.
+    if (revoke) {
+      if (await stopOwn(s)) return { sent: false, stopped: true };
+      // A record from before instance ids: ended only if its pid is certainly Morse's server.
+      if (!s.instance) {
+        const ended = await stopLegacy(s);
+        return ended ? { sent: false, stopped: true } : { sent: false, stopped: false, unconfirmed: true };
+      }
+      // Something answers there but can't prove it is Morse's: keys only ever go to a proven
+      // server, so it holds none from this manager. Said, so the caller can tell the person.
+      if (await healthAuthedOpen(s)) return { sent: false, stopped: false, unconfirmed: true };
+      return { sent: false }; // nothing running there: nothing holds the key
+    }
+    if (await healthAuthedOpen(s)) throw new Error("the Morse Backend didn't prove it is Morse's");
+    return { sent: false };
+  }
+  let features = {};
+  try { features = await featureSecrets(); keysError = null; }
+  catch (e) { keysError = e?.message || String(e); } // a locked vault: features get no keys, and say so when they ask
+  try {
+    const r = await fetch(`${s.url}/keys`, {
+      method: "PUT", headers: { authorization: `Bearer ${s.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ features }), signal: AbortSignal.timeout(5000),
+    });
+    if (!r.ok) throw new Error(`The Morse Backend didn't take the keys (${r.status}).`);
+  } catch (e) {
+    if (revoke) { await stop().catch(() => {}); return { sent: false, stopped: true }; }
+    throw e;
+  }
+  keysSentTo = serverKey(s);
+  return { sent: true, features: Object.keys(features).length, ...(keysError && { error: keysError }) };
+}
+async function keysOnce(s) {
+  if (keysSentTo === serverKey(s)) return;
+  await refreshKeys().catch((e) => { keysError = e?.message || String(e); });
 }
 // One container per Morse home, so a test home never touches the real one.
 const containerName = () => `morse-backend-${crypto.createHash("sha256").update(path.resolve(paths.backend)).digest("hex").slice(0, 10)}`;
@@ -79,18 +131,17 @@ async function settings() {
 }
 
 // What the server needs, by variable name. Values never go on a command line.
-function serverEnv(tok, s) {
+function serverEnv(tok, s, instance) {
   const e = process.env;
   const out = {
     MORSE_BACKEND_TOKEN: tok,
+    MORSE_INSTANCE_ID: instance,
     MORSE_TRANSCRIBE_PROVIDER: e.MORSE_TRANSCRIBE_PROVIDER || s.transcription || "auto",
   };
   const key = e.MORSE_OPENAI_API_KEY || e.OPENAI_API_KEY;
   if (key) out.MORSE_OPENAI_API_KEY = key;
   for (const k of ["MORSE_OPENAI_BASE_URL", "MORSE_OPENAI_TRANSCRIBE_MODEL", "MORSE_WHISPER_BIN", "MORSE_WHISPER_MODEL"]) if (e[k]) out[k] = e[k];
   for (const [k, v] of Object.entries(e)) if (/^MORSE_SECRET_/.test(k) && v) out[k] = v;
-  const typed = readSecrets();
-  if (Object.keys(typed).length) out.MORSE_SECRETS_JSON = JSON.stringify(typed);
   return out;
 }
 
@@ -163,7 +214,8 @@ async function startDocker(tok, s) {
   await ensureImage(tag);
   const port = await freePort();
   const name = containerName();
-  const env = serverEnv(tok, s);
+  const instance = crypto.randomBytes(16).toString("hex");
+  const env = serverEnv(tok, s, instance);
   await execP("docker", ["rm", "-f", name]).catch(() => {});
   await execP("docker", [
     "run", "-d", "--name", name,
@@ -178,19 +230,20 @@ async function startDocker(tok, s) {
     "--label", "morse.backend=1",
     tag,
   ], { env: { ...process.env, ...env } });
-  return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: name, pid: null };
+  return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: name, pid: null, instance };
 }
 
 // ---- child process ------------------------------------------------------------
 
 async function startProcess(tok, s) {
+  const instance = crypto.randomBytes(16).toString("hex");
   const e = process.env;
   // Only what the server needs: the service's own environment (agent keys,
   // cloud credentials...) is not handed to feature code.
   const env = {
     ...pick(e, ["PATH", "Path", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "SystemRoot", "LANG", "TZ",
       "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY"]),
-    ...serverEnv(tok, s),
+    ...serverEnv(tok, s, instance),
     MORSE_BACKEND_HOST: "127.0.0.1",
     MORSE_BACKEND_PORT: "0",
     MORSE_BACKEND_FEATURES: paths.backendFeatures,
@@ -206,7 +259,7 @@ async function startProcess(tok, s) {
   } finally { closeSync(logFd); }
   const announce = await readAnnounce(child);
   child.stdout.resume();
-  return { mode: "process", url: `http://127.0.0.1:${announce.port}`, port: announce.port, token: tok, pid: child.pid, _child: child };
+  return { mode: "process", url: `http://127.0.0.1:${announce.port}`, port: announce.port, token: tok, pid: child.pid, instance, _child: child };
 }
 
 // ---- lifecycle ----------------------------------------------------------------
@@ -217,9 +270,10 @@ export function ensureRunning(opts = {}) {
 }
 
 async function doEnsure(opts) {
-  if (state && (await health(state))) return publicState();
+  if (state && (await health(state))) { await keysOnce(state); return publicState(); }
   const saved = await readState();
-  if (saved && (await health(saved))) { state = saved; return publicState(); }
+  // A server from an earlier run is reused only once it proves it is ours (before it gets the token).
+  if (saved && (await proven(saved)) && (await health(saved))) { state = saved; await keysOnce(state); return publicState(); }
 
   const s = await settings();
   let mode = opts.mode || (opts.docker === false ? "process" : null) || { node: "process", docker: "docker", off: "off" }[s.backendMode] || "auto";
@@ -237,6 +291,7 @@ async function doEnsure(opts) {
     await stop().catch(() => {});
     throw new Error(`${e.message}${detail ? `\n${detail}` : ""}`);
   }
+  await keysOnce(state);
   return publicState();
 }
 
@@ -253,9 +308,13 @@ export async function stop() {
   if (s.mode === "docker") await execP("docker", ["rm", "-f", s.container]).catch(() => {});
   else if (s._child) await killAndWait(s._child);
   else if (s.pid) {
-    // A pid from disk may have been reused: signal it only if our backend answers as that pid.
-    const h = await health(s);
-    if (h && h.pid === s.pid) { try { process.kill(s.pid, "SIGTERM"); } catch {} }
+    // A pid from disk may have been reused: signal it only if our backend proves itself as that
+    // pid. A record from before instance ids can't prove itself: it is ended only when the pid's
+    // command line is Morse's own server (no token is sent to find out).
+    if (s.instance) {
+      const h = await health(s);
+      if (h && h.pid === s.pid) { try { process.kill(s.pid, "SIGTERM"); } catch {} }
+    } else await stopLegacy(s);
   }
   await fs.unlink(stateFile()).catch(() => {});
   state = null;
@@ -345,7 +404,54 @@ function api(p, init = {}) {
   if (!state) throw new Error("the Morse Backend is not running");
   return fetch(`${state.url}${p}`, { ...init, headers: { ...(init.headers || {}), authorization: `Bearer ${state.token}` } });
 }
+// Stop a server only when it is certainly Morse's: the child this process
+// started, or Morse's own container (by its name). A pid from disk is never
+// signalled without the server's proof: it may belong to anything by now.
+async function stopOwn(s) {
+  // The server this process started (same address and pid), even if it has stopped answering.
+  const mine = state && s.url === state.url && (s.pid ?? null) === (state.pid ?? null) && (state._child || state.container);
+  if (mine) { await stop().catch(() => {}); return true; }
+  if (s.mode === "docker" && s.container === containerName()) { await execP("docker", ["rm", "-f", s.container]).catch(() => {}); return true; }
+  return false;
+}
+// A server from before instance ids: true when its pid is running Morse's own
+// backend/server.js (read from the process list, nothing sent over the network)
+// and was signalled.
+async function stopLegacy(s) {
+  if (s.mode === "docker") return stopOwn(s);
+  if (!Number.isInteger(s.pid) || s.pid <= 1 || process.platform === "win32") return false;
+  const cmd = await execP("ps", ["-o", "command=", "-p", String(s.pid)]).catch(() => "");
+  if (!String(cmd).includes(SERVER_ENTRY)) return false;
+  try { process.kill(s.pid, "SIGTERM"); return true; } catch { return false; }
+}
+
+// Does anything answer at s.url (no token sent)?
+async function healthAuthedOpen(s) {
+  try { await fetch(`${s.url}/proof?n=${"0".repeat(32)}`, { signal: AbortSignal.timeout(1500) }); return true; } catch { return false; }
+}
+
+// Is the server at s.url the one this manager started? It must answer a
+// fresh challenge with HMAC(token, nonce + its instance id), so neither the
+// token nor any key is sent to a program that took over a dead server's port,
+// and relaying the challenge to another Morse server doesn't pass either.
+export async function proven(s) {
+  if (!s?.url || !s.token || !s.instance) return false;
+  try {
+    const nonce = crypto.randomBytes(16).toString("hex");
+    const r = await fetch(`${s.url}/proof?n=${nonce}`, { signal: AbortSignal.timeout(2000) });
+    if (!r.ok) return false;
+    const got = Buffer.from(String((await r.json())?.proof || ""), "hex");
+    const want = crypto.createHmac("sha256", s.token).update(`morse-proof:${nonce}:${s.instance}`).digest();
+    return got.length === want.length && crypto.timingSafeEqual(got, want);
+  } catch { return false; }
+}
+
+// Health, asked only of a server that first proved it is ours: the token is
+// never sent to a program that took over a dead server's port.
 async function health(s) {
+  return (await proven(s)) ? healthAuthed(s) : null;
+}
+async function healthAuthed(s) {
   try {
     const r = await fetch(`${s.url}/health`, { headers: { authorization: `Bearer ${s.token}` }, signal: AbortSignal.timeout(2000) });
     return r.ok ? await r.json() : null;

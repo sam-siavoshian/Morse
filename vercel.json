@@ -10,6 +10,17 @@
     { "source": "/site/", "destination": "/", "permanent": true },
     { "source": "/site/index.html", "destination": "/", "permanent": true },
     { "source": "/site/privacy.html", "destination": "/privacy", "permanent": true },
-    { "source": "/privacy.html", "destination": "/privacy", "permanent": true }
+    { "source": "/privacy.html", "destination": "/privacy", "permanent": true },
+    { "source": "/", "has": [{ "type": "query", "key": "paid", "value": "1" }], "destination": "/paid", "permanent": false }
+  ],
+  "headers": [
+    {
+      "source": "/(install\\.sh|install\\.ps1)",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=300, must-revalidate" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" }
+      ]
+    }
   ]
 }

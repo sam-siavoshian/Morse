@@ -28,6 +28,10 @@
 //   - the answer: { ok, status, contentType, body }. A JSON reply is parsed, a
 //     text reply is a string, anything else is a Uint8Array.
 //   - a call is given up after 60s (the event feed holds a request for ≤30s).
+//   - POST /_morse/audio { action: "start"|"mark"|"stop", track, positionMs, playing }
+//     never reaches the backend: it goes to the service's `audio` hook, which
+//     hears the app for a feature the person allowed to (src/audio). The
+//     /_morse/ prefix is reserved, so no feature can declare that route.
 
 const BINDING = "__morseBackendBinding";
 const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -93,7 +97,9 @@ export function featureUrl(baseUrl, featureId, path) {
 //   allow():  null when this page may call the backend now, else the reason
 //             it may not (the adapter: only pages a part is installed on)
 // Returns { install, grant(feature, endpoint?) -> release(), allowed(), dispose }.
-export function createBackendBridge(session, { endpoint = null, features = [], fetchImpl = fetch, timeoutMs = 60000, grants = new Map(), allow = () => null } = {}) {
+//   audio(req):  the service's app_audio hook ({ featureId, body } → result), or null
+//   onRelease(feature): a feature's last grant here went (its mod is off): stop hearing for it
+export function createBackendBridge(session, { endpoint = null, features = [], fetchImpl = fetch, timeoutMs = 60000, grants = new Map(), allow = () => null, audio = null, onRelease = () => {} } = {}) {
   let disposed = false, offBinding = null, scriptId = null;
   // feature -> { count, endpoint }
   for (const f of features) if (!grants.has(f)) grants.set(f, { count: 1, endpoint: null });
@@ -109,6 +115,16 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
     const refused = allow();
     if (refused) return { ok: false, error: refused };
     if (!grants.has(featureId)) return { ok: false, error: `This page may not use the Morse Backend feature "${featureId}" (no mod declares it).` };
+    if (/^\/?_morse\/audio\/?$/.test(String(path || ""))) {
+      if (String(init.method || "GET").toUpperCase() !== "POST") return { ok: false, error: "use POST for /_morse/audio" };
+      if (typeof audio !== "function") return { ok: false, error: "Hearing the app isn't available here." };
+      let body = {};
+      try { body = typeof init.body === "string" && init.body ? JSON.parse(init.body) : {}; } catch { return { ok: false, error: "the body must be JSON" }; }
+      try {
+        const r = await audio({ featureId, body });
+        return { ok: r?.ok !== false, status: r?.ok === false ? 403 : 200, contentType: "application/json", body: r };
+      } catch (e) { return { ok: false, error: e?.message || String(e) }; }
+    }
     const ep = await endpointFor(featureId);
     if (!ep) return { ok: false, error: "No Morse Backend is connected to this session." };
     let url;
@@ -169,7 +185,7 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
       return () => {
         if (released) return; released = true;
         const cur = grants.get(feature);
-        if (cur && --cur.count <= 0) grants.delete(feature);
+        if (cur && --cur.count <= 0) { grants.delete(feature); try { onRelease(feature); } catch {} }
       };
     },
     allowed() { return [...grants.keys()]; },

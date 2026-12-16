@@ -31,6 +31,15 @@ docs/launch/*.gif
 # The PostHog project key a release build writes (src/telemetry). Not committed:
 # config/telemetry.example.json shows its shape.
 /config/telemetry.json
+# Written into the package at release (app/scripts/stage.mjs); config/services.example.json shows its shape.
+/config/services.json
 
+# Local Supabase function secrets (Stripe test keys): never committed.
+supabase/functions/.env*
+supabase/.env*
+supabase/.temp/
+
+# The audio helper, built by src/audio/tap.js (development) or app/scripts/stage.mjs (packages)
+/native/morse-audio-tap/build/
 # gstack browser state (local only)
 .gstack/

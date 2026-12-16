@@ -146,4 +146,17 @@ test("the migration on Postgres: RLS, spend_credits, the sign-up grant, one gran
   assert.equal(must(as(A, "select public.account_summary() ->> 'plan'")), "pro");
   assert.equal(must(as(B, "select coalesce(public.account_summary() ->> 'plan', 'none')")), "none");
   assert.equal(must(as(B, "select count(*) from public.subscriptions")), "0");
+
+  // Payments to review: the webhook writes them once per event; no user reads or writes them.
+  must(`insert into public.billing_review (stripe_ref, event_type, object_id, user_id, amount_cents, reason) values ('invoice.paid:in_x', 'invoice.paid', 'in_x', '${A}', 3000, 'unknown price') on conflict (stripe_ref) do nothing`);
+  must(`insert into public.billing_review (stripe_ref, event_type, object_id, reason) values ('invoice.paid:in_x', 'invoice.paid', 'in_x', 'again') on conflict (stripe_ref) do nothing`);
+  assert.equal(must(`select count(*) || ' ' || max(reason) from public.billing_review`), "1 unknown price");
+  fails(as(A, "select count(*) from public.billing_review"), /permission denied/);
+  fails(as(A, `insert into public.billing_review (stripe_ref, event_type, reason) values ('x', 'y', 'z')`), /permission denied/);
+  fails(as(A, `update public.billing_review set resolved_at = now()`), /permission denied/);
+  fails(anon("select count(*) from public.billing_review"), /permission denied/);
+  // A refund row names the grant it takes from, and the user still sees only their own ledger.
+  must(`insert into public.credit_ledger (user_id, amount, kind, note, stripe_ref, grant_ref) values ('${A}', -400, 'refund', 'Refunded', 'refund:re_1', 'cs_test_1')`);
+  assert.equal(must(`select sum(amount) from public.credit_ledger where grant_ref = 'cs_test_1'`), "-400.00");
+  assert.equal(must(as(A, "select public.account_summary() ->> 'balance'")), "590.00");
 });

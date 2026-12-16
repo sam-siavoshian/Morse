@@ -22,6 +22,7 @@
 //             apply(mod, sessions, backend) -> tx      (throws when any part fails)
 //             revert(tx, sessions) -> { ok, failures }
 //             noteCrash(id) -> Mod   noteClean(id)
+//             amendPart(id, index, fn) -> Mod|null   (a part changed in place, saved)
 //   agent     runAgent({ request, attachments?, deps, signal, model? }) -> AgentRun,
 //             returned at once: an async iterable of events (ready, progress, tool,
 //             preview, saved, done, error, exit; setup failures arrive as error)
@@ -37,6 +38,8 @@
 import { promises as fs, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { RpcError, RPC } from "./errors.js";
+import { grants, redactKeys } from "../keys/index.js";
+import { createAudio, audioGrants } from "../audio/index.js";
 
 // ---------------------------------------------------------------- targets
 // The real functions answer a miss with { error, hint }; the daemon throws it
@@ -205,8 +208,27 @@ export function wrapRea(m) {
 }
 
 // ---------------------------------------------------------------- adapters
-export function wrapAdapters(m) {
-  return { get: (name) => m.adapters[name] || null };
+// With `audio` (src/audio): a web page's morse.audio(...) reaches it for the
+// target the session is attached to, and hearing stops when a feature's part
+// goes (its grant is released), when the page's session detaches, or when the
+// app goes away.
+export function wrapAdapters(m, { audio = null } = {}) {
+  if (!audio) return { get: (name) => m.adapters[name] || null };
+  const web = m.adapters.web && {
+    ...m.adapters.web,
+    async attach(target, opts = {}) {
+      const s = await m.adapters.web.attach(target, {
+        ...opts,
+        audio: ({ featureId, body }) => audio.control(target, featureId, body),
+        onRelease: (featureId) => audio.stopFeature(target, featureId),
+      });
+      s.on?.("detached", () => audio.stopTarget(target));
+      const detach = s.detach?.bind(s);
+      if (detach) s.detach = async (...a) => { audio.stopTarget(target); return detach(...a); };
+      return s;
+    },
+  };
+  return { get: (name) => (name === "web" && web ? web : m.adapters[name] || null) };
 }
 
 // ---------------------------------------------------------------- mods
@@ -254,7 +276,15 @@ export function wrapMods(m, { store = m.createStore(), log = () => {} } = {}) {
       return tx;
     },
     revert: (tx, sessions) => m.revertTransaction(tx, sessions),
-    async noteCrash(id) { const mod = await store.get(id); return mod ? store.save(m.recordCrash(mod)) : null; },
+    // One part of a saved mod changed in place (the person moved it on screen):
+    // fn(part) -> the new part. Checked like any save. null when it's gone.
+    async amendPart(id, index, fn) {
+      const mod = await store.get(id);
+      if (!mod || !Array.isArray(mod.parts) || !mod.parts[index]) return null;
+      const parts = mod.parts.map((p, i) => (i === index ? fn(p) : p));
+      return store.save(check({ ...mod, parts }));
+    },
+        async noteCrash(id) { const mod = await store.get(id); return mod ? store.save(m.recordCrash(mod)) : null; },
     async noteClean(id) { const mod = await store.get(id); return mod ? store.save(m.recordClean(mod)) : null; },
   };
 }
@@ -281,9 +311,20 @@ export function wrapBackend(m, { settings = null } = {}) {
     stop: () => m.stop(),
     deployFeature,
     setSecrets: (values) => (typeof m.setSecrets === "function" ? m.setSecrets(values) : { changed: false }),
-    removeFeature: async (id) => { await ensureRunning(); return m.removeFeature(id); },
+    // Saved keys or what a feature may use changed: a running server gets the new set now.
+    refreshKeys: (opts) => (typeof m.refreshKeys === "function" ? m.refreshKeys(opts) : { sent: false }),
+    removeFeature: async (id) => {
+      await ensureRunning();
+      const r = await m.removeFeature(id);
+      // A removed feature keeps nothing it was allowed.
+      // revoke: a server that can't take the new set is stopped, so it holds nothing.
+      if (await grants.dropFeature(id)) await m.refreshKeys?.({ revoke: true }).catch(() => {});
+      await audioGrants.dropFeature(id).catch(() => {});
+      return r;
+    },
     features: async () => ((await m.status()).running ? m.listFeatures() : []),
-    logs: async (feature) => { await ensureRunning(); return m.logs(feature); },
+    // What Morse's models read back from a feature never holds a saved key.
+    logs: async (feature) => { await ensureRunning(); return redactKeys(await m.logs(feature)); },
     // The manager answers { ok, status, headers (a plain object), body (already
     // parsed: JSON, text, or a note for binary) }; the agent gets status,
     // content type and body. A fetch Response (an older manager) is read too.
@@ -300,10 +341,10 @@ export function wrapBackend(m, { settings = null } = {}) {
         const text = await res.text();
         let parsed = text;
         if (/json/.test(type)) { try { parsed = JSON.parse(text); } catch {} }
-        return { ok: res.ok ?? res.status < 400, status: res.status, contentType: type, body: parsed };
+        return redactKeys({ ok: res.ok ?? res.status < 400, status: res.status, contentType: type, body: parsed });
       }
       const h = Object.fromEntries(Object.entries(res?.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
-      return { ok: res?.ok ?? res?.status < 400, status: res?.status, contentType: h["content-type"] || "", body: res?.body ?? null };
+      return redactKeys({ ok: res?.ok ?? res?.status < 400, status: res?.status, contentType: h["content-type"] || "", body: res?.body ?? null });
     },
     // A mod's backend part names a feature id. src/mods asks the manager to
     // deploy `part.dir || part.feature`; the manager only deploys folders, so an
@@ -327,10 +368,14 @@ export async function realComposition({ settings = null, log = () => {} } = {}) 
     import("../targets/index.js"), import("../rea/index.js"), import("../adapters/index.js"),
     import("../mods/index.js"), import("../agent/index.js"), import("../backend/index.js"),
   ]);
+  // Hearing an app for features allowed to (app_audio): chunks go to the
+  // feature through the manager's own call, which sends the WAV as raw bytes.
+  const audio = createAudio({ backend: { features: () => backend.listFeatures(), call: backend.call }, log });
   return {
     targets: wrapTargets(targets, { worker: threadCalls(new URL("../targets/worker.js", import.meta.url), { log }) }),
     rea: wrapRea(rea),
-    adapters: wrapAdapters(adapters),
+    adapters: wrapAdapters(adapters, { audio }),
+    audio,
     mods: wrapMods(mods, { log }),
     agent: { runAgent: agent.runAgent },
     backend: wrapBackend(backend, { settings }),

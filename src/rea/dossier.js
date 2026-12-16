@@ -179,7 +179,7 @@ async function routeJs(ctx) {
   }
 
   const input = jsInputPath(host, target);
-  if (!input) { ctx.limits.push("couldn't find the app's JavaScript (app.asar or app/) to analyse"); return; }
+  if (!input) { ctx.limits.push("couldn't find the app's JavaScript (app.asar or app/) to analyse; web_modules reads it live from the running app (.spa bundles, a V8 snapshot)"); return; }
   const remaining = ctx.deadline - Date.now();
   const res = await call(ctx, "analyze_javascript_application", {
     input_path: input, detail: "summary", analysis_timeout_ms: Math.max(1000, Math.min(remaining - 5000, 90000)),

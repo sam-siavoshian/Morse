@@ -29,28 +29,35 @@
 //   morse:undo · morse:cancel · morse:close · morse:settings { page? } · morse:interactive { on }
 //   morse:mod { action: "toggle"|"remove"|"share", id } · morse:ready
 //   morse:size { height }   the card's height in CSS px; the window shrinks to it
+//   morse:drag { phase: "start"|"move"|"end" }   the person drags the overlay by its header (the shell reads the cursor)
 //   tray:action { action: "backend.status"|"backend.start"|"backend.stop"|"feature.remove", id? }
 //   settings:set { key: value } · settings:ready
 //   update:restart   install the update that is ready (waits while Morse is working) · update:check
 //   parts:click { id, key }  the person clicked element `key` of part `id` · parts:ready
 //   parts:shape { rects }    where the parts window has something drawn (CSS px); it takes clicks only there
+//   parts:drag { id, phase: "start"|"end" }   the person drags part `id` by its surface (the shell reads the cursor)
+//   parts:set { id, key, seconds }   the person set countdown `key` of part `id` to `seconds`
 // window.morse.invoke("settings:set", patch) resolves with the new settings.
 // window.morse.invoke("account:action", { action: "sendCode", email } | { action: "verify", email, code }
 //   | { action: "signOut" } | { action: "checkout", kind, key } | { action: "portal" } | { action: "status" })
 //   resolves with { ok, ... } or { error }; checkout and portal open Stripe's page in the browser.
+// window.morse.invoke("keys:list") → { protection, keys:[{ name, provider, label, hint, addedAt, updatedAt, usedBy }], providers }
+// window.morse.invoke("keys:set", { name, value, provider? }) → { ok, name }   (a value goes in and never comes back)
+// window.morse.invoke("keys:remove", { name }) → { ok, revoked:[feature title] }
+// keys:changed (from the shell, no payload): the saved keys changed; list them again.
 const { contextBridge, ipcRenderer } = require("electron");
 
 const FROM_MAIN = new Set([
   "morse:open", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
-  "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state",
+  "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state", "keys:changed",
 ]);
 const TO_MAIN = new Set([
   "morse:submit", "morse:cancel", "morse:answer", "morse:keep", "morse:undo",
-  "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size",
-  "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "account:action",
-  "update:restart", "update:check",
+  "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size", "morse:drag",
+  "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set", "account:action",
+  "update:restart", "update:check", "keys:list", "keys:set", "keys:remove",
 ]);
-const INVOKE = new Set(["settings:set", "account:action"]);
+const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove"]);
 
 contextBridge.exposeInMainWorld("morse", {
   platform: process.platform,

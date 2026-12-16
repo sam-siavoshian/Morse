@@ -2,13 +2,11 @@
 
 import { SITE } from "./config.js";
 import { escapeHtml as esc } from "./markdown.js";
+import { markSvg } from "./mark.js";
 
 export const OG_IMAGE = { path: "assets/og-image.png", width: 1200, height: 630, alt: "Morse: add the features your apps are missing. The Morse Features list over Excalidraw, with a board archive that has a server part." };
 
-const mark = `<svg class="mark" viewBox="0 0 18 18" width="18" height="18" aria-hidden="true" focusable="false">${
-  [[0, 0, 1], [1, 0, .55], [2, 0, .3], [0, 1, .55], [1, 1, 1], [2, 1, .55], [0, 2, .3], [1, 2, .55], [2, 2, 1]]
-    .map(([x, y, o]) => `<rect x="${x * 6 + 1}" y="${y * 6 + 1}" width="4" height="4" rx="1" fill="currentColor" opacity="${o}"/>`).join("")
-}</svg>`;
+const mark = markSvg({ size: 20 });
 
 const NAV = [
   { href: "/#how", label: "How it works", wide: true },
@@ -16,7 +14,7 @@ const NAV = [
   { href: "/pricing", label: "Pricing", key: "pricing" },
 ];
 
-export function page({ path, title, description, body, current, version }) {
+export function page({ path, title, description, body, current, version, scripts = [] }) {
   const url = SITE.url + path.replace(/^\//, "");
   const v = version ? `?v=${version}` : "";
   const nav = NAV.map(n => `<a href="${n.href}"${n.wide ? ' class="wide"' : ""}${n.key && n.key === current ? ' aria-current="page"' : ""}>${n.label}</a>`).join("");
@@ -51,6 +49,8 @@ export function page({ path, title, description, body, current, version }) {
 <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/inter-regular.woff2" crossorigin>
 <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/interdisplay-semibold.woff2" crossorigin>
 <link rel="stylesheet" href="/assets/site.css${v}">
+<script src="/assets/site.js${v}" defer></script>
+${scripts.map(s => `<script type="module" src="/assets/${esc(s)}${v}"></script>\n`).join("")}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>

@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
-import { overlayBoundsFor, acceleratorFor, openSession, coalesce } from "../../app/shell.js";
+import { overlayBoundsFor, acceleratorFor, draggedBounds, shortcutAction, openSession, coalesce } from "../../app/shell.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 
@@ -129,9 +129,42 @@ test("every IPC listener in main.js checks which of Morse's windows sent it", as
   assert.match(main, /will-attach-webview/);
 });
 
+test("dragging the overlay by its header: it follows the pointer and stays on the screen", () => {
+  const start = { x: 400, y: 600, width: 760, height: 300 };
+  const work = { x: 0, y: 25, width: 1512, height: 957 };
+  assert.deepEqual(draggedBounds(start, { x: 500, y: 620 }, { x: 560, y: 520 }, work), { x: 460, y: 500, width: 760, height: 300 });
+  assert.deepEqual(draggedBounds(start, { x: 500, y: 620 }, { x: -900, y: -900 }, work), { x: 0, y: 25, width: 760, height: 300 }, "never off the top left");
+  assert.deepEqual(draggedBounds(start, { x: 500, y: 620 }, { x: 5000, y: 5000 }, work), { x: 752, y: 682, width: 760, height: 300 }, "never off the bottom right");
+  assert.deepEqual(draggedBounds(start, { x: 0, y: 0 }, { x: 10.6, y: 0.4 }, null), { x: 411, y: 600, width: 760, height: 300 }, "whole points; no work area, no clamp");
+  for (const bad of [[null, { x: 0, y: 0 }, { x: 1, y: 1 }], [start, { x: NaN, y: 0 }, { x: 1, y: 1 }], [start, { x: 0, y: 0 }, { x: "9", y: 1 }]]) assert.equal(draggedBounds(...bad, work), null);
+});
+
+test("the overlay's drag channel: the page says only start, move and end; the shell reads the cursor", async () => {
+  const main = await fs.readFile(new URL("../../app/main.js", import.meta.url), "utf8");
+  const handler = main.slice(main.indexOf('onOverlay("morse:drag"'), main.indexOf('onOverlay("morse:mod"'));
+  assert.match(handler, /screen\.getCursorScreenPoint\(\)/);
+  assert.doesNotMatch(handler, /\b(x|y|dx|dy)\b\s*}\s*=/, "no position taken from the page");
+  assert.match(handler, /draggedBounds\(/);
+  const preload = await fs.readFile(new URL("../../app/preload.cjs", import.meta.url), "utf8");
+  assert.match(preload, /"morse:drag"/);
+});
+
+test("the shortcut works over every app: open, close, bring back, or open over the app now in front", () => {
+  const ghostty = { pid: 100, busy: false };
+  assert.equal(shortcutAction({ visible: false, focused: false, session: null }), "open", "closed: open over the app in front");
+  assert.equal(shortcutAction({ visible: true, focused: false, session: null }), "open");
+  assert.equal(shortcutAction({ visible: true, focused: true, session: ghostty }), "hide", "in the overlay: close it");
+  assert.equal(shortcutAction({ visible: true, focused: false, session: ghostty, frontPid: 100 }), "focus", "back in the same app: the overlay comes back as it was");
+  // Seen for real: open over Ghostty, click into Brave, press the shortcut: it used to only close the overlay.
+  assert.equal(shortcutAction({ visible: true, focused: false, session: ghostty, frontPid: 200 }), "open", "another app: a fresh overlay over it");
+  assert.equal(shortcutAction({ visible: true, focused: false, session: { pid: 100, busy: true }, frontPid: 200 }), "focus", "building, or a change to keep: switching apps doesn't throw it away");
+  assert.equal(shortcutAction({ visible: true, focused: false, session: ghostty, frontPid: undefined }), "open", "front app unknown: open, as before");
+});
+
 // The shortcut's open used to wait for the credits balance, which comes from
 // the account server over the network, before it even asked for the session:
 // every press was as slow as the network (~180 ms with 150 ms of latency).
+
 test("openSession: the bar doesn't wait for the credits balance; it shows the last one, then the fresh one", async () => {
   const later = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
   const asked = [];

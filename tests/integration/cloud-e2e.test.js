@@ -112,9 +112,12 @@ test("a full tool loop through Morse's server: tools run here, the model is call
   assert.equal(again.find((e) => e.type === "done").summary, "Made it bold.");
   assert.equal(s.accounts.ledger.length, 5);
   assert.equal(new Set(s.accounts.ledger.map((l) => l.requestId.split(":")[2])).size, 2);   // two run ids
-  // The saved conversation on disk has no instructions in it.
+  // The saved conversation on disk has no instructions in it: only the person's and the model's turns.
   const saved = JSON.parse(await fs.readFile(`${workspace}.agent.json`, "utf8"));
-  assert.ok(!saved.input.some((x) => x.role === "developer"));
+  assert.equal(saved.input.strands, 1);
+  assert.ok(saved.input.messages.every((m) => m.role === "user" || m.role === "assistant"));
+  assert.doesNotMatch(JSON.stringify(saved.input), /SKILL:|## Boundaries|developer/);
+  assert.ok(JSON.stringify(saved.input).includes("Made it bold."));
 });
 
 test("suspended mid-run: the next step is refused in plain words, and the model isn't called again", async (t) => {

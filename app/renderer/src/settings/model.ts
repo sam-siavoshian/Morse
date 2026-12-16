@@ -113,6 +113,26 @@ export function readAccount(p: any): AccountView | null {
   };
 }
 
+// After Stripe's page opens in the browser, the Account page asks again every
+// WATCH_EVERY_MS until what the person paid for shows (the plan or the balance
+// changed), for WATCH_FOR_MS at most. Stripe tells Morse's account service a
+// moment after paying; the person shouldn't have to click back in to see it.
+export const WATCH_EVERY_MS = 4000;
+export const WATCH_FOR_MS = 3 * 60_000;
+
+/** What paying changes: the plan, its renewal, the balance. */
+export function paidSignature(a: Account | null | undefined): string {
+  if (!a) return "";
+  return [a.plan ?? "", a.renews ?? "", a.cancelAtPeriodEnd ? "1" : "0", a.balance ?? ""].join("|");
+}
+
+/** Keep asking? Not once it changed, nor after WATCH_FOR_MS. */
+export function keepWatching(watch: { since: number; before: string } | null, now: number, current: Account | null | undefined): boolean {
+  if (!watch) return false;
+  if (now - watch.since >= WATCH_FOR_MS) return false;
+  return paidSignature(current) === watch.before;
+}
+
 export const creditCount = (n: number) =>
   `${new Intl.NumberFormat("en", { maximumFractionDigits: Math.abs(n) < 10 ? 2 : 0 }).format(n)} ${n === 1 ? "credit" : "credits"}`;
 export const dollars = (usd: number) => `$${new Intl.NumberFormat("en", { maximumFractionDigits: 2 }).format(usd)}`;
@@ -139,4 +159,72 @@ export function readUpdate(p: any): UpdateView | null {
   if (!p || typeof p !== "object" || typeof p.version !== "string") return null;
   const state = UPDATE_STATES.includes(p.state) ? (p.state as UpdateState) : "idle";
   return { version: p.version, state, next: typeof p.next === "string" ? p.next : null, restartPending: p.restartPending === true };
+}
+
+// ---------------------------------------------------------------- keys
+// keys:list (invoke) → { protection, keys, providers }: the keys saved for
+// features to use. Values never come here: a key shows as its name, its
+// provider and its last four characters (`hint`).
+
+export type KeyProtection = "keychain" | "file";
+
+export interface SavedKey {
+  name: string;
+  provider: string | null;
+  label: string;
+  /** The last characters, "…a1b2". */
+  hint: string;
+  addedAt: number;
+  updatedAt: number;
+  /** Features allowed to use it. */
+  usedBy: { id: string; title: string }[];
+}
+
+export interface KeyProvider { id: string; label: string; name: string; hint?: string }
+
+export interface KeysView { protection: KeyProtection; keys: SavedKey[]; providers: KeyProvider[] }
+
+/** A key's name, as the service takes it: lowercase letters, digits, . _ and -, up to 128. */
+export const KEY_NAME = /^[a-z0-9_.-]{1,128}$/;
+
+const text = (v: unknown, max = 200) => (typeof v === "string" ? v.slice(0, max) : "");
+
+/** The keys:list answer, made safe to draw (and nothing in it that looks like a whole key). */
+export function readKeys(p: any): KeysView | null {
+  if (!p || typeof p !== "object" || !Array.isArray(p.keys)) return null;
+  const keys: SavedKey[] = p.keys
+    .filter((k: any) => k && typeof k.name === "string" && KEY_NAME.test(k.name))
+    .map((k: any) => ({
+      name: k.name,
+      provider: typeof k.provider === "string" ? k.provider : null,
+      label: text(k.label, 80) || k.name,
+      hint: text(k.hint, 8),
+      addedAt: Number(k.addedAt) || 0,
+      updatedAt: Number(k.updatedAt) || 0,
+      usedBy: Array.isArray(k.usedBy) ? k.usedBy.filter((f: any) => f && typeof f.id === "string").map((f: any) => ({ id: f.id, title: text(f.title, 80) || f.id })) : [],
+    }));
+  const providers: KeyProvider[] = (Array.isArray(p.providers) ? p.providers : [])
+    .filter((v: any) => v && typeof v.id === "string" && typeof v.name === "string" && KEY_NAME.test(v.name))
+    .map((v: any) => ({ id: v.id, label: text(v.label, 40) || v.id, name: v.name, ...(typeof v.hint === "string" ? { hint: text(v.hint, 80) } : {}) }));
+  return { protection: p.protection === "keychain" ? "keychain" : "file", keys, providers };
+}
+
+/** "Used by Translate and Summaries", or "Not used yet". */
+export function usedByLine(k: SavedKey): string {
+  const t = k.usedBy.map((f) => f.title);
+  if (!t.length) return "Not used yet";
+  if (t.length === 1) return `Used by ${t[0]}`;
+  return `Used by ${t.slice(0, -1).join(", ")} and ${t[t.length - 1]}`;
+}
+
+/**
+ * The plain words of a rejected invoke. Electron puts its own words first
+ * ("Error invoking remote method 'keys:set': Error: That name can only use …"):
+ * everything up to and including the last "Error: " goes.
+ */
+export function invokeMessage(e: unknown, fallback: string): string {
+  const m = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+  const at = m.lastIndexOf("Error: ");
+  const words = (at >= 0 ? m.slice(at + "Error: ".length) : m).trim();
+  return words || fallback;
 }

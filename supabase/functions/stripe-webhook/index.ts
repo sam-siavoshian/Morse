@@ -5,8 +5,8 @@
 // only. Deploy it with --no-verify-jwt: Stripe has no Supabase JWT; the
 // signature is what proves the call is Stripe's.
 //
-// 200: done, or nothing to do. 400: not signed by Stripe. 500: try again
-// later (Stripe retries for up to 3 days).
+// 200: done, nothing to do, or kept in billing_review for the owner. 400: not
+// signed by Stripe. 500: try again later (Stripe retries for up to 3 days).
 
 import Stripe from "npm:stripe@17.7.0";
 import { BillingError, handleEvent, priceIndex } from "../_shared/billing-core.js";
@@ -25,6 +25,31 @@ function database() {
     async addCredits(row: Record<string, unknown>) {
       // ignoreDuplicates: a stripe_ref already there inserts nothing and returns no row.
       const rows = ok(await db.from("credit_ledger").upsert(row, { onConflict: "stripe_ref", ignoreDuplicates: true }).select("id")) as unknown[];
+      return { inserted: rows.length > 0 };
+    },
+    async ledgerByRef(ref: string) {
+      return ok(await db.from("credit_ledger").select("user_id, amount, grant_ref").eq("stripe_ref", ref).maybeSingle());
+    },
+    // What has been taken back from (or given back to) one grant so far.
+    async adjustedFor(grantRef: string) {
+      const rows = ok(await db.from("credit_ledger").select("amount").eq("grant_ref", grantRef)) as { amount: number }[];
+      return rows.reduce((sum, r) => sum + Number(r.amount), 0);
+    },
+    // The grant a charge paid for: a plan's invoice, or a pack's Checkout Session
+    // (found by its payment intent). paid: the charge's amount in cents, tax included.
+    async grantForCharge(chargeId: string) {
+      const charge = await stripe().charges.retrieve(chargeId);
+      let ref: string | null = typeof charge.invoice === "string" ? charge.invoice : charge.invoice?.id ?? null;
+      const pi = typeof charge.payment_intent === "string" ? charge.payment_intent : charge.payment_intent?.id;
+      if (!ref && pi) ref = (await stripe().checkout.sessions.list({ payment_intent: pi, limit: 1 })).data[0]?.id ?? null;
+      if (!ref) return null;
+      const row = ok(await db.from("credit_ledger").select("user_id, amount").eq("stripe_ref", ref).maybeSingle()) as { user_id: string; amount: number } | null;
+      if (!row || !(Number(row.amount) > 0)) return null;
+      return { stripe_ref: ref, user_id: row.user_id, credits: Number(row.amount), paid: charge.amount };
+    },
+    // A paid event that couldn't be matched: kept once for the owner (supabase/README.md).
+    async recordReview(row: Record<string, unknown>) {
+      const rows = ok(await db.from("billing_review").upsert(row, { onConflict: "stripe_ref", ignoreDuplicates: true }).select("id")) as unknown[];
       return { inserted: rows.length > 0 };
     },
     async getSubscription(id: string) {
@@ -57,7 +82,9 @@ Deno.serve(async (req) => {
 
   try {
     const result = await handleEvent(event, { db: database(), prices: priceIndex((k: string) => Deno.env.get(k)) });
-    console.log("stripe-webhook", event.type, event.id, result.action, result.reason ?? "");
+    // Money that didn't turn into credits: an error in the logs, and a row in billing_review.
+    if (result.action === "review") console.error("stripe-webhook REVIEW", event.type, event.id, result.reason);
+    else console.log("stripe-webhook", event.type, event.id, result.action, result.reason ?? "");
     return json({ received: true, action: result.action });
   } catch (e) {
     const status = e instanceof BillingError ? e.status : 500;

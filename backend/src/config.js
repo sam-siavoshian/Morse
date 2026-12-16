@@ -23,14 +23,11 @@ export function loadConfig(env = process.env) {
     const m = /^MORSE_SECRET_(.+)$/.exec(k);
     if (m && v) secrets[m[1].toLowerCase()] = v;
   }
-  // The values the person typed in when a feature first asked for them
-  // (src/backend/index.js setSecrets), by their exact names.
-  try {
-    const typed = env.MORSE_SECRETS_JSON ? JSON.parse(env.MORSE_SECRETS_JSON) : {};
-    for (const [k, v] of Object.entries(typed || {})) if (typeof v === "string" && v) secrets[String(k).toLowerCase()] = v;
-  } catch {}
+  // The person's saved keys never come through the environment: the service
+  // hands each feature its own allowed ones over PUT /keys (registry.setKeys).
   return {
     token: env.MORSE_BACKEND_TOKEN || crypto.randomBytes(32).toString("hex"),
+    instance: env.MORSE_INSTANCE_ID || crypto.randomBytes(16).toString("hex"),
     tokenGenerated: generated,
     host: env.MORSE_BACKEND_HOST || "127.0.0.1",
     port: Number(env.MORSE_BACKEND_PORT || 0),

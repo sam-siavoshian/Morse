@@ -19,15 +19,16 @@ test("states the situation, the role, the full-stack objective and the tools", (
   const b = buildBriefing({ target: spotify, dossier: { summary: "IPC bridge spotifyBridge" }, mods: [] });
   assert.match(b, /pressed the Morse shortcut/);
   assert.match(b, /request is the message that follows/);
-  assert.match(b, /agent working within Morse, not on your own/);
+  assert.match(b, /You work within Morse, not on your own/);
   // The three pieces of a feature, and cosmetic as the small case.
   assert.match(b, /client part/); assert.match(b, /Morse Backend feature/); assert.match(b, /\*\*data\*\*/);
-  assert.match(b, /purely cosmetic change .* is the small case/);
+  assert.match(b, /a cosmetic change is a client part alone/);
   assert.match(b, /any kind of binary/);
   // Tools and how far they reach.
   assert.match(b, /REA studied the app/);
   assert.doesNotMatch(b, /\(MCP\)|Claude|Codex/);
-  assert.match(b, /Go out of your way with these tools/);
+  assert.match(b, /Aim high, then prove it/);
+  assert.match(b, /web_modules/);
 });
 
 test("walks through building, deploying, wiring and verifying all three pieces", () => {
@@ -62,6 +63,40 @@ test("the native part guide points at the native skill's recipe", () => {
   assert.match(b, /read the native skill, the "SKILL: changing a native app's running code" section below, first and follow its recipe one step at a time/);
   for (const step of ["native_find_function", "native_function_code", "native_resolve", "trigger it yourself (`ui_act`)", "`hits`", "morse.call", "morse.backend(\"<id>\")"]) assert.ok(b.includes(step), step);
   assert.match(b, /a wrong native call crashes the app/);
+});
+
+test("the ui part guide offers timers and says overlays are checked with screenshot, not ui_tree", () => {
+  // Ghostty: a native app where only the ui adapter works.
+  const ghostty = { ...preview, name: "Ghostty", capabilities: { web: { ok: false, reason: "no Chromium renderer" }, native: { ok: false, reason: "hardened runtime" }, ui: { ok: true } } };
+  const b = buildBriefing({ target: ghostty });
+  assert.match(b, /toggles, self-updating `timer`s\)/);
+  assert.match(b, /only `screenshot` shows it/);
+  // Its steps are its own, for this request, shown with the plan tool.
+  assert.match(b, /show your steps with `plan`/);
+  assert.match(b, /keep `plan` true/);
+  assert.match(b, /\(`plan`, `report`, `ask_user`\)/);
+});
+
+test("aims high: the app's own parts first, data the app lacks made, the hard route before the easy one", () => {
+  const b = buildBriefing({ target: spotify });
+  assert.match(b, /\*\*The app's own parts first\.\*\* Find where the app gets its data \(`web_modules`\) and feed its own components; draw a lookalike only when that is proven impossible/);
+  assert.match(b, /\*\*Make the data the app lacks\*\*: transcribe its sound, call a service with a saved key/);
+  assert.match(b, /\*\*The hard, correct route before the easy one\.\*\* Fall back only once the real route is shown impossible, and say what you tried/);
+  assert.match(b, /SKILL: building it the real way/, "points at the skill with the worked example");
+  assert.match(b, /Find the view with `web_inspect` and where its data comes from with `web_modules`, then feed that/);
+  assert.match(b, /`\.reference\/lyrics\/` \(the app's sound transcribed\)/);
+  assert.match(b, /\(`web_inspect`, `web_modules`, `web_eval`/, "web_modules is in the tool list");
+});
+
+test("the real-route skill teaches feeding the app's own view, with the Spotify lyrics route as the worked example", async () => {
+  const { SKILLS, readSkill, skillsText } = await import("../../src/agent/skills/index.js");
+  const skill = SKILLS.find((x) => x.id === "morse-real-route");
+  assert.ok(skill, "registered, so every runner and Morse's server carry it");
+  const t = readSkill(skill);
+  for (const must of ["web_modules", "RequestBuilder", "color-lyrics/v2", "has_lyrics", "useLyricsAvailability", "invalidate", "appAudio", "savedKeys", ".reference/lyrics/", "never its files", "`explore`", "`backend`"]) {
+    assert.ok(t.includes(must), `skill mentions ${must}`);
+  }
+  assert.match(skillsText(), /===== SKILL: building it the real way =====/);
 });
 
 test("picks the client guide for the kind of app", () => {

@@ -76,6 +76,35 @@ export function setClickThrough(win, on, platform = process.platform) {
 
 export const OVERLAY_SIZE = { width: 760, height: 640, margin: 24 };
 
+// What the shortcut does, wherever the person presses it:
+//   "open"   the overlay over the app in front (a fresh request)
+//   "hide"   close the overlay (the person is in it)
+//   "focus"  bring the overlay to the person without losing what is on it
+// With the overlay open and the person in another window: the same app gets
+// the overlay back; another app gets a fresh overlay, unless Morse is building
+// or a change waits to be kept or undone, which switching apps must not throw away.
+export function shortcutAction({ visible, focused, session, frontPid }) {
+  if (!visible || !session) return "open";
+  if (focused) return "hide";
+  if (Number.isInteger(frontPid) && frontPid === session.pid) return "focus";
+  if (session.busy) return "focus";
+  return "open";
+}
+
+// Where the overlay goes while the person drags it by its header: moved by
+// how far the pointer went since the press (both from the OS, in screen
+// points), kept wholly on the work area of the display the pointer is on.
+export function draggedBounds(start, from, to, work) {
+  if (![start?.x, start?.y, start?.width, start?.height, from?.x, from?.y, to?.x, to?.y].every(Number.isFinite)) return null;
+  let x = Math.round(start.x + to.x - from.x);
+  let y = Math.round(start.y + to.y - from.y);
+  if (work && [work.x, work.y, work.width, work.height].every(Number.isFinite)) {
+    x = Math.max(work.x, Math.min(x, work.x + work.width - start.width));
+    y = Math.max(work.y, Math.min(y, work.y + work.height - start.height));
+  }
+  return { x, y, width: start.width, height: start.height };
+}
+
 // Where the overlay window goes: a box at the bottom centre of the target
 // app's window when its bounds are known, else of the work area of the display
 // the pointer is on (where the person is working), not always the primary.

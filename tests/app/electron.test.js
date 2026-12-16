@@ -52,3 +52,12 @@ test("the shell waits for the clipboard, whose writeText returns a promise since
     assert.ok(awaited, `${all.trim()} is awaited, so a failed copy is caught rather than an unhandled rejection`);
   }
 });
+
+test("quitting never waits on the service for ever: each step that asks it has a deadline", () => {
+  const main = read("main.js");
+  const quit = main.slice(main.indexOf("async function quit()"), main.indexOf("app.whenReady()"));
+  assert.match(quit, /await bounded\(closeSession\(\), \d+\)/, "a service that stopped answering mustn't keep Morse open");
+  assert.match(quit, /bounded\(ownService\.stop\(\), \d+\)/);
+  assert.doesNotMatch(quit, /await closeSession\(\);/);
+  assert.match(main, /const bounded = \(p, ms\) => Promise\.race\(\[Promise\.resolve\(p\)\.catch\(\(\) => \{\}\), sleep\(ms\)\]\)/);
+});

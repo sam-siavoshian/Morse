@@ -5,7 +5,7 @@ import {
   parseMacAx, parseWinUia, parseAtspi, parseWinRect, parseXdotoolShell,
   readTree, windowBounds, performAction, captureWindow, findNodes, x11Window, atspiPython, linuxReadiness,
 } from "../../src/adapters/ui/ax.js";
-import { validateOverlayPart, computeRegion, normaliseOverlay, elementByKey } from "../../src/adapters/ui/overlay.js";
+import { validateOverlayPart, computeRegion, normaliseOverlay, elementByKey, amendOverlayPart, cleanOffset } from "../../src/adapters/ui/overlay.js";
 import * as ui from "../../src/adapters/ui/index.js";
 
 // Recorded shapes of what each platform script prints.
@@ -225,6 +225,61 @@ test("overlay elements: onClick steps validated, keys given, found by key", () =
   assert.equal(elementByKey(n, "nope"), null);
 });
 
+test("overlay timers: stopwatch, countdown and clock are valid; bad ones say what is wrong", () => {
+  const part = (el) => ({ kind: "ui", overlay: { anchor: "top-right", elements: [el] } });
+  for (const el of [
+    { type: "timer" },
+    { type: "timer", id: "stopwatch", mode: "stopwatch", autostart: true, label: "Focus" },
+    { type: "timer", mode: "countdown", seconds: 1500 },
+    { type: "timer", mode: "countdown", seconds: 86400 },
+    { type: "timer", mode: "clock" },
+    { type: "group", elements: [{ type: "label", text: "Up" }, { type: "timer" }] },
+  ]) assert.deepEqual(validateOverlayPart(part(el)).errors, [], JSON.stringify(el));
+  const bad = (el) => validateOverlayPart(part(el)).errors.join("; ");
+  assert.match(bad({ type: "timer", mode: "egg" }), /timer mode must be one of stopwatch, countdown, clock/);
+  assert.match(bad({ type: "timer", mode: "countdown" }), /a countdown needs it/);
+  for (const seconds of [0, -5, 1.5, 86401, "60"]) assert.match(bad({ type: "timer", mode: "countdown", seconds }), /whole number from 1 to 86400/, String(seconds));
+  assert.match(bad({ type: "timer", seconds: 0 }), /whole number/, "seconds is checked on any timer that gives it");
+  assert.match(bad({ type: "timer", autostart: "yes" }), /autostart must be true or false/);
+  assert.match(bad({ type: "timer", onClick: { kind: "press", selector: "x" } }), /takes no onClick/);
+  assert.match(bad({ type: "timer", elements: [] }), /holds no elements/);
+  // The exact part the agent first tried for Ghostty now has a clear way in: type "timer".
+  assert.match(bad({ type: "clock-face" }), /button, panel, text, label, toggle, group, timer/);
+});
+
+test("a dragged part: its offset is checked, moves it from its anchor's spot, and never leaves the window", () => {
+  const part = (offset) => ({ kind: "ui", overlay: { anchor: "top-right", offset, elements: [{ type: "timer" }] } });
+  assert.deepEqual(validateOverlayPart(part({ x: -300, y: 40 })).errors, []);
+  for (const bad of [{ x: 1 }, { x: "1", y: 2 }, { x: NaN, y: 0 }, { x: 0, y: Infinity }, { x: 20001, y: 0 }, 5, null])
+    assert.equal(validateOverlayPart(part(bad)).ok, bad === null, JSON.stringify(bad));
+  assert.deepEqual(cleanOffset({ x: 10.6, y: -3.2 }), { x: 11, y: -3 });
+  assert.equal(cleanOffset({ x: 1 }), null);
+
+  const bounds = { x: 100, y: 100, width: 800, height: 600 };
+  const home = computeRegion(bounds, { anchor: "top-right" });
+  assert.deepEqual(home, { x: 528, y: 112, width: 360, height: 48 });
+  assert.deepEqual(computeRegion(bounds, { anchor: "top-right", offset: { x: -200, y: 300 } }), { x: 328, y: 412, width: 360, height: 48 });
+  // Dragged past an edge, it stops at the window's edge; a window that shrank pulls it back in.
+  assert.deepEqual(computeRegion(bounds, { anchor: "top-right", offset: { x: 5000, y: -5000 } }), { x: 540, y: 100, width: 360, height: 48 });
+  assert.deepEqual(computeRegion(bounds, { anchor: "top-right", offset: { x: -5000, y: 5000 } }), { x: 100, y: 652, width: 360, height: 48 });
+  assert.deepEqual(computeRegion(bounds, { anchor: "top-right", offset: { x: "no", y: 1 } }), home, "a bad offset is ignored");
+});
+
+test("amendOverlayPart: the moved spot and a countdown's new length go into the part as the agent wrote it", () => {
+  const overlay = { anchor: "top-right", elements: [{ type: "label", text: "Tea" }, { type: "group", elements: [{ type: "timer", mode: "countdown", seconds: 300 }] }, { type: "timer", id: "focus", mode: "countdown", seconds: 1500 }, { type: "timer", id: "sw" }] };
+  const before = JSON.stringify(overlay);
+  const moved = amendOverlayPart(overlay, { offset: { x: -40, y: 12.4 } });
+  assert.deepEqual(moved.offset, { x: -40, y: 12 });
+  assert.equal(moved.elements, overlay.elements, "elements untouched when only moved");
+  const set = amendOverlayPart(overlay, { timer: { key: "e1.0", seconds: 420 } });
+  assert.equal(set.elements[1].elements[0].seconds, 420, "found by its place");
+  assert.equal(amendOverlayPart(overlay, { timer: { key: "focus", seconds: 60 } }).elements[2].seconds, 60, "found by its id");
+  assert.equal(amendOverlayPart(overlay, { timer: { key: "sw", seconds: 60 } }).elements[3].seconds, undefined, "only a countdown has a length");
+  assert.equal(amendOverlayPart(overlay, { timer: { key: "focus", seconds: 0 } }).elements[2].seconds, 1500, "a bad length changes nothing");
+  assert.equal(amendOverlayPart(overlay, { offset: { x: "x" } }).offset, undefined);
+  assert.equal(JSON.stringify(overlay), before, "the part given is left as it was");
+});
+
 test("validateOverlayPart + computeRegion", () => {
   assert.equal(validateOverlayPart({ kind: "ui", overlay: { elements: [{ type: "button", label: "Go" }] } }).ok, true);
   assert.equal(validateOverlayPart({ kind: "ui", overlay: { elements: [] } }).ok, false);
@@ -288,6 +343,9 @@ test("ui adapter: setText changes an overlay element by id and re-sends the over
   assert.equal(last.overlay.elements[0].elements[0].text, "Total: 42");
   assert.equal(session.setText("go", "Again"), 1);
   assert.equal(events.at(-1).overlay.elements[0].elements[1].label, "Again", "a button shows it as its label");
+  const t = await session.apply({ kind: "ui", overlay: { elements: [{ type: "timer", id: "focus", label: "Focus" }] } });
+  assert.equal(session.setText("focus", "Break", { ids: [t.handle.id] }), 1);
+  assert.equal(events.at(-1).overlay.elements[0].label, "Break", "a timer shows it as its label");
   assert.equal(session.setText("log", "Calculations"), 1);
   assert.equal(events.at(-1).overlay.elements[0].title, "Calculations", "a panel as its title");
   assert.equal(session.setText("nope", "x"), 0);
@@ -295,6 +353,29 @@ test("ui adapter: setText changes an overlay element by id and re-sends the over
   void b;
   await session.detach();
   assert.equal(session.setText("total", "after"), 0, "nothing once detached");
+}));
+
+test("ui adapter: adjust moves a part, sets a countdown's length, and re-sends it at its new place", () => withChild(async target => {
+  const session = await ui.attach(target, {
+    platform: "darwin", helper: "/h",
+    run: async (f, a) => (a[0] === "bounds" ? JSON.stringify({ x: 0, y: 0, w: 800, h: 600 }) : MAC_AX),
+    subscribe: () => () => {},
+  });
+  const events = [];
+  session.on("overlay", e => events.push(e));
+  const { handle } = await session.apply({ kind: "ui", overlay: { anchor: "top-right", elements: [{ type: "timer", id: "tea", mode: "countdown", seconds: 300 }, { type: "timer", id: "sw" }] } });
+  const home = events.at(-1).region;
+  assert.deepEqual(session.adjust(handle.id, { offset: { x: -100, y: 50 } }), { offset: { x: -100, y: 50 } });
+  assert.deepEqual(events.at(-1).region, { ...home, x: home.x - 100, y: home.y + 50 });
+  assert.deepEqual(events.at(-1).overlay.offset, { x: -100, y: 50 });
+  assert.deepEqual(session.adjust(handle.id, { timer: { key: "tea", seconds: 420 } }), { timer: { key: "tea", seconds: 420 } });
+  assert.equal(events.at(-1).overlay.elements[0].seconds, 420);
+  assert.deepEqual(events.at(-1).region, { ...home, x: home.x - 100, y: home.y + 50 }, "a new length keeps the spot");
+  assert.throws(() => session.adjust(handle.id, { timer: { key: "sw", seconds: 60 } }), /no countdown/);
+  assert.throws(() => session.adjust(handle.id, { offset: { x: "a", y: 1 } }), /nothing to change/);
+  assert.throws(() => session.adjust("nope", { offset: { x: 1, y: 1 } }), (e) => e.code === "gone");
+  await session.detach();
+  assert.throws(() => session.adjust(handle.id, { offset: { x: 1, y: 1 } }), /detached/);
 }));
 
 test("ui adapter: tree, find, and depth via the same platform path", () => withChild(async target => {

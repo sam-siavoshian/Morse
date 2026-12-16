@@ -39,6 +39,7 @@
     "test": "node tests/helpers/disk.js && node --test --test-timeout=300000 tests/targets/*.test.js tests/rea/*.test.js tests/adapters/*.test.js tests/mods/*.test.js tests/agent/*.test.js tests/backend/*.test.js tests/account/*.test.js tests/billing/*.test.js tests/service/*.test.js tests/telemetry/*.test.js tests/app/*.test.js tests/integration/*.test.js tests/platform/*.test.js tests/site/*.test.js cloud/test/*.test.js"
   },
   "dependencies": {
+    "@strands-agents/sdk": "1.28.0",
     "posthog-node": "5.21.2"
   },
   "optionalDependencies": {

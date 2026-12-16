@@ -1,0 +1,159 @@
+{
+  "_about": "Ideas Morse types into an empty box, by the kind of app in front. One list for the app (app/renderer/src/overlay/ideas.ts) and the website. Each idea is a request a person could send, at most 80 characters, inside Morse's limits (README, Limits).",
+  "groups": [
+    {
+      "match": "ghostty|terminal|iterm|warp|alacritty|kitty|wezterm|hyper|konsole|tilix|powershell|cmd\\.exe",
+      "ideas": [
+        "Explain every error in plain words the moment a command fails",
+        "Watch my tests and write the fix before I even ask",
+        "Ask in English, see the command, and run it after I say yes",
+        "Turn any long command I repeat into a button I can press",
+        "Replay any past session as a video, narrated step by step",
+        "Make my phone approve risky commands before they run",
+        "When a deploy breaks, set up the rollback for one key",
+        "Pin a live map of my servers that glows red when one goes down",
+        "Read the result out loud when a long build finishes",
+        "Record this session and turn it into a GIF I can post"
+      ]
+    },
+    {
+      "match": "spotify|music|apple music|tidal|deezer|youtube music",
+      "ideas": [
+        "Add synced lyrics to songs that don't have any",
+        "Translate the lyrics line by line as the song plays",
+        "Make a music video for any song from its lyrics and mood",
+        "Score me karaoke-style while I sing along",
+        "Mix my playlist like a DJ set, every song blending into the next",
+        "Build a playlist from a song I hum into the mic",
+        "Show who wrote, produced and sampled every song as it plays",
+        "Turn my month of listening into a short film I can post"
+      ]
+    },
+    {
+      "match": "slack|teams|discord|telegram|whatsapp|messages|signal|messenger",
+      "ideas": [
+        "Summarize every unread thread into five bullet points",
+        "Write my standup from what I actually did today",
+        "Find who already knows the answer before I ask the channel",
+        "Turn any thread into a decision with owners and dates",
+        "Warn me before I send a message that sounds angry",
+        "Translate every message into my language as it arrives",
+        "Remind me about questions people asked me and I never answered"
+      ]
+    },
+    {
+      "match": "chrome|brave|safari|firefox|edge|arc|opera|vivaldi|chromium|browser",
+      "ideas": [
+        "Give every page a chat box that knows everything on it",
+        "Show the price history on every product page",
+        "Check the facts in the article I'm reading as I scroll",
+        "Turn any website's tables into a live dashboard",
+        "Text me the moment the thing I'm watching on a page changes",
+        "Turn any recipe into a shopping list sorted by aisle",
+        "Rewrite any long article as a two-minute read",
+        "Group my 80 open tabs by topic and close the ones I'm done with"
+      ]
+    },
+    {
+      "match": "notes|notion|obsidian|bear|evernote|onenote|craft|logseq",
+      "ideas": [
+        "Draw a map of how all my notes connect, like a brain",
+        "Turn this note into slides I can present in one click",
+        "Turn my voice memos into tidy notes with to-dos",
+        "Make a quiz from my notes before the exam",
+        "Link every person I mention to everything I wrote about them"
+      ]
+    },
+    {
+      "match": "excalidraw|figma|sketch|tldraw|miro|canva|freeform|framer",
+      "ideas": [
+        "Turn my sketch into a working website",
+        "Animate this drawing into a short explainer video",
+        "Keep every version of this board and let me scrub back in time",
+        "Make the whole design follow my brand colours with one click",
+        "Write the copy for every empty box on the board"
+      ]
+    },
+    {
+      "match": "code|cursor|xcode|zed|sublime|intellij|webstorm|pycharm|android studio|nova",
+      "ideas": [
+        "Let me ask this codebase questions in plain English",
+        "Show which functions are slow, glowing red as they run",
+        "Draw a map of how every file in this project connects",
+        "Explain what this file does in plain words as I scroll",
+        "Warn me when I'm about to commit a secret"
+      ]
+    },
+    {
+      "match": "mail|outlook|spark|superhuman|airmail|thunderbird",
+      "ideas": [
+        "Write each reply in my own voice and wait for me to send it",
+        "Unsubscribe me from everything I haven't opened in 3 months",
+        "Turn my inbox into a list of what people need from me",
+        "Remind me when nobody answered an email I sent"
+      ]
+    },
+    {
+      "match": "zoom|meet|webex|facetime|teams",
+      "ideas": [
+        "Give every meeting a summary and a list of to-dos",
+        "Show live captions in any language",
+        "Score every meeting: was it worth everyone's time",
+        "Tell me how long I talked in each meeting this week"
+      ]
+    },
+    {
+      "match": "vlc|iina|quicktime|infuse|mpv|plex|tv\\b",
+      "ideas": [
+        "Make subtitles for any video, in any language",
+        "Skip the slow parts of any video and keep the good ones",
+        "Ask a question about the video and jump to the answer"
+      ]
+    },
+    {
+      "match": "photos|lightroom|pixelmator|preview",
+      "ideas": [
+        "Find every photo of my dog and make it into a movie",
+        "Write a caption for every photo from what's in it",
+        "Turn this trip's photos into a map of where I went"
+      ]
+    },
+    {
+      "match": "calendar|fantastical|cron|notion calendar",
+      "ideas": [
+        "Plan my week around my energy, not just my meetings",
+        "Find the one hour this week everyone is free",
+        "Turn every meeting invite into a prep note before it starts"
+      ]
+    },
+    {
+      "match": "finder|explorer|files|nautilus|dolphin",
+      "ideas": [
+        "Find any file by describing what's in it",
+        "Tidy my Downloads folder every night, by what each file is",
+        "Rename a folder of photos by what's in each one",
+        "Show which folders grew the most this month"
+      ]
+    },
+    {
+      "match": "calculator|numbers|excel|sheets",
+      "ideas": [
+        "Ask this spreadsheet questions and get charts back",
+        "Explain every formula in plain words",
+        "Keep a log of every result, with a note on each"
+      ]
+    }
+  ],
+  "anyApp": [
+    "Add a helper to this app that knows how I use it",
+    "Let me run this app by talking to it",
+    "Add a command bar for everything this app can do",
+    "When something happens here, make my other apps react",
+    "Make my phone a remote control for this app",
+    "Add keyboard shortcuts for the things I click the most",
+    "Translate this whole app into any language",
+    "Track how long I spend here and show it in the corner",
+    "Add a focus timer that hides everything else",
+    "Add a dark mode to this app"
+  ]
+}

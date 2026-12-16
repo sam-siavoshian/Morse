@@ -145,8 +145,9 @@ repeat (idempotent)**. A throw retries with backoff until `attempts` run out.
 | `ctx.jobs` | `schedule(job, payload, { at\|delayMs, key, attempts }) -> id`; a `key` replaces that key's pending job. `cancel/get/list` |
 | `ctx.push(channel, data)` | deliver an event to the feature's client part → `seq`. Channel `[a-zA-Z0-9_.:-]{1,64}`, 256 KiB/event, newest 1000 kept 7 days |
 | `ctx.fetch(url, init)` | only `permissions.hosts`, 64 MiB cap; `{ status, ok, headers, text(), json(), bytes() }` |
-| `ctx.secrets.get(name)` | only declared names, from `MORSE_SECRET_<NAME>` |
+| `ctx.secrets.get(name)` | only names in `permissions.secrets` that the person allowed this feature: a key they saved (`target_info.savedKeys`, e.g. `openai_api_key`) or one they type when asked. Never return, log or send it anywhere but its own service: logs and replies have keys wiped |
 | `ctx.capabilities.transcribe(audio, { mime, language, prompt })` | only with `"transcribe"`; the person picks the provider |
+| hearing the app (`"app_audio"`) | with `"app_audio"` in capabilities and `"audio": "/<your POST route>"` in feature.json, Morse hears ONLY the app this feature adds to, as it plays (its sound output, never its files or decoding), once the person allows it, and POSTs WAV chunks (16 kHz mono, ~30 s, 2 s overlap) to that route as `?track=<id>&offset=<s>&duration=<s>`. The web part drives it: `morse.audio(id).start({ track, positionMs })`, `.mark({ track, positionMs, playing })` on play, pause, seek or a new track, `.stop()`. macOS 14.2+ only (`target_info.forFeatures.appAudio`). Model on `.reference/lyrics` (feature + `client.js`) |
 | `ctx.log(...)`, `ctx.signal`, `ctx.id`, `ctx.limits` | logs; abort on disconnect; identity/limits |
 
 ## 7. Client part → backend, the Electron / web pattern

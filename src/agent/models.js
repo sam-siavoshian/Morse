@@ -62,16 +62,25 @@ export const PROVIDERS = {
 // tier: "top" (best results) or "fast" (quick and cheap). available: false
 // keeps a model on the list, crossed out, until Morse can run it.
 export const MODELS = [
-  { id: "gpt-6.2-astra", provider: "openai", label: "GPT-6.2 Astra", tier: "top", note: "Best results", price: { input: 8, cached: 0.4, write: 10, output: 40, long: { input: 16, cached: 0.8, write: 20, output: 60 } } },
-  { id: "gpt-6.2-sol", provider: "openai", label: "GPT-6.2 Sol", tier: "top", note: "Great results, lower cost", price: { input: 2, cached: 0.1, write: 2.5, output: 10, long: { input: 4, cached: 0.2, write: 5, output: 15 } } },
-  { id: "gpt-6.1-terra", provider: "openai", label: "GPT-6.1 Terra", tier: "fast", note: "Fast", price: { input: 1, cached: 0.05, write: 1.25, output: 5, long: { input: 2, cached: 0.1, write: 2.5, output: 7.5 } } },
-  { id: "gpt-6-luna", provider: "openai", label: "GPT-6 Luna", tier: "fast", note: "Fastest, cheapest", price: { input: 0.1, cached: 0.01, write: 0.125, output: 0.5, long: { input: 0.2, cached: 0.02, write: 0.25, output: 0.75 } } },
+  { id: "gpt-6.2-astra", contextWindow: 200_000, provider: "openai", label: "GPT-6.2 Astra", tier: "top", note: "Best results", price: { input: 8, cached: 0.4, write: 10, output: 40, long: { input: 16, cached: 0.8, write: 20, output: 60 } } },
+  { id: "gpt-6.2-sol", contextWindow: 200_000, provider: "openai", label: "GPT-6.2 Sol", tier: "top", note: "Great results, lower cost", price: { input: 2, cached: 0.1, write: 2.5, output: 10, long: { input: 4, cached: 0.2, write: 5, output: 15 } } },
+  { id: "gpt-6.1-terra", contextWindow: 200_000, provider: "openai", label: "GPT-6.1 Terra", tier: "fast", note: "Fast", price: { input: 1, cached: 0.05, write: 1.25, output: 5, long: { input: 2, cached: 0.1, write: 2.5, output: 7.5 } } },
+  { id: "gpt-6-luna", contextWindow: 200_000, provider: "openai", label: "GPT-6 Luna", tier: "fast", note: "Fastest, cheapest", price: { input: 0.1, cached: 0.01, write: 0.125, output: 0.5, long: { input: 0.2, cached: 0.02, write: 0.25, output: 0.75 } } },
   // Abliteration: Large v2 is GLM-5.3 and reads text only; Large Flash is DeepSeek V4.1 Flash and sees pictures.
-  { id: "abliterated-model-large-v2", provider: "abliteration", label: "GLM 5.3 (abliterated)", tier: "top", note: "Strong, lower cost", vision: false, price: { input: 3, cached: 0.3, write: 3, output: 5 } },
-  { id: "abliterated-model-large-flash", provider: "abliteration", label: "Abliterated Large Flash", tier: "fast", note: "Fast, low cost", price: { input: 1, cached: 0.1, write: 1, output: 2 } },
+  { id: "abliterated-model-large-v2", contextWindow: 128_000, provider: "abliteration", label: "GLM 5.3 (abliterated)", tier: "top", note: "Strong, lower cost", vision: false, price: { input: 3, cached: 0.3, write: 3, output: 5 } },
+  { id: "abliterated-model-large-flash", contextWindow: 128_000, provider: "abliteration", label: "Abliterated Large Flash", tier: "fast", note: "Fast, low cost", price: { input: 1, cached: 0.1, write: 1, output: 2 } },
 ];
 
 export const DEFAULT_MODEL = "gpt-6.2-sol";
+
+// How much conversation the agent keeps before older turns are summarized
+// (runners/loop.js, the context manager summarizes at 85% of it). OpenAI's
+// models are capped below LONG_CONTEXT, so a long run never pays the
+// long-context rate.
+export const DEFAULT_CONTEXT_WINDOW = 128_000;
+export function contextWindowOf(id) {
+  return modelById(id)?.contextWindow || DEFAULT_CONTEXT_WINDOW;
+}
 
 export function modelById(id) {
   return MODELS.find((m) => m.id === id) || null;

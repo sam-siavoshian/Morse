@@ -68,8 +68,7 @@ the VM's file sharing writes as the host user whatever the container uid is.
 | `MORSE_TRANSCRIBE_PROVIDER` | `auto` · `local` · `openai` · `off`, from the `transcription` setting |
 | `MORSE_OPENAI_API_KEY` (the manager also accepts `OPENAI_API_KEY`), `MORSE_OPENAI_BASE_URL`, `MORSE_OPENAI_TRANSCRIBE_MODEL` | an OpenAI-compatible transcription API |
 | `MORSE_WHISPER_BIN`, `MORSE_WHISPER_MODEL` | a local whisper binary / model (process mode; the image has none) |
-| `MORSE_SECRET_<NAME>` | a secret a feature may request as `<name>` (lowercased) |
-| `MORSE_SECRETS_JSON` | `{ name: value }`: the secrets the person typed in a feature's permission prompt (the manager keeps them in `~/.morse/backend/secrets.json`, 0600) |
+| `MORSE_SECRET_<NAME>` | development only: a secret a feature may request as `<name>` (lowercased) |
 
 ## HTTP API
 
@@ -155,7 +154,7 @@ one feature run at once.
 | `ctx.jobs` | `schedule(job, payload, { at, delayMs, key, attempts })` → id; `at` is a Date, epoch ms or ISO string; scheduling with a `key` replaces that key's pending job. `cancel(idOrKey)`, `get(idOrKey)`, `list({ state, job })` |
 | `ctx.push(channel, data)` | deliver an event to the feature's clients → `seq`. Channel: `[a-zA-Z0-9_.:-]{1,64}`; 256 KiB per event; the newest 1000 per feature are kept for 7 days |
 | `ctx.fetch(url, init)` | only `permissions.hosts`, every redirect re-checked; response capped at 64 MiB; `{ status, ok, headers, text(), json(), bytes(), arrayBuffer() }` |
-| `ctx.secrets.get(name)` | only names in `permissions.secrets`, values from `MORSE_SECRET_<NAME>` or `MORSE_SECRETS_JSON` |
+| `ctx.secrets.get(name)` | only names in `permissions.secrets`, and only the keys the person allowed this feature. Those come from the person's saved keys (the service sends each feature's own over `PUT /keys`, held in memory only), else `MORSE_SECRET_<NAME>` in development |
 | `ctx.capabilities.transcribe(audio, { mime, language, prompt })` | only with `"transcribe"`; see below |
 | `ctx.log(...)` | a line in `GET /features/:id/logs` (so are `console.*` output) |
 | `ctx.signal` | aborted when the client disconnects or the request is cancelled |

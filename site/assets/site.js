@@ -1,0 +1,74 @@
+// The install box (site/pages.js installBox): shows the command for this
+// computer, copies it, and copies a request for a coding assistant ("Or with
+// your agent"). Without this script the page still shows both commands as
+// text, and the buttons stay hidden.
+(() => {
+  const boxes = [...document.querySelectorAll("[data-install]")];
+  if (!boxes.length) return;
+
+  const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "";
+  let os = /win/i.test(platform) ? "windows" : "unix";
+
+  async function copy(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Older browsers, or the clipboard refused: copy from a hidden text box.
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch {}
+      area.remove();
+      return ok;
+    }
+  }
+
+  // Show `text` on a button for a moment, then put its own words back.
+  function flash(label, text, ms) {
+    if (!label.dataset.rest) label.dataset.rest = label.textContent;
+    label.textContent = text;
+    clearTimeout(label._t);
+    label._t = setTimeout(() => { label.textContent = label.dataset.rest; }, ms);
+  }
+
+  function show(next) {
+    os = next;
+    for (const box of boxes) {
+      box.querySelector("[data-install-cmd]").textContent = box.dataset[os];
+      box.querySelector("[data-install-sign]").textContent = os === "windows" ? ">" : "$";
+      box.querySelector("[data-install-where]").textContent = os === "windows" ? "Paste it in PowerShell." : "Paste it in Terminal.";
+      for (const b of box.querySelectorAll("[data-os]")) b.setAttribute("aria-pressed", String(b.dataset.os === os));
+    }
+  }
+
+  for (const box of boxes) {
+    const status = box.querySelector("[data-install-status]");
+    const say = (text) => { status.textContent = ""; setTimeout(() => { status.textContent = text; }, 50); };
+
+    for (const el of box.querySelectorAll("[data-js]")) el.hidden = false;
+    for (const el of box.querySelectorAll("[data-no-js]")) el.hidden = true;
+    for (const b of box.querySelectorAll("[data-os]")) b.addEventListener("click", () => show(b.dataset.os));
+
+    const copyButton = box.querySelector("[data-install-copy]");
+    copyButton.addEventListener("click", async () => {
+      const ok = await copy(box.dataset[os]);
+      flash(copyButton, ok ? "Copied" : "Select it to copy", 1600);
+      say(ok ? "Copied the install command." : "Couldn't copy. Select the command and copy it.");
+    });
+
+    const agent = box.querySelector("[data-install-agent]");
+    const agentLabel = agent.querySelector("[data-install-agent-label]");
+    agent.addEventListener("click", async () => {
+      const ok = await copy(box.dataset.prompt);
+      flash(agentLabel, ok ? "Copied. Paste it to your agent" : "Couldn't copy", 2400);
+      say(ok ? "Copied a request to install Morse. Paste it into Claude Code, Codex or Cursor." : "Couldn't copy the request.");
+    });
+  }
+  show(os);
+})();

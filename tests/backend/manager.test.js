@@ -129,3 +129,63 @@ test("call() refuses paths that would leave /f/<feature>/", async () => {
     await assert.rejects(mgr.call("hello", p), /Invalid feature path/, p);
   }
 });
+
+// Keys go only to a server that proves it is the one this manager started.
+test("keys: the server proves it is Morse's before it gets the token or any key; an impostor on its port gets nothing", async () => {
+  const http = await import("node:http");
+  const { setSecrets, refreshKeys, proven } = mgr;
+  const live = JSON.parse(await fs.readFile(path.join(home, "backend", "manager.json"), "utf8"));
+  assert.match(live.instance || "", /^[0-9a-f]{32}$/, "each server started has its own id");
+  assert.equal(await proven(live), true);
+  assert.equal(await proven({ ...live, instance: "0".repeat(32) }), false, "another server's id doesn't pass");
+  assert.equal(await proven({ ...live, token: "f".repeat(64) }), false, "nor does another token");
+
+  // The proof route asks for no token, and answers only a well-formed challenge.
+  assert.equal((await fetch(`${live.url}/proof?n=xyz`)).status, 400);
+  assert.equal((await fetch(`${live.url}/features`)).status, 401, "everything else still needs the token");
+
+  // An impostor answering on some port: it never sees the token or a key.
+  const seen = [];
+  const fake = http.createServer((req, res) => { seen.push({ url: req.url, auth: req.headers.authorization || null }); res.setHeader("content-type", "application/json"); res.end(req.url.startsWith("/proof") ? JSON.stringify({ proof: "00" }) : "{}"); });
+  await new Promise((r) => fake.listen(0, "127.0.0.1", r));
+  try {
+    const impostor = { ...live, url: `http://127.0.0.1:${fake.address().port}` };
+    assert.equal(await proven(impostor), false);
+    assert.ok(seen.every((r) => r.auth === null), "the proof is asked for without the token");
+  } finally { fake.close(); }
+
+  // Saving a key reaches the real, proven server.
+  await setSecrets({ demo_saved: "saved-key-0123456789" });
+  assert.deepEqual((await refreshKeys()).sent, true);
+});
+
+test("keys: taking a key away from a server that can't be told stops it, so it holds nothing", async () => {
+  const running = await mgr.ensureRunning({ mode: "process" });
+  const record = JSON.parse(await fs.readFile(path.join(home, "backend", "manager.json"), "utf8"));
+  // The server this service started stops answering for itself (here: the proof can't match): the new set can't be sent.
+  const r = await mgr.refreshKeys({ revoke: true, server: { ...record, instance: "1".repeat(32) } });
+  assert.deepEqual(r, { sent: false, stopped: true });
+  assert.equal((await mgr.status()).running, false, "the server is gone, and the keys in its memory with it");
+  // Without revoke, the same failure is an error and nothing is stopped.
+  const again = await mgr.ensureRunning({ mode: "process" });
+  assert.notEqual(again.pid, running.pid);
+  const rec2 = JSON.parse(await fs.readFile(path.join(home, "backend", "manager.json"), "utf8"));
+  await assert.rejects(mgr.refreshKeys({ server: { ...rec2, instance: "1".repeat(32) } }), /didn't prove it is Morse's/);
+  assert.equal((await mgr.status()).running, true);
+});
+
+test("keys: a record from before instance ids is never sent the token; a pid that isn't Morse's server is left alone", async () => {
+  const { spawn } = await import("node:child_process");
+  const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const http = await import("node:http");
+  const seen = [];
+  const fake = http.createServer((req, res) => { seen.push(req.headers.authorization || null); res.end("{}"); });
+  await new Promise((r) => fake.listen(0, "127.0.0.1", r));
+  try {
+    const legacy = { mode: "process", url: `http://127.0.0.1:${fake.address().port}`, port: fake.address().port, token: "a".repeat(64), pid: other.pid };
+    const r = await mgr.refreshKeys({ revoke: true, server: legacy });
+    assert.deepEqual(r, { sent: false, stopped: false, unconfirmed: true });
+    assert.equal(other.exitCode, null, "an unrelated process is not signalled");
+    assert.ok(seen.every((a) => a === null), "the token never went to it");
+  } finally { other.kill(); fake.close(); }
+});

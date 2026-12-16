@@ -17,6 +17,12 @@ const DIR = fileURLToPath(new URL(".", import.meta.url));
 // The catalogue. `when` is the one-line trigger the briefing shows.
 export const SKILLS = [
   {
+    id: "morse-real-route",
+    title: "building it the real way",
+    file: "morse-real-route.md",
+    when: "always: the app's own components and data first, and data the app lacks made, not looked up",
+  },
+  {
     id: "morse-backend",
     title: "the Morse Backend",
     file: "morse-backend.md",

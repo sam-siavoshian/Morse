@@ -14,6 +14,8 @@ export const LIMITS = {
     concurrentRuns: 2,           // runs open at once; a run holds its slot until it ends
     runLeaseSeconds: 600,        // a run that hasn't sent a step for this long gives its slot back
     maxStepsPerRequest: 60,      // the same number the app's tool loop stops at
+    maxSummariesPerRequest: 12,  // older turns summarized (kind "summary"): charged, not steps, capped apart
+    summariesPerMinute: 10,      // the same, a minute, across all of the user's runs
     maxCreditsPerRequest: 1000,  // $10: stops a runaway loop
     dailyCredits: {
       paid: 5000,                // $50 a day for an account that has paid

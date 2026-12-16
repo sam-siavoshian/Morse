@@ -4,12 +4,12 @@
 
 export type FromMain =
   | "morse:open" | "session.event" | "morse:mods" | "morse:credits" | "morse:show-mods" | "morse:hide" | "morse:parts"
-  | "morse:render" | "morse:state" | "tray:state" | "settings:state" | "parts:result" | "settings:page" | "account:state" | "update:state";
+  | "morse:render" | "morse:state" | "tray:state" | "settings:state" | "parts:result" | "settings:page" | "account:state" | "update:state" | "keys:changed";
 export type ToMain =
   | "morse:submit" | "morse:cancel" | "morse:answer" | "morse:keep" | "morse:undo"
-  | "morse:close" | "morse:settings" | "morse:interactive" | "morse:mod" | "morse:ready" | "morse:size"
-  | "tray:action" | "settings:set" | "settings:ready" | "parts:click" | "parts:ready" | "parts:shape" | "account:action"
-  | "update:restart" | "update:check";
+  | "morse:close" | "morse:settings" | "morse:interactive" | "morse:mod" | "morse:ready" | "morse:size" | "morse:drag"
+  | "tray:action" | "settings:set" | "settings:ready" | "parts:click" | "parts:ready" | "parts:shape" | "parts:drag" | "parts:set" | "account:action"
+  | "update:restart" | "update:check" | "keys:list" | "keys:set" | "keys:remove";
 
 export interface MorseBridge {
   platform: string;

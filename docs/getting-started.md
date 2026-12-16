@@ -9,7 +9,20 @@
 
 ## 1. Install Morse
 
-Download Morse for your computer from the website's download page and open it.
+On a Mac or Linux, paste this in Terminal:
+
+```
+curl -fsSL https://getmorse.vercel.app/install.sh | sh
+```
+
+On Windows, paste this in PowerShell:
+
+```
+irm https://getmorse.vercel.app/install.ps1 | iex
+```
+
+It downloads the newest Morse for your computer, checks it, installs it and
+opens it. No admin password, and nothing asks for permission to open it.
 Morse puts an icon in your menu bar or tray and runs quietly in the
 background. It updates itself.
 

@@ -6,6 +6,8 @@
 // Notifications: session.event · mods.changed · settings.changed ·
 // target.changed · account.changed · ui.overlay (an overlay part for the shell to draw or remove)
 // · ui.click (the person clicked an element of one, and what it did).
+// ui.adjust: the person dragged a part or set a countdown's length (saved into
+// the live preview, or the saved mod).
 
 import { paths } from "../shared/paths.js";
 import { listen } from "./transport.js";
@@ -23,6 +25,9 @@ import { RpcError, RPC } from "./errors.js";
 import { noopTelemetry, appFacts } from "../telemetry/index.js";
 import { VALUE_SETTINGS } from "../telemetry/schema.js";
 import { VERSION } from "./version.js";
+import { vault, grants } from "../keys/index.js";
+import { VaultError } from "../keys/vault.js";
+import { PROVIDERS, providerByName } from "../keys/providers.js";
 
 export { VERSION };
 
@@ -184,6 +189,75 @@ export async function createService({
       const id = str(p, "id"), key = str(p, "key");
       try { return await attachments.click(id, key); }
       catch (e) { throw new RpcError(e?.message || String(e), e?.code === "gone" ? RPC.invalidParams : RPC.app); }
+    },
+
+    // The person dragged a part (offset from its anchor's spot) or set a
+    // countdown's length. It changes on screen, then in whatever owns it: the
+    // live preview (so Keep saves it) or the saved feature on disk.
+    async "ui.adjust"(p) {
+      const id = str(p, "id");
+      const change = {};
+      if (p?.offset !== undefined) {
+        const o = p.offset;
+        const num = (v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 20000;
+        if (!o || typeof o !== "object" || !num(o.x) || !num(o.y)) throw new RpcError("offset must be { x, y } numbers", RPC.invalidParams);
+        change.offset = { x: o.x, y: o.y };
+      }
+      if (p?.timer !== undefined) {
+        const t = p.timer;
+        if (!t || typeof t !== "object" || typeof t.key !== "string" || !t.key || t.key.length > 200 || !Number.isInteger(t.seconds) || t.seconds < 1 || t.seconds > 86400) {
+          throw new RpcError("timer must be { key, seconds } with seconds from 1 to 86400", RPC.invalidParams);
+        }
+        change.timer = { key: t.key, seconds: t.seconds };
+      }
+      if (!change.offset && !change.timer) throw new RpcError("Give an offset or a timer", RPC.invalidParams);
+      let made;
+      try { made = await attachments.adjust(id, change); }
+      catch (e) { throw new RpcError(e?.message || String(e), e?.code === "gone" ? RPC.invalidParams : RPC.app); }
+      const kept = (await sessions.amendOverlay(id, made)) || (await watcher.amendOverlay(id, made));
+      return { ok: true, saved: kept };
+    },
+
+    // The person's saved keys, for the Morse window's Keys page. Values go in
+    // and never come back out: list shows a name, a label and the last 4 characters.
+    async "keys.list"() {
+      const v = vault();
+      const [keys, protection, all, deployed] = await Promise.all([
+        v.list(), v.protection(), grants.all(), comp.backend.features().catch(() => []),
+      ]);
+      const titles = new Map((deployed || []).map((f) => [f?.id || f, f?.title || f?.id || f]));
+      const usedBy = (name) => Object.keys(all).filter((id) => (all[id]?.secrets || []).includes(name)).sort()
+        .map((id) => ({ id, title: titles.get(id) || id }));
+      return {
+        protection: protection || (process.platform === "linux" && !process.env.DBUS_SESSION_BUS_ADDRESS ? "file" : "keychain"),
+        keys: keys.map((k) => ({ ...k, usedBy: usedBy(k.name) })),
+        providers: PROVIDERS.map(({ id, label, name, hint }) => ({ id, label, name, ...(hint && { hint }) })),
+      };
+    },
+    async "keys.set"(p) {
+      const name = str(p, "name");
+      if (typeof p?.value !== "string") throw new RpcError("value must be a string", RPC.invalidParams);
+      const provider = p.provider == null ? null : str(p, "provider");
+      let r;
+      try { r = await vault().set(name, p.value, { provider }); }
+      catch (e) { throw new RpcError(e instanceof VaultError ? e.message : "Morse couldn't save that key.", e?.code === "invalid" ? RPC.invalidParams : RPC.app); }
+      await comp.backend.refreshKeys?.().catch(() => {});
+      broadcast("keys.changed", {});
+      telemetry.capture("key_saved", { created: r.created, known_service: !!providerByName(r.name) });
+      return { ok: true, name: r.name };
+    },
+    async "keys.remove"(p) {
+      const name = str(p, "name").toLowerCase();
+      const lost = await grants.dropKey(name);
+      try { await vault().remove(name); }
+      catch (e) { throw new RpcError(e instanceof VaultError ? e.message : "Morse couldn't remove that key.", RPC.app); }
+      // revoke: if the server can't take the new set it is stopped, so no feature keeps the key.
+      const sent = await comp.backend.refreshKeys?.({ revoke: true }).catch((e) => ({ error: e?.message || String(e) }));
+      if (sent?.unconfirmed || sent?.error) log("keys.remove: the Morse Backend couldn't be told", sent.error || "unconfirmed");
+      broadcast("keys.changed", {});
+      const deployed = await comp.backend.features().catch(() => []);
+      const titles = new Map((deployed || []).map((f) => [f?.id || f, f?.title || f?.id || f]));
+      return { ok: true, revoked: lost.map((id) => titles.get(id) || id) };
     },
 
     "settings.get": () => settings.resolved(),

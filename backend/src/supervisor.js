@@ -94,12 +94,14 @@ export class Supervisor {
     return {
       id: this.id, title: m.title, description: m.description, state: this.state,
       routes: m.routes, jobs: m.jobs, schedules: m.schedules, database: !!m.database,
-      permissions: m.permissions, limits: m.limits,
+      permissions: m.permissions, limits: m.limits, ...(m.audio && { audio: m.audio }),
       restarts: this.restarts, lastError: this.lastError, startedAt: this.startedAt,
     };
   }
 
   log(level, text) {
+    // A feature that prints a key doesn't put it in its logs (which Morse's models can read).
+    text = this.deps.redact ? this.deps.redact(String(text)) : String(text);
     for (const line of String(text).split("\n")) {
       if (!line) continue;
       this.logs.push({ t: Date.now(), level, text: line.slice(0, 2000) });

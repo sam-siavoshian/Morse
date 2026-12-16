@@ -1,38 +1,54 @@
-// The tool loop shared by the runners that drive OpenAI's Responses API from
-// the app: openai.js (the app calls OpenAI itself, development) and cloud.js
-// (Morse's hosted server calls OpenAI and charges the account). What differs
-// is one model step; running the tools stays here, on the person's computer.
+// The tool loop shared by the runners: openai.js (the app calls the model's
+// maker itself, development) and cloud.js (Morse's hosted server calls the
+// model and charges the account). What differs is one model step; running the
+// tools stays here, on the person's computer.
+//
+// The loop itself is the agent framework's (@strands-agents/sdk Agent), with:
+//   - Morse's tools and the workspace file tools, results fenced as app data;
+//   - the context manager: big tool results are cut to a preview as they arrive,
+//     older turns are summarized near the model's context window
+//     (models.js contextWindow), and `retrieve_context` brings back an original;
+//   - helpers: the `subagent` tool hands a self-contained task to a helper with
+//     fixed instructions and fixed tools for its role (instructions.js ROLES),
+//     several at once; helpers share this request's limits and credits;
+//   - Morse's caps on one request (limits.js), checked on every model call by
+//     the main agent and its helpers alike.
 //
 //   runToolLoop({ handlers, workspace, request, images?, history?, signal?, emit,
 //                 maxSteps?, maxToolCalls?, maxToolCallsPerStep?, maxMs?,
-//                 maxCredits?, maxOutputTokens?, model, step })
+//                 maxCredits?, maxOutputTokens?, model, step, systemPrompt?, contextWindow? })
+//     contextWindow  overrides the model's (models.js contextWindow): tests, a host
 //     -> Promise<{ input, summary, usage }>
 //
-// The caps on one request (steps, tool calls, time, credits, output per turn)
-// are src/agent/limits.js, checked here so every runner on this loop has them.
-// Also here for every runner: a step that fails with err.retryable (a busy or
-// briefly unreachable model service: 429, 5xx, a dropped connection) is sent
-// again after a wait (ctx.retryDelaysMs, ctx.sleep for tests); and an
-// error after the first step carries the conversation as err.input, so a
-// follow-up ("keep going") resumes it.
-//
-//   step({ input, index, signal, maxOutputTokens }) -> { output, status, usage, charged?, balance? }
+//   step({ input, index, signal, maxOutputTokens, kind, role, systemPrompt })
+//        -> { output, status, usage, charged?, balance? }
 //     input   the conversation so far, in Responses form (no instructions in it)
-//     usage   this step's { inputTokens, cachedTokens, cacheWriteTokens, outputTokens }
-//     charged credits this step cost, if the step charged them
+//     index   this request's call number, unique across the main agent and its helpers
+//     kind    "step" | "summary"     role  "main" | a helper's role
+//     systemPrompt  the role's instructions (the local runner sends them; Morse's
+//                   server builds its own from the role and ignores this)
 //
-// usage of the whole run: { model, inputTokens, cachedTokens, cacheWriteTokens,
-// outputTokens, credits, costUsd, steps, balance? }. costUsd is what the steps
-// cost at the provider's prices (models.js), added up step by step, since the
-// long-context rate depends on each request's own size. An error thrown after
-// the first step carries the usage so far as err.usage: those steps were charged.
+// input (returned, and on errors as err.input) is the conversation to carry
+// into a follow-up request: { strands: 1, messages }. history may be that, or
+// a conversation saved in Responses form by an earlier version (migrated).
+// usage: { model, inputTokens, cachedTokens, cacheWriteTokens, outputTokens,
+// credits, costUsd, steps, balance? } for the whole request, helpers included.
+// An error thrown after the first step carries the usage so far as err.usage.
 
-import { resultText } from "../tools.js";
-import { limiter, TOO_MANY_CALLS } from "../limits.js";
 import path from "node:path";
 import { promises as fs } from "node:fs";
+import { Agent, BeforeModelCallEvent, BeforeToolCallEvent, Message, TextBlock, tool } from "@strands-agents/sdk";
+import { makeSubagent } from "@strands-agents/sdk/vended-tools/subagent";
+import { Fixed, Inherit, Preset } from "@strands-agents/sdk/multiagent";
+import { resultText, TOOL_DEFS, FILE_TOOLS } from "../tools.js";
+import { LimitError } from "../limits.js";
 import { ToolError, inWorkspace } from "../bridge.js";
-import { costUsd, modelById } from "../models.js";
+import { contextWindowOf } from "../models.js";
+import { ROLES, SUBAGENT_TOOL, roleInstructionsText } from "../instructions.js";
+import { MorseModel, createRunState, withRetry, RETRY_DELAYS_MS } from "./morse-model.js";
+import { imageData, repairMessages, responsesToMessages } from "./convert.js";
+
+export { withRetry, RETRY_DELAYS_MS };
 
 // The workspace file tools (their definitions are FILE_TOOLS in tools.js, which
 // the hosted server lists too). They reach only the session's workspace, where
@@ -74,103 +90,158 @@ export function fileHandlers(workspace) {
   };
 }
 
-// One tool result: text for the model, plus an image it should look at. What
-// came from the app is fenced as data (tools.js resultText).
-export function resultOf(callId, value, tool) {
+// One tool result in Responses form: text for the model, plus an image it
+// should look at. What came from the app is fenced as data (tools.js resultText).
+export function resultOf(callId, value, tool_) {
   if (value && typeof value === "object" && value.__image) {
     return [
       { type: "function_call_output", call_id: callId, output: "The picture follows." },
       { role: "user", content: [{ type: "input_image", image_url: `data:${value.__image.mimeType};base64,${value.__image.data}` }] },
     ];
   }
-  return [{ type: "function_call_output", call_id: callId, output: resultText(tool, value) }];
+  return [{ type: "function_call_output", call_id: callId, output: resultText(tool_, value) }];
 }
 
-const round = (v) => Math.round(v * 100) / 100;
-
-export const RETRY_DELAYS_MS = [2000, 6000, 15000, 30000];
-
-// Run fn, and again after each delay while it fails with err.retryable. A
-// retryAfterMs on the error (the service's Retry-After) wins, up to a minute.
-export async function withRetry(fn, { signal, delays = RETRY_DELAYS_MS, sleep } = {}) {
-  const wait = sleep || ((ms) => new Promise((r, j) => {
-    const t = setTimeout(r, ms);
-    signal?.addEventListener("abort", () => { clearTimeout(t); j(new Error("Cancelled.")); }, { once: true });
-  }));
-  for (let attempt = 0; ; attempt++) {
-    try { return await fn(attempt); }
-    catch (e) {
-      if (signal?.aborted || !e?.retryable || attempt >= delays.length) throw e;
-      await wait(Number.isFinite(e.retryAfterMs) ? Math.min(e.retryAfterMs, 60_000) : delays[attempt]);
-    }
+// Morse's tools as the agent framework's tools. A result is fenced text (or a
+// picture); an error is a fenced "Error: …" the model can read and act on.
+function morseTools(handlers) {
+  const out = new Map();
+  for (const def of [...TOOL_DEFS, ...FILE_TOOLS]) {
+    out.set(def.name, tool({
+      name: def.name, description: def.description, inputSchema: def.inputSchema,
+      callback: async (input) => {
+        try {
+          const fn = Object.hasOwn(handlers, def.name) ? handlers[def.name] : null;
+          if (!fn) throw new ToolError(`Unknown tool: ${def.name}`);
+          const value = await fn(input || {});
+          if (value && typeof value === "object" && value.__image) {
+            const img = imageData(`data:${value.__image.mimeType};base64,${value.__image.data}`);
+            return img ? [{ type: "textBlock", text: "The picture follows." }, img].map(asBlock) : resultText(def.name, "Error: the picture couldn't be read.", { error: true });
+          }
+          return resultText(def.name, value);
+        } catch (e) {
+          return resultText(def.name, `Error: ${e?.message || String(e)}`, { error: true });
+        }
+      },
+    }));
   }
+  return out;
 }
+const asBlock = (b) => (b.type === "textBlock" ? new TextBlock(b.text) : imageBlock(b));
+function imageBlock(data) {
+  return Message.fromJSON({ role: "user", content: [data] }).content[0];
+}
+
+const LABELS = new Map(TOOL_DEFS.map((t) => [t.name, t.label]));
+
+// Hooks every agent of the request gets: refuse calls over the caps (decided
+// when the model asked for them, morse-model.js), and tell the person what's happening.
+function wire(agent, run, onTool) {
+  agent.addHook(BeforeToolCallEvent, (e) => {
+    const id = e.toolUse?.toolUseId;
+    if (run.refused.has(id)) { e.cancel = run.refused.get(id); run.refused.delete(id); return; }
+    onTool(e.toolUse?.name, e.toolUse?.input);
+  });
+}
+
+// Each helper's share of the request: enough to look into an app or build and
+// test one feature, not enough to use up the request on its own.
+export const HELPER_STEPS = 15;
+const HELPER_WRAP = "You're nearly out of steps. Stop using tools and reply now with your report: what you found or built, what works, what doesn't, and what you'd do next.";
+const HELPER_OUT = "Out of steps: this helper stopped before it reported.";
+
+// The helpers: the framework's subagent tool, with a builder that ignores
+// whatever the model might write and builds each helper from its role alone.
+function helperTool({ run, tools, emit, modelId, contextWindow }) {
+  const presets = Object.fromEntries(Object.entries(ROLES).map(([k, r]) => [k, new Preset({ description: r.description })]));
+  const t = makeSubagent({
+    presets, defaultPreset: "explore", maxDepth: 1,
+    instructions: new Fixed(undefined), tools: new Fixed([]), model: new Inherit(), context: new Fixed("none"),
+    description: SUBAGENT_TOOL.description,
+    builder: (spec) => {
+      const role = Object.hasOwn(ROLES, spec.agentType) ? spec.agentType : "explore";
+      const child = new Agent({
+        name: `morse-${role}`,
+        model: new MorseModel({ run, role, modelId, contextWindowLimit: contextWindow }),
+        systemPrompt: roleInstructionsText(role),
+        tools: ROLES[role].tools.map((n) => tools.get(n)).filter(Boolean),
+        contextManager: "auto", printer: false, retryStrategy: null,
+      });
+      // A helper has its own step cap inside the request's: two steps before it, a note to
+      // report now; past it, its tool calls are refused with the same words; and a few
+      // steps later the helper is stopped. (A helper once spent the whole request
+      // re-testing one feature, and the run ended with nothing.)
+      let used = 0;
+      child.addHook(BeforeModelCallEvent, (e) => {
+        used++;
+        if (used === HELPER_STEPS - 1) child.messages.push(new Message({ role: "user", content: [new TextBlock(HELPER_WRAP)] }));
+        if (used > HELPER_STEPS + 2) e.cancel = HELPER_OUT;
+      });
+      child.addHook(BeforeToolCallEvent, (e) => { if (used >= HELPER_STEPS) e.cancel = HELPER_WRAP; });
+      const word = role === "backend" ? "Helper building the server part" : "Helper looking into the app";
+      wire(child, run, (name) => { const label = LABELS.get(name); if (label) emit({ type: "progress", line: `${word}: ${label}` }); });
+      return child;
+    },
+  });
+  // The same schema Morse's server lists (instructions.js SUBAGENT_TOOL), word for word.
+  t.toolSpec = { name: SUBAGENT_TOOL.name, description: SUBAGENT_TOOL.description, inputSchema: SUBAGENT_TOOL.inputSchema };
+  return t;
+}
+
+// The conversation to carry on from: this format, or Responses form from an earlier version.
+function restore(history) {
+  if (Array.isArray(history)) return responsesToMessages(history);
+  if (history && history.strands === 1 && Array.isArray(history.messages)) return repairMessages(history.messages);
+  return [];
+}
+const saved = (agent) => ({ strands: 1, messages: repairMessages(agent.messages) });
+
+const textOf = (message) => (message?.content || [])
+  .filter((b) => b?.type === "textBlock").map((b) => b.text).join("").trim();
 
 export async function runToolLoop(ctx) {
-  const { handlers, workspace, request, images = [], history = [], signal, emit, model, step } = ctx;
-  // Steps, tool calls, time and credits for this one request (limits.js).
-  const limit = limiter({ steps: ctx.maxSteps, toolCalls: ctx.maxToolCalls, perStep: ctx.maxToolCallsPerStep, ms: ctx.maxMs, credits: ctx.maxCredits, outputTokens: ctx.maxOutputTokens });
-  const all = { ...handlers, ...fileHandlers(workspace) };
-  const usage = { model, inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, credits: 0, costUsd: 0, steps: 0 };
-  const priced = modelById(model)?.price ? modelById(model) : null;
-  const input = [...history];
+  const { handlers, workspace, request, images = [], history = [], signal, emit = () => {}, model, step } = ctx;
+  const run = createRunState({ step, model, limits: ctx, signal, retryDelaysMs: ctx.retryDelaysMs, sleep: ctx.sleep });
+  const tools = morseTools({ ...handlers, ...fileHandlers(workspace) });
+  const contextWindow = Number.isFinite(ctx.contextWindow) && ctx.contextWindow > 0 ? ctx.contextWindow : contextWindowOf(model);
+  const agent = new Agent({
+    name: "morse",
+    model: new MorseModel({ run, role: "main", modelId: model, contextWindowLimit: contextWindow }),
+    messages: restore(history),
+    tools: [...tools.values(), helperTool({ run, tools, emit, modelId: model, contextWindow })],
+    ...(ctx.systemPrompt && { systemPrompt: ctx.systemPrompt }),
+    contextManager: "auto", printer: false, retryStrategy: null,
+  });
+  wire(agent, run, (name, input) => emit({ type: "tool", name, input }));
+
+  const prompt = [
+    ...images.map((i) => imageData(`data:${i.mime};base64,${i.base64}`)).filter(Boolean).map(imageBlock),
+    new TextBlock(String(request ?? "")),
+  ];
   try {
-    return await loop();
+    let result;
+    const gen = agent.stream(prompt, { ...(signal && { cancelSignal: signal }) });
+    for (;;) {
+      const next = await gen.next();
+      if (next.done) { result = next.value; break; }
+    }
+    if (signal?.aborted) throw new Error("Cancelled.");
+    if (result?.stopReason === "cancelled") throw new Error("Cancelled.");
+    return { input: saved(agent), summary: textOf(result?.lastMessage), usage: { ...run.usage } };
   } catch (e) {
-    const err = e instanceof Error ? e : new Error(String(e));
-    if (usage.steps && !err.usage) err.usage = { ...usage };
-    if (usage.steps && !err.input) err.input = input;
+    const err = unwrap(e, signal);
+    if (run.usage.steps && !err.usage) err.usage = { ...run.usage };
+    if (run.usage.steps && !err.input) err.input = saved(agent);
     throw err;
   }
+}
 
-  async function loop() {
-    const first = images.map((i) => ({ type: "input_image", image_url: `data:${i.mime};base64,${i.base64}` }));
-    input.push({ role: "user", content: [...first, { type: "input_text", text: request }] });
-
-    for (let index = 0; ; index++) {
-      if (signal?.aborted) throw new Error("Cancelled.");
-      limit.check({ credits: usage.credits });
-      const res = await withRetry(() => step({ input, index, signal, maxOutputTokens: limit.limits.outputTokens }), { signal, delays: ctx.retryDelaysMs, sleep: ctx.sleep });
-
-      const u = res.usage || {};
-      usage.inputTokens += u.inputTokens || 0; usage.cachedTokens += u.cachedTokens || 0;
-      usage.cacheWriteTokens += u.cacheWriteTokens || 0; usage.outputTokens += u.outputTokens || 0; usage.steps++;
-      if (priced) usage.costUsd = Math.round((usage.costUsd + costUsd(priced, u)) * 1e6) / 1e6;
-      if (Number.isFinite(res.charged)) usage.credits = round(usage.credits + res.charged);
-      if (Number.isFinite(res.balance)) usage.balance = res.balance;
-
-      const output = Array.isArray(res.output) ? res.output : [];
-      input.push(...output);
-      const calls = output.filter((o) => o.type === "function_call");
-      if (!calls.length) {
-        if (res.status === "incomplete") throw new Error("The model ran out of room for its reply.");
-        const summary = output.filter((o) => o.type === "message")
-          .flatMap((o) => o.content || []).filter((c) => c.type === "output_text").map((c) => c.text).join("").trim();
-        return { input, summary, usage };
-      }
-
-      const parsed = calls.map((c) => {
-        let args = {};
-        try { args = c.arguments ? JSON.parse(c.arguments) : {}; } catch {}
-        emit({ type: "tool", name: c.name, input: args });
-        return args;
-      });
-      const allowed = limit.take(calls.length);
-      const results = await Promise.all(calls.map(async (c, i) => {
-        if (i >= allowed) return [{ type: "function_call_output", call_id: c.call_id, output: TOO_MANY_CALLS(limit.limits.perStep) }];
-        try {
-          const fn = Object.hasOwn(all, c.name) ? all[c.name] : null;
-          if (!fn) throw new ToolError(`Unknown tool: ${c.name}`);
-          return resultOf(c.call_id, await fn(parsed[i] || {}), c.name);
-        } catch (e) {
-          return [{ type: "function_call_output", call_id: c.call_id, output: resultText(c.name, `Error: ${e?.message || String(e)}`, { error: true }) }];
-        }
-      }));
-      // Results first, then any pictures they carried (a user turn can't sit between a call and its result).
-      const flat = results.flat();
-      input.push(...flat.filter((r) => r.type === "function_call_output"), ...flat.filter((r) => r.role === "user"));
-    }
-  }
+// The framework may wrap what a model call threw; the caller wants Morse's own error back.
+function unwrap(e, signal) {
+  if (signal?.aborted) return Object.assign(new Error("Cancelled."), {});
+  let x = e;
+  for (let i = 0; i < 5 && x && !(x instanceof LimitError) && !x.code && !x.retryable && x.cause; i++) x = x.cause;
+  return x instanceof Error ? x : new Error(String(x ?? e));
 }
 
 export default runToolLoop;

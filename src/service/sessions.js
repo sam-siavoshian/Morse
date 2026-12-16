@@ -29,6 +29,12 @@ import { promises as fs } from "node:fs";
 import { paths } from "../shared/paths.js";
 import { RpcError, RPC } from "./errors.js";
 import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/index.js";
+import { normalisePlan } from "../agent/tools.js";
+import { partIndexOf } from "../mods/apply.js";
+import { amendOverlayPart } from "../adapters/ui/overlay.js";
+import { grants, vault, redactKeys } from "../keys/index.js";
+import { keyLabel } from "../keys/providers.js";
+import { audioGrants, appKey } from "../audio/index.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -37,19 +43,7 @@ import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/in
 // allowed is kept per feature (~/.morse/backend/granted.json, 0600), so a
 // later deploy that asks for nothing new goes ahead, and one that asks for
 // more asks again, for the new ones only.
-const grantsFile = () => path.join(paths.backend, "granted.json");
-async function readGrants() {
-  try { const v = JSON.parse(await fs.readFile(grantsFile(), "utf8")); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; }
-}
-async function saveGrant(id, { hosts, secrets }) {
-  const all = await readGrants();
-  const was = all[id] || {};
-  all[id] = { hosts: [...new Set([...(was.hosts || []), ...hosts])], secrets: [...new Set([...(was.secrets || []), ...secrets])] };
-  await fs.mkdir(paths.backend, { recursive: true, mode: 0o700 });
-  const tmp = `${grantsFile()}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(all, null, 2), { mode: 0o600 });
-  await fs.rename(tmp, grantsFile());
-}
+// (src/keys/index.js grants; the Morse Backend checks them on every key read.)
 /** The id, title, hosts and secrets a feature folder's feature.json asks for (the backend checks the rest). */
 export async function featureAsks(dir) {
   let m = {};
@@ -60,6 +54,7 @@ export async function featureAsks(dir) {
     title: typeof m.title === "string" && m.title.trim() ? oneLine(m.title, 80) : null,
     hosts: list(m.permissions?.hosts, (h) => h.trim().toLowerCase()),
     secrets: list(m.permissions?.secrets, (s) => s.trim().toLowerCase()),
+    capabilities: list(m.permissions?.capabilities, (c) => c.trim()),
   };
 }
 
@@ -72,6 +67,7 @@ const TOOL_LABELS = {
   target_info: "Looking at the app",
   dossier: "Reading what Morse learned about this app",
   web_inspect: "Looking at the page",
+  web_modules: "Reading the app's code",
   web_eval: "Trying something in the page",
   native_inspect: "Looking inside the app",
   native_hook: "Watching what the app does",
@@ -85,6 +81,7 @@ const TOOL_LABELS = {
   mod_revert: "Taking the change back",
   mod_save: "Naming the change",
   report: null,
+  plan: null,
   ask_user: null,
   Read: "Reading its notes",
   Write: "Writing code",
@@ -174,6 +171,11 @@ export function createSessionManager({
     // In the middle of something: a turn running, a prompt waiting on the
     // person, or a change on the app that is neither kept nor undone.
     working: () => [...sessions.values()].filter((s) => s.busy || s.preview).length,
+    // A part on screen moved or changed: whichever session's change it is takes it.
+    async amendOverlay(overlayId, change) {
+      for (const s of sessions.values()) if (await s.amendOverlay(overlayId, change)) return true;
+      return false;
+    },
   };
 }
 
@@ -232,7 +234,7 @@ class Session {
   emit(event) {
     // A prompt waiting on the person stays the session's state while the agent
     // keeps reporting work (it calls tools in parallel).
-    const waiting = this._prompts?.size && (event.type === "progress" || event.type === "tool");
+    const waiting = this._prompts?.size && (event.type === "progress" || event.type === "tool" || event.type === "plan");
     if (!waiting) this.state = nextState(this.state, event);
     this.lastUsed = Date.now();
     this._emit(event);
@@ -361,6 +363,25 @@ class Session {
     this.notify("target.changed", { sessionId: this.id, target: next });
   }
 
+  // What features built for this app can do on this computer, for target_info:
+  // transcribe (the Morse Backend's providers, when it runs) and hearing the
+  // app's sound (app_audio, when the target says so).
+  async featureCan() {
+    let transcribe = { available: null, note: "unknown until the Morse Backend runs; it starts on the first deploy" };
+    try {
+      const st = await this.comp.backend.status?.();
+      const t = st?.health?.transcribe;
+      if (t) transcribe = { available: !!t.available, ...(Array.isArray(t.providers) && { providers: t.providers }), ...(t.hint && { note: String(t.hint).slice(0, 200) }) };
+    } catch {}
+    // Hearing the app (src/audio): whether this Mac can, from the audio helper's own check (no prompt).
+    const audio = this.target?.capabilities?.app_audio
+      ?? (this.comp.audio?.availability ? await this.comp.audio.availability().catch((e) => ({ ok: false, reason: e?.message || String(e) })) : null);
+    return {
+      transcribe,
+      appAudio: audio == null ? { available: false, note: "not offered for this app" } : { available: audio.ok !== false, ...(audio.reason && { note: String(audio.reason).slice(0, 200) }) },
+    };
+  }
+
   // ---------------------------------------------------------------- prompts
   prompt(kind, event, extra = {}) {
     const id = `${kind[0]}${this.id}.${++this._promptSeq}`;
@@ -423,10 +444,13 @@ class Session {
       account: this.account,
       target: this.target,
       // After a reopen the app is a new process; one that exited says so.
+      // savedKeys: the names (never the values) of keys the person saved, which a feature can ask for.
       currentTarget: async () => {
+        const savedKeys = await vault().names().catch(() => []);
+        const forFeatures = await this.featureCan();
         try { await this.followApp(); }
-        catch (e) { return { ...this.target, running: false, note: e?.message || String(e) }; }
-        return this.target;
+        catch (e) { return { ...this.target, running: false, note: e?.message || String(e), savedKeys, forFeatures }; }
+        return { ...this.target, savedKeys, forFeatures };
       },
       dossier: this.dossier,
       currentDossier: () => this.dossier,  // the pass may finish after the run started
@@ -482,17 +506,37 @@ class Session {
           live();
           // Sites and secrets it hasn't been allowed yet: ask the person first.
           const asks = await featureAsks(dir);
-          const had = (await readGrants())[asks.id] || {};
+          const had = (await grants.all())[asks.id] || {};
           const hosts = asks.hosts.filter((h) => !(had.hosts || []).includes(h));
           const secrets = asks.secrets.filter((s) => !(had.secrets || []).includes(s));
-          if (hosts.length || secrets.length) {
-            const r = await this.askFeature({ kind: "feature", feature: asks.title || asks.id, hosts, secrets });
+          // Hearing this app (app_audio) is asked once per feature and app.
+          const app = this.target?.name || "this app";
+          const hear = asks.capabilities.includes("app_audio") && !(await audioGrants.allows(asks.id, appKey(this.target)));
+          if (hosts.length || secrets.length || hear) {
+            // Keys the person already saved are offered as they are; only the others are typed in.
+            const saved = await vault().names().catch(() => []);
+            const r = await this.askFeature({
+              kind: "feature", feature: asks.title || asks.id, hosts, secrets,
+              saved: secrets.filter((n) => saved.includes(n)),
+              labels: Object.fromEntries(secrets.map((n) => [n, keyLabel(n)])),
+              ...(hear && { hear: { app, words: `Hear ${app}'s sound while this feature is on` } }),
+            });
             live();
             if (!r.grant) {
-              throw new RpcError(`The person didn't allow ${asks.title || asks.id} to ${[hosts.length && `connect to ${hosts.join(", ")}`, secrets.length && `use ${secrets.join(", ")}`].filter(Boolean).join(" or ")}. Build it without that, or say plainly what is missing.`, RPC.permission);
+              throw new RpcError(`The person didn't allow ${asks.title || asks.id} to ${[hosts.length && `connect to ${hosts.join(", ")}`, secrets.length && `use ${secrets.join(", ")}`, hear && `hear ${app}`].filter(Boolean).join(" or ")}. Build it without that, or say plainly what is missing.`, RPC.permission);
             }
-            if (Object.keys(r.secrets).length && typeof this.comp.backend.setSecrets === "function") await this.comp.backend.setSecrets(r.secrets);
-            await saveGrant(asks.id, { hosts, secrets });
+            if (Object.keys(r.secrets).length && typeof this.comp.backend.setSecrets === "function") {
+              await this.comp.backend.setSecrets(r.secrets);
+              this.notify("keys.changed", {});
+            }
+            // Allowed only what now has a value: a key with nothing saved is asked for again next time.
+            const have = await vault().names().catch(() => []);
+            const allowed = secrets.filter((n) => have.includes(n));
+            await grants.add(asks.id, { hosts, secrets: allowed });
+            if (hear) await audioGrants.add(asks.id, appKey(this.target));
+            await this.comp.backend.refreshKeys?.();
+            const missing = secrets.filter((n) => !allowed.includes(n));
+            if (missing.length) throw new RpcError(`No value was given for ${missing.join(", ")}, so ${asks.title || asks.id} can't use ${missing.length > 1 ? "them" : "it"} yet. Build it without that, or deploy again so the person is asked again.`, RPC.permission);
           }
           const before = new Set(((await this.comp.backend.features?.().catch(() => null)) || []).map((f) => f?.id || f));
           const r = await this.comp.backend.deployFeature(dir);
@@ -531,6 +575,21 @@ class Session {
     this.preview = { id: `${this.id}.${++this._previews}`, mod, tx, sessions };
     this.emit({ type: "preview", mod });
     return { handle: this.preview.id, mod: { id: mod.id, title: mod.title, parts: mod.parts } };
+  }
+
+  // The person moved one of this session's overlay parts on screen, or set a
+  // countdown's length: the preview's mod takes the change, so Keep saves it
+  // there. A kept change the watcher hasn't taken over yet is saved at once.
+  async amendOverlay(overlayId, change) {
+    for (const p of [this.preview, ...this._kept]) {
+      const index = p ? partIndexOf(p.tx, "ui", overlayId) : -1;
+      if (index < 0 || !p.mod.parts?.[index]?.overlay) continue;
+      const parts = p.mod.parts.map((part, i) => (i === index ? { ...part, overlay: amendOverlayPart(part.overlay, change) } : part));
+      p.mod = { ...p.mod, parts };
+      if (p !== this.preview) await this.comp.mods.amendPart(p.mod.id, index, () => parts[index]).catch((e) => this.log("amend kept", e?.message || e));
+      return true;
+    }
+    return false;
   }
 
   async revertPreview() {
@@ -627,6 +686,12 @@ class Session {
         if (line) this.emit({ type: "progress", line });
         return;
       }
+      case "plan": {
+        // The steps Morse made for this request; checked again before the overlay draws them.
+        const steps = normalisePlan(ev.steps);
+        if (steps) this.emit({ type: "plan", steps });
+        return;
+      }
       case "ready":
         if (this.run && !this.run.ended) {
           if (typeof ev.runner === "string") this.run.runner = ev.runner;
@@ -655,6 +720,8 @@ class Session {
         if (!this.turn) return;
         this.runFailed(ev);
         this.endTurn({ type: "error", message: oneLine(ev.message || "The agent hit an error", 300),
+          // A code the overlay acts on (out of credits: a way to add some); no other code is passed on.
+          ...(ev.code === "out_of_credits" && { code: "out_of_credits" }),
           ...(ev.hint ? { hint: oneLine(ev.hint) } : /Sign in to your Morse account/i.test(ev.message || "") && { hint: "Open Settings, Account, to sign in." }) });
         return;
       default:
@@ -698,6 +765,7 @@ class Session {
   runFailed(ev = {}) {
     const r = this.run;
     if (!r || r.ended) return;
+    if (errorCategory(ev) !== "cancelled") this._failed = true; // its transcript is kept when the session closes
     this.runEnded(ev.usage);
     const category = errorCategory(ev);
     if (category === "out_of_credits") this.telemetry.capture("credits_ran_out", { ...appFacts(this.target), runner: r.runner, model: r.model });
@@ -803,14 +871,31 @@ class Session {
     this._adapters.clear();
     for (const r of all) if (r.status === "fulfilled") await r.value.release();
     await fs.rm(this.workspace, { recursive: true, force: true }).catch(() => {});
+    if (this._failed) await keepTranscript(`${this.workspace}.agent.json`, this.id).catch((e) => this.log("keep transcript", e?.message || e));
     await fs.rm(`${this.workspace}.agent.json`, { force: true }).catch(() => {}); // src/agent's conversation state
   }
+}
+
+// A run that failed keeps its transcript (the last KEEP_FAILED of them, in
+// ~/.morse/work/kept/, 0600, every saved key wiped), so why it failed can be
+// read after its session is gone. Runs that worked or were stopped keep nothing.
+const KEEP_FAILED = 5;
+export async function keepTranscript(file, sessionId, { dir = path.join(paths.home, "work", "kept"), keep = KEEP_FAILED } = {}) {
+  let raw;
+  try { raw = JSON.parse(await fs.readFile(file, "utf8")); } catch { return null; }
+  const clean = await redactKeys(raw);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const out = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${String(sessionId).replace(/[^\w.-]/g, "")}.json`);
+  await fs.writeFile(out, JSON.stringify(clean), { mode: 0o600 });
+  const all = (await fs.readdir(dir)).filter((f) => f.endsWith(".json")).sort();
+  for (const old of all.slice(0, Math.max(0, all.length - keep))) await fs.rm(path.join(dir, old), { force: true });
+  return out;
 }
 
 // The overlay cares about the latest state; this keeps `session.state` honest.
 function nextState(prev, event) {
   switch (event.type) {
-    case "progress": case "tool": return "working";
+    case "progress": case "tool": case "plan": return "working";
     case "question": return "question";
     case "permission": return "permission";
     case "preview": return "preview";

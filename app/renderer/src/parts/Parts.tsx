@@ -3,17 +3,22 @@
 // the rectangle the shell gives it, and everything outside the parts passes
 // clicks through to the app (the shell shapes the window). A click goes back
 // to the Morse service, which does what the part says on the app itself.
+// The person can drag a part by its surface (not its buttons): the page only
+// says when the press starts and ends; the shell moves it from the OS pointer.
 // Everything is drawn from the kit; this file only composes it.
 
-import { Button, CardTitle, FloatingBar, GlassPanel, StatusLabel, Switch } from "@sam/design-system";
+import { Button, CardTitle, FloatingBar, GlassPanel, IconButton, StatusLabel, Switch } from "@sam/design-system";
 import {
-  BookmarkIcon, CopyIcon, DownloadIcon, PlayIcon, PlusIcon, RefreshCwIcon, SaveIcon, SearchIcon, SendIcon, SparklesIcon,
-  SquareArrowOutUpRightIcon, StarIcon, type LucideIcon,
+  BookmarkIcon, CopyIcon, DownloadIcon, MinusIcon, PauseIcon, PlayIcon, PlusIcon, RefreshCwIcon, RotateCcwIcon, SaveIcon, SearchIcon, SendIcon,
+  SparklesIcon, SquareArrowOutUpRightIcon, StarIcon, type LucideIcon,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 
 import { morse } from "../lib/bridge";
-import { isPanel, outcomeKey, validParts, type Outcome, type Part, type PartElement } from "./model";
+import {
+  countdownMs, isPanel, outcomeKey, settleRun, startRun, stepCountdown, timerMode, timerText, toggleRun, validParts,
+  type Outcome, type Part, type PartElement, type TimerRun,
+} from "./model";
 
 const ICONS: Record<string, LucideIcon> = {
   plus: PlusIcon, search: SearchIcon, sparkles: SparklesIcon, save: SaveIcon, send: SendIcon, star: StarIcon,
@@ -79,11 +84,12 @@ function PartView({ part, outcomes, onClick }: { part: Part; outcomes: Record<st
   const failed = Object.entries(outcomes).find(([k, o]) => k.startsWith(`${part.id} `) && o.state === "failed")?.[1];
   const draw = (els: PartElement[]) => els.map((el) => <ElementView key={el.key} el={el} part={part} outcomes={outcomes} onClick={onClick} draw={draw} />);
   const note = failed?.state === "failed" ? <StatusLabel tone="danger" variant="caption">{failed.error}</StatusLabel> : null;
+  const drag = useDrag(part.id);
   if (isPanel(part.overlay)) {
-    return <div data-part-body className="flex w-full flex-col gap-2">{draw(part.overlay.elements)}{note}</div>;
+    return <div data-part-body className="flex w-full cursor-grab flex-col gap-2" {...drag}>{draw(part.overlay.elements)}{note}</div>;
   }
   return (
-    <FloatingBar data-part-body dock="sticky" size="md" aria-label={part.overlay.title || "Added by Morse"}>
+    <FloatingBar data-part-body dock="sticky" size="md" className="cursor-grab" aria-label={part.overlay.title || "Added by Morse"} {...drag}>
       {part.overlay.title ? <span className="text-sm text-muted-foreground">{part.overlay.title}</span> : null}
       {note}
       {draw(part.overlay.elements)}
@@ -123,6 +129,8 @@ function ElementView({ el, part, outcomes, onClick, draw }: {
       return <span className="text-xs text-muted-foreground">{el.text ?? el.label}</span>;
     case "group":
       return <div className="flex items-center gap-2">{draw(el.elements || [])}</div>;
+    case "timer":
+      return <TimerView el={el} partId={part.id} />;
     case "panel":
       return (
         <GlassPanel className="flex w-full flex-col gap-3">
@@ -133,4 +141,95 @@ function ElementView({ el, part, outcomes, onClick, draw }: {
     default:
       return null;
   }
+}
+
+/**
+ * A stopwatch, countdown or clock that keeps itself up to date: the page reads
+ * the clock while it runs, so no code in the app is needed. Its start, pause
+ * and reset stay in this page; they don't act on the app.
+ */
+function TimerView({ el: given, partId }: { el: PartElement; partId: string }) {
+  const mode = timerMode(given);
+  // A countdown's length: Morse's, until the person sets their own with − and +.
+  const [secs, setSecs] = useState(() => countdownMs(given) / 1000);
+  const [floor] = useState(() => countdownMs(given) / 1000);
+  useEffect(() => { const s = countdownMs(given) / 1000; if (s) setSecs(s); }, [given.seconds]);
+  const el = useMemo(() => (mode === "countdown" ? { ...given, seconds: secs } : given), [given, mode, secs]);
+  const [run, setRun] = useState<TimerRun>(() => startRun(el, Date.now()));
+  const [now, setNow] = useState(() => Date.now());
+  const ticking = mode === "clock" || run.since !== null;
+  useEffect(() => {
+    if (!ticking) return;
+    // A few ticks a second, so the seconds turn over on time.
+    const t = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(t);
+  }, [ticking]);
+  useEffect(() => { setRun((r) => settleRun(r, el, now)); }, [now, el]);
+
+  // A new length starts the countdown over, and is kept (the shell saves it
+  // with the part) once the clicks settle.
+  const save = useRef<{ t?: ReturnType<typeof setTimeout>; send?: () => void }>({});
+  useEffect(() => () => { clearTimeout(save.current.t); save.current.send?.(); }, []);
+  const length = (dir: -1 | 1) => {
+    const next = stepCountdown(secs, dir, floor);
+    if (next === secs) return;
+    setSecs(next);
+    setRun({ since: null, banked: 0 });
+    clearTimeout(save.current.t);
+    save.current.send = () => { save.current.send = undefined; morse.send("parts:set", { id: partId, key: given.key, seconds: next }); };
+    save.current.t = setTimeout(() => save.current.send?.(), 600);
+  };
+
+  const text = timerText(el, run, now);
+  const running = run.since !== null;
+  const name = el.label || (mode === "clock" ? "Clock" : mode === "countdown" ? "Countdown" : "Stopwatch");
+  return (
+    <span className="flex items-center gap-1.5">
+      {el.label ? <span className="text-xs text-muted-foreground">{el.label}</span> : null}
+      <span role="timer" aria-label={`${name}: ${text}`} className="tabular min-w-12 text-sm text-foreground">{text}</span>
+      {mode === "countdown" && !running ? (
+        <>
+          <IconButton size="xs" label={`Less time on ${name.toLowerCase()}`} disabled={stepCountdown(secs, -1, floor) === secs} onClick={() => length(-1)}>
+            <MinusIcon />
+          </IconButton>
+          <IconButton size="xs" label={`More time on ${name.toLowerCase()}`} disabled={stepCountdown(secs, 1, floor) === secs} onClick={() => length(1)}>
+            <PlusIcon />
+          </IconButton>
+        </>
+      ) : null}
+      {mode === "clock" ? null : (
+        <>
+          <IconButton size="xs" label={running ? `Pause ${name.toLowerCase()}` : `Start ${name.toLowerCase()}`}
+            onClick={() => { const t = Date.now(); setNow(t); setRun((r) => toggleRun(r, el, t)); }}>
+            {running ? <PauseIcon /> : <PlayIcon />}
+          </IconButton>
+          <IconButton size="xs" label={`Reset ${name.toLowerCase()}`} disabled={!running && run.banked === 0}
+            onClick={() => { setNow(Date.now()); setRun({ since: null, banked: 0 }); }}>
+            <RotateCcwIcon />
+          </IconButton>
+        </>
+      )}
+    </span>
+  );
+}
+
+/**
+ * Dragging a part by its own surface: a press that starts on a button, a
+ * switch or a link stays theirs. The page says only when the press starts and
+ * ends; the shell reads the pointer and moves the part.
+ */
+function useDrag(id: string) {
+  const on = useRef(false);
+  const end = () => { if (!on.current) return; on.current = false; morse.send("parts:drag", { id, phase: "end" }); };
+  return {
+    onPointerDown: (e: PointerEvent<HTMLElement>) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest("button, a, input, label, [role=switch], [role=button]")) return;
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      on.current = true;
+      morse.send("parts:drag", { id, phase: "start" });
+    },
+    onPointerUp: end,
+    onPointerCancel: end,
+    onLostPointerCapture: end,
+  };
 }

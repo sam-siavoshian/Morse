@@ -13,21 +13,21 @@ import { ScreenHeader, WorkspacePageContainer } from "@sam/design-system/pattern
 import {
   AccessibilityIcon, ActivityIcon, AppWindowIcon, BlocksIcon, CalendarSyncIcon, CheckIcon, CloudOffIcon, CoinsIcon, CpuIcon, DatabaseIcon,
   DownloadIcon, EllipsisIcon, GlobeIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, LogOutIcon, MailIcon, MessageSquareTextIcon, MicIcon,
-  MicOffIcon, PlayIcon, PlusIcon, PowerIcon, RefreshCwIcon, RotateCwIcon, ServerIcon, SparklesIcon, SquareIcon, Trash2Icon, UserRoundIcon,
+  LockIcon, MicOffIcon, PlayIcon, PlusIcon, PowerIcon, RefreshCwIcon, RotateCwIcon, ServerIcon, ShieldAlertIcon, SparklesIcon, SquareIcon, Trash2Icon, UserRoundIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { hotkeyKeys } from "../lib/keys";
-import { Brand, IconSelect, type IconOption } from "../lib/marks";
+import { Brand, IconSelect, brandFor, type IconOption } from "../lib/marks";
 import {
-  FEATURE_STATUS, creditCount, dollars, readAccount, readBackend, readUpdate, shortDate,
-  type AccountView, type BackendView, type Feature, type Offer, type Settings, type UpdateView,
+  FEATURE_STATUS, KEY_NAME, WATCH_EVERY_MS, creditCount, dollars, invokeMessage, keepWatching, paidSignature, readAccount, readBackend, readKeys, readUpdate, shortDate, usedByLine,
+  type AccountView, type BackendView, type Feature, type KeysView, type Offer, type SavedKey, type Settings, type UpdateView,
 } from "./model";
 
-type Page = "backend" | "account" | "settings";
-const pageFrom = (v: unknown): Page => (v === "settings" || v === "account" ? v : "backend");
+type Page = "backend" | "keys" | "account" | "settings";
+const pageFrom = (v: unknown): Page => (v === "settings" || v === "account" || v === "keys" ? v : "backend");
 /** How long the Features page waits for the shell before it says it couldn't load. */
 export const BACKEND_WAIT_MS = 4000;
 
@@ -71,14 +71,17 @@ export function MorseWindow() {
           <Segmented<Page>
             label="Page"
             value={page}
-            options={[{ value: "backend", label: "Features" }, { value: "account", label: "Account" }, { value: "settings", label: "Settings" }]}
+            options={[{ value: "backend", label: "Features" }, { value: "keys", label: "Keys" }, { value: "account", label: "Account" }, { value: "settings", label: "Settings" }]}
             onChange={setPage}
           />
         }
       />
       <ScrollArea className="min-h-0 flex-1">
         <WorkspacePageContainer>
-          {page === "backend" ? <FeaturesPage /> : page === "account" ? <AccountPage /> : <SettingsPage settings={settings} save={save} update={update} />}
+          {page === "backend" ? <FeaturesPage />
+            : page === "keys" ? <KeysPage />
+            : page === "account" ? <AccountPage />
+            : <SettingsPage settings={settings} save={save} update={update} />}
         </WorkspacePageContainer>
       </ScrollArea>
     </div>
@@ -235,6 +238,186 @@ function FeatureRow({ feature: f, serverOn, onRemove }: { feature: Feature; serv
   );
 }
 
+// ---------------------------------------------------------------- keys for features
+
+/** How long the Keys page waits for the shell before it says it couldn't load. */
+export const KEYS_WAIT_MS = 4000;
+const OTHER = "other";
+
+/** A key's mark: the provider's own when Morse has it, else a key. */
+const keyMark = (k: { provider: string | null; label: string }) => {
+  const b = brandFor(k.provider) || brandFor(k.label);
+  return b ? <Brand name={b} /> : <KeyRoundIcon />;
+};
+
+function KeysPage() {
+  const [view, setView] = useState<KeysView | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [removing, setRemoving] = useState<SavedKey | null>(null);
+  const [replacing, setReplacing] = useState<SavedKey | null>(null);
+  const [note, setNote] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const v = readKeys(await morse.invoke("keys:list"));
+      if (!v) throw new Error("bad answer");
+      setView(v); setFailed(false);
+    } catch { setFailed(true); }
+  }, []);
+  useEffect(() => {
+    setFailed(false);
+    load();
+    const off = morse.on("keys:changed", () => { load(); });
+    const t = setTimeout(() => setView((v) => { if (!v) setFailed(true); return v; }), KEYS_WAIT_MS);
+    return () => { off(); clearTimeout(t); };
+  }, [attempt, load]);
+
+  if (!view && !failed) return <LoadingState variant="rows" count={3} label="Loading" />;
+  if (!view) {
+    return (
+      <EmptyState
+        icon={<CloudOffIcon />}
+        title="Couldn’t load your keys"
+        description="Try again in a moment."
+        action={<Button variant="outline" onClick={() => setAttempt((n) => n + 1)}><RefreshCwIcon /> Try again</Button>}
+      />
+    );
+  }
+
+  const where = morse.platform === "darwin" ? "your Mac’s Keychain" : "your system’s keychain";
+  const remove = async (k: SavedKey) => {
+    setRemoving(null);
+    try {
+      const r = await morse.invoke("keys:remove", { name: k.name });
+      const lost: string[] = Array.isArray(r?.revoked) ? r.revoked.filter((t: unknown) => typeof t === "string") : [];
+      setNote(lost.length ? `Removed. ${lost.join(", ")} can’t use it now.` : "Removed.");
+    } catch (e) { setNote(invokeMessage(e, "Couldn’t remove it. Try again.")); }
+    load();
+  };
+
+  return (
+    <>
+      {view.protection === "keychain"
+        ? <StatusNote icon={<LockIcon />}>{`Locked with ${where}.`}</StatusNote>
+        : <StatusNote icon={<ShieldAlertIcon />}>Protected only by your account’s file permissions: this computer has no keychain Morse can use.</StatusNote>}
+      {view.keys.length ? (
+        <ListGroup role="group" aria-label="Saved keys">
+          {view.keys.map((k) => (
+            <ListRow
+              key={k.name}
+              variant="item"
+              media={<Icon>{keyMark(k)}</Icon>}
+              title={k.label}
+              description={usedByLine(k)}
+              status={<Badge variant="outline" size="sm" className="font-mono">{k.hint}</Badge>}
+              control={
+                <Menu>
+                  <MenuTrigger render={<IconButton label={`More for ${k.label}`} size="sm"><EllipsisIcon /></IconButton>} />
+                  <MenuPopup align="end">
+                    <MenuItem onClick={() => setReplacing(k)}><RefreshCwIcon /> Replace</MenuItem>
+                    <MenuItem variant="destructive" onClick={() => setRemoving(k)}><Trash2Icon /> Remove</MenuItem>
+                  </MenuPopup>
+                </Menu>
+              }
+            />
+          ))}
+        </ListGroup>
+      ) : (
+        <EmptyState
+          icon={<KeyRoundIcon />}
+          title="No keys yet"
+          description="Features Morse builds can use your own keys for services like OpenAI. They stay on this computer."
+        />
+      )}
+      <AddKey view={view} replacing={replacing} onDone={(text) => { setReplacing(null); setNote(text); load(); }} onCancel={() => setReplacing(null)} />
+      {note ? <StatusLine text={note} tone="ok" /> : null}
+      <AlertDialog open={!!removing} onOpenChange={(open) => { if (!open) setRemoving(null); }}>
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{`Remove ${removing?.label ?? "this key"}?`}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {removing?.usedBy.length
+                ? `${removing.usedBy.map((f) => f.title).join(", ")} will stop working until you add a key again.`
+                : "No feature uses it yet."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button variant="outline">Keep it</Button>} />
+            <Button variant="destructive" onClick={() => removing && remove(removing)}><Trash2Icon /> Remove</Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
+    </>
+  );
+}
+
+/** Add a key (pick its service, paste it), or replace one. The field is cleared once it's saved. */
+function AddKey({ view, replacing, onDone, onCancel }: {
+  view: KeysView; replacing: SavedKey | null; onDone: (note: string) => void; onCancel: () => void;
+}) {
+  const options: IconOption<string>[] = [
+    ...view.providers.map((p) => ({ value: p.id, label: p.label, icon: keyMark({ provider: p.id, label: p.label }) })),
+    { value: OTHER, label: "Other", icon: <KeyRoundIcon /> },
+  ];
+  const [pick, setPick] = useState<string>(options[0]?.value ?? OTHER);
+  const [name, setName] = useState("");
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!replacing) return;
+    const p = view.providers.find((v) => v.name === replacing.name);
+    setPick(p ? p.id : OTHER);
+    setName(p ? "" : replacing.name);
+    setValue(""); setError("");
+    field.current?.focus();
+  }, [replacing, view.providers]);
+
+  const provider = view.providers.find((p) => p.id === pick) ?? null;
+  const keyName = provider ? provider.name : name.trim();
+  const badName = !provider && name.trim() !== "" && !KEY_NAME.test(name.trim());
+  const ready = !!value.trim() && !!keyName && !badName && !busy;
+
+  const save = async () => {
+    if (!ready) return;
+    setBusy(true); setError("");
+    try {
+      await morse.invoke("keys:set", { name: keyName, value: value.trim(), provider: provider ? provider.id : null });
+      setValue(""); setName("");
+      onDone(replacing ? "Replaced." : "Saved.");
+    } catch (e) {
+      setError(invokeMessage(e, "Couldn’t save it. Try again."));
+    } finally { setBusy(false); }
+  };
+  const enter = (e: { key: string; preventDefault(): void }) => { if (e.key === "Enter") { e.preventDefault(); save(); } };
+
+  return (
+    <ListGroup role="group" aria-label={replacing ? `Replace ${replacing.label}` : "Add a key"}>
+      <ListRow
+        media={<Icon><PlusIcon /></Icon>}
+        title={replacing ? `Replace ${replacing.label}` : "Add a key"}
+        description={provider?.hint || (provider ? undefined : "Name it the way a feature asks for it, like weather_api_key.")}
+        control={replacing ? <Button variant="ghost" size="sm" onClick={() => { setValue(""); onCancel(); }}>Cancel</Button>
+          : <IconSelect label="Service" value={pick} options={options} onChange={(v) => { setPick(v); setError(""); }} />}
+      >
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {!provider ? (
+            <Input size="sm" font="mono" aria-label="Key name" placeholder="weather_api_key" autoComplete="off" spellCheck={false}
+              value={name} disabled={!!replacing} onChange={(e) => setName(e.target.value.toLowerCase())} onKeyDown={enter} className="w-52" />
+          ) : null}
+          <Input ref={field} size="sm" font="mono" type="password" aria-label={provider ? `${provider.label} key` : "Key"} placeholder="Paste it here"
+            autoComplete="off" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={enter} className="min-w-0 flex-1" />
+          <Button variant="primary" size="sm" loading={busy} disabled={!ready} onClick={save}>{replacing ? "Replace" : "Save"}</Button>
+        </div>
+      </ListRow>
+      {badName ? <StatusLine text="A name can only use lowercase letters, digits, . _ and -." tone="error" /> : null}
+      {error ? <StatusLine text={error} tone="error" /> : null}
+    </ListGroup>
+  );
+}
+
 // ---------------------------------------------------------------- your Morse account and its credits
 
 /** What an account action answered: { ok, ... } or { error }. */
@@ -249,6 +432,19 @@ function AccountPage() {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [note, setNote] = useState<{ text: string; tone: StatusLineTone }>({ text: "", tone: "" });
+  const [watch, setWatch] = useState<{ since: number; before: string } | null>(null);
+
+  // The watch after Stripe's page opened: ask, until it changed or 3 minutes passed.
+  useEffect(() => {
+    if (!watch) return;
+    if (!keepWatching(watch, Date.now(), view?.account)) {
+      if (paidSignature(view?.account) !== watch.before) setNote({ text: "Updated.", tone: "ok" });
+      setWatch(null);
+      return;
+    }
+    const t = setTimeout(() => { act({ action: "status" }); setWatch((w) => (w ? { ...w } : w)); }, WATCH_EVERY_MS);
+    return () => clearTimeout(t);
+  }, [watch, view]);
 
   useEffect(() => {
     setFailed(false);
@@ -271,11 +467,14 @@ function AccountPage() {
   }
 
   const { account } = view;
-  // Stripe's page opens in the browser; the balance updates when this window is back in front.
+  // Stripe's page opens in the browser. While the person pays there, this page
+  // asks again every few seconds (for 3 minutes at most) until it shows.
   const open = async (payload: object) => {
     setNote({ text: "Opening…", tone: "" });
     const r = await act(payload);
-    setNote(r.error ? { text: r.error, tone: "error" } : { text: "Finish in your browser.", tone: "ok" });
+    if (r.error) { setNote({ text: r.error, tone: "error" }); return; }
+    setNote({ text: "Finish in your browser.", tone: "ok" });
+    setWatch({ since: Date.now(), before: paidSignature(account) });
   };
 
   return (
@@ -287,7 +486,8 @@ function AccountPage() {
       ) : (
         <SignIn />
       )}
-      {!account.signedIn ? (
+      {/* Signed out of accounts that are set up, this computer's credits can't run Morse's models: no balance to show. */}
+      {!account.configured ? (
         <ListGroup>
           <ListRow
             media={<Icon><CoinsIcon /></Icon>}
@@ -355,7 +555,7 @@ function SignIn() {
           <ListRow
             media={<Icon><MailIcon /></Icon>}
             title="Sign in"
-            description="Buy credits and keep them on every computer."
+            description="New accounts start with free credits. Buy more any time, on every computer."
             control={
               <div className="flex items-center gap-2">
                 <Input size="sm" type="email" autoComplete="email" aria-label="Email" placeholder="you@example.com"

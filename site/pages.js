@@ -2,7 +2,8 @@
 // Copy rules (docs/WRITING.md): plain words, short sentences, sentence case,
 // numbers as digits, no exclamation marks.
 
-import { PRICING, DOWNLOADS } from "./config.js";
+import { PRICING, INSTALL, AGENT_PROMPT } from "./config.js";
+import { IDEA_GROUPS, ANY_APP, IDEA_COUNT } from "./ideas.js";
 import { shot } from "./layout.js";
 import { escapeHtml as esc, renderMarkdown } from "./markdown.js";
 
@@ -25,7 +26,95 @@ const FAQ = [
     "Yes. After Morse builds a feature, you try it and choose keep, change or undo. Later you can turn a saved feature off, or remove it, from the Features list."],
   ["How do credits work?",
     `Each request uses credits for what the model uses, step by step. 1 credit is ${cents(PRICING.creditValue)}. The bar shows how many you have left. When you run out, the request stops and tells you.`],
+  ["Will the app maker mind?",
+    "Morse changes your copy of the app, on your computer, while it's open."],
 ];
+
+// The install command, with Copy, a Mac and Linux / Windows switch, and "Or
+// with your agent". site/assets/site.js makes the buttons work; without it
+// both commands show as text. tone: "glass" over the sky, "solid" elsewhere.
+function installBox(tone) {
+  return `<div class="install install-${tone}" data-install data-unix="${esc(INSTALL.unix)}" data-windows="${esc(INSTALL.windows)}" data-prompt="${esc(AGENT_PROMPT)}">
+      <div class="install-os" role="group" aria-label="Your computer" data-js hidden>
+        <button type="button" data-os="unix" aria-pressed="true">Mac and Linux</button>
+        <button type="button" data-os="windows" aria-pressed="false">Windows</button>
+      </div>
+      <div class="install-cmd">
+        <span class="install-sign" data-install-sign aria-hidden="true">$</span>
+        <code data-install-cmd>${esc(INSTALL.unix)}</code>
+        <button type="button" class="install-copy" data-install-copy data-js hidden>Copy</button>
+      </div>
+      <p class="install-where"><span data-install-where>Paste it in Terminal.</span> It installs Morse, opens it, and Morse keeps itself up to date.</p>
+      <p class="install-alt" data-no-js>On Windows, in PowerShell: <code>${esc(INSTALL.windows)}</code></p>
+      <button type="button" class="install-agent" data-install-agent data-js hidden>
+        <span data-install-agent-label>Or with your agent</span>
+        <span class="install-agents" aria-hidden="true"><i class="agent-claude"></i><i class="agent-openai"></i><i class="agent-cursor"></i></span>
+      </button>
+      <p class="visually-hidden" role="status" data-install-status></p>
+    </div>`;
+}
+
+// Bold requests, each one inside Morse's limits (AGENTS.md): your own copy,
+// on your computer, never around DRM, licence checks, paywalls, anti-cheat or
+// the computer's security.
+const DARES = [
+  ["Rip it out", "Delete every AI button they forced into this app.", "Gone from your copy. Undo brings them back."],
+  ["Rip it out", "Hide the stories, the shorts and the For you tab.", "Keep the app. Lose the parts built to keep you scrolling."],
+  ["Turn it back on", "Let me paste into this box again.", "Some apps block paste and right-click. Your copy doesn't have to."],
+  ["Skip it", "Stop asking me ‘Are you sure?’", "The box you click through 50 times a day, gone."],
+  ["Build it in", "Add synced lyrics to songs that don't have any.", "A part in Spotify, and a part on your computer that turns the song's audio into timed lyrics."],
+  ["Build it in", "Keep every board I draw and let me search old ones.", "It saves each board and finds it by the words on it, after a restart too."],
+];
+
+// The bar's small icons, the app's own (Lucide, as in Overlay.tsx): features,
+// settings, close; and send.
+const icon = inner => `<svg viewBox="0 0 24 24" width="18" height="18">${inner}</svg>`;
+const BAR_TOOLS = [
+  icon(`<path d="M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"/><rect x="14" y="2" width="8" height="8" rx="1"/>`),
+  icon(`<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>`),
+  icon(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`),
+].join("");
+const SEND = icon(`<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>`);
+
+// The ideas section: the Morse bar typing them (site/assets/ideas.js), then
+// every idea from src/shared/ideas.json, by kind of app.
+function ideasSection() {
+  const firstApp = IDEA_GROUPS[0].apps[0];
+  const group = (label, apps, ideas) => `      <div class="ideas-group" data-idea-group data-apps="${esc(apps.join("|"))}">
+        <h3>${esc(label)}</h3>
+        ${apps.length ? `<p class="ideas-apps">${esc(apps.join(", "))}</p>` : `<p class="ideas-apps">Whatever is in front</p>`}
+        <ul>
+${ideas.map(i => `          <li>${esc(i)}</li>`).join("\n")}
+        </ul>
+      </div>`;
+  return `
+<section class="section section-alt" id="ideas" aria-labelledby="ideas-title">
+  <div class="wrap">
+    <p class="eyebrow">Ideas</p>
+    <h2 id="ideas-title">Ideas for every app you use</h2>
+    <p class="section-lead">Open the Morse bar and it suggests what to build in the app in front. Here are all ${IDEA_COUNT}, by kind of app. Ask for any of them, or for your own.</p>
+    <figure class="ideas-stage">
+      <div class="ideas-bar" data-ideas-bar aria-hidden="true">
+        <div class="ideas-bar-head">
+          <span class="ideas-icon" data-idea-icon>${esc(firstApp.charAt(0))}</span>
+          <span class="ideas-app" data-idea-app>${esc(firstApp)}</span>
+          <span class="ideas-tools">${BAR_TOOLS}</span>
+        </div>
+        <div class="ideas-box">
+          <p class="ideas-text"><span data-idea-text>${esc(`Add a feature to ${firstApp}`)}</span><span class="ideas-caret"></span></p>
+          <span class="ideas-send">${SEND}</span>
+        </div>
+      </div>
+      <figcaption class="visually-hidden">The Morse bar suggesting ideas for the app in front. All of them are in the list below.</figcaption>
+    </figure>
+    <div class="ideas-list">
+${IDEA_GROUPS.map(g => group(g.label, g.apps, g.ideas)).join("\n")}
+${group("Any app", [], ANY_APP)}
+    </div>
+  </div>
+</section>
+`;
+}
 
 const faqHtml = items => items.map(([q, a]) => `<details class="faq-item"><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("\n");
 
@@ -34,13 +123,10 @@ export function home() {
 <section class="hero" aria-labelledby="hero-title">
   <div class="hero-sky" aria-hidden="true"></div>
   <div class="wrap hero-text">
-    <h1 id="hero-title">Add the features your apps are missing.</h1>
-    <p class="lead">Press a shortcut over any app on your computer and say what you want. Morse studies how the app works and builds the feature into your copy of it.</p>
-    <div class="actions">
-      <a class="btn btn-primary btn-lg" href="/download">Download Morse</a>
-      <a class="btn btn-glass btn-lg" href="/pricing">See pricing</a>
-    </div>
-    <p class="hero-note">For Mac, Windows and Linux.</p>
+    <h1 id="hero-title">Move faster than the team that builds your apps.</h1>
+    <p class="lead">Their roadmap says next quarter. Press a shortcut over any app on your computer, say what's missing, and Morse builds it into your copy today.</p>
+    ${installBox("glass")}
+    <p class="hero-note">For Mac, Windows and Linux. <a href="/pricing">See pricing</a></p>
   </div>
   <div class="wrap">
     <figure class="hero-shot frame">
@@ -79,6 +165,19 @@ export function home() {
         ${shot({ name: "keep", width: 1200, height: 570, alt: "The Features list for Excalidraw: Board archive, Share to my own server and Weekly board digest. Each has a server part and an on/off switch." })}
       </li>
     </ol>
+  </div>
+</section>
+
+${ideasSection()}
+<section class="section section-dark" id="go-further" aria-labelledby="go-further-title">
+  <div class="wrap">
+    <p class="eyebrow">Go further</p>
+    <h2 id="go-further-title">Their app. Your rules.</h2>
+    <p class="section-lead">Rip out what you hate. Turn back on what they took away. Build in what they haven't shipped. In your own copy, on your computer.</p>
+    <ul class="dares">
+${DARES.map(([tag, ask, what]) => `      <li class="dare"><span class="dare-tag">${esc(tag)}</span><q>${esc(ask)}</q><p>${esc(what)}</p></li>`).join("\n")}
+    </ul>
+    <p class="dares-note">Morse won't get around DRM, licence checks, paywalls, anti-cheat or your computer's security, and never touches the app maker's servers. <a href="#limits">What stays with you</a></p>
   </div>
 </section>
 
@@ -155,18 +254,16 @@ ${faqHtml(FAQ)}
 
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
-    <h2 id="cta-title">Try it on an app you use every day.</h2>
-    <div class="actions">
-      <a class="btn btn-primary btn-lg" href="/download">Download Morse</a>
-      <a class="btn btn-ghost btn-lg" href="/pricing">See pricing</a>
-    </div>
+    <h2 id="cta-title">Pick the app that annoys you most. Fix it tonight.</h2>
+    ${installBox("solid")}
   </div>
 </section>`;
   return {
     path: "/",
     file: "index.html",
-    title: "Morse: add the features your apps are missing",
-    description: "Press a shortcut over any app on your Mac, Windows or Linux computer and say what you want. Morse builds the feature into your copy of the app.",
+    scripts: ["ideas.js"],
+    title: "Morse: move faster than the team that builds your apps",
+    description: "Rip out what you hate and build in what's missing. Press a shortcut over any app on your Mac, Windows or Linux computer and Morse builds it into your copy.",
     body,
   };
 }
@@ -189,7 +286,6 @@ export function pricing() {
   <div class="wrap narrow">
     <h1>Pricing</h1>
     <p class="lead">Morse uses credits to build your features. Get them every month with a plan, or buy a pack when you need more.</p>
-    ${P.draft ? `<p class="notice" role="note">These prices are not final and may change before launch.</p>` : ""}
   </div>
 </section>
 <section class="section section-tight" aria-labelledby="plans-title">
@@ -216,7 +312,7 @@ export function pricing() {
       <li>Top models give the best results and use more credits. Fast models use fewer.</li>
       <li>The Morse bar shows how many credits you have left.</li>
       <li>When you run out, the request stops and tells you. Add a pack to carry on.</li>
-      ${P.startingCredits ? `<li>A new install starts with ${count(P.startingCredits)} credits, so you can try Morse first.</li>` : ""}
+      ${P.startingCredits ? `<li>A new account starts with ${count(P.startingCredits)} free credits, so you can try Morse first.</li>` : ""}
     </ul>
     <p class="muted">Prices are in ${esc(P.currency)}.</p>
   </div>
@@ -233,36 +329,38 @@ export function pricing() {
 }
 
 export function download() {
-  const any = DOWNLOADS.some(d => d.url);
-  const cards = DOWNLOADS.map(d => `
-      <li class="os">
-        <h2>${esc(d.name)}</h2>
-        ${d.url
-          ? `<a class="btn btn-primary" href="${esc(d.url)}">Download for ${esc(d.name)}</a>`
-          : `<span class="btn btn-disabled" aria-disabled="true">Coming soon</span>${any ? `<p class="muted">The ${esc(d.name)} installer is coming.</p>` : ""}`}
-      </li>`).join("");
   const body = `
 <section class="page-head">
   <div class="wrap narrow">
-    <h1>Download Morse</h1>
-    <p class="lead">For Mac, Windows and Linux.</p>
-    ${any ? "" : `<p class="notice" role="note">Installers are coming. They will be on this page when they're ready.</p>`}
+    <h1>Get Morse</h1>
+    <p class="lead">One command installs Morse, opens it, and keeps it up to date. For Mac, Windows and Linux.</p>
   </div>
 </section>
-<section class="section section-tight" aria-label="Installers">
-  <div class="wrap">
-    <ul class="oses">${cards}
-    </ul>
+<section class="section section-tight" aria-label="Install">
+  <div class="wrap narrow">
+    ${installBox("solid")}
+  </div>
+</section>
+<section class="section section-tight" aria-labelledby="what-title">
+  <div class="wrap narrow">
+    <h2 id="what-title">What the command does</h2>
+    <ol class="numbered">
+      <li>Downloads the newest Morse for your computer: Apple silicon or Intel Mac, Windows, or Linux (x86_64).</li>
+      <li>Checks the download against the release's list of checksums. If it doesn't match, nothing is installed.</li>
+      <li>Puts Morse in Applications on a Mac, in your apps on Windows, or in ~/Applications on Linux. No admin password.</li>
+      <li>Opens Morse. From then on, Morse updates itself.</li>
+    </ol>
+    <p>Read the scripts first if you like: <a class="link" href="/install.sh">install.sh</a> for Mac and Linux, <a class="link" href="/install.ps1">install.ps1</a> for Windows.</p>
   </div>
 </section>
 <section class="section section-tight" aria-labelledby="after-title">
   <div class="wrap narrow">
     <h2 id="after-title">After you install</h2>
     <ol class="numbered">
-      <li>Open Morse. It stays in your menu bar or tray.</li>
+      <li>Morse stays in your menu bar or tray.</li>
       <li>Open the app you want to change. Press <kbd>Option</kbd>+<kbd>Space</kbd> on a Mac, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> on Windows and Linux.</li>
-      <li>Say what you want added or changed.</li>
-      <li>Try the feature. Then keep it, change it or undo it.</li>
+      <li>Say what you want added, removed or changed.</li>
+      <li>Try it. Then keep it, change it or undo it.</li>
     </ol>
     <p>Morse uses credits to build features. <a class="link" href="/pricing">See pricing</a>.</p>
   </div>
@@ -271,8 +369,29 @@ export function download() {
     path: "/download",
     file: "download/index.html",
     current: "download",
-    title: "Download Morse for Mac, Windows and Linux",
-    description: "Get Morse for Mac, Windows or Linux. Press a shortcut over an app on your computer and say what feature you want added.",
+    title: "Get Morse for Mac, Windows and Linux",
+    description: "Install Morse with one command on Mac, Windows or Linux. It checks the download, opens Morse, and Morse keeps itself up to date.",
+    body,
+  };
+}
+
+// Where Stripe sends people after they pay (the payment functions' success_url;
+// vercel.json also sends /?paid=1 here). Not in the sitemap, not indexed.
+export function paid() {
+  const body = `
+<section class="page-head">
+  <div class="wrap narrow">
+    <h1>Payment received</h1>
+    <p class="lead">Your credits arrive in Morse in a moment. You can close this tab.</p>
+    <p class="muted">If they don't show up in a few minutes, open the Morse window and check your account there.</p>
+  </div>
+</section>`;
+  return {
+    path: "/paid",
+    file: "paid/index.html",
+    title: "Payment received: Morse",
+    description: "Your payment went through. Your credits arrive in Morse in a moment, and you can close this tab.",
+    noindex: true,
     body,
   };
 }
