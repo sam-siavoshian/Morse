@@ -25,26 +25,27 @@ version.
 
 ## Set up
 
-You need Node.js 22.13 or newer (the Morse Backend uses `node:sqlite`). Plain
+You need Node.js 22.13 or newer (the Morse Backend uses `node:sqlite`), which
+runs Morse and its tests, and [Bun](https://bun.sh), which installs the packages
+(`bun.lock`) and runs the scripts. Plain
 ES modules, no TypeScript, no build step for `src/`. Heavy dependencies
 (`frida`, `rea-agents`, Docker) are optional. Morse checks for them when it
 runs and says what's missing.
 
 ```bash
 git clone https://github.com/sam-siavoshian/Morse morse && cd morse
-npm ci
-npm link                      # `morse` now runs this checkout
-npm test                      # the full test suite
+bun install
+bun link                      # `morse` now runs this checkout
+bun run test                  # the full test suite, on Node
 morse doctor                  # what works on this machine
 
-cd app && npm install && npm start    # the desktop app (it starts the service)
+cd app && bun install && bun run start    # the desktop app (it starts the service)
 ```
 
-`npm run morse` runs the CLI from the checkout, `npm start` runs `morse start`,
-and `npm run doctor` runs `morse doctor`.
-
-**Known issue:** `npm run desktop` at the root runs `node app/main.js`, which
-fails: the desktop app must run under Electron. Use `npm start` in `app/`.
+`bun run morse` runs the CLI from the checkout, `bun run start` runs `morse start`,
+`bun run doctor` runs `morse doctor`, and `bun run desktop` runs the desktop
+app (`bun run start` in `app/`). Write `bun run test`, not `bun test`: `bun test`
+is Bun's own test runner, and Morse's tests run on Node.
 
 ## Where things live
 

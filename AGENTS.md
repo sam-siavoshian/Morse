@@ -18,36 +18,37 @@ Rules for anyone changing this repository, people and coding agents alike.
      - the website: desktop (1440 px) and phone (390 px)
    - A big feature or a bug fix also gets a recording.
 3. **Follow the design kit exactly.** UI is built only from `@sam/design-system`
-   components and tokens. `npm run check` in `app/renderer` (sam-design-check)
-   must pass.
+   components and tokens. `bun run check` (it runs sam-design-check on
+   `app/renderer`) must pass.
 4. **Note what people will notice.** Add a line under "Unreleased" in
    `CHANGELOG.md` in the same commit, and move the version up: `package.json`
    for the service and CLI, `app/package.json` and `app/renderer/package.json`
    for the desktop app.
 5. **Plain words.** Follow `docs/WRITING.md` and the kit's voice guide.
-   `npm test` scans docs and app text for jargon and hype words.
+   `bun run test` scans docs and app text for jargon and hype words.
 
 ## The PR
 
 6. **Open it against `main`.** The PR body says how each of these was met:
    - **It works:** the tests and screenshots that prove it.
-   - **Design system:** kit only, and `npm run check` is clean.
+   - **Design system:** kit only, and `bun run check` is clean.
    - **Easy to use:** what the person sees, in steps.
    - **Plain words:** checked against `docs/WRITING.md`.
 7. **Watch it until it's done.**
    - Read every review comment.
    - Fix what's real, or answer why not.
    - Resolve each thread.
-   - Repeat until every thread is resolved and `npm run check` and `npm test`
+   - Repeat until every thread is resolved and `bun run check` and `bun run test`
      (at the repo root) pass on your machine. There is no CI: these local runs
-     are the check.
+     are the check. Bun only runs the scripts: the tests run on Node
+     (`node --test`), as Morse does.
    - Greptile must score the PR 5/5 before merging.
    - Never skip, disable or loosen a test to get green. Find the cause.
 
 ## Merging
 
 8. **Bring the branch up to date with `main`.** Merge `main` in (no rebase, no
-   force-push), push, and run `npm run check` and `npm test` again.
+   force-push), push, and run `bun run check` and `bun run test` again.
 9. **Merge into `main`** once both pass on the current head, every comment is
    handled and Greptile gives 5/5.
    - Never merge with a failing test, and never skip one.

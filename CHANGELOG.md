@@ -13,6 +13,13 @@ version number with the date when you cut a release.
 
 ### Getting Morse
 
+- **A much smaller download.** The Mac download is about 3 MB instead of
+  240 MB. Morse now uses the web view your computer already has instead of
+  bringing its own browser. The first time it opens, it downloads the one
+  part it needs to run (about 27 MB, checked before it's used) and shows how
+  far along it is. The tools that read and change an app's own code now
+  download the first time a feature needs them. Morse updates itself to this
+  version as usual.
 - **A better-looking install.** The install command shows Morse's name in
   big letters, a live download bar, a tick for each step, and the shortcut to
   press when it's done. In a log or with NO_COLOR set, it prints plain lines.

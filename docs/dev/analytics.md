@@ -89,7 +89,7 @@ GPT or GLM name, `auto`, or `other`.
 | `credits_ran_out` | service | a run on Morse's models stopped for lack of credits | `app_kind`, `app_hash`, `runner`, `model` |
 | `settings_changed` | service | one per setting that changed | `setting`; `value` only for `model`, `agent` and `telemetry` |
 | `key_saved` | service | the person saved a key on the Keys page | `created` (new, not a replacement); `known_service` (a key for a service Morse lists). Never the key's name or value |
-| `$exception` | either | a crash, or a renderer that went away | `$exception_list` (scrubbed type, message, frames), `$exception_level` (`error`/`fatal`), `$exception_fingerprint`, `crash_kind` (`uncaught_exception`, `unhandled_rejection`, `render_process_gone`), `process_type` (`service`, `main`, `renderer`), `reason` and `exit_code` (renderer), `error_category` |
+| `$exception` | either | a crash | `$exception_list` (scrubbed type, message, frames), `$exception_level` (`error`/`fatal`), `$exception_fingerprint`, `crash_kind` (`uncaught_exception`, `unhandled_rejection`), `process_type` (`service`, `main`), `error_category` |
 
 `outcome` on `run_finished`:
 
@@ -132,10 +132,10 @@ provider error) still reports what it used.
 ### Crash reports
 
 The service reports uncaught exceptions (then shuts down and restarts as
-before) and unhandled rejections (logged as before). The shell reports the
-main process's uncaught exceptions (Electron's dialog still shows), unhandled
-rejections (still printed as a warning), and `render-process-gone` for any of
-its pages. `src/telemetry/scrub.js` builds `$exception_list` itself: frames in
+before) and unhandled rejections (logged as before). The shell reports its
+uncaught exceptions (the shell ends and the host starts it again), its
+unhandled rejections (still printed as a warning), and errors in its
+handlers. `src/telemetry/scrub.js` builds `$exception_list` itself: frames in
 the Morse tree keep their place in it (`src/service/sessions.js`), every other
 path becomes `<path>`; messages lose paths, the home folder, the user name,
 URLs, emails and anything key-shaped. A thrown value that isn't an Error is
