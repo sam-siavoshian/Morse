@@ -1,4 +1,5 @@
-// Morse's own updates, over electron-updater's autoUpdater (injected, so
+// Morse's own updates, over an autoUpdater with electron-updater's events and
+// methods: the host's updater through app/host/electron.js (injected, so
 // tests/app/updater.test.js drives it with a fake).
 //
 // - Checks a little after start, then every few hours. A found update
@@ -65,7 +66,7 @@ export function createUpdater({
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.allowPrerelease = false;
     autoUpdater.allowDowngrade = false;
-    // electron-updater's own lines go to Morse's log, not a console.
+    // The updater's own lines go to Morse's log, not a console.
     autoUpdater.logger = { info: (m) => log("updater", m), warn: (m) => log("updater", m), error: (m) => log("updater", message(m)), debug: () => {} };
     autoUpdater.on("checking-for-update", () => { if (state !== "ready" && state !== "downloading") set({ state: "checking" }); });
     autoUpdater.on("update-not-available", () => { if (state === "checking") set({ state: "up-to-date", next: null, percent: null }); });
@@ -105,7 +106,9 @@ export function createUpdater({
     try { ok = await prepareInstall({ restart: true }); } catch (e) { log("update", message(e)); }
     if (!ok) { installing = false; waitThenRestart(); return false; }
     try {
-      autoUpdater.quitAndInstall(true, true); // silent installer (Windows), then open Morse again
+      // Silent installer (Windows), then open Morse again. The host answers
+      // once it has the install in hand, so a refusal lands in the catch.
+      await autoUpdater.quitAndInstall(true, true);
       return true;
     } catch (e) {
       log("update", "couldn't install:", message(e));

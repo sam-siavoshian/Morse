@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { VERSION } from "../../src/service/version.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, "..", "..", "src", "service", "cli.js");
@@ -25,7 +26,7 @@ test("cli: help and version without a daemon", async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "morse-cli-"));
   const env = { MORSE_HOME: home };
   const v = await run(["--version"], env);
-  assert.match(v.out, /morse 2\.0\.7/);
+  assert.equal(v.out.trim(), `morse ${VERSION}`);
   const h = await run(["--help"], env);
   assert.match(h.out, /the universal shortcut/);
   assert.match(h.out, /morse do/);

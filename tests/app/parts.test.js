@@ -42,7 +42,7 @@ test("shapeFrom: whole pixels with room for the shadow, inside the window, nonse
   assert.deepEqual(s, [{ x: 12, y: 22, width: 117, height: 38 }]);
 });
 
-// A stand-in for Electron's BrowserWindow that records what is done to it.
+// A stand-in for BrowserWindow (app/host/electron.js) that records what is done to it.
 function fakeElectron() {
   const made = [];
   class BrowserWindow {
@@ -51,7 +51,7 @@ function fakeElectron() {
       this.webContents = { once: (ev, fn) => { handlers[ev] = fn; }, send: (c, p) => this.sent.push([c, p]) };
       this._load = () => handlers["did-finish-load"]?.();
       made.push(this); }
-    removeMenu() {} setAlwaysOnTop(...a) { this.calls.push(["top", ...a]); } setVisibleOnAllWorkspaces() {}
+    setAlwaysOnTop(...a) { this.calls.push(["top", ...a]); } setVisibleOnAllWorkspaces() {}
     on() {} loadURL(u) { this.url = u; setImmediate(() => this._load()); }
     setBounds(b) { this.bounds = b; } getBounds() { return this.bounds; } setShape(s) { this.shape = s; }
     isVisible() { return this.visible; } showInactive() { this.visible = true; } hide() { this.visible = false; }
@@ -63,14 +63,14 @@ function fakeElectron() {
 test("the parts layer: a window per app window that never takes the keyboard, shaped, following, and clicks routed", async () => {
   const e = fakeElectron();
   const clicks = [];
-  const layer = createPartsLayer({ ...e, preload: "/p.cjs", url: "morse-app://ui/parts.html", platform: "linux",
+  const layer = createPartsLayer({ ...e, url: "morse-app://ui/parts.html", platform: "linux",
     onClick: async (c) => { clicks.push(c); return c.key === "go" ? { ok: true, ran: 1 } : { ok: false, error: "no element" }; } });
   layer.update(part("a", { x: 900, y: 700, width: 200, height: 48 }));
   assert.equal(e.made.length, 1);
   const w = e.made[0];
   assert.equal(w.opts.focusable, false, "the app keeps the keyboard");
   assert.equal(w.opts.transparent, true);
-  assert.equal(w.opts.webPreferences.sandbox, true);
+  assert.equal(w.opts.webPreferences, undefined, "nothing of Electron's: its page gets only the window.morse bridge (tests/app/inject.test.js)");
   assert.equal(w.url, "morse-app://ui/parts.html");
   assert.ok(w.visible);
   assert.deepEqual(w.bounds, { x: 900 - PARTS_PAD, y: 700 - PARTS_PAD, width: 200 + PARTS_PAD * 2, height: 48 + PARTS_PAD * 2 });
@@ -116,7 +116,7 @@ test("dragging a part: it follows the OS pointer (not the page), stays in the ap
   const e = fakeElectron();
   const adjusts = [];
   let pointer = { x: 500, y: 300 }, tick = null, stopped = 0, clock = 0;
-  const layer = createPartsLayer({ ...e, preload: "/p.cjs", url: "u", platform: "darwin", log: () => {},
+  const layer = createPartsLayer({ ...e, url: "u", platform: "darwin", log: () => {},
     onClick: async () => ({ ok: true }), onAdjust: async (c) => { adjusts.push(c); },
     cursor: () => pointer, every: (fn) => { tick = fn; return () => { stopped++; tick = null; }; }, now: () => clock });
   const p = { ...part("a", { x: 900, y: 100, width: 200, height: 48 }), overlay: { ...overlay, offset: { x: -10, y: 0 } } };
@@ -134,12 +134,13 @@ test("dragging a part: it follows the OS pointer (not the page), stays in the ap
   assert.equal(stopped, 1, "the pointer is no longer read");
 
   // A real drag: the part follows; past the window's edge it stops there.
+  // (Each step waits for the pointer, which comes from the host.)
   pointer = { x: 500, y: 300 };
   layer.drag(w.webContents, { id: "a", phase: "start" });
-  pointer = { x: 300, y: 420 }; tick();
+  pointer = { x: 300, y: 420 }; await tick();
   assert.equal(w.bounds.x, 700 - PARTS_PAD, "moved with the pointer");
   assert.equal(w.bounds.y, 220 - PARTS_PAD);
-  pointer = { x: 2000, y: 420 }; tick();
+  pointer = { x: 2000, y: 420 }; await tick();
   assert.equal(w.bounds.x, 1000 - PARTS_PAD, "kept inside the app's window (1200 wide)");
   pointer = { x: 450, y: 350 };
   layer.drag(w.webContents, { id: "a", phase: "end" });
@@ -166,7 +167,7 @@ test("dragging a part: it follows the OS pointer (not the page), stays in the ap
 test("a countdown's new length: only for a part that window draws, only a sane number of seconds", async () => {
   const e = fakeElectron();
   const adjusts = [];
-  const layer = createPartsLayer({ ...e, preload: "/p.cjs", url: "u", platform: "linux", onClick: async () => ({ ok: true }), onAdjust: async (c) => { adjusts.push(c); } });
+  const layer = createPartsLayer({ ...e, url: "u", platform: "linux", onClick: async () => ({ ok: true }), onAdjust: async (c) => { adjusts.push(c); } });
   layer.update(part("a", { x: 0, y: 0, width: 200, height: 48 }));
   const w = e.made[0];
   await layer.set(w.webContents, { id: "a", key: "tea", seconds: 420 });
@@ -181,4 +182,56 @@ test("toScreenDelta: a pointer move in DIPs to the units window bounds are in", 
   assert.deepEqual(toScreenDelta({}, { x: 0, y: 0 }, { x: 10, y: -4 }, "darwin"), { x: 10, y: -4 });
   assert.deepEqual(toScreenDelta({ getDisplayNearestPoint: () => ({ scaleFactor: 2 }) }, { x: 0, y: 0 }, { x: 10, y: -4 }, "linux"), { x: 20, y: -8 });
   assert.deepEqual(toScreenDelta({ dipToScreenPoint: (p) => ({ x: p.x * 1.5, y: p.y * 1.5 }) }, { x: 100, y: 100 }, { x: 10, y: 10 }, "win32"), { x: 15, y: 15 });
+});
+
+test("dragging with the pointer read from the host: steps one at a time, the spot where it was let go, a failed read saves where it was", async () => {
+  const e = fakeElectron();
+  const adjusts = [], reads = [];
+  let tick = null;
+  // Each read answers when the test says, as the host would over its pipe.
+  const cursor = () => new Promise((resolve, reject) => reads.push({ resolve, reject }));
+  const layer = createPartsLayer({ ...e, url: "u", platform: "darwin", log: () => {},
+    onClick: async () => ({ ok: true }), onAdjust: async (c) => { adjusts.push(c); }, cursor, every: (fn) => { tick = fn; return () => { tick = null; }; } });
+  layer.update(part("a", { x: 900, y: 100, width: 200, height: 48 }));
+  const w = e.made[0];
+  const settle = () => new Promise((r) => setImmediate(r));
+
+  layer.drag(w.webContents, { id: "a", phase: "start" });
+  reads.shift().resolve({ x: 500, y: 300 });             // where the press was
+  const step = tick();
+  assert.equal(tick(), step, "a step waiting for the pointer: the next tick adds no read");
+  assert.equal(reads.length, 1);
+  reads.shift().resolve({ x: 400, y: 300 });
+  await step;
+  assert.equal(w.bounds.x, 800 - PARTS_PAD, "moved with the pointer");
+  // Let go while a step is still waiting: the spot is where the pointer was let go, after that step.
+  const late = tick();
+  layer.drag(w.webContents, { id: "a", phase: "end" });
+  assert.equal(reads.length, 2);
+  reads[1].resolve({ x: 350, y: 300 });                 // the let-go read answers first
+  reads[0].resolve({ x: 380, y: 300 });
+  reads.length = 0;
+  await late; await settle(); await settle();
+  assert.deepEqual(adjusts, [{ id: "a", offset: { x: -150, y: 0 } }]);
+  assert.equal(layer.dragging, null);
+  assert.equal(tick, null, "the pointer is no longer read");
+
+  // A read that fails: the part stays where the last step put it, and that is what's saved.
+  layer.drag(w.webContents, { id: "a", phase: "start" });
+  reads.shift().resolve({ x: 0, y: 0 });
+  const s2 = tick();
+  reads.shift().resolve({ x: 0, y: 40 });
+  await s2;
+  layer.drag(w.webContents, { id: "a", phase: "end" });
+  reads.shift().reject(new Error("the host went away"));
+  await settle(); await settle();
+  assert.deepEqual(adjusts.at(-1), { id: "a", offset: { x: -150, y: 40 } });
+  assert.equal(layer.dragging, null);
+
+  // The press itself can't be read: no drag.
+  layer.drag(w.webContents, { id: "a", phase: "start" });
+  reads.shift().reject(new Error("the host went away"));
+  await settle();
+  assert.equal(layer.dragging, null);
+  assert.equal(adjusts.length, 2);
 });

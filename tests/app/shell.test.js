@@ -4,7 +4,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { overlayBoundsFor, acceleratorFor, draggedBounds, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S } from "../../app/shell.js";
 
@@ -57,35 +56,14 @@ test("settings hotkeys become Electron accelerators", () => {
   assert.equal(acceleratorFor("Meta+Digit5", "win32"), "Super+5");
 });
 
-// Run preload.cjs against a stand-in electron and read what it exposes.
-async function loadPreload() {
-  const src = await fs.readFile(path.join(APP, "preload.cjs"), "utf8");
-  let exposed = null;
-  const sent = [], invoked = [];
-  const electron = {
-    contextBridge: { exposeInMainWorld: (name, api) => { exposed = { name, api }; } },
-    ipcRenderer: { on() {}, removeListener() {}, send: (c, p) => sent.push([c, p]), invoke: async (c, p) => { invoked.push([c, p]); return "ok"; } },
-  };
-  vm.runInNewContext(src, { require: (m) => { assert.equal(m, "electron"); return electron; }, process: { platform: "linux" } });
-  const sets = Object.fromEntries([...src.matchAll(/const (FROM_MAIN|TO_MAIN|INVOKE) = new Set\(\[([\s\S]*?)\]\)/g)].map(([, k, v]) => [k, new Set([...v.matchAll(/"([^"]+)"/g)].map((m) => m[1]))]));
-  return { exposed, sent, invoked, sets, src };
+// The page bridge's three lists (app/host/inject.js; what it exposes is tested in inject.test.js).
+async function bridgeLists() {
+  const src = await fs.readFile(path.join(APP, "host", "inject.js"), "utf8");
+  return Object.fromEntries([...src.matchAll(/const (FROM_MAIN|TO_MAIN|INVOKE) = new Set\(\[([\s\S]*?)\]\)/g)].map(([, k, v]) => [k, new Set([...v.matchAll(/"([^"]+)"/g)].map((m) => m[1]))]));
 }
 
-test("the preload bridge exposes three functions and the platform, and blocks every other channel", async () => {
-  const { exposed, sent, invoked } = await loadPreload();
-  assert.equal(exposed.name, "morse");
-  assert.deepEqual(Object.keys(exposed.api).sort(), ["invoke", "on", "platform", "send"]);
-  exposed.api.send("morse:submit", { text: "x" });
-  exposed.api.send("anything:else", {});
-  assert.deepEqual(sent, [["morse:submit", { text: "x" }]]);
-  assert.equal(typeof exposed.api.on("not-a-channel", () => {}), "function");
-  await assert.rejects(exposed.api.invoke("morse:submit"), /blocked/);
-  assert.equal(await exposed.api.invoke("settings:set", { model: "auto" }), "ok");
-  assert.deepEqual(invoked, [["settings:set", { model: "auto" }]]);
-});
-
-test("main.js only listens on channels the preload lets pages send, and only sends ones pages may receive", async () => {
-  const { sets } = await loadPreload();
+test("main.js only listens on channels the bridge lets pages send, and only sends ones pages may receive", async () => {
+  const sets = await bridgeLists();
   const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
   const parts = await fs.readFile(path.join(APP, "parts.js"), "utf8");
   const listened = [...main.matchAll(/(?:onOverlay|onOverlayHandle|onSettings|onSettingsHandle|onUi|ipcMain\.on|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
@@ -94,24 +72,21 @@ test("main.js only listens on channels the preload lets pages send, and only sen
   assert.ok(listened.length >= 10 && sentOut.length >= 5);
   for (const c of listened) assert.ok(sets.TO_MAIN.has(c), `main listens on ${c}, which no page can send`);
   for (const c of sentOut) assert.ok(sets.FROM_MAIN.has(c), `main sends ${c}, which no page can receive`);
-  // Every channel a page may send has a listener.
+  // Every channel a page may send has a listener; every invoke channel a handler.
   for (const c of sets.TO_MAIN) assert.ok(listened.includes(c), `nothing in main handles ${c}`);
+  const handled = [...main.matchAll(/(?:onOverlayHandle|onSettingsHandle|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
+  for (const c of sets.INVOKE) assert.ok(handled.includes(c), `nothing in main answers ${c}`);
 });
 
-test("windows Morse opens keep Node out of its pages", async () => {
+test("windows Morse opens load only Morse's own pages, with nothing of Electron's left to turn Node on", async () => {
   const shell = await fs.readFile(path.join(APP, "shell.js"), "utf8");
   const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
   const parts = await fs.readFile(path.join(APP, "parts.js"), "utf8");
-  assert.match(parts, /webPreferences:/);
   for (const src of [shell, main, parts]) {
-    for (const m of src.matchAll(/webPreferences:\s*\{([^}]*)\}/g)) {
-      assert.match(m[1], /contextIsolation:\s*true/);
-      assert.match(m[1], /sandbox:\s*true/);
-      assert.doesNotMatch(m[1], /nodeIntegration:\s*true/);
-    }
+    assert.doesNotMatch(src, /webPreferences|nodeIntegration|preload/);
+    // Every page loaded is one of shell.js's names (host/electron.js refuses anything else).
+    for (const m of src.matchAll(/\.loadURL\(([^)]*)\)/g)) assert.match(m[1], /^(OVERLAY_URL|url|page === .*SETTINGS_URL)/, m[0]);
   }
-  assert.match(main, /setWindowOpenHandler\(\(\) => \(\{ action: "deny" \}\)\)/);
-  assert.match(main, /will-navigate/);
 });
 
 test("every IPC listener in main.js checks which of Morse's windows sent it", async () => {
@@ -126,7 +101,6 @@ test("every IPC listener in main.js checks which of Morse's windows sent it", as
   for (const c of ["settings:set", "settings:ready", "tray:action"]) assert.match(main, new RegExp(`onSettings(Handle)?\\("${c}"`), c);
   assert.match(main, /onUi\("settings:set"/, "the overlay's model menu may set settings; the parts windows may not");
   assert.match(main, /const onUi = \(channel, fn\) => ipcMain\.on\(channel, \(e, p\) => \{ if \(fromSettings\(e\) \|\| fromOverlay\(e\)\)/);
-  assert.match(main, /will-attach-webview/);
 });
 
 test("dragging the overlay by its header: it follows the pointer and stays on the screen", () => {
@@ -142,11 +116,11 @@ test("dragging the overlay by its header: it follows the pointer and stays on th
 test("the overlay's drag channel: the page says only start, move and end; the shell reads the cursor", async () => {
   const main = await fs.readFile(new URL("../../app/main.js", import.meta.url), "utf8");
   const handler = main.slice(main.indexOf('onOverlay("morse:drag"'), main.indexOf('onOverlay("morse:mod"'));
-  assert.match(handler, /screen\.getCursorScreenPoint\(\)/);
+  assert.match(handler, /from: await screen\.cursor\(\)/, "the press: where the OS pointer is");
+  assert.match(handler, /const to = await screen\.cursor\(\)/, "each move: where the OS pointer is now");
   assert.doesNotMatch(handler, /\b(x|y|dx|dy)\b\s*}\s*=/, "no position taken from the page");
   assert.match(handler, /draggedBounds\(/);
-  const preload = await fs.readFile(new URL("../../app/preload.cjs", import.meta.url), "utf8");
-  assert.match(preload, /"morse:drag"/);
+  assert.ok((await bridgeLists()).TO_MAIN.has("morse:drag"));
 });
 
 test("the shortcut works over every app: open, close, bring back, or open over the app now in front", () => {
@@ -229,15 +203,12 @@ test("coalesce: one run at a time; calls meanwhile make one more run, not one ea
   assert.equal(runs, 3);
 });
 
-// Morse's pages come from its own scheme. Without codeCache Chromium compiled
-// their JavaScript from scratch every load; with it the overlay loads in ~58 ms
-// instead of ~76, and the Morse window (a new window each time it opens) in
-// ~97 instead of ~127. Electron allows it only on a standard scheme.
-test("registerScheme: Morse's pages keep their compiled code between loads", async () => {
-  const { registerScheme } = await import("../../app/shell.js");
-  let got;
-  registerScheme({ protocol: { registerSchemesAsPrivileged: (s) => { got = s; } } });
-  assert.equal(got[0].scheme, "morse-app");
-  assert.equal(got[0].privileges.codeCache, true);
-  assert.equal(got[0].privileges.standard, true, "codeCache needs a standard scheme");
+// Morse's pages come from its own scheme, which the host serves: exactly these
+// files, with this CSP (docs/dev/native-host.md, "Pages").
+test("the pages: only the UI's own files and tokens.css, under a CSP that allows no network and no inline script", async () => {
+  const { fileFor, CSP } = await import("../../app/shell.js");
+  for (const page of ["overlay", "settings", "parts"]) for (const ext of ["html", "css", "js"]) assert.ok(fileFor(`/${page}.${ext}`), `${page}.${ext}`);
+  assert.match(fileFor("/tokens.css")[0], /design[\\/]tokens\.css$/);
+  for (const bad of ["/../main.js", "/main.js", "/preload.cjs", "/overlay.html/../../package.json", "/OVERLAY.HTML", "/ui/overlay.html", "/tokens.css.map", "/"]) assert.equal(fileFor(bad), null, bad);
+  assert.equal(CSP, "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'");
 });

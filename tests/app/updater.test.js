@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createUpdater } from "../../app/updater.js";
 
-// electron-updater's autoUpdater, as far as the updater uses it. A check plays
+// The autoUpdater (electron-updater's interface, app/host/electron.js), as far as the updater uses it. A check plays
 // the events a real one would, from `outcome`.
 function fakeAutoUpdater() {
   const u = new EventEmitter();
@@ -187,6 +187,21 @@ test("the service can still refuse at the last moment; a failed install puts thi
   assert.equal(aborted, 1, "the shell reconnects to its service");
   assert.equal(b.u.view().state, "ready");
   assert.ok(b.logs.some((l) => /installer missing/.test(l)));
+
+  // The host's install answers later (app/host/electron.js): its refusal is the same failure, and it can be tried again.
+  let aborts = 0;
+  const d = setup({ abortInstall: () => { aborts++; } });
+  d.au.outcome = "update";
+  await d.u.check();
+  d.au.finishDownload();
+  d.au.quitAndInstall = async () => { throw new Error("can't write /Applications"); };
+  assert.equal(await d.u.restart(), false);
+  assert.equal(aborts, 1);
+  assert.equal(d.u.view().restartPending, false);
+  assert.ok(d.logs.some((l) => /can't write/.test(l)));
+  d.au.quitAndInstall = async (silent, runAfter) => { d.au.installs.push([silent, runAfter]); };
+  assert.equal(await d.u.restart(), true, "not stuck installing");
+  assert.deepEqual(d.au.installs, [[true, true]]);
 
   // isBusy itself failing counts as busy: never restart on a guess.
   const c = setup({ isBusy: async () => { throw new Error("socket closed"); } });

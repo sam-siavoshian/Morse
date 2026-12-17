@@ -12,7 +12,7 @@
 //   morse doctor
 //   morse install-login-item   start Morse at login
 
-import { spawn } from "node:child_process";
+import { spawnNode } from "../shared/spawn-node.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -43,7 +43,8 @@ function flags(argv) {
 async function ensureDaemon() {
   const { up } = await ping();
   if (up) return;
-  const child = spawn(process.execPath, [DAEMON], { detached: true, stdio: "ignore", env: process.env });
+  // Through Morse's launcher when the app started this (src/shared/spawn-node.js).
+  const child = spawnNode([DAEMON], { detached: true, stdio: "ignore", env: process.env });
   child.unref();
   // Wait for the socket to answer.
   for (let i = 0; i < 100; i++) {

@@ -27,7 +27,8 @@
 // server over its token-guarded PUT /keys, after it starts and after every
 // change (refreshKeys): never through the environment, argv or a file.
 
-import { spawn, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
+import { spawnNode } from "../shared/spawn-node.js";
 import { promises as fs, openSync, closeSync, readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -255,11 +256,12 @@ async function startProcess(tok, s) {
   const logFd = openSync(path.join(paths.logs, "backend.log"), "a", 0o600);
   let child;
   try {
-    child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SERVER_ENTRY], { env, stdio: ["ignore", "pipe", logFd], windowsHide: true });
+    // Through Morse's launcher in the app on a Mac (src/shared/spawn-node.js).
+    child = spawnNode(["--disable-warning=ExperimentalWarning", SERVER_ENTRY], { env, stdio: ["ignore", "pipe", logFd], windowsHide: true });
   } finally { closeSync(logFd); }
   const announce = await readAnnounce(child);
   child.stdout.resume();
-  return { mode: "process", url: `http://127.0.0.1:${announce.port}`, port: announce.port, token: tok, pid: child.pid, instance, _child: child };
+  return { mode: "process", url: `http://127.0.0.1:${announce.port}`, port: announce.port, token: tok, pid: serverPid(announce, child), instance, _child: child };
 }
 
 // ---- lifecycle ----------------------------------------------------------------
@@ -306,7 +308,7 @@ export async function stop() {
   const s = state || (await readState());
   if (!s) return { stopped: false };
   if (s.mode === "docker") await execP("docker", ["rm", "-f", s.container]).catch(() => {});
-  else if (s._child) await killAndWait(s._child);
+  else if (s._child) await killAndWait(s._child, s.pid);
   else if (s.pid) {
     // A pid from disk may have been reused: signal it only if our backend proves itself as that
     // pid. A record from before instance ids can't prove itself: it is ended only when the pid's
@@ -482,10 +484,20 @@ function readAnnounce(child) {
     child.once("exit", (c) => { clearTimeout(to); reject(new Error(`the Morse Backend exited before announcing (code ${c}); see ${path.join(paths.logs, "backend.log")}`)); });
   });
 }
-function killAndWait(child) {
+// The server's own pid: what it announced (through the launcher, the child we
+// started is the launcher, and the server is its child), else the child's.
+export function serverPid(announce, child) {
+  return Number.isInteger(announce?.pid) && announce.pid > 1 ? announce.pid : child.pid;
+}
+// SIGTERM (the launcher passes it on), then SIGKILL after 10 s: to the server
+// itself too, which a SIGKILL to the launcher wouldn't reach.
+export function killAndWait(child, pid = null, { kill = process.kill.bind(process), graceMs = 10_000 } = {}) {
   if (child.exitCode != null || child.signalCode) return Promise.resolve();
   return new Promise((resolve) => {
-    const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 10_000);
+    const t = setTimeout(() => {
+      if (Number.isInteger(pid) && pid > 1 && pid !== child.pid) { try { kill(pid, "SIGKILL"); } catch {} }
+      try { child.kill("SIGKILL"); } catch {}
+    }, graceMs);
     child.once("exit", () => { clearTimeout(t); resolve(); });
     try { child.kill("SIGTERM"); } catch { resolve(); }
   });
