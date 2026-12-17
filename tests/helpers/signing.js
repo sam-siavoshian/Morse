@@ -17,7 +17,7 @@ function has(cmd) {
 // Why real signing can't run here, or false.
 export const cannotSign = process.platform !== "darwin" ? "macOS only"
   : !has("openssl") ? "openssl isn't installed"
-  : (() => { try { createRequire(path.join(ROOT, "app", "package.json")).resolve("app-builder-lib"); return false; } catch { return "electron-builder isn't installed (npm ci --prefix app)"; } })();
+  : false;
 
 // A new certificate in `dir`: { p12, password }.
 export function makeCertificate(dir, name = "Morse Test Signing") {
@@ -29,8 +29,10 @@ export function makeCertificate(dir, name = "Morse Test Signing") {
 }
 
 // A minimal Morse.app that codesign accepts: a real executable, an
-// Info.plist with Morse's bundle id, and its version inside.
-export function makeApp(dir, version) {
+// Info.plist with Morse's bundle id, and its version inside. host: shaped
+// like the Tauri build instead, with the stage in Resources and a helper app
+// (code inside code, as the audio helper is) that has to be signed too.
+export function makeApp(dir, version, { host = false } = {}) {
   const app = path.join(dir, "Morse.app");
   mkdirSync(path.join(app, "Contents", "MacOS"), { recursive: true });
   const exe = path.join(app, "Contents", "MacOS", "Morse");
@@ -49,6 +51,22 @@ export function makeApp(dir, version) {
   // In Resources: codesign refuses loose files in Contents.
   mkdirSync(path.join(app, "Contents", "Resources"));
   writeFileSync(path.join(app, "Contents", "Resources", "version.txt"), version);
+  if (host) {
+    mkdirSync(path.join(app, "Contents", "Resources", "app"), { recursive: true });
+    writeFileSync(path.join(app, "Contents", "Resources", "app", "main.js"), "// the shell\n");
+    const helper = path.join(app, "Contents", "Resources", "native", "morse-audio-tap", "build", "Morse Audio.app");
+    mkdirSync(path.join(helper, "Contents", "MacOS"), { recursive: true });
+    copyFileSync("/usr/bin/true", path.join(helper, "Contents", "MacOS", "morse-audio-tap"));
+    execFileSync("/usr/bin/codesign", ["--remove-signature", path.join(helper, "Contents", "MacOS", "morse-audio-tap")]);
+    writeFileSync(path.join(helper, "Contents", "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>app.morse.audio-tap</string>
+<key>CFBundleExecutable</key><string>morse-audio-tap</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+`);
+  }
   return app;
 }
 

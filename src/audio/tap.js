@@ -29,7 +29,7 @@ const APP_NAME = "Morse Audio.app";
 const BIN = "morse-audio-tap";
 const BUNDLE_ID = "dev.morse.audio-tap";
 // What macOS shows when a feature first asks to hear an app. A package's own
-// Info.plist carries the same words (app/electron-builder.config.cjs).
+// Info.plist carries the same words (app/host/Info.plist).
 export const USAGE = "Morse uses this to let a feature you allowed hear the app it adds to, for example to write lyrics for a song.";
 
 const binIn = (dir) => path.join(dir, APP_NAME, "Contents", "MacOS", BIN);

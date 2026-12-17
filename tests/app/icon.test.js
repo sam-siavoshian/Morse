@@ -3,11 +3,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
-import { MARK_CELLS, drawIcon, png } from "../../app/scripts/icon.mjs";
+import { MARK_CELLS, PNGS, drawIcon, ico, png } from "../../app/scripts/icon.mjs";
 import { MARK_CELLS as SITE_CELLS, markSvg } from "../../site/mark.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
@@ -30,16 +29,29 @@ test("the website's icons are drawn from the app icon's drawing", () => {
   }
 });
 
-test("the icon is a 1024 px PNG, and an .icns for macOS, both packed", () => {
-  const icon = readFileSync(path.join(APP, "build", "icon.png"));
-  assert.equal(icon.subarray(1, 4).toString(), "PNG");
-  assert.equal(icon.readUInt32BE(16), 1024); assert.equal(icon.readUInt32BE(20), 1024);
-  assert.ok(existsSync(path.join(APP, "build", "icon.icns")));
-  assert.equal(readFileSync(path.join(APP, "build", "icon.icns")).subarray(0, 4).toString(), "icns");
-  const cfg = createRequire(import.meta.url)(path.join(APP, "electron-builder.config.cjs"));
-  assert.equal(cfg.mac.icon, "build/icon.icns");
-  assert.equal(cfg.win.icon, "build/icon.png");
-  assert.equal(cfg.linux.icon, "build/icon.png");
+test("the host packs the drawn icon at every size, for every platform", () => {
+  const ICONS = path.join(APP, "host", "icons");
+  const conf = JSON.parse(readFileSync(path.join(APP, "host", "tauri.conf.json"), "utf8"));
+  assert.deepEqual([...conf.bundle.icon].sort(), [...Object.keys(PNGS), "icon.icns", "icon.ico"].map((f) => `icons/${f}`).sort(), "tauri.conf.json packs exactly what icon.mjs writes");
+  for (const [file, px] of Object.entries(PNGS)) {
+    assert.deepEqual(readFileSync(path.join(ICONS, file)), png(drawIcon(px), px), `${file}: run node app/scripts/icon.mjs`);
+  }
+  assert.deepEqual(readFileSync(path.join(ICONS, "icon.ico")), ico(), "icon.ico: run node app/scripts/icon.mjs");
+  const icns = readFileSync(path.join(ICONS, "icon.icns"));
+  assert.equal(icns.subarray(0, 4).toString(), "icns");
+  assert.equal(icns.readUInt32BE(4), icns.length, "a whole .icns");
+});
+
+test("the .ico lists each size and points at its PNG", () => {
+  const sizes = [16, 256];
+  const file = ico(sizes);
+  assert.deepEqual([file.readUInt16LE(0), file.readUInt16LE(2), file.readUInt16LE(4)], [0, 1, 2]);
+  for (const [i, px] of sizes.entries()) {
+    const e = 6 + 16 * i;
+    assert.equal(file[e], px === 256 ? 0 : px, "256 is written as 0");
+    const size = file.readUInt32LE(e + 8), at = file.readUInt32LE(e + 12);
+    assert.deepEqual(file.subarray(at, at + size), png(drawIcon(px), px));
+  }
 });
 
 test("drawn the same each time: corners clear, tile dark, the lit cells light, unlit ones dark", () => {
