@@ -548,13 +548,13 @@ const HOST_AND_OS_TOOLS = [
     name: "host_run",
     label: "Running a command on this computer",
     description:
-      "Run a shell command on this computer. The person sees the exact command and OKs it first (once per exact command per session), so keep it short and plain. " +
+      "Run a shell command on this computer. The person sees the exact command and OKs it first, every time, so run few, keep each short and plain (at most 2000 characters and 30 lines, no invisible characters). " +
       "Returns { exitCode, stdout, stderr, timedOut }. The command doesn't get Morse's keys or tokens. Use it for CLI tools, build helpers and OS commands.",
     inputSchema: obj({
       command: str("Shell command to run."),
       cwd: str("Working directory (default: session workspace or current directory)."),
       timeoutMs: int("Timeout in milliseconds (default 30000, max 120000)."),
-      env: { type: "object", description: "Extra environment variables.", additionalProperties: { type: "string" } },
+      env: { type: "object", description: "Up to 8 settings like LANG, LC_*, TZ, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, NODE_ENV (short values). Anything else goes in the command.", additionalProperties: { type: "string" } },
     }, ["command"]),
   },
   {

@@ -34,7 +34,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { paths } from "../shared/paths.js";
-import { vault, featureSecrets } from "../keys/index.js";
+import { vault, featureSecrets, featureGrants } from "../keys/index.js";
 import { KEY_NAME } from "../keys/providers.js";
 
 const BACKEND_DIR = fileURLToPath(new URL("../../backend/", import.meta.url));
@@ -101,7 +101,7 @@ export async function refreshKeys({ revoke = false, server } = {}) {
   try {
     const r = await fetch(`${s.url}/keys`, {
       method: "PUT", headers: { authorization: `Bearer ${s.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ features }), signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({ features, grants: await featureGrants() }), signal: AbortSignal.timeout(5000),
     });
     if (!r.ok) throw new Error(`The Morse Backend didn't take the keys (${r.status}).`);
   } catch (e) {
@@ -248,6 +248,8 @@ async function startProcess(tok, s) {
     MORSE_BACKEND_PORT: "0",
     MORSE_BACKEND_FEATURES: paths.backendFeatures,
     MORSE_BACKEND_DATA: dataDir(),
+    // Morse's own folder, which features never read or write (backend/src/sensitive.js).
+    MORSE_HOME: paths.home,
   };
   if (!env.NODE_USE_ENV_PROXY && (e.HTTPS_PROXY || e.https_proxy)) env.NODE_USE_ENV_PROXY = "1";
   // Logs go to a file, not a pipe: the backend keeps running if the service restarts.

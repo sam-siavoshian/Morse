@@ -15,7 +15,9 @@ version number with the date when you cut a release.
   folder, Morse shows you the exact command or file and waits for your OK.
   It never reads your keys and sign-ins (like `~/.ssh` and your keychain), even
   with an OK, and commands don't get Morse's own keys. A feature that runs a
-  program, uses a folder or downloads code packages says so on its card first.
+  program, uses a folder or downloads code packages says so on its card first,
+  and can't do more than you allowed, even if it changes later. Packages come
+  from the npm registry by version only.
 
 ### Getting Morse
 

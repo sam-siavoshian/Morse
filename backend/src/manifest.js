@@ -125,6 +125,9 @@ export function validateManifest(raw) {
   for (const c of Array.isArray(perm.capabilities) ? perm.capabilities : []) {
     if (CAPABILITIES.has(c)) capabilities.push(c); else errors.push(`permissions.capabilities: "${c}" is not a known capability`);
   }
+  // At most 32 each: every one is shown to the person on the approval card.
+  if (Array.isArray(perm.commands) && perm.commands.length > 32) errors.push("permissions.commands: at most 32");
+  if (Array.isArray(perm.paths) && perm.paths.length > 32) errors.push("permissions.paths: at most 32");
   for (const cmd of Array.isArray(perm.commands) ? perm.commands : []) {
     const s = typeof cmd === "string" ? cmd.trim() : "";
     // Named one by one, never "*": the person sees and allows each (the approval card).

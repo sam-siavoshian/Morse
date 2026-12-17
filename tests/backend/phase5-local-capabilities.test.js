@@ -27,6 +27,11 @@ async function startTestBackend() {
     srv,
     baseUrl,
     headers,
+    // What the person allowed each feature (src/backend/index.js sends it with the keys).
+    async grant(grants) {
+      const r = await fetch(`${baseUrl}/keys`, { method: "PUT", headers, body: JSON.stringify({ features: {}, grants }) });
+      return { status: r.status, body: await r.json() };
+    },
     async deploy(id, files) {
       const r = await fetch(`${baseUrl}/features/${id}`, { method: "PUT", headers, body: JSON.stringify({ files }) });
       return { status: r.status, body: await r.json() };
@@ -92,7 +97,16 @@ test("host_exec and fs_local enforce manifest capabilities & bounds while defaul
     const rFs = await (await fetch(`${b.baseUrl}/f/locked-feat/try-fs`, { headers: b.headers })).json();
     assert.match(rFs.error, /fs_local/);
 
-    // 2. Feature declaring host_exec + fs_local runs allowed binary and reads/writes inside allowedDir only
+    // 2. Feature declaring host_exec + fs_local runs allowed binary and reads/writes inside allowedDir only,
+    //    once the person allowed both.
+    const nodeName = path.basename(process.execPath);
+    const refused = await b.deploy("local-tools", {
+      "feature.json": JSON.stringify({ id: "local-tools", routes: [{ method: "GET", path: "/ver" }], permissions: { capabilities: ["host_exec", "fs_local"], commands: [nodeName], paths: [allowedDir] } }),
+      "handler.js": "export default async function (req, res) { return res.json({}); }",
+    });
+    assert.notEqual(refused.status, 200, "not allowed yet: refused");
+    assert.match(JSON.stringify(refused.body), /hasn't allowed this feature to run/);
+    assert.equal((await b.grant({ "local-tools": { commands: [nodeName], paths: [allowedDir] } })).status, 200);
     const d2 = await b.deploy("local-tools", {
       "feature.json": JSON.stringify({
         id: "local-tools",
@@ -206,6 +220,7 @@ test("realtime WebSocket /f/<id>/_morse/ws pushes ctx.push events and handles bi
 test("per-feature node_modules imports work under the feature root and ctx.ws enforces realtime + hosts", async () => {
   const b = await startTestBackend();
   try {
+    await b.grant({ "pkg-feat": { packages: true } });
     const d = await b.deploy("pkg-feat", {
       "feature.json": JSON.stringify({
         id: "pkg-feat",
@@ -237,6 +252,7 @@ test("per-feature node_modules imports work under the feature root and ctx.ws en
 test("packages: a bundle can't bring package-manager settings", async () => {
   const b = await startTestBackend();
   try {
+    await b.grant({ "cfg-feat": { packages: true } });
     for (const name of [".npmrc", "sub/.npmrc", ".yarnrc.yml", "bunfig.toml"]) {
       const d = await b.deploy("cfg-feat", {
         "feature.json": JSON.stringify({ id: "cfg-feat", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["packages"] } }),
@@ -255,6 +271,7 @@ test("packages: a bundle can't bring package-manager settings", async () => {
 test("packages: a feature's npm install runs no install scripts", async () => {
   const b = await startTestBackend();
   try {
+    await b.grant({ "pkg-feat": { packages: true } });
     const d = await b.deploy("pkg-feat", {
       "feature.json": JSON.stringify({ id: "pkg-feat", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["packages"] } }),
       "package.json": JSON.stringify({ name: "pkg-feat", version: "1.0.0", private: true,
@@ -270,4 +287,100 @@ test("packages: a feature's npm install runs no install scripts", async () => {
   } finally {
     await b.cleanup();
   }
+});
+
+test("grants: the backend refuses what the person didn't allow, at deploy and on every call", async () => {
+  process.env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ""}`;
+  const b = await startTestBackend();
+  const dir = path.join(b.dir, "io");
+  await fs.mkdir(dir, { recursive: true });
+  const nodeName = path.basename(process.execPath);
+  const manifest = (commands, paths, caps = ["host_exec", "fs_local"]) => JSON.stringify({ id: "g-feat", routes: [{ method: "GET", path: "/run" }, { method: "GET", path: "/read" }], permissions: { capabilities: caps, commands, paths } });
+  const handler = `export default async function (req, res, ctx) {
+    try {
+      if (req.path === "/run") return res.json(await ctx.exec(${JSON.stringify(nodeName)}, ["-e", "console.log('ran')"]));
+      return res.json(await ctx.localFs.list(${JSON.stringify(dir)}));
+    } catch (e) { return res.status(403).json({ error: e.message }); }
+  }`;
+  try {
+    // A grant for one command doesn't cover a second the card never showed.
+    await b.grant({ "g-feat": { commands: [nodeName], paths: [dir] } });
+    const more = await b.deploy("g-feat", { "feature.json": manifest([nodeName, "sh"], [dir]), "handler.js": handler });
+    assert.notEqual(more.status, 200);
+    assert.match(JSON.stringify(more.body), /run sh/);
+    // Exactly what was allowed: deploys and works.
+    const ok = await b.deploy("g-feat", { "feature.json": manifest([nodeName], [dir]), "handler.js": handler });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal((await (await fetch(`${b.baseUrl}/f/g-feat/run`, { headers: b.headers })).json()).stdout.trim(), "ran");
+    // Taken away (the feature's grants dropped): the running feature can't run it or read there any more.
+    await b.grant({});
+    assert.match((await (await fetch(`${b.baseUrl}/f/g-feat/run`, { headers: b.headers })).json()).error, /hasn't allowed this feature to run/);
+    assert.match((await (await fetch(`${b.baseUrl}/f/g-feat/read`, { headers: b.headers })).json()).error, /outside permissions\.paths/);
+    // Packages need their own OK.
+    const pkg = await b.deploy("g-feat", { "feature.json": manifest([], [], ["packages"]), "package.json": "{}", "handler.js": handler });
+    assert.match(JSON.stringify(pkg.body), /install npm packages/);
+    // A bad grants shape is refused.
+    assert.equal((await b.grant({ "Bad Id": {} })).status, 400);
+  } finally {
+    await b.cleanup();
+  }
+});
+
+test("fs_local and exec's folder never reach keys, sign-ins or Morse's folder, whatever was allowed", async () => {
+  const b = await startTestBackend();
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "morse-p5-home-"));
+  const saved = process.env.MORSE_HOME;
+  process.env.MORSE_HOME = path.join(home, ".morse");
+  await fs.mkdir(process.env.MORSE_HOME, { recursive: true });
+  await fs.writeFile(path.join(process.env.MORSE_HOME, "account.json"), "{}");
+  try {
+    const handler = `export default async function (req, res, ctx) {
+      try { return res.json(await ctx.localFs.read(${JSON.stringify(path.join(home, ".morse", "account.json"))})); }
+      catch (e) { return res.status(403).json({ error: e.message }); }
+    }`;
+    await b.grant({ "wide": { paths: [home] } });
+    const d = await b.deploy("wide", { "feature.json": JSON.stringify({ id: "wide", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["fs_local"], paths: [home] } }), "handler.js": handler });
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    const r = await (await fetch(`${b.baseUrl}/f/wide/`, { headers: b.headers })).json();
+    assert.match(r.error, /outside permissions\.paths/, "Morse's folder inside an allowed one is still refused");
+  } finally {
+    if (saved === undefined) delete process.env.MORSE_HOME; else process.env.MORSE_HOME = saved;
+    await fs.rm(home, { recursive: true, force: true });
+    await b.cleanup();
+  }
+});
+
+test("packages: only registry versions; no git, URL, file or alias dependencies, lockfiles or overrides", async () => {
+  const b = await startTestBackend();
+  try {
+    await b.grant({ "deps-feat": { packages: true } });
+    const deploy = (pkg, extra = {}) => b.deploy("deps-feat", {
+      "feature.json": JSON.stringify({ id: "deps-feat", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["packages"] } }),
+      "package.json": JSON.stringify({ name: "deps-feat", version: "1.0.0", private: true, ...pkg }),
+      "handler.js": "export default async function (req, res) { return res.json({ ok: true }); }",
+      "node_modules/.keep": "", // skips the install: this is about what's accepted
+      ...extra,
+    });
+    for (const spec of ["github:attacker/x", "attacker/x", "git+ssh://git@github.com/a/b.git", "https://evil.example/x.tgz", "file:../x", "link:../x", "npm:other@1", ""]) {
+      const r = await deploy({ dependencies: { x: spec } });
+      assert.notEqual(r.status, 200, spec);
+      assert.match(JSON.stringify(r.body), /isn't a version from the npm registry/, spec);
+    }
+    assert.notEqual((await deploy({ optionalDependencies: { x: "github:a/b" } })).status, 200);
+    assert.match((await deploy({ overrides: { x: "1.0.0" } })).body.errors.join("\n"), /"overrides" isn't supported/);
+    assert.match((await deploy({}, { "package-lock.json": "{}" })).body.errors.join("\n"), /leave out "package-lock.json"/);
+    for (const spec of ["1.2.3", "^3.23.0", "~1.0", ">=1 <2", "1.x", "latest", "*", "1.0.0 || 2.0.0"]) {
+      const r = await deploy({ dependencies: { x: spec } });
+      assert.equal(r.status, 200, `${spec}: ${JSON.stringify(r.body)}`);
+    }
+  } finally {
+    await b.cleanup();
+  }
+});
+
+test("manifest: at most 32 commands and 32 folders, each shown on the card", () => {
+  const many = Array.from({ length: 33 }, (_, i) => `c${i}`);
+  const r = validateManifest({ id: "big", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["host_exec"], commands: many } });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => /at most 32/.test(e)));
 });

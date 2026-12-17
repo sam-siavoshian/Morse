@@ -253,24 +253,32 @@ export function createAccount({
       const done = new Promise((resolve, reject) => { settle = { resolve, reject }; });
       done.catch(() => {}); // it may end before anyone waits on it; whoever does still sees how
       let over = false;
+      let busy = false; // a code arrived and is being swapped: one code per flow
+      let finishing = false; // the session is being saved: a late cancel or timeout no longer stops it
       const close = (err, value) => {
         if (over) return;
         over = true;
         clearTimeout(timer);
         server.close();
-        server.closeAllConnections?.();
-        if (pending?.close === close) pending = null;
+        // Idle ones only: a browser tab waiting on the exchange still gets its page.
+        server.closeIdleConnections?.();
+        if (pending?.close === stop) pending = null;
         if (err) settle.reject(err); else settle.resolve(value);
       };
-      const timer = setTimeout(() => close(new AccountError("Sign-in took too long. Try again.", { code: "timeout" })), waitMs);
+      // Cancel, replace and timeout stop the flow only until the session is being saved.
+      const stop = (err) => { if (!finishing) close(err); };
+      const timer = setTimeout(() => stop(new AccountError("Sign-in took too long. Try again.", { code: "timeout" })), waitMs);
       timer.unref?.();
-      pending = { close };
+      pending = { close: stop };
 
       server.on("request", async (req, res) => {
-        const send = (status, html) => { res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" }); res.end(html); };
+        const send = (status, html) => { res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", connection: "close" }); res.end(html); };
         let u;
         try { u = new URL(req.url || "/", "http://127.0.0.1"); } catch { send(400, ""); return; }
         if (req.method !== "GET" || u.pathname !== route || over) { send(404, ""); return; }
+        // A second hit (a browser retry or prefetch) doesn't race the first.
+        if (busy) { send(409, landingPage(false, "This sign-in is already being finished. Go back to Morse.")); return; }
+        busy = true;
         const code = u.searchParams.get("code");
         const failed = u.searchParams.get("error_description") || u.searchParams.get("error");
         if (!code) {
@@ -282,6 +290,9 @@ export function createAccount({
         try {
           const data = await request("/auth/v1/token?grant_type=pkce", { body: { auth_code: code, code_verifier: verifier } });
           const session = fromAuth(data);
+          // Cancelled, timed out or replaced while the code was being swapped: not signed in.
+          if (over) { send(400, landingPage(false, "This sign-in was stopped in Morse. Start again there.")); return; }
+          finishing = true;
           await save(session);
           send(200, landingPage(true));
           close(null, { signedIn: true, email: session.email, userId: session.userId });

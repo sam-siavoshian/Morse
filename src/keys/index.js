@@ -82,6 +82,12 @@ export async function usedBy(name) {
 }
 
 /** Each feature's allowed keys that are saved: the only values the Morse Backend gets. */
+/** { featureId: { commands, paths, packages } }: what each feature may run and use here, for the Morse Backend. */
+export async function featureGrants() {
+  const all = await grants.all();
+  return Object.fromEntries(Object.entries(all).map(([id, g]) => [id, { commands: list(g?.commands), paths: list(g?.paths), packages: g?.packages === true }]));
+}
+
 export async function featureSecrets(v = vault()) {
   const all = await grants.all();
   const out = {};

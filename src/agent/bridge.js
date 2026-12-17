@@ -13,6 +13,7 @@ import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
 import { MAX_IMAGE_BASE64_CHARS, normalisePlan } from "./tools.js";
 import { codeFor } from "../rea/code.js";
 import { paths } from "../shared/paths.js";
+import { sensitiveRoots as sharedSensitiveRoots, isSensitive } from "../../backend/src/sensitive.js";
 
 export class ToolError extends Error {}
 
@@ -318,13 +319,16 @@ function nativeCodeHandlers(deps, { need, required }) {
       required(args, "command");
       const command = String(args.command);
       if (!command.trim()) throw new ToolError("host_run needs a non-empty `command`.");
-      if (command.length > 8000) throw new ToolError("That command is too long to show the person. Put it in a script in your workspace and run the script.");
+      // The person reads all of it on the card: short, and nothing that hides or reorders text.
+      if (command.length > MAX_COMMAND || command.split("\n").length > MAX_COMMAND_LINES) throw new ToolError(`That command is too long for the person to read (at most ${MAX_COMMAND} characters and ${MAX_COMMAND_LINES} lines). Split it into shorter commands.`);
+      if (HIDDEN_CHARS.test(command)) throw new ToolError("That command has invisible or control characters, which the person couldn't see on the card. Write it in plain characters.");
       const cwd = args.cwd ? commandDir(deps, args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : os.homedir());
       const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));
       const extra = commandEnv(args.env);
       const env = { ...baseEnv(), ...extra };
       // The card shows every variable with its value: nothing it sets is hidden.
-      await approve(deps, `run\0${cwd}\0${command}\0${JSON.stringify(extra)}`, { action: "run", command, cwd, ...(Object.keys(extra).length && { env: Object.entries(extra).map(([k, v]) => `${k}=${v}`) }) });
+      // Asked every time: an OK for "sh build.sh" mustn't cover build.sh after it changes.
+      await approve(deps, null, { action: "run", command, cwd, ...(Object.keys(extra).length && { env: Object.entries(extra).map(([k, v]) => `${k}=${v}`) }) });
       if (typeof deps.host?.run === "function") {
         return deps.host.run({ command, cwd, timeoutMs: timeout, env });
       }
@@ -412,26 +416,14 @@ function realHostPath(abs) {
 }
 
 // Never read or written by the host tools, approved or not: sign-in keys,
-// saved passwords and tokens, and Morse's own state (its account session, its
-// saved keys, its settings). The session workspace, inside Morse's folder, is
-// checked first and stays usable.
-export function sensitiveRoots(home = os.homedir()) {
-  const h = (...p) => path.join(home, ...p);
-  return [
-    h(".ssh"), h(".gnupg"), h(".aws"), h(".azure"), h(".kube"), h(".docker"), h(".netrc"), h(".npmrc"), h(".pypirc"),
-    h(".git-credentials"), h(".password-store"), h(".config", "gh"), h(".config", "gcloud"), h(".local", "share", "keyrings"),
-    h("Library", "Keychains"), h("Library", "Cookies"), h("AppData", "Roaming", "Microsoft", "Credentials"), h("AppData", "Roaming", "Microsoft", "Protect"),
-    "/etc/shadow", "/etc/sudoers", "/private/etc/sudoers",
-    paths.home,
-  ];
-}
-const within = (root, p) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
-const isSensitive = (real) => sensitiveRoots().some((r) => { let rr = r; try { rr = realpathSync(r); } catch {} return within(rr, real) || within(r, real); });
+// saved passwords and tokens, and Morse's own state (backend/src/sensitive.js).
+// The session workspace, inside Morse's folder, is checked first and stays usable.
+export const sensitiveRoots = () => sharedSensitiveRoots({ morse: paths.home });
 
 /** A directory or file the host tools may use: resolved, links followed, never a sensitive place. */
 function hostPath(p) {
   const real = realHostPath(resolveHostPath(p));
-  if (isSensitive(real)) throw new ToolError(`Morse doesn't touch ${real}: it holds keys, sign-ins or Morse's own settings. Find another way.`);
+  if (isSensitive(real, sensitiveRoots()) || isSensitive(resolveHostPath(p), sensitiveRoots())) throw new ToolError(`Morse doesn't touch ${real}: it holds keys, sign-ins or Morse's own settings. Find another way.`);
   return real;
 }
 
@@ -456,13 +448,14 @@ async function hostFile(deps, p, action) {
 
 // The person's OK, once per exact command or file for this session.
 const approvals = new WeakMap();
+// key null: asked every time.
 async function approve(deps, key, permission) {
   let seen = approvals.get(deps);
   if (!seen) approvals.set(deps, (seen = new Set()));
-  if (seen.has(key)) return;
+  if (key != null && seen.has(key)) return;
   if (typeof deps.approveHost !== "function") throw new ToolError("This needs the person's OK, and they can't be asked in this session. Do it inside your workspace instead.");
   if (!(await deps.approveHost(permission))) throw new ToolError("The person said no. Don't ask again for the same thing; find another way or tell them what you need and why.");
-  seen.add(key);
+  if (key != null) seen.add(key);
 }
 
 // The environment a command gets: the service's own, minus anything that
@@ -471,19 +464,22 @@ const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION|
 function baseEnv() {
   return Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_NAME.test(k)));
 }
-// What the model may add: plain names, short values, and nothing that loads
-// code into the command (DYLD_*, LD_*, NODE_OPTIONS and the like).
-// Also anything that names a program or a library the command may load or
-// start (PATH, GIT_SSH_COMMAND, PAGER, EDITOR, PYTHONPATH, npm_config_*, ...).
-const LOADER_NAME = /^(DYLD_|LD_|NODE_OPTIONS$|NODE_PATH$|ELECTRON_|PYTHONSTARTUP$|PYTHONPATH$|PYTHONHOME$|PERL5OPT$|PERL5LIB$|PERLLIB$|RUBYOPT$|RUBYLIB$|BASH_ENV$|ENV$|SHELLOPTS$|BASHOPTS$|PROMPT_COMMAND$|IFS$|PATH$|PATHEXT$|COMSPEC$|SHELL$|GIT_|NPM_CONFIG_|EDITOR$|VISUAL$|BROWSER$|.*PAGER$|.*_COMMAND$|.*_PROGRAM$|.*_ASKPASS$|SSH_ASKPASS|SUDO_ASKPASS)/i;
+// What the model may add: settings from this short list, which change output
+// and language but name no program, file or folder for the command to load.
+// Anything else goes in the command itself, where the person reads it.
+const SAFE_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR(_FORCE)?|COLORTERM|TERM|COLUMNS|LINES|CI|DEBUG|VERBOSE|PYTHONUNBUFFERED|PYTHONIOENCODING|PYTHONDONTWRITEBYTECODE|NODE_ENV|RUST_BACKTRACE|RUST_LOG|RUST_LOG_STYLE)$/;
+const MAX_COMMAND = 2000, MAX_COMMAND_LINES = 30, MAX_ENV = 8, MAX_ENV_VALUE = 256;
+// Control characters (but tab and newline), bidi controls, zero-width and other invisible marks.
+const HIDDEN_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/;
 function commandEnv(env) {
   if (env == null) return {};
   if (typeof env !== "object" || Array.isArray(env)) throw new ToolError("`env` is an object of NAME: value strings.");
+  const entries = Object.entries(env);
+  if (entries.length > MAX_ENV) throw new ToolError(`Set at most ${MAX_ENV} variables.`);
   const out = {};
-  for (const [k, v] of Object.entries(env).slice(0, 32)) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)) throw new ToolError(`"${k}" isn't a variable name.`);
-    if (LOADER_NAME.test(k)) throw new ToolError(`Morse doesn't set ${k}: it loads code into the command.`);
-    if (typeof v !== "string" || v.length > 4096) throw new ToolError(`${k} must be a string of at most 4096 characters.`);
+  for (const [k, v] of entries) {
+    if (!SAFE_ENV.test(k)) throw new ToolError(`Morse doesn't set ${k} for a command. Only ${"LANG, LC_*, TZ, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, NODE_ENV"} and a few like them are set this way; put anything else in the command itself, where the person sees it.`);
+    if (typeof v !== "string" || v.length > MAX_ENV_VALUE || HIDDEN_CHARS.test(v)) throw new ToolError(`${k} must be a plain string of at most ${MAX_ENV_VALUE} characters.`);
     out[k] = v;
   }
   return out;

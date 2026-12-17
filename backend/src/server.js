@@ -172,6 +172,8 @@ export async function createServer(config) {
       catch (e) { return sendJson(res, e.status || 400, { ok: false, error: e.status ? e.message : "body must be JSON" }); }
       const n = registry.setKeys(body?.features);
       if (n == null) return sendJson(res, 400, { ok: false, error: "features must be { id: { name: value } }" });
+      // What each feature may run and use here, sent with its keys.
+      if (body?.grants !== undefined && registry.setGrants(body.grants) == null) return sendJson(res, 400, { ok: false, error: "grants must be { id: { commands, paths, packages } }" });
       return sendJson(res, 200, { ok: true, features: n });
     }
 

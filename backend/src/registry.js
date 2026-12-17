@@ -15,8 +15,38 @@ import { Supervisor, dropSpares } from "./supervisor.js";
 import { validateManifest, ID_RE } from "./manifest.js";
 import { transcribe as runTranscribe } from "./transcribe.js";
 import { makeRedactor } from "./redact.js";
+import { isSensitive, sensitiveRoots } from "./sensitive.js";
 
 const execFileAsync = promisify(execFile);
+
+// A feature's packages come from the npm registry by version, and nothing else:
+// a git, URL, file or alias dependency is fetched by npm with its own install
+// step (older npm runs a git dependency's scripts even with --ignore-scripts)
+// and the person's git and SSH sign-ins. A lockfile could point anywhere too.
+const REGISTRY_SPEC = /^(?!\s*$)[\w.*^~<>=|\s+-]{1,128}$/;
+const DEP_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"];
+const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock"]);
+function packageErrors(files) {
+  const errors = [];
+  for (const rel of Object.keys(files)) {
+    if (LOCKFILES.has(path.posix.basename(String(rel)).toLowerCase())) errors.push(`leave out "${rel}": Morse installs a feature's packages from package.json by version`);
+  }
+  let pkg;
+  try { pkg = JSON.parse(fileText(files["package.json"])); } catch { return [...errors, "package.json is not valid JSON"]; }
+  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return [...errors, "package.json must be an object"];
+  for (const field of DEP_FIELDS) {
+    const deps = pkg[field];
+    if (deps == null) continue;
+    if (typeof deps !== "object" || Array.isArray(deps)) { errors.push(`package.json ${field} must be an object`); continue; }
+    for (const [name, spec] of Object.entries(deps)) {
+      if (typeof spec !== "string" || !REGISTRY_SPEC.test(spec)) errors.push(`package.json ${field}.${name}: "${spec}" isn't a version from the npm registry (git, URLs, files and aliases aren't allowed)`);
+    }
+  }
+  for (const field of ["overrides", "resolutions", "workspaces", "bundleDependencies", "bundledDependencies"]) {
+    if (pkg[field] != null) errors.push(`package.json "${field}" isn't supported in a feature`);
+  }
+  return errors;
+}
 
 // Files that change what a package manager runs or where it downloads from.
 const PM_CONFIG = new Set([".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmrc", ".pnpmfile.cjs", "bunfig.toml"]);
@@ -45,6 +75,9 @@ async function realPath(p) {
 export async function realInside(p, roots) {
   const target = await realPath(p);
   if (!target) return null;
+  // Keys, sign-ins and Morse's own folder: never, whatever folder was allowed.
+  const sensitive = sensitiveRoots();
+  if (isSensitive(target, sensitive) || isSensitive(path.resolve(p), sensitive)) return null;
   for (const r of roots) {
     const root = await realPath(r);
     if (root && (target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep))) return target;
@@ -54,7 +87,10 @@ export async function realInside(p, roots) {
 /** The program a bare name runs, from PATH (and PATHEXT on Windows); null when it isn't there. */
 export async function whichOnPath(name, env = process.env) {
   const dirs = String(env.PATH || env.Path || "").split(path.delimiter).filter((d) => d && path.isAbsolute(d));
-  const exts = process.platform === "win32" ? ["", ...String(env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)] : [""];
+  // Windows: programs only (.exe, .com). A .cmd or .bat needs cmd.exe to run,
+  // which would read its arguments as commands.
+  const exts = process.platform === "win32" ? [".exe", ".com"] : [""];
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(name)) return null;
   for (const d of dirs) {
     for (const e of exts) {
       const f = path.join(d, name + e);
@@ -76,6 +112,7 @@ export class Registry {
     this.db = db; // ServerDb
     this.secrets = secrets || {};      // MORSE_SECRET_<NAME> from the service's environment (development)
     this.featureKeys = {};             // { featureId: { name: value } }: what the person allowed each feature (PUT /keys)
+    this.featureGrants = {};           // { featureId: { commands, paths, packages } }: what the person allowed it to run and use here (PUT /keys)
     this.transcribeCfg = transcribeCfg || {};
     this.env = env || process.env;
     this.log = log || (() => {});
@@ -101,6 +138,34 @@ export class Registry {
   // The keys the person allowed each feature (src/backend/index.js pushes them
   // after every change). Kept in memory only, never in the environment or on
   // disk. Returns how many features have keys, or null for a bad shape.
+  // What the person allowed each feature to run and use on this computer:
+  // programs (host_exec), folders (fs_local, and where ctx.exec runs) and npm
+  // packages. A deploy that asks for more is refused, and ctx.exec / ctx.localFs
+  // check them again on every call, so no path around the approval card (a mod's
+  // preview, a feature.json changed after the card, a list too long to show)
+  // gets more than the person saw. Returns how many features, or null for a bad shape.
+  setGrants(map) {
+    if (!map || typeof map !== "object" || Array.isArray(map)) return null;
+    const next = {};
+    const strs = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.length <= 4096).slice(0, 256) : []);
+    for (const [id, g] of Object.entries(map)) {
+      if (!ID_RE.test(id) || !g || typeof g !== "object" || Array.isArray(g)) return null;
+      next[id] = { commands: strs(g.commands), paths: strs(g.paths), packages: g.packages === true };
+    }
+    this.featureGrants = next;
+    return Object.keys(next).length;
+  }
+  /** What manifest asks for beyond what the person allowed, in words; [] when nothing. */
+  ungranted(manifest) {
+    const g = this.featureGrants[manifest.id] || { commands: [], paths: [], packages: false };
+    const caps = manifest.permissions.capabilities || [];
+    const out = [];
+    if (caps.includes("host_exec")) for (const c of manifest.permissions.commands || []) if (!g.commands.includes(c)) out.push(`run ${c}`);
+    if (caps.includes("host_exec") || caps.includes("fs_local")) for (const p of manifest.permissions.paths || []) if (!g.paths.includes(p)) out.push(`use ${p}`);
+    if (caps.includes("packages") && !g.packages) out.push("install npm packages");
+    return out;
+  }
+
   setKeys(map) {
     if (!map || typeof map !== "object" || Array.isArray(map)) return null;
     const next = {};
@@ -163,12 +228,15 @@ export class Registry {
       else if (PM_CONFIG.has(path.posix.basename(safeRel(rel)).toLowerCase())) errors.push(`"${rel}" is package-manager settings, which a feature can't bring`);
     }
     if (v.manifest.handler && !(v.manifest.handler in files)) errors.push(`handler file "${v.manifest.handler}" is not in the bundle`);
+    if ("package.json" in files) errors.push(...packageErrors(files));
     return { ok: errors.length === 0, manifest: v.manifest, errors, permissions: v.permissions };
   }
 
   deploy(id, bundle) {
     const v = this.validate(id, bundle);
     if (!v.ok) return Promise.resolve({ ok: false, errors: v.errors, permissions: v.permissions });
+    const more = this.ungranted(v.manifest);
+    if (more.length) return Promise.resolve({ ok: false, errors: [`the person hasn't allowed this feature to ${more.join(", ")}; deploy it with backend_deploy_feature so they're asked`], permissions: v.permissions });
     return this.#locked(id, () => this.#deploy(id, bundle, v));
   }
 
@@ -335,12 +403,13 @@ export class Registry {
     if (!name || /[\\/]/.test(name) || !allowed.includes(name)) {
       throw new Error(`command "${command}" is not allowed by permissions.commands (give the bare name, like "ffmpeg")`);
     }
+    if (!(this.featureGrants[manifest.id]?.commands || []).includes(name)) throw new Error(`the person hasn't allowed this feature to run ${name}`);
     const program = await whichOnPath(name);
     if (!program) throw new Error(`command "${name}" isn't installed on this computer`);
     // It runs in the feature's own folder, or in one of the folders it was allowed.
     let cwd = path.join(this.featuresDir, manifest.id);
     if (opts?.cwd) {
-      cwd = await realInside(String(opts.cwd), manifest.permissions.paths || []);
+      cwd = await realInside(String(opts.cwd), this.#grantedPaths(manifest));
       if (!cwd) throw new Error(`cwd "${opts.cwd}" is outside permissions.paths`);
     }
     const timeout = Math.min(manifest.limits.timeoutMs, Math.max(100, Number(opts?.timeoutMs) || manifest.limits.timeoutMs));
@@ -363,6 +432,12 @@ export class Registry {
   }
 
   // ctx.localFs: bounded file access inside manifest.permissions.paths.
+  // The folders the feature declared that the person also allowed.
+  #grantedPaths(manifest) {
+    const g = this.featureGrants[manifest.id]?.paths || [];
+    return (manifest.permissions.paths || []).filter((p) => g.includes(p));
+  }
+
   async #localFs(manifest, op, a) {
     if (!manifest.permissions.capabilities.includes("fs_local")) {
       throw new Error(`feature "${manifest.id}" did not declare the "fs_local" capability`);
@@ -370,7 +445,7 @@ export class Registry {
     // Compared where the path really leads, links followed: a link inside an
     // allowed folder can't reach outside it.
     const asked = path.resolve(String(a?.path || ""));
-    const target = await realInside(asked, manifest.permissions.paths || []);
+    const target = await realInside(asked, this.#grantedPaths(manifest));
     if (!target) throw new Error(`path "${asked}" is outside permissions.paths`);
     if (op === "fs.read") {
       const buf = await fs.readFile(target);

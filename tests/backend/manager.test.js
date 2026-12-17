@@ -189,3 +189,22 @@ test("keys: a record from before instance ids is never sent the token; a pid tha
     assert.ok(seen.every((a) => a === null), "the token never went to it");
   } finally { other.kill(); fake.close(); }
 });
+
+// The person's OK reaches the real server: a feature's commands go from the
+// grants file to the backend child with the keys, and nothing beyond them deploys.
+test("grants: what the person allowed reaches the real server, and nothing beyond it deploys", async () => {
+  const { grants } = await import("../../src/keys/index.js");
+  await mgr.ensureRunning({ mode: "process" });
+  const feature = (commands) => ({ files: {
+    "feature.json": JSON.stringify({ id: "tool-feat", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["host_exec"], commands } }),
+    "handler.js": "export default async function (q, r) { r.json({ ok: true }); }",
+  } });
+  await assert.rejects(mgr.deployFeature(feature(["ffmpeg"])), /hasn't allowed this feature to run ffmpeg/);
+  await grants.add("tool-feat", { commands: ["ffmpeg"] });
+  assert.equal((await mgr.refreshKeys()).sent, true);
+  assert.equal((await mgr.deployFeature(feature(["ffmpeg"]))).ok, true);
+  await assert.rejects(mgr.deployFeature(feature(["ffmpeg", "sh"])), /run sh/);
+  await grants.dropFeature("tool-feat");
+  await mgr.refreshKeys();
+  await assert.rejects(mgr.deployFeature(feature(["ffmpeg"])), /hasn't allowed/);
+});

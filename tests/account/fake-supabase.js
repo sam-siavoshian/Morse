@@ -63,6 +63,7 @@ export function fakeSupabase({ now = () => Date.now(), ttl = 3600 } = {}) {
       return reply(200, { external: { email: true, google: fake.providers.includes("google"), github: fake.providers.includes("github"), apple: false, phone: false } });
     }
     if (u.pathname === "/auth/v1/token" && u.searchParams.get("grant_type") === "pkce") {
+      if (fake.pkceGate) await fake.pkceGate; // a slow exchange, for races
       const flow = pkce.get(body.auth_code);
       pkce.delete(body.auth_code);   // one use
       const challenge = createHash("sha256").update(String(body.code_verifier || "")).digest("base64url");
@@ -109,7 +110,7 @@ export function fakeSupabase({ now = () => Date.now(), ttl = 3600 } = {}) {
   }
 
   const fake = {
-    fetch, calls, users, ledger, subs, access, refresh, offline: false, lastCode: null, portalUrl: null, notOnSale: false, providers: [],
+    fetch, calls, users, ledger, subs, access, refresh, offline: false, lastCode: null, portalUrl: null, notOnSale: false, providers: [], pkceGate: null,
     /** What the person's browser does on the provider's page: an auth code for this authorize URL's challenge. */
     providerCode(authorizeUrl, email) {
       const q = new URL(authorizeUrl).searchParams;

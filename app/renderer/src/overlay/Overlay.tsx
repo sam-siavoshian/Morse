@@ -617,7 +617,9 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   return <Settle>{[
     <SectionHeader key="h" level="step" inset={false} icon={<ShieldCheckIcon />} title={ask.title(p, app)} {...(why ? { description: why } : {})} />,
     exact ? (
-      <ListGroup key="exact" aria-label={p.action === "run" ? "The command" : "The file"}>
+      // Scrolls inside the card, so a long command can't push its start off the top.
+      <div key="exact" className="max-h-48 overflow-y-auto overscroll-contain">
+      <ListGroup aria-label={p.action === "run" ? "The command" : "The file"}>
         <ListRow
           media={<span className="flex text-muted-foreground [&_svg]:size-4">{p.action === "run" ? <SquareTerminalIcon /> : <FileIcon />}</span>}
           title={<code className="font-mono text-xs break-all whitespace-pre-wrap">{exact}</code>}
@@ -627,9 +629,11 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
           <ListRow key={v} title={<code className="font-mono text-xs break-all whitespace-pre-wrap">{v}</code>} description="Set for this command" />
         )) : null}
       </ListGroup>
+      </div>
     ) : null,
     needs.length ? (
-      <ListGroup key="needs" aria-label="What it needs">
+      <div key="needs" className="max-h-64 overflow-y-auto overscroll-contain">
+      <ListGroup aria-label="What it needs">
         {needs.map((n) => (
           <ListRow key={n.title} media={<span className="flex text-muted-foreground [&_svg]:size-4">{n.icon}</span>} title={n.title} description={n.detail}>
             {n.secret ? (
@@ -650,6 +654,7 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
           </ListRow>
         ))}
       </ListGroup>
+      </div>
     ) : null,
     <div key="actions" className="flex flex-wrap items-center gap-2">
       <Button ref={allowRef} variant="primary" kbd="enter" disabled={missing} onClick={() => reply(true)}>{ask.icon} {ask.allow}</Button>

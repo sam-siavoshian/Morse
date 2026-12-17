@@ -391,6 +391,39 @@ test("sign in with a provider: a code without this computer's verifier is refuse
   await assert.rejects(ctx.account.startProviderSignIn("myspace"), (e) => e.code === "bad_provider");
 });
 
+test("sign in with a provider: one code per flow; a cancel before the exchange ends signs nobody in; once saving, it finishes", async () => {
+  const ctx = setup();
+  ctx.fake.providers = ["google"];
+
+  // A second hit while the first code is being swapped (a retry, a prefetch) gets 409 and changes nothing.
+  let open;
+  ctx.fake.pkceGate = new Promise((r) => { open = r; });
+  const a = await ctx.account.startProviderSignIn("google");
+  const code = ctx.fake.providerCode(a.url, "ada@gmail.com");
+  const first = browserBack(a.url, { code });
+  await new Promise((r) => setTimeout(r, 30));
+  const second = await browserBack(a.url, { code });
+  assert.equal(second.status, 409);
+  open();
+  assert.equal((await first).status, 200);
+  assert.equal((await a.done).signedIn, true, "the first one signs in; the second didn't spoil it");
+  await ctx.account.signOut();
+
+  // Cancelled while the exchange is in flight: not signed in, and the page says so.
+  ctx.fake.pkceGate = new Promise((r) => { open = r; });
+  const b = await ctx.account.startProviderSignIn("google");
+  const pending = browserBack(b.url, { code: ctx.fake.providerCode(b.url, "ada@gmail.com") });
+  await new Promise((r) => setTimeout(r, 30));
+  ctx.account.cancelProviderSignIn();
+  await assert.rejects(b.done, (e) => e.code === "cancelled");
+  open();
+  const page = await pending;
+  assert.equal(page.status, 400);
+  assert.match(await page.text(), /stopped in Morse/);
+  assert.equal((await ctx.account.status()).signedIn, false, "a cancelled sign-in saves nothing");
+  ctx.fake.pkceGate = null;
+});
+
 test("the service's provider methods: start, wait (signed in, account.changed), cancel; the status lists providers when signed out", async () => {
   const ctx = setup();
   ctx.fake.providers = ["google"];

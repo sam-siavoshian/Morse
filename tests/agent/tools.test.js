@@ -330,9 +330,7 @@ test("host tools: each command, and each file outside the workspace, needs the p
     assert.match(runRes.stdout, /hello-morse/);
     assert.deepEqual(asked.at(-1), { action: "run", command: "echo hello-morse", cwd: outsideDir });
     await h.host_run({ command: "echo hello-morse", cwd: outsideDir });
-    assert.equal(asked.filter((p) => p.action === "run").length, 1, "the same command: asked once");
-    await h.host_run({ command: "echo other", cwd: outsideDir });
-    assert.equal(asked.filter((p) => p.action === "run").length, 2, "another command: asked again");
+    assert.equal(asked.filter((p) => p.action === "run").length, 2, "the same command: asked again (a script it runs may have changed)");
 
     // Inside the workspace: no card.
     const before = asked.length;
@@ -381,6 +379,14 @@ test("host tools: no way to ask the person means no; keys, sign-ins and Morse's 
       await assert.rejects(h2.host_write({ path: p, content: "x" }), /doesn't touch/, p);
     }
     await assert.rejects(h2.host_run({ command: "ls", cwd: "~/.ssh" }), /doesn't touch/);
+    // Other spellings of the same places: case, macOS's firmlink prefix, Morse's folder in capitals.
+    if (process.platform === "darwin" || process.platform === "win32") {
+      await assert.rejects(h2.host_read({ path: "~/.SSH/id_rsa" }), /doesn't touch/);
+      await assert.rejects(h2.host_read({ path: path.join(paths.home.toUpperCase(), "account.json") }), /doesn't touch/);
+    }
+    if (process.platform === "darwin") {
+      await assert.rejects(h2.host_read({ path: path.join("/System/Volumes/Data", os.homedir(), ".ssh", "id_rsa") }), /doesn't touch/);
+    }
     // The workspace inside Morse's folder stays usable.
     const inner = path.join(paths.home, "work", "s1");
     await fs.mkdir(inner, { recursive: true });
@@ -410,9 +416,9 @@ test("host_run: the command doesn't get Morse's keys; the model can't set loader
     const { deps } = fakeDeps({ workspace: ws });
     deps.approveHost = async () => true;
     const h = createToolHandlers(deps);
-    const env = (await h.host_run({ command: process.platform === "win32" ? "set" : "env", env: { GREETING: "hi" } })).stdout;
+    const env = (await h.host_run({ command: process.platform === "win32" ? "set" : "env", env: { LANG: "C" } })).stdout;
     assert.doesNotMatch(env, /sk-secret-test|anon-test/);
-    assert.match(env, /GREETING=hi/);
+    assert.match(env, /LANG=C/);
     assert.match(env, /PATH=/);
     // The card shows each variable with its value.
     const seen = [];
@@ -420,10 +426,19 @@ test("host_run: the command doesn't get Morse's keys; the model can't set loader
     const h2 = createToolHandlers(deps);
     await h2.host_run({ command: "true", env: { LANG: "C" } });
     assert.deepEqual(seen.at(-1).env, ["LANG=C"]);
-    for (const bad of ["DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "NODE_OPTIONS", "BASH_ENV", "PATH", "GIT_SSH_COMMAND", "PAGER", "GIT_PAGER", "EDITOR", "PYTHONPATH", "npm_config_git", "SSH_ASKPASS"]) {
-      await assert.rejects(h.host_run({ command: "true", env: { [bad]: "/tmp/x" } }), /loads code/, bad);
+    // Only plain settings: nothing that names a program, a library or a folder to load from.
+    for (const bad of ["DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "NODE_OPTIONS", "BASH_ENV", "PATH", "GIT_SSH_COMMAND", "PAGER", "GIT_PAGER", "EDITOR",
+      "PYTHONPATH", "npm_config_git", "SSH_ASKPASS", "HOME", "ZDOTDIR", "XDG_CONFIG_HOME", "JAVA_TOOL_OPTIONS", "LESSOPEN", "GREETING", "A=B"]) {
+      await assert.rejects(h.host_run({ command: "true", env: { [bad]: "/tmp/x" } }), /doesn't set/, bad);
     }
-    await assert.rejects(h.host_run({ command: "true", env: { "A=B": "x" } }), /isn't a variable name/);
+    await assert.rejects(h.host_run({ command: "true", env: Object.fromEntries(["LANG", "TZ", "CI", "DEBUG", "TERM", "NO_COLOR", "FORCE_COLOR", "NODE_ENV", "VERBOSE"].map((k) => [k, "1"])) }), /at most 8/);
+    await assert.rejects(h.host_run({ command: "true", env: { LANG: "x".repeat(300) } }), /at most 256/);
+    // The card shows all of it: short, and no hidden or reordering characters.
+    await assert.rejects(h.host_run({ command: "echo " + "a".repeat(2001) }), /too long/);
+    await assert.rejects(h.host_run({ command: Array.from({ length: 31 }, (_, i) => `echo ${i}`).join("\n") }), /too long/);
+    for (const ch of ["\u202e", "\u200b", "\u0007", "\u2066", "\ufeff"]) {
+      await assert.rejects(h.host_run({ command: `echo a${ch}b` }), /invisible or control/, JSON.stringify(ch));
+    }
   } finally {
     for (const [k, v] of [["OPENAI_API_KEY", saved.a], ["SUPABASE_ANON_KEY", saved.b]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     await fs.rm(ws, { recursive: true, force: true });

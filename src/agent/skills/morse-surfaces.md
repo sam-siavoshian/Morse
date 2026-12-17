@@ -130,7 +130,12 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
     by its bare name in `permissions.commands` (`["ffmpeg"]`, never `"*"` or a path); Morse
     finds it on PATH. It runs in the feature's folder, or a `cwd` inside `permissions.paths`.
   - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy.
-    Install scripts don't run, so use packages that work without a build step.
+    Install scripts don't run, so use packages that work without a build step. List each
+    dependency by registry version (`"zod": "^3.23.0"`): no git, URL, file or `npm:` alias
+    dependencies, no lockfile, no overrides.
+  - The person sees every command, folder and package on the feature's card before it
+    deploys, and the backend refuses anything they didn't allow. A mod's preview can't
+    add more: deploy the feature with `backend_deploy_feature` first.
   - `"fs_local"`: read and write inside declared folders (`permissions.paths`) via `ctx.localFs`
 
 ## 7. Host commands and files (`host_run`, `host_read`, `host_write`)
@@ -138,7 +143,7 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
 Use `host_run`, `host_read`, and `host_write` to run terminal commands or read
 and write files outside your workspace when a task needs them. The person sees
 each exact command, and each file outside your workspace, and OKs it first
-(once per session for the same one), so ask for little, keep commands short and
+(a command every time, a file once per session), so ask for little, keep commands short and
 plain, and say why in your progress line first. A "no" is final for that thing.
 Keys and sign-ins (`~/.ssh`, `~/.aws`, keychains, ...) and Morse's own folder
 are refused even with an OK, and commands don't get Morse's keys or tokens.
