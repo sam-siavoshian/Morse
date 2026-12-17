@@ -33,7 +33,7 @@ const sh = (file, args) => { try { return execFileSync(file, args, { encoding: "
 
 if (!process.env.DISPLAY) { console.error("parts-demo: no DISPLAY. Start the desktop session first (docs/dev/testing.md)."); process.exit(2); }
 for (const bin of ["xdotool", "import"]) if (!sh("/bin/sh", ["-c", `command -v ${bin}`]).trim()) { console.error(`parts-demo: ${bin} is missing (docs/dev/testing.md)`); process.exit(2); }
-if (!existsSync(path.join(HERE, "ui", "parts.js"))) { console.error("parts-demo: app/ui isn't built: cd app && npm run build:ui"); process.exit(2); }
+if (!existsSync(path.join(HERE, "ui", "parts.js"))) { console.error("parts-demo: app/ui isn't built: cd app && bun run build:ui"); process.exit(2); }
 
 function chromiumPath() {
   const base = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), ".cache", "ms-playwright");

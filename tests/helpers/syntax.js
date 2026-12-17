@@ -1,4 +1,4 @@
-// `npm run check`: every JavaScript file in src, backend and app parses.
+// `bun run check`: every JavaScript file in src, backend and app parses.
 // This was CI's "Syntax check" job; there is no CI now, so it runs here, on
 // any OS (no find or xargs). Dependencies and build output are skipped.
 
