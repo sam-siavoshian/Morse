@@ -466,11 +466,21 @@ function runBridge(d = DEMOS[0], { focused = false } = {}) {
   class HTMLElement { focus(o) { focusCalls.push(o); } }
   class HTMLTextAreaElement extends HTMLElement {}
   Object.defineProperty(HTMLTextAreaElement.prototype, "value", { set() {}, get() { return ""; }, configurable: true });
+  const handlers = {};
+  const page = { controls: [], active: null, mutated: null };
   const ctx = {
-    document: { getElementById: () => ({ textContent: JSON.stringify(demoData(d)) }), querySelector: () => null, hasFocus: () => focused },
+    document: {
+      getElementById: () => ({ textContent: JSON.stringify(demoData(d)) }),
+      querySelector: () => null,
+      querySelectorAll: () => page.controls,
+      get activeElement() { return page.active; },
+      documentElement: {},
+      hasFocus: () => focused,
+    },
     navigator: { userAgent: "Mac" },
     matchMedia: () => ({ matches: false }),
-    addEventListener() {},
+    addEventListener: (type, fn) => { handlers[type] = fn; },
+    MutationObserver: class { constructor(fn) { page.mutated = fn; } observe() {} },
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
     clearTimeout: (t) => timers.delete(t),
     HTMLElement, HTMLTextAreaElement, Event: class {},
@@ -482,8 +492,16 @@ function runBridge(d = DEMOS[0], { focused = false } = {}) {
   const morse = ctx.window.morse;
   for (const ch of ["morse:open", "session.event", "morse:mods", "morse:hide"]) morse.on(ch, (p) => heard.push([ch, ch === "session.event" ? p.event : p]));
   const events = () => heard.filter(([ch]) => ch === "session.event").map(([, e]) => e);
-  return { morse, heard, events, tick, focusCalls, HTMLElement, clear: () => (heard.length = 0) };
+  const opens = () => heard.filter(([ch]) => ch === "morse:open").length;
+  return { morse, heard, events, opens, tick, focusCalls, HTMLElement, handlers, page, clear: () => (heard.length = 0) };
 }
+const control = (tagName, text = "") => {
+  const el = { tagName, textContent: text, attrs: new Set() };
+  el.hasAttribute = (k) => el.attrs.has(k);
+  el.toggleAttribute = (k, on) => (on ? el.attrs.add(k) : el.attrs.delete(k));
+  el.closest = () => (tagName === "BUTTON" ? el : null);
+  return el;
+};
 
 test("demo.js opens the overlay over the demo's app, builds the demo's request step by step, then shows the feature", () => {
   const d = DEMOS.find(x => x.id === "spotify");
@@ -495,7 +513,7 @@ test("demo.js opens the overlay over the demo's app, builds the demo's request s
   assert.deepEqual(JSON.parse(JSON.stringify(b.heard[1])), ["morse:mods", { mods: [] }]);
 
   b.clear();
-  b.morse.send("morse:submit", { text: `  ${d.request.toUpperCase()} ` });
+  b.morse.send("morse:submit", { text: d.request });
   b.tick(100);
   assert.equal(b.events().length, 0, "nothing before Morse starts");
   b.tick(60_000);
@@ -514,57 +532,76 @@ test("demo.js opens the overlay over the demo's app, builds the demo's request s
   ], "In Spotify, Server, Saved data");
 });
 
-test("demo.js answers any other request plainly, and Stop, Undo, Keep, Close and the features list do what they do in Morse", () => {
-  const d = DEMOS[0];
-  const b = runBridge(d);
+test("demo.js: Keep, Undo and Change answer as in Morse, then the demo plays again from the top", () => {
+  const b = runBridge(DEMOS[0]);
   b.morse.send("morse:ready");
-  b.clear();
-  b.morse.send("morse:submit", { text: "Make it purple" });
-  b.tick(5000);
-  const done = b.events().at(-1);
-  assert.equal(done.type, "done");
-  assert.match(done.summary, /^This is a demo, so it can only build what it shows\. Get Morse to build that in Zoom on your computer\.$/);
-  assert.ok(!b.events().some(e => e.type === "preview"), "it never pretends to build something else");
-
-  b.clear();
-  b.morse.send("morse:submit", { text: d.request });
-  b.tick(1700);
-  b.morse.send("morse:cancel");
-  b.tick(60_000);
-  assert.equal(b.events().at(-1).type, "cancelled", "Stop ends the build");
-  assert.ok(!b.events().some(e => e.type === "preview"));
-
-  b.clear();
-  b.morse.send("morse:undo");
-  b.tick(1000);
-  assert.equal(b.events().map(e => e.type).join(), "reverted");
 
   b.clear();
   b.morse.send("morse:keep");
   b.tick(700);
   assert.equal(b.events().map(e => e.type).join(), "kept", "Keep closes the overlay");
+  assert.equal(b.opens(), 0);
   b.tick(1200);
-  const mods = b.heard.filter(([ch]) => ch === "morse:mods").at(-1)[1].mods;
-  assert.equal(b.heard.filter(([ch]) => ch === "morse:open").length, 1, "then it opens again");
-  assert.deepEqual(JSON.parse(JSON.stringify(mods.map(m => [m.title, m.active]))), [[d.title, true]], "with the kept feature in its list");
+  assert.equal(b.opens(), 1, "then it opens again");
+  assert.ok(b.heard.filter(([ch]) => ch === "morse:mods").every(([, m]) => m.mods.length === 0), "nothing is kept between plays");
 
   b.clear();
-  b.morse.send("morse:mod", { action: "toggle", id: mods[0].id });
-  assert.equal(b.heard.at(-1)[1].mods[0].active, false);
-  b.morse.send("morse:mod", { action: "toggle", id: mods[0].id });
-  assert.equal(b.heard.at(-1)[1].mods[0].active, true);
-  b.morse.send("morse:mod", { action: "remove", id: mods[0].id });
-  assert.equal(b.heard.at(-1)[1].mods.length, 0);
+  b.morse.send("morse:undo");
+  b.tick(600);
+  assert.equal(b.events().map(e => e.type).join(), "reverted", "Undo says Undone.");
+  b.tick(1800);
+  assert.equal(b.opens(), 1);
 
+  // Change only changes the overlay, so demo.js hears the click itself.
   b.clear();
-  b.morse.send("morse:close");
-  assert.equal(b.heard[0][0], "morse:hide");
-  b.tick(900);
-  assert.equal(b.heard.at(-1)[0], "morse:mods");
-  assert.ok(b.heard.some(([ch]) => ch === "morse:open"), "Close hides it, then it opens again");
+  const change = control("BUTTON", "Change");
+  b.handlers.click({ isTrusted: true, target: change });
+  b.tick(1600);
+  assert.equal(b.opens(), 1, "Change shows what it asks, then plays again");
+  b.clear();
+  b.handlers.click({ isTrusted: true, target: control("BUTTON", "Model") });
+  b.handlers.click({ isTrusted: false, target: change });
+  b.tick(5000);
+  assert.equal(b.opens(), 0, "other buttons, and clicks a script makes, don't restart it");
 
-  for (const ch of ["morse:settings", "settings:set", "morse:size", "morse:drag", "morse:interactive"]) b.morse.send(ch, {});
+  // A press mid-build cancels the rest of the build.
+  b.morse.send("morse:submit");
+  b.tick(1000);
+  b.morse.send("morse:undo");
+  b.clear();
+  b.tick(60_000);
+  assert.ok(!b.events().some(e => e.type === "preview"), "the old build doesn't finish over the new play");
+
+  // Nothing else does anything.
+  b.clear();
+  for (const ch of ["morse:cancel", "morse:close", "morse:mod", "morse:settings", "settings:set", "morse:size", "morse:drag", "morse:interactive"]) b.morse.send(ch, { action: "remove", id: "x" });
+  b.tick(10_000);
+  assert.equal(b.heard.length, 0);
   return b.morse.invoke("anything").then(() => assert.fail("invoke answers nothing"), (e) => assert.match(e.message, /demo/));
+});
+
+test("demo.js leaves only Keep, Change and Undo working: every other control is inert, and only their keys work", () => {
+  const b = runBridge(DEMOS[0]);
+  const [keep, change, undo, model, close, box, send] = [["BUTTON", "Keep ⏎"], ["BUTTON", "Change"], ["BUTTON", "Undo"], ["BUTTON", "GPT-6.2 Sol"], ["BUTTON", ""], ["TEXTAREA"], ["BUTTON", ""]].map(([t, x]) => control(t, x));
+  b.page.controls = [keep, change, undo, model, close, box, send];
+  b.page.mutated();
+  assert.deepEqual([keep, change, undo].map(c => c.hasAttribute("inert")), [false, false, false]);
+  assert.deepEqual([model, close, box, send].map(c => c.hasAttribute("inert")), [true, true, true, true]);
+
+  const press = (key, active = null, isTrusted = true) => {
+    b.page.active = active;
+    let blocked = false;
+    b.handlers.keydown({ key, isTrusted, preventDefault() { blocked = true; }, stopImmediatePropagation() {} });
+    return blocked;
+  };
+  assert.equal(press("Escape"), true, "Esc doesn't close it");
+  assert.equal(press("a"), true);
+  assert.equal(press("Enter"), true, "Enter on nothing doesn't Keep");
+  assert.equal(press("Tab"), false);
+  assert.equal(press("Enter", undo), false);
+  assert.equal(press(" ", keep), false);
+  assert.equal(press("Enter", model), true);
+  assert.equal(press("x", null, false), false, "the demo's own typing goes through");
 });
 
 test("demo.js doesn't pull the page to a demo: the overlay's focus only moves once someone uses it", () => {
