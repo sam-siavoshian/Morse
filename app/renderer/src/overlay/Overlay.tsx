@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type Poi
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
+import { useGrowToFit } from "../lib/grow";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
 import { ideasFor, placeholderAt } from "./ideas";
 import { chosenModel, initial, lowOnCredits, reduce, type Mod, type ModelInfo, type ModPart, type Permission, type State } from "./model";
@@ -280,6 +281,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const usual = s.changing ? "What should change?" : `Add a feature to ${appName(s)}`;
   // While the box is empty, the placeholder types ideas for this app; Tab takes the one shown.
   const shown = useIdeaPlaceholder(usual, s.target.name, !s.changing && !s.offline && !text);
+  useGrowToFit(prompt, text, shown.text);
   const send = () => {
     const t = text.trim();
     if (!t || s.offline) return;
@@ -770,8 +772,13 @@ function useReportSize(open: boolean) {
 /**
  * The overlay window covers the whole app it was opened over and lets every
  * click through to it, except where Morse draws: over the panel (or a menu or
- * dialog it opened) the window takes the pointer. The shell forwards pointer
- * moves while it ignores them, so this sees where the pointer is.
+ * dialog it opened) the window takes the pointer. While the window lets clicks
+ * through, the host still tells the page where the pointer is: it dispatches
+ * mousemove (and mouseout as the pointer leaves) into the page itself
+ * (docs/dev/native-host.md). Those events aren't trusted, come with no pointer
+ * events, and may not be aimed at the element under the pointer, so this
+ * listens to mouse events and, for an untrusted one, looks up what is under
+ * the pointer itself.
  */
 function useClickThrough() {
   const on = useRef(false);
@@ -781,15 +788,17 @@ function useClickThrough() {
     morse.send("morse:interactive", { on: next });
   }, []);
   useEffect(() => {
-    const move = (e: PointerEvent) => {
-      const el = e.target instanceof Element ? e.target : null;
+    const move = (e: MouseEvent) => {
+      const at = e.isTrusted ? e.target : document.elementFromPoint(e.clientX, e.clientY);
+      const el = at instanceof Element ? at : null;
       const through = !el || el === document.documentElement || el === document.body || el.id === "root" || el.hasAttribute("data-passthrough");
       set(!through);
     };
-    const leave = () => set(false);
-    document.addEventListener("pointermove", move);
-    document.documentElement.addEventListener("pointerleave", leave);
-    return () => { document.removeEventListener("pointermove", move); document.documentElement.removeEventListener("pointerleave", leave); };
+    // Out of the window altogether: nothing is under the pointer.
+    const out = (e: MouseEvent) => { if (!e.relatedTarget) set(false); };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseout", out);
+    return () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseout", out); };
   }, [set]);
 }
 

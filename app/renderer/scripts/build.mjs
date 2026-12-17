@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds the overlay and the Morse window into app/ui, one page at a time (so
 // each is a single script and stylesheet), then keeps only the files the
-// shell serves (three per page). Run from app/: `npm run build:ui` (fetches the kit first).
+// shell serves (three per page). Run from app/: `bun run build:ui` (fetches the kit first).
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";

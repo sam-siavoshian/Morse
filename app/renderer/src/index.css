@@ -6,11 +6,20 @@
 
 /* The overlay is a transparent window drawn over another app: its page has no
    ground of its own (the kit's page ground and grain are for app windows).
-   This is the one rule Morse adds; the kit lacks a "no page ground" switch
-   (app/README.md, "Kit variants Morse would add"). */
+   The kit lacks a "no page ground" switch (app/README.md, "Kit variants Morse
+   would add"). */
 html:has(> body[data-page="overlay"]),
 body[data-page="overlay"],
 html:has(> body[data-page="parts"]),
 body[data-page="parts"] {
   background: none;
+}
+
+/* The parts page doesn't scroll: each part sits at the rectangle the shell
+   gives it. The kit's #root clips (overflow: clip hidden), which makes it a
+   scroll container; WebKit then lifts a part's FloatingBar (dock "sticky",
+   bottom-4) to the top of its rectangle, where Chromium keeps it at the foot.
+   The kit lacks an in-place dock for a bar its parent places. */
+body[data-page="parts"] > #root {
+  overflow: visible;
 }
