@@ -116,6 +116,19 @@ export function buildCtx({ id, limits, call, emitLog, signal, db }) {
     capabilities: {
       transcribe: (audio, opts = {}) => { const ab = toAb(audio); return call("transcribe", { audio: ab, opts }, [ab]); },
     },
+    // Manifest-declared local power (only works when declared in feature.json permissions.capabilities).
+    exec: (command, args = [], opts = {}) => call("exec", { command: String(command), args: Array.isArray(args) ? args.map(String) : [], opts }),
+    localFs: {
+      read: (filePath, encoding = "utf8") => call("fs.read", { path: String(filePath), encoding }),
+      write: (filePath, data) => call("fs.write", { path: String(filePath), data: typeof data === "string" ? data : Buffer.from(data).toString("base64"), encoding: typeof data === "string" ? "utf8" : "base64" }),
+      list: (dirPath) => parsed(call("fs.list", { path: String(dirPath) })),
+    },
+    ws: {
+      open: (url, opts = {}) => call("ws.open", { url: String(url), opts }),
+      send: (socketId, data) => call("ws.send", { id: String(socketId), data: typeof data === "string" ? data : JSON.stringify(data) }),
+      recv: (socketId, opts = {}) => parsed(call("ws.recv", { id: String(socketId), timeoutMs: opts.timeoutMs })),
+      close: (socketId) => call("ws.close", { id: String(socketId) }),
+    },
   };
 }
 

@@ -22,7 +22,13 @@ function data(label, value, max = 400) {
 const inline = (label, value, max) => data(label, value, max).replace(/\n/g, " ");
 
 function adapterLines(caps = {}) {
-  const what = { web: "web: CSS and JS in the app's renderer", native: "native: hook or replace functions in the process (Frida)", ui: "ui: the accessibility tree, and overlays Morse draws over the window" };
+  const what = {
+    web: "web: CSS and JS in the app's renderer",
+    native: "native: hook or replace functions in the process (Frida)",
+    ui: "ui: the accessibility tree, and overlays Morse draws over the window",
+    ...(caps.os ? { os: "os: Apple Events/COM scripting, document import, virtual MIDI/mic and unnamed controls" } : {}),
+    ...(caps.audio ? { audio: "audio: playback filter (render hook or muted tap replay) and virtual microphone" } : {}),
+  };
   return Object.keys(what).map((k) => {
     const c = caps[k];
     const state = !c ? "unknown" : c.ok ? "available" : `not available${c.reason ? ` (${c.reason})` : ""}`;
@@ -36,7 +42,7 @@ function clientGuide(target) {
   const webOk = target.capabilities?.web?.ok !== false && /(electron|cef|browser|tauri|chrom|webview)/.test(kind);
   const web = `- **web part** \`{ kind:"web", css?, js? }\`. The JS is the body of a function that receives Morse's kit as its parameter \`morse\` (there is no global \`morse\` in the page); everything it creates through the kit is removed on revert. It calls your backend with \`morse.backend("<id>").get(path)\`, \`.post(path, json)\` or \`.call(path, init)\`, each resolving \`{ ok, status, contentType, body }\`: a JSON reply's \`body\` is already the parsed value (do not \`JSON.parse\` it), a text reply a string, anything else a \`Uint8Array\`; the request goes through Morse, so the page never holds a token and its CSP does not apply. It receives \`ctx.push\` events by long-polling \`get("/_morse/events?since=<next>&wait=25000")\`, as \`.reference/send-later/client.js\` does. The kit: \`morse.el(tag, props, ...children)\`, \`css(text)\`, \`cssDeep(text)\`, \`on(target, type, fn)\`, \`watch(selector, fn)\` (each matching element, now and later), \`observe(target, fn, init)\`, \`setTimeout\`, \`setInterval\`, \`raf\`, \`$\`, \`$$\`, \`$deep\`, \`$$deep\`, \`cleanup(fn)\` and \`backend(id)\`. Only what goes through the kit is undone on revert: a plain \`addEventListener\`, \`MutationObserver\`, timer or element you add yourself keeps running after Undo unless you register its removal with \`morse.cleanup(fn)\`. Find the view with \`web_inspect\` and where its data comes from with \`web_modules\`, then feed that. To let the kept feature act on the program's other tabs (list them, reopen saved ones), declare \`program:["tabs.list","tabs.open","tabs.close","tabs.focus"]\` on the web part and use \`morse.program.tabs\`; read ${skillRef("morse-program")}.`;
   const native = `- **native part** \`{ kind:"native", target, action }\`: read the native skill, ${skillRef("morse-native")}, first and follow its recipe one step at a time: find the function (\`native_find_function\` by a string or name), read it (\`native_function_code\`), target it (\`native_resolve\`), observe it with a one-line hook, trigger it yourself (\`ui_act\`) and confirm with \`native_events\` (\`hits\`), then read values through the app's own functions (\`morse.call\`), add \`morse.backend("<id>")\` (backend skill §8) and preview. Keep injected code small: a wrong native call crashes the app.`;
-  const ui = `- **ui part** \`{ kind:"ui", overlay:{ anchor?, elements:[…] } }\`: an overlay Morse draws over the app's window (buttons, panels, text, toggles, self-updating \`timer\`s), placed using \`ui_tree\`; only \`screenshot\` shows it. \`ui_act\` presses, fills or focuses the app's own controls. This works on any app.`;
+  const ui = `- **ui part** \`{ kind:"ui", overlay:{ anchor?, elements:[…] } }\`: an overlay Morse draws over the app's window (buttons, panels, text, toggles, self-updating \`timer\`s), or an interactive HTML/CSS/JS web view (\`mode:"web"\`, \`interactive:true\`, with \`window.morse.backend\`/\`ui\`/\`os\`/\`audio\`), placed using \`ui_tree\`; only \`screenshot\` shows it. \`ui_act\` presses, fills or focuses the app's own controls. This works on any app.`;
   return webOk ? `${web}\n${native}\n${ui}` : `${native}\n${ui}\n${web} (only if a renderer turns out to be reachable)`;
 }
 
@@ -48,6 +54,10 @@ export function buildBriefing({ target = {}, dossier = null, mods = [] } = {}) {
   const runtimes = Array.isArray(target.runtimes) && target.runtimes.length
     ? target.runtimes.map((r) => (r?.version ? `${r.type} ${r.version}` : r?.type || String(r))).join(", ")
     : "unknown";
+
+  const surfaceBlock = Array.isArray(dossier?.surfaces) && dossier.surfaces.length
+    ? `\nSurfaces mapped for this app:\n${data("surfaces", dossier.surfaces.slice(0, 24).map((s) => `- [${s.reach}] ${s.kind}: ${(s.verbs || []).join(", ")}`).join("\n"), 1600)}\n`
+    : "";
 
   return `# You are working inside Morse
 
@@ -66,12 +76,13 @@ You work within Morse, not on your own. Deliver what the person asked, end to en
 - **The app's own parts first.** Find where the app gets its data (\`web_modules\`) and feed its own components; draw a lookalike only when that is proven impossible.
 - **Make the data the app lacks**: transcribe its sound, call a service with a saved key (\`target_info\`), not a lookup that often finds nothing.
 - **The hard, correct route before the easy one.** Fall back only once the real route is shown impossible, and say what you tried.
+- **Try the write.** Do not stop early or refuse a class of app or edit before attempting it. If an inside attach fails, keep going through the next surface in the dossier (read ${skillRef("morse-surfaces")}).
 
 ## Your tools
 
 - **What REA learned**: REA studied the app (modules, IPC, symbols, strings, functions). Its findings are the dossier below, and the native code tools read the binary through it.
-- **Morse's tools**: the app (\`target_info\`, \`dossier\`), the adapters (\`web_inspect\`, \`web_modules\`, \`web_eval\`, \`native_inspect\`, \`native_hook\`, \`native_find_function\`, \`native_function_code\`, \`native_resolve\`, \`native_call\`, \`native_events\`, \`ui_tree\`, \`ui_act\`, \`screenshot\`), the Morse Backend (\`backend_deploy_feature\`, \`backend_call\`, \`backend_logs\`), the change (\`mod_preview\`, \`mod_revert\`, \`mod_save\`), and the person (\`plan\`, \`report\`, \`ask_user\`).
-- **File tools** for your workspace (\`workspace_list\`, \`workspace_read\`, \`workspace_write\`): write feature folders and notes there.
+- **Morse's tools**: the app (\`target_info\`, \`dossier\`), the adapters (\`web_inspect\`, \`web_modules\`, \`web_eval\`, \`native_inspect\`, \`native_hook\`, \`native_find_function\`, \`native_function_code\`, \`native_resolve\`, \`native_call\`, \`native_events\`, \`ui_tree\`, \`ui_act\`, \`os_act\`, \`screenshot\`), the Morse Backend (\`backend_deploy_feature\`, \`backend_call\`, \`backend_logs\`), the change (\`mod_preview\`, \`mod_revert\`, \`mod_save\`), and the person (\`plan\`, \`report\`, \`ask_user\`).
+- **Host & file tools**: \`host_run\`, \`host_read\`, \`host_write\` run commands and read or write files anywhere on this computer; \`workspace_list\`, \`workspace_read\`, \`workspace_write\` keep feature folders and notes inside your session workspace.
 
 ## This app
 
@@ -83,7 +94,7 @@ ${adapterLines(target.capabilities)}
 
 What REA learned about it:
 ${data("dossier summary", dossier?.summary, 4000)}
-
+${surfaceBlock}
 Mods already saved for this app:
 ${modLines}
 

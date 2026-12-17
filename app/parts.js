@@ -88,7 +88,7 @@ export function shapeFrom(rects, bounds, pad = PARTS_PAD) {
 // onAdjust({ id, offset? , timer? }) -> Promise (the service's ui.adjust);
 // cursor() -> { x, y } the OS pointer in DIPs; every(fn, ms) -> stop.
 export function createPartsLayer({
-  BrowserWindow, screen, preload, url, onClick, onAdjust = async () => {}, platform = process.platform, log = () => {},
+  BrowserWindow, screen, preload, url, onClick, onAdjust = async () => {}, onBridge = async () => ({ ok: false, error: "no bridge" }), platform = process.platform, log = () => {},
   cursor = () => screen.getCursorScreenPoint(), every = (fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }, now = () => Date.now(),
 }) {
   const shown = new Map();   // overlay id -> payload
@@ -137,8 +137,9 @@ export function createPartsLayer({
       webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false, backgroundThrottling: false },
     });
     win.removeMenu?.();
-    win.setAlwaysOnTop(true, "floating");
-    win.setVisibleOnAllWorkspaces?.(true);
+    win.setAlwaysOnTop(true, platform === "darwin" ? "screen-saver" : "floating");
+    win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+    win.on("blur", () => { try { win.setFocusable?.(false); } catch {} });
     w = { win, ready: false, pending: null, ids: new Set() };
     windows.set(key, w);
     win.webContents.once("did-finish-load", () => { w.ready = true; if (w.pending) send(w, w.pending); });
@@ -223,6 +224,23 @@ export function createPartsLayer({
       if (!w || !Array.isArray(rects) || platform === "darwin" || typeof w.win.setShape !== "function") return;
       const shape = shapeFrom(rects, w.win.getBounds());
       if (shape.length) w.win.setShape(shape);
+    },
+    // Opt-in keyboard focus for interactive web overlays (inputs, search bars,
+    // command palettes): stays non-focusable until requested and drops back on blur.
+    focus(sender, { id, on } = {}) {
+      const w = owner(sender, id) || [...windows.values()].find((x) => !x.win.isDestroyed() && x.win.webContents === sender);
+      if (!w) return;
+      try {
+        w.win.setFocusable?.(!!on);
+        if (on) w.win.focus?.();
+        else w.win.blur?.();
+      } catch {}
+    },
+    // Interactive web overlay bridge call -> service ui.bridge.
+    async bridge(sender, { id, req } = {}) {
+      if (!owner(sender, id)) return { ok: false, error: "overlay not owned by this window" };
+      try { return await onBridge({ id, req: req && typeof req === "object" ? req : {} }); }
+      catch (e) { return { ok: false, error: e?.message || String(e) }; }
     },
     isPartsWindow: (sender) => [...windows.values()].some((x) => !x.win.isDestroyed() && x.win.webContents === sender),
     windows: () => [...windows.values()].map((x) => x.win),

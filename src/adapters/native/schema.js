@@ -16,9 +16,13 @@
 
 import { parsePattern } from "./sigscan.js";
 
-export const TARGET_KINDS = ["export", "signature", "offset"];
-export const ACTION_KINDS = ["observe", "replace", "advanced", "call"];
+export const TARGET_KINDS = ["export", "signature", "offset", "method"];
+export const METHOD_RUNTIMES = ["objc", "swift", "jvm", "clr", "qt", "dart"];
+export const ACTION_KINDS = ["observe", "replace", "advanced", "call", "webview"];
+export const WEBVIEW_ENGINES = ["auto", "webview2", "wkwebview", "webkit2gtk"];
 export const CALL_THREADS = ["any", "main"];
+
+const MANAGED_METHOD_RUNTIMES = new Set(["objc", "swift", "jvm", "clr", "qt"]);
 
 const HEX = /^0x[0-9a-fA-F]+$/;
 // The types Frida's NativeFunction / NativeCallback accept.
@@ -33,13 +37,25 @@ export function validateNativePart(part) {
   if (part.kind !== "native") bad(`native part kind must be "native", got ${JSON.stringify(part.kind)}`);
 
   const t = part.target;
-  const advanced = part.action && part.action.kind === "advanced";
-  if (t == null && advanced) { /* optional for advanced */ }
+  const targetOptional = part.action && (part.action.kind === "advanced" || part.action.kind === "webview");
+  if (t == null && targetOptional) { /* optional for advanced / webview */ }
   else if (!t || typeof t !== "object") bad("native part needs a target");
   else if (!TARGET_KINDS.includes(t.kind)) bad(`target.kind must be one of ${TARGET_KINDS.join(", ")}`);
   else {
     if (t.kind === "export") { if (!t.symbol || typeof t.symbol !== "string") bad("export target needs target.symbol"); }
-    else {
+    else if (t.kind === "method") {
+      if (!METHOD_RUNTIMES.includes(t.runtime)) bad(`method target needs target.runtime, one of ${METHOD_RUNTIMES.join(", ")}`);
+      else if (t.runtime === "dart") {
+        const hasOff = Number.isInteger(t.offset) || (typeof t.offset === "string" && HEX.test(t.offset));
+        const hasSym = (typeof t.symbol === "string" && t.symbol) || (typeof t.method === "string" && t.method);
+        if (!hasOff && !hasSym) bad("dart method target needs target.offset (integer or 0x-hex) or target.method/symbol");
+      } else {
+        if (!t.class || typeof t.class !== "string") bad("method target needs target.class");
+        if (!t.method || typeof t.method !== "string") bad("method target needs target.method");
+      }
+      if (t.signature != null && typeof t.signature !== "string") bad("method target.signature must be a string");
+      if (t.module != null && typeof t.module !== "string") bad("method target.module must be a string");
+    } else {
       if (!t.module || typeof t.module !== "string") bad("target.module (a loaded module name) is required");
       if (t.kind === "signature") {
         if (!t.pattern || typeof t.pattern !== "string") bad("signature target needs target.pattern");
@@ -52,6 +68,7 @@ export function validateNativePart(part) {
     }
   }
 
+  const managedMethod = t?.kind === "method" && MANAGED_METHOD_RUNTIMES.has(t.runtime);
   const a = part.action;
   if (!a || typeof a !== "object") bad("native part needs an action");
   else if (!ACTION_KINDS.includes(a.kind)) bad(`action.kind must be one of ${ACTION_KINDS.join(", ")}`);
@@ -60,12 +77,25 @@ export function validateNativePart(part) {
     for (const k of ["onEnter", "onLeave"]) if (a[k] != null && typeof a[k] !== "string") bad(`action.${k} must be a string of agent JS`);
   } else if (a.kind === "replace") {
     if (typeof a.body !== "string" || !a.body.trim()) bad("replace action needs a body (NativeCallback JS)");
-    if (!NATIVE_TYPES.includes(a.retType)) bad(`replace action needs retType, one of ${NATIVE_TYPES.join(", ")}`);
-    if (!Array.isArray(a.argTypes) || !a.argTypes.every(x => NATIVE_TYPES.includes(x) && x !== "void")) bad("replace action needs argTypes: an array (possibly empty) of native types");
+    if (!managedMethod || a.retType != null) {
+      if (!NATIVE_TYPES.includes(a.retType)) bad(`replace action needs retType, one of ${NATIVE_TYPES.join(", ")}`);
+    }
+    if (!managedMethod || a.argTypes != null) {
+      if (!Array.isArray(a.argTypes) || !a.argTypes.every(x => NATIVE_TYPES.includes(x) && x !== "void")) bad("replace action needs argTypes: an array (possibly empty) of native types");
+    }
   } else if (a.kind === "call") {
-    validateCall(a, "action", bad, { top: true });
+    if (managedMethod && a.argTypes == null) {
+      if (a.args != null && !Array.isArray(a.args)) bad("action.args must be an array");
+    } else {
+      validateCall(a, "action", bad, { top: true });
+    }
   } else if (a.kind === "advanced") {
     if (typeof a.script !== "string" || !a.script.trim()) bad("advanced action needs a script (instrumentation body that returns a cleanup function)");
+  } else if (a.kind === "webview") {
+    if (!a.css && !a.js) bad("webview action needs css and/or js");
+    if (a.css != null && typeof a.css !== "string") bad("webview action css must be a string");
+    if (a.js != null && typeof a.js !== "string") bad("webview action js must be a string");
+    if (a.engine != null && !WEBVIEW_ENGINES.includes(a.engine)) bad(`webview action engine must be one of ${WEBVIEW_ENGINES.join(", ")}`);
   }
 
   return { ok: errors.length === 0, errors };

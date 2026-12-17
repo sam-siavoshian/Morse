@@ -25,7 +25,7 @@ test("cli: help and version without a daemon", async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "morse-cli-"));
   const env = { MORSE_HOME: home };
   const v = await run(["--version"], env);
-  assert.match(v.out, /morse 2\.0\.5/);
+  assert.match(v.out, /morse 2\.0\.6/);
   const h = await run(["--help"], env);
   assert.match(h.out, /the universal shortcut/);
   assert.match(h.out, /morse do/);

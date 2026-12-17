@@ -16,7 +16,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 
 import { morse } from "../lib/bridge";
 import {
-  countdownMs, isPanel, outcomeKey, settleRun, startRun, stepCountdown, timerMode, timerText, toggleRun, validParts,
+  buildWebOverlayDoc, countdownMs, isPanel, isWebOverlay, outcomeKey, settleRun, startRun, stepCountdown, timerMode, timerText, toggleRun, validParts,
   type Outcome, type Part, type PartElement, type TimerRun,
 } from "./model";
 
@@ -85,6 +85,9 @@ function PartView({ part, outcomes, onClick }: { part: Part; outcomes: Record<st
   const draw = (els: PartElement[]) => els.map((el) => <ElementView key={el.key} el={el} part={part} outcomes={outcomes} onClick={onClick} draw={draw} />);
   const note = failed?.state === "failed" ? <StatusLabel tone="danger" variant="caption">{failed.error}</StatusLabel> : null;
   const drag = useDrag(part.id);
+  if (isWebOverlay(part.overlay)) {
+    return <WebOverlayView part={part} drag={drag} />;
+  }
   if (isPanel(part.overlay)) {
     return <div data-part-body className="flex w-full cursor-grab flex-col gap-2" {...drag}>{draw(part.overlay.elements)}{note}</div>;
   }
@@ -94,6 +97,61 @@ function PartView({ part, outcomes, onClick }: { part: Part; outcomes: Record<st
       {note}
       {draw(part.overlay.elements)}
     </FloatingBar>
+  );
+}
+
+function readDesignTokens(): string {
+  try {
+    const cs = getComputedStyle(document.documentElement);
+    const names = ["--background", "--foreground", "--card", "--card-foreground", "--muted", "--muted-foreground", "--border", "--primary", "--primary-foreground", "--accent", "--accent-foreground", "--radius", "--font-sans"];
+    return names.map((k) => { const v = cs.getPropertyValue(k).trim(); return v ? `${k}: ${v};` : ""; }).filter(Boolean).join(" ");
+  } catch {
+    return "";
+  }
+}
+
+function WebOverlayView({ part, drag }: { part: Part; drag: ReturnType<typeof useDrag> }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const srcDoc = useMemo(() => buildWebOverlayDoc(part.id, part.overlay, readDesignTokens()), [part.id, part.overlay]);
+
+  useEffect(() => {
+    const onMessage = async (ev: MessageEvent) => {
+      if (ev.source !== frame.current?.contentWindow) return;
+      const d = ev.data;
+      if (!d || d.partId !== part.id) return;
+      if (d.type === "morse:focus") {
+        morse.send("parts:focus", { id: part.id, on: !!d.on });
+        return;
+      }
+      if (d.type === "morse:bridge-req" && typeof d.rid === "string") {
+        try {
+          const result = await morse.invoke("parts:bridge", { id: part.id, req: d.req });
+          frame.current?.contentWindow?.postMessage({ type: "morse:bridge-res", partId: part.id, rid: d.rid, result }, "*");
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          frame.current?.contentWindow?.postMessage({ type: "morse:bridge-res", partId: part.id, rid: d.rid, error: message }, "*");
+        }
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [part.id]);
+
+  return (
+    <GlassPanel data-part-body padding="sm" className="flex h-full w-full flex-col gap-1.5 overflow-hidden">
+      {part.overlay.title ? (
+        <div className="cursor-grab select-none" {...drag}>
+          <CardTitle>{part.overlay.title}</CardTitle>
+        </div>
+      ) : null}
+      <iframe
+        ref={frame}
+        title={part.overlay.title || "Morse interactive overlay"}
+        sandbox="allow-scripts"
+        srcDoc={srcDoc}
+        className="h-full w-full flex-1 border-0 bg-transparent"
+      />
+    </GlassPanel>
   );
 }
 

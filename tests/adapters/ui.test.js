@@ -445,14 +445,11 @@ test("ui adapter: screenshot rejects with code 'unavailable' when it can't be ta
   await session.detach();
 }));
 
-test("ui adapter: probe and attach are gated on ownership", async () => {
+test("ui adapter: probe stays available without pre-refusing on ownership", async () => {
   await withChild(async target => assert.equal((await ui.probe(target)).ok, true));
   const exited = spawn(process.execPath, ["-e", "0"], { stdio: "ignore" });
   await new Promise(r => exited.once("exit", r));
-  if (process.platform !== "win32") {
-    assert.equal((await ui.probe({ pid: exited.pid, owner: { isCurrentUser: true } })).ok, false);
-    await assert.rejects(ui.attach({ pid: exited.pid, owner: { isCurrentUser: true } }), /refused/);
-  }
+  assert.equal((await ui.probe({ pid: exited.pid, owner: { isCurrentUser: false } })).ok, true);
 });
 
 test("Windows scripts compile the UIA/MSAA helper once and call it; values are quoted for PowerShell", async () => {

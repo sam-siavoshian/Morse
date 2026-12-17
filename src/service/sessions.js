@@ -31,6 +31,7 @@ import { RpcError, RPC } from "./errors.js";
 import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/index.js";
 import { normalisePlan } from "../agent/tools.js";
 import { partIndexOf } from "../mods/apply.js";
+import { adapterForPart } from "../mods/schema.js";
 import { amendOverlayPart } from "../adapters/ui/overlay.js";
 import { grants, vault, redactKeys } from "../keys/index.js";
 import { keyLabel } from "../keys/providers.js";
@@ -58,7 +59,7 @@ export async function featureAsks(dir) {
   };
 }
 
-const ADAPTER_FOR = { web: "web", native: "native", ui: "ui" };
+const ADAPTER_FOR = { web: "web", native: "native", ui: "ui", os: "os", audio: "audio" };
 const MAX_REQUEST = 4000;
 
 // Plain words for the overlay, by tool. null: the tool shows itself another way
@@ -73,6 +74,10 @@ const TOOL_LABELS = {
   native_hook: "Watching what the app does",
   ui_tree: "Reading the app's controls",
   ui_act: "Using the app's controls",
+  os_act: "Using an outside app surface",
+  host_run: "Running a command",
+  host_read: "Reading a file",
+  host_write: "Writing a file",
   screenshot: "Looking at the screen",
   backend_deploy_feature: "Setting up the Morse Backend",
   backend_call: "Testing the Morse Backend",
@@ -435,6 +440,8 @@ class Session {
     const web = async () => { live(); return this.adapter("web"); };
     const native = async () => { live(); return this.adapter("native"); };
     const ui = async () => { live(); return this.adapter("ui"); };
+    const osSess = async () => { live(); return this.adapter("os"); };
+    const audioSess = async () => { live(); return this.adapter("audio"); };
     const track = (sess, res) => { if (res?.handle) this._probes.push({ sess, handle: res.handle }); return res; };
 
     return {
@@ -466,9 +473,19 @@ class Session {
         },
         ui: {
           tree: async (q = {}) => uiTree(await ui(), q),
-          act: async ({ kind, path: where, value } = {}) => {
+          act: async ({ kind, path: where, identifier, position, axAction, value } = {}) => {
             const s = await ui();
-            return track(s, await s.apply({ kind: "ui", automation: { kind, path: where, ...(value !== undefined && { value }) } }));
+            return track(s, await s.apply({
+              kind: "ui",
+              automation: {
+                kind,
+                ...(where !== undefined && { path: where }),
+                ...(identifier !== undefined && { identifier }),
+                ...(position !== undefined && { position }),
+                ...(axAction !== undefined && { axAction }),
+                ...(value !== undefined && { value }),
+              },
+            }));
           },
           // The page itself when the web adapter is attached (a real capture);
           // otherwise the ui adapter, which says why when it can't.
@@ -477,6 +494,14 @@ class Session {
             try { return await s.inspect({ what: "screenshot" }); }
             catch (e) { throw new RpcError(e?.reason || e?.message || "No screenshot is available for this app", RPC.unsupported); }
           },
+        },
+        os: {
+          act: async (spec = {}) => { const s = await osSess(); return track(s, await s.apply({ kind: "os", ...spec })); },
+          inspect: async (q = {}) => (await osSess()).inspect(q),
+        },
+        audio: {
+          apply: async (part = {}) => { const s = await audioSess(); return track(s, await s.apply({ kind: "audio", ...part })); },
+          inspect: async (q = {}) => (await audioSess()).inspect(q),
         },
       },
       mods: {
@@ -553,7 +578,7 @@ class Session {
   async sessionsFor(parts) {
     const out = {};
     for (const part of parts || []) {
-      const name = ADAPTER_FOR[part?.kind];
+      const name = (part && adapterForPart(part)) || ADAPTER_FOR[part?.kind];
       if (name && !out[name]) out[name] = await this.adapter(name);
     }
     return out;

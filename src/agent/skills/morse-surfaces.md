@@ -1,0 +1,137 @@
+# Ways into an app (the surface map)
+
+Every app has more than one place a change can land. The dossier includes a
+`surfaces` list (`dossier({ section: "surfaces" })`), split into **inside**
+(after attach succeeds) and **outside** (doors the app already accepts without
+entering its process).
+
+Never stop before trying a write. If an inside attach fails (for example, macOS
+rejects Frida on a hardened binary), move straight to the outside surfaces.
+
+## 1. System web views (`via: "webview"`)
+
+For Tauri, WebView2, WKWebView, and WebKitGTK, write a normal `web` part with
+`via: "webview"`:
+
+```json
+{ "kind": "web", "via": "webview", "css": "...", "js": "..." }
+```
+
+Morse runs the same kit (`morse.el`, `morse.css`, `morse.watch`, `morse.backend`,
+`morse.cleanup`) through the view's own script API after native attach succeeds.
+
+## 2. Runtime method hooks (`target.kind = "method"`)
+
+Instead of raw addresses on managed or toolkit apps, target the runtime's own
+method on a `native` part:
+
+```json
+{
+  "kind": "native",
+  "target": {
+    "kind": "method",
+    "runtime": "objc",
+    "class": "NSApplication",
+    "method": "- sendEvent:"
+  },
+  "action": { "kind": "observe", "onEnter": "emit({ seen: true });" }
+}
+```
+
+Supported `runtime` values:
+- `objc` / `swift`: ObjC class + selector (`- foo:` or `+ bar`).
+- `jvm`: Java class (`com.example.App`) + method name (+ optional overload signature).
+- `qt`: Qt class + slot/method name (resolved via QMetaObject / C++ symbol).
+- `dart`: Flutter/Dart module (`libapp.so` / `App`) + `offset` (or symbol).
+- `clr`: Mono/Unity class + method (and CoreCLR once resolved).
+
+## 3. Sound on the way out and virtual mic (`kind: "audio"`)
+
+To change what an app plays to the speakers (gain, EQ, mute ranges, pitch) or
+feed processed audio into a virtual microphone for a call app, use an `audio`
+part:
+
+```json
+{
+  "kind": "audio",
+  "where": "auto",
+  "device": "playback",
+  "filter": { "gain": 0.5 }
+}
+```
+
+- `where: "inside"` hooks the app's audio render callback when attach works.
+- `where: "outside"` mutes the app's system audio tap (macOS 14.2+ CoreAudio
+  process tap, Linux PipeWire/PulseAudio, Windows WASAPI) and plays back the
+  filtered audio.
+- `where: "auto"` tries inside when attached and uses the outside playback
+  filter otherwise.
+- `device: "mic"` publishes a virtual microphone input with locally processed
+  audio that the person selects in their call app.
+
+## 4. Outside surfaces (`kind: "os"` and `os_act`)
+
+When the process lock holds, write through the surfaces the app already accepts:
+
+- **Scripting (`surface: "scripting"`)**: run Apple Events (`osascript`, AppleScript
+  or JXA) on macOS or COM automation on Windows for operations in the app's
+  dictionary. Use `verb: "dictionary"` to read a macOS app's `.sdef`, or
+  `verb: "run"` to send an event.
+- **Document (`surface: "document"`)**: write or patch a file the app imports
+  (such as `.fcpxml`, `.mid`, `.json`) with automatic backup for revert, and open
+  or import it into the app (`verb: "import"` or `"write"`). Always attempt the
+  import even if a library is already open.
+- **Device (`surface: "device"`)**:
+  - `verb: "midi-send"`: publish a virtual MIDI source (e.g. for Logic or
+    Ableton) and send Note On/Off, CC, or timed note sequences. Set
+    `persistent: true` on macOS to keep the virtual port open across sends.
+  - `verb: "virtual-mic"`: publish a virtual microphone input device.
+- **Unnamed controls (`ui_act` / `surface: "ui-action"`)**: target controls by
+  `path`, by `identifier` (`AXIdentifier` / `AutomationId` from nibs), or by
+  window-relative `position: { x, y }`.
+
+## 5. Interactive web overlays (`kind: "ui"`, `overlay.mode = "web"`)
+
+When an app is locked, native, or canvas-based and needs real controls (text
+inputs, search bars, command palettes, tables, forms, charts), declare a web
+overlay part:
+
+```json
+{
+  "kind": "ui",
+  "overlay": {
+    "mode": "web",
+    "title": "Quick Search",
+    "anchor": "top-right",
+    "width": 360,
+    "height": 260,
+    "interactive": true,
+    "html": "...",
+    "css": "...",
+    "js": "..."
+  }
+}
+```
+
+Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
+`morse.ui.act(step)`, `morse.ui.tree()`, `morse.os.act(part)`,
+`morse.audio(part)`, and `morse.emit(name, data)`.
+
+## 6. Multi-app mods, network rules, and backend capabilities
+
+- **Multi-app & system mods**: set `targets: [{ key, id, name }, ...]` on a mod
+  (with `part.target` referencing each key), or `scope: "system"` for OS-wide
+  mods, and wire events between parts with `routes: [{ from, to, key }]`.
+- **Network rules**: `kind: "web"` parts accept `network: [{ urlPattern, status?, headers?, body?, block? }]`
+  on Chromium (CDP Fetch) and Firefox (WebDriver BiDi).
+- **Morse Backend local capabilities**: declare in `feature.json` `permissions.capabilities`:
+  - `"realtime"`: live two-way WebSocket at `/f/<id>/_morse/ws` and outbound `ctx.ws`
+  - `"host_exec"`: run declared local commands (`permissions.commands`) via `ctx.exec(cmd, args)`
+  - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy
+  - `"fs_local"`: read and write inside declared folders (`permissions.paths`) via `ctx.localFs`
+
+## 7. Host commands and files (`host_run`, `host_read`, `host_write`)
+
+Use `host_run`, `host_read`, and `host_write` to run terminal commands or read
+and write files anywhere on the machine when a task needs them. Keep feature
+folders in the session workspace with `workspace_*` tools.

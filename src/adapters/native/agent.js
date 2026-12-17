@@ -16,6 +16,9 @@
 // Module.findGlobalExportByName, NativePointer#readByteArray). It takes no
 // inlined data — the session drives it over rpc.
 
+import { METHOD_BRIDGES_SOURCE } from "./bridges.js";
+import { WEBVIEW_AGENT_SOURCE } from "./webview.js";
+
 export const AGENT_SOURCE = String.raw`
 "use strict";
 
@@ -369,6 +372,16 @@ function installOne(spec) {
   if (installed.has(spec.id) && !revertOne(spec.id)) throw new Error("couldn't revert the existing hook for " + spec.id + " before replacing it");
   var a = spec.action;
 
+  if (a.kind === "webview") {
+    installWebView(spec);
+    return;
+  }
+
+  if (spec.target && spec.target.kind === "method") {
+    installMethod(spec);
+    return;
+  }
+
   if (a.kind === "observe") {
     var addr = resolveTarget(spec.target);
     var onEnter = a.onEnter ? compile(["args", "log", "emit", "morse"], a.onEnter, "onEnter") : null;
@@ -614,4 +627,4 @@ rpc.exports = {
   installed: function () { return Array.from(installed.keys()); },
   status: function () { return hookStatus(); },
 };
-`;
+` + "\n" + METHOD_BRIDGES_SOURCE + "\n" + WEBVIEW_AGENT_SOURCE;

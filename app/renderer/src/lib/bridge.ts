@@ -8,7 +8,7 @@ export type FromMain =
 export type ToMain =
   | "morse:submit" | "morse:cancel" | "morse:answer" | "morse:keep" | "morse:undo"
   | "morse:close" | "morse:settings" | "morse:interactive" | "morse:mod" | "morse:ready" | "morse:size" | "morse:drag"
-  | "tray:action" | "settings:set" | "settings:ready" | "parts:click" | "parts:ready" | "parts:shape" | "parts:drag" | "parts:set" | "account:action"
+  | "tray:action" | "settings:set" | "settings:ready" | "parts:click" | "parts:ready" | "parts:shape" | "parts:drag" | "parts:set" | "parts:focus" | "parts:bridge" | "account:action"
   | "update:restart" | "update:check" | "keys:list" | "keys:set" | "keys:remove";
 
 export interface MorseBridge {

@@ -29,7 +29,11 @@ export const TIMER_MODES = ["stopwatch", "countdown", "clock"];
 export const TIMER_MAX_SECONDS = 86400;
 export const ANCHORS = ["top", "bottom", "left", "right", "center", "fill", "top-left", "top-right", "bottom-left", "bottom-right"];
 
-// { ok, errors } for one overlay part: { kind:"ui", overlay:{ anchor?, elements:[…] } }.
+export function isWebOverlay(o) {
+  return !!o && typeof o === "object" && (o.mode === "web" || typeof o.html === "string" || typeof o.js === "string");
+}
+
+// { ok, errors } for one overlay part: { kind:"ui", overlay:{ anchor?, elements:[…] } | { mode:"web", html?, css?, js?, interactive? } }.
 export function validateOverlayPart(part) {
   const errors = [];
   const bad = m => errors.push(m);
@@ -40,7 +44,13 @@ export function validateOverlayPart(part) {
     if (o.anchor && !ANCHORS.includes(o.anchor)) bad(`overlay.anchor must be one of ${ANCHORS.join(", ")}`);
     for (const k of ["width", "height"]) if (o[k] != null && !(Number.isFinite(o[k]) && o[k] > 0)) bad(`overlay.${k} must be a positive number`);
     if (o.offset != null && !cleanOffset(o.offset)) bad(`overlay.offset must be { x, y }, each a number from -${MAX_OFFSET} to ${MAX_OFFSET}`);
-    if (!Array.isArray(o.elements) || o.elements.length === 0) bad("overlay.elements must be a non-empty array");
+    if (o.interactive != null && typeof o.interactive !== "boolean") bad("overlay.interactive must be true or false");
+    if (isWebOverlay(o)) {
+      if (o.html != null && typeof o.html !== "string") bad("overlay.html must be a string");
+      if (o.css != null && typeof o.css !== "string") bad("overlay.css must be a string");
+      if (o.js != null && typeof o.js !== "string") bad("overlay.js must be a string");
+      if (!o.html && !o.js) bad("web overlay needs html and/or js");
+    } else if (!Array.isArray(o.elements) || o.elements.length === 0) bad("overlay.elements must be a non-empty array");
     else checkElements(o.elements, "", bad, 0);
   }
   return { ok: errors.length === 0, errors };
@@ -66,8 +76,9 @@ function checkElements(list, prefix, bad, depth) {
         if (!st || typeof st !== "object") { bad(`${at} onClick step must be an object`); continue; }
         const kind = st.kind || st.action;
         if (!ACTION_KINDS.includes(kind)) bad(`${at} onClick kind must be one of ${ACTION_KINDS.join(", ")}`);
-        const where = Array.isArray(st.path) || typeof st.element === "string" || typeof st.selector === "string";
-        if (!where && kind !== "type" && kind !== "key") bad(`${at} onClick needs the app control: selector, path or element`);
+        const hasPos = st.position && typeof st.position === "object" && Number.isFinite(st.position.x) && Number.isFinite(st.position.y);
+        const where = Array.isArray(st.path) || typeof st.element === "string" || typeof st.selector === "string" || typeof st.identifier === "string" || hasPos;
+        if (!where && kind !== "type" && kind !== "key") bad(`${at} onClick needs the app control: selector, path or element (or identifier/position)`);
       }
     }
   }
@@ -119,6 +130,13 @@ export const validSeconds = (v) => Number.isInteger(v) && v >= 1 && v <= TIMER_M
 
 // The overlay with every element given its key (its id, or its place).
 export function normaliseOverlay(overlay) {
+  if (isWebOverlay(overlay)) {
+    return {
+      ...overlay,
+      mode: "web",
+      elements: Array.isArray(overlay.elements) ? overlay.elements : [],
+    };
+  }
   const walk = (list, prefix) => list.map((el, i) => {
     const key = typeof el.id === "string" && ID.test(el.id) ? el.id : `${prefix}${i}`;
     return { ...el, key, ...(Array.isArray(el.elements) && { elements: walk(el.elements, `${key}.`) }) };

@@ -27,6 +27,7 @@ import { EventEmitter } from "node:events";
 import { NativeFridaSession, loadFrida, fridaMissingMessage } from "./session.js";
 import { validateNativePart } from "./schema.js";
 import { toFridaPattern } from "./sigscan.js";
+import { compileWebViewPayload } from "./webview.js";
 
 // Signatures go to Frida in its own syntax.
 const fridaTarget = t => (t && t.kind === "signature" ? { ...t, pattern: toFridaPattern(t.pattern) } : t || null);
@@ -81,10 +82,27 @@ export async function attach(target, opts = {}) {
     },
 
     async apply(part) {
+      const id = typeof part?.id === "string" && part.id ? part.id : `native-${++seq}-${Date.now().toString(36)}`;
+      // System WebView web part routed here via `{ kind:"web", via:"webview", css?, js?, deep?, engine? }`.
+      if (part?.kind === "web" && part.via === "webview") {
+        if (!part.css && !part.js) throw new Error("invalid webview part: needs css and/or js");
+        const payload = compileWebViewPayload(id, part);
+        const [r] = await fsess.apply([{
+          id,
+          target: null,
+          action: { kind: "webview", engine: part.engine || "auto", runSource: payload.runSource, offSource: payload.offSource },
+        }]);
+        if (!r || r.status !== "applied") throw new Error(r?.error || "the process wouldn't inject into that web view");
+        return { handle: { adapter: name, id } };
+      }
       const v = validateNativePart(part);
       if (!v.ok) throw new Error(`invalid native part: ${v.errors.join("; ")}`);
-      const id = typeof part.id === "string" && part.id ? part.id : `native-${++seq}-${Date.now().toString(36)}`;
-      const [r] = await fsess.apply([{ id, target: fridaTarget(part.target), action: part.action }]);
+      let action = part.action;
+      if (action.kind === "webview") {
+        const payload = compileWebViewPayload(id, action);
+        action = { ...action, runSource: payload.runSource, offSource: payload.offSource };
+      }
+      const [r] = await fsess.apply([{ id, target: fridaTarget(part.target), action }]);
       if (!r || r.status !== "applied") throw new Error(r?.error || "the process wouldn't take that hook");
       return { handle: { adapter: name, id }, ...(r.result && { result: r.result }), ...(r.pending && { pending: true }) };
     },

@@ -24,10 +24,16 @@ const BROWSER = "(?:chrome|edge|brave|vivaldi|opera|comet|arc)";
 export const PROTECTED_PAGE = new RegExp(
   `^${BROWSER}://(?:password-manager|wallet|passwords|settings/(?:passwords|passkeys|autofill|payments))(?:[/?#]|$)`, "i");
 
-export function classify(info = {}) {
+export const WORKER_TYPES = new Set(["service_worker", "worker", "shared_worker", "iframe", "background_page"]);
+
+export function classify(info = {}, { includeWorkers = false } = {}) {
   const url = String(info.url || "");
   const type = info.type;
   if (DEVTOOLS_SCHEME.test(url)) return { kind: "devtools", internal: true, access: "write" };
+  if (includeWorkers && WORKER_TYPES.has(type)) {
+    if (PROTECTED_PAGE.test(url)) return { kind: "internal", internal: true, access: "none", why: "this target shows passwords or payment details" };
+    return { kind: type, internal: INTERNAL_SCHEME.test(url), access: "write" };
+  }
   if (type !== "page" && type !== "webview") return { kind: "other", internal: false, access: "none", why: `a ${type || "non-page"} target has no page to change` };
   if (PROTECTED_PAGE.test(url)) return { kind: "internal", internal: true, access: "none", why: "this page shows passwords or payment details" };
   if (INTERNAL_SCHEME.test(url)) return { kind: "internal", internal: true, access: "write" };
@@ -62,6 +68,10 @@ export function normalizeWhere(where) {
   else if (Array.isArray(where.url)) { const u = where.url.filter(x => typeof x === "string" && x); if (u.length) out.url = u; }
   if (Number.isInteger(where.window)) out.window = where.window;
   if (where.all === true) out.all = true;
+  if (Array.isArray(where.targetTypes) && where.targetTypes.length) {
+    const t = where.targetTypes.filter((x) => typeof x === "string" && x);
+    if (t.length) out.targetTypes = t;
+  }
   return Object.keys(out).length ? out : null;
 }
 

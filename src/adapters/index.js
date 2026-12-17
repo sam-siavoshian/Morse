@@ -12,8 +12,10 @@
 import * as web from "./web/index.js";
 import * as native from "./native/index.js";
 import * as ui from "./ui/index.js";
+import * as os from "./os/index.js";
+import * as audio from "./audio/index.js";
 
-export const adapters = { web, native, ui };
+export const adapters = { web, native, ui, os, audio };
 export const ORDER = ["web", "native", "ui"];
 
 // [{ name, ok, reason, needsRelaunch?, relaunch? }] in preference order.
@@ -24,4 +26,4 @@ export async function adaptersFor(target, opts = {}) {
   }));
 }
 
-export { web, native, ui };
+export { web, native, ui, os, audio };

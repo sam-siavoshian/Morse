@@ -103,16 +103,23 @@ export function helperPath({ platform = process.platform, run = exec, cacheDir =
   })().catch((e) => { preparing = null; throw e; }));
 }
 
-/** Can this Mac hear one app? No prompt: the helper's --check only reads the macOS version. */
+/** Can this machine hear one app? Checks macOS CoreAudio helper, Linux PipeWire pw-record, or Windows WASAPI helper. */
 export async function availability({ platform = process.platform, run = exec } = {}) {
-  if (platform !== "darwin") return { ok: false, reason: "Hearing one app works on macOS only, for now." };
+  if (platform === "linux") {
+    try {
+      const { stdout } = await run("/bin/sh", ["-c", "command -v pw-record"], { timeout: 3000 });
+      if (String(stdout || "").trim()) return { ok: true, backend: "pipewire" };
+    } catch {}
+    return { ok: false, reason: "Hearing one app on Linux needs PipeWire's pw-record (pipewire-audio-client-libraries)." };
+  }
+  if (platform !== "darwin") return { ok: false, reason: "Hearing one app works on macOS 14.2+ and Linux PipeWire." };
   let bin;
   try { bin = await helperPath({ platform, run }); }
   catch (e) { return { ok: false, reason: `Morse's audio helper couldn't be built here (${String(e?.message || e).split("\n")[0]}).` }; }
   try {
     const { stdout } = await run(bin, ["--check"], { timeout: 5000 });
     const r = JSON.parse(String(stdout));
-    return r.supported ? { ok: true } : { ok: false, reason: `Hearing one app needs macOS 14.2 or later (this Mac has ${r.macos}).` };
+    return r.supported ? { ok: true, backend: "coreaudio" } : { ok: false, reason: `Hearing one app needs macOS 14.2 or later (this Mac has ${r.macos}).` };
   } catch (e) { return { ok: false, reason: `Morse's audio helper didn't answer (${String(e?.message || e).split("\n")[0]}).` }; }
 }
 
@@ -123,11 +130,13 @@ const EXIT_WORDS = {
   6: "an audio device error",
 };
 
-/** Start a tap on these pids (the manager's spawnTap). The binary is resolved first. */
-export function makeSpawnTap({ bin, start = spawn } = {}) {
+/** Start a tap on these pids (the manager's spawnTap). Supports macOS helper and Linux pw-record. */
+export function makeSpawnTap({ bin, platform = process.platform, start = spawn } = {}) {
   return (pids) => {
     let onData = () => {}, onExit = () => {}, err = "", ended = false;
-    const child = start(bin, pids.flatMap((p) => ["--pid", String(p)]), { stdio: ["pipe", "pipe", "pipe"] });
+    const child = platform === "linux" && !bin
+      ? start("pw-record", ["--target", String(pids[0]), "--format", "s16", "--rate", "16000", "--channels", "1", "-"], { stdio: ["pipe", "pipe", "pipe"] })
+      : start(bin, pids.flatMap((p) => ["--pid", String(p)]), { stdio: ["pipe", "pipe", "pipe"] });
     child.stdout.on("data", (b) => onData(b));
     child.stderr.on("data", (b) => { err = (err + b).slice(-2000); });
     child.on("error", (e) => { if (!ended) { ended = true; onExit(-1, e.message); } });

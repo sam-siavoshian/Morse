@@ -47,6 +47,7 @@ import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
 import { BrowserConnection, targetInfo } from "./transport.js";
 import { discoverEndpoint, versionAt } from "./discovery.js";
+import { isFirefox, bidiStatusAt, attachBidi } from "./bidi.js";
 import { runNowSource, onNewDocumentSource, offSource, DISPOSE_SOURCE } from "./kit.js";
 import { createBackendBridge } from "./backend-bridge.js";
 import { createProgramBridge, PROGRAM_ACTIONS } from "./program-bridge.js";
@@ -75,7 +76,18 @@ export function isChromium(target, platform = target?.platform || process.platfo
 }
 
 export async function probe(target, opts = {}) {
-  if (!isChromium(target)) return { ok: false, reason: "not a Chromium-family app (no renderer to reach)" };
+  if (isFirefox(target)) {
+    const port = opts.endpoint?.port || 9222;
+    const st = await bidiStatusAt(port, opts);
+    if (st) return { ok: true, reason: `reachable via Firefox WebDriver BiDi on port ${port}` };
+    return {
+      ok: false,
+      reason: "Firefox needs --remote-debugging-port for WebDriver BiDi",
+      needsRelaunch: true,
+      relaunch: { args: [`--remote-debugging-port=${port}`] },
+    };
+  }
+  if (!isChromium(target)) return { ok: false, reason: "not a Chromium or Firefox browser (no renderer to reach)" };
   const ep = await discoverEndpoint(target, opts);
   if (ep.ok) return { ok: true, reason: `reachable via ${ep.how}` };
   return { ok: false, reason: ep.reason, needsRelaunch: true, relaunch: ep.relaunch };
@@ -90,6 +102,9 @@ const PAUSE_BUDGET_MS = 1500; // how long a new page may be held while Morse set
 // opts.features: features allowed from the start.
 // opts.pickPage: (pages, target) => page, to override which page is current.
 export async function attach(target, opts = {}) {
+  if (isFirefox(target) || opts.engine === "bidi") {
+    return attachBidi(target, { endpoint: opts.endpoint || { port: 9222 }, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl });
+  }
   let ep = opts.endpoint || null;
   if (!ep) {
     ep = await discoverEndpoint(target, opts);
@@ -320,13 +335,63 @@ export async function attach(target, opts = {}) {
         await evaluate(s, offSource(r.bodyId)).catch(() => {});
       }
     }));
+    if (Array.isArray(rec.netCleanups)) {
+      for (const off of rec.netCleanups) { try { await off(); } catch {} }
+    }
+  }
+
+  // Install CDP Fetch.enable network interception rules on a page session.
+  async function installNetworkOn(session, rules) {
+    const patterns = rules.map((r) => ({
+      urlPattern: typeof r.urlPattern === "string" && r.urlPattern ? r.urlPattern : "*",
+      requestStage: r.stage === "response" ? "Response" : "Request",
+    }));
+    await session.send("Fetch.enable", { patterns });
+    const handler = async (ev) => {
+      const url = ev?.request?.url || "";
+      const rule = rules.find((r) => !r.urlPattern || r.urlPattern === "*" || url.includes(r.urlPattern.replace(/\*/g, "")));
+      if (!rule) {
+        await session.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {});
+        return;
+      }
+      if (rule.block === true) {
+        await session.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+        return;
+      }
+      if (rule.body != null || rule.status != null) {
+        const hdrs = Object.entries(rule.responseHeaders || { "content-type": "application/json" }).map(([name, value]) => ({ name, value: String(value) }));
+        const bodyStr = typeof rule.body === "string" ? rule.body : JSON.stringify(rule.body ?? "");
+        await session.send("Fetch.fulfillRequest", {
+          requestId: ev.requestId,
+          responseCode: Number(rule.status) || 200,
+          responseHeaders: hdrs,
+          body: Buffer.from(bodyStr, "utf8").toString("base64"),
+        }).catch(() => {});
+        return;
+      }
+      const nextHeaders = rule.headers
+        ? Object.entries({ ...(ev.request?.headers || {}), ...rule.headers }).map(([name, value]) => ({ name, value: String(value) }))
+        : undefined;
+      await session.send("Fetch.continueRequest", {
+        requestId: ev.requestId,
+        ...(rule.url ? { url: rule.url } : {}),
+        ...(nextHeaders ? { headers: nextHeaders } : {}),
+      }).catch(() => {});
+    };
+    session.on("Fetch.requestPaused", handler);
+    return async () => {
+      session.off?.("Fetch.requestPaused", handler);
+      await session.send("Fetch.disable").catch(() => {});
+    };
   }
 
   async function applyPart(part) {
     alive();
     const bodies = normalize(part);
-    if (!bodies.length) throw new Error("a web part needs css or js");
+    const networkRules = Array.isArray(part.network) ? part.network.filter((r) => r && typeof r === "object") : [];
+    if (!bodies.length && !networkRules.length) throw new Error("a web part needs css, js, or network");
     const where = normalizeWhere(part.where);
+    const includeWorkers = Boolean(where?.targetTypes?.length);
     const id = typeof part.id === "string" && part.id ? part.id : `web-${++seq}-${Date.now().toString(36)}`;
     await removePart(id); // re-applying a part id replaces what it installed before
 
@@ -334,7 +399,7 @@ export async function attach(target, opts = {}) {
     let targets;
     if (!where || where.page) {
       const p = pageByRef(where?.page);
-      const c = classify(p.info);
+      const c = classify(p.info, { includeWorkers });
       if (c.access !== "write") throw new Error(c.why);
       if (where?.url && !urlMatches(where, p.info.url)) throw new Error(`that page (${p.info.url}) doesn't match ${where.url.join(", ")}`);
       targets = [p];
@@ -342,9 +407,12 @@ export async function attach(target, opts = {}) {
       const wins = where.window != null ? new Map(await Promise.all(pageList().map(async p => [p.id, (await windowOf(p.id))?.windowId ?? null]))) : new Map();
       // Password and security pages aren't touched at all (not even set up); the
       // guard keeps the part off them if another page navigates there.
-      targets = pageList().filter(p => classify(p.info).access === "write" && matches(where, p, { current, windowOf: id => wins.get(id) ?? null }));
+      targets = pageList().filter(p => {
+        if (includeWorkers && !where.targetTypes.includes(p.info.type)) return false;
+        return classify(p.info, { includeWorkers }).access === "write" && matches(where, p, { current, windowOf: id => wins.get(id) ?? null });
+      });
     }
-    const internal = targets.some(p => classify(p.info).internal) || (!!where && !where.page && (where.all || where.window != null || (where.url || []).some(g => /^[a-z-]+:\/\/?/i.test(g) && !/^(https?|file):/i.test(g))));
+    const internal = targets.some(p => classify(p.info, { includeWorkers }).internal) || (!!where && !where.page && (where.all || where.window != null || (where.url || []).some(g => /^[a-z-]+:\/\/?/i.test(g) && !/^(https?|file):/i.test(g))));
     for (const b of bodies) if (b.kind === "js") { const c = screenCode(b.js, { internal }); if (!c.ok) throw new Error(c.reason); }
 
     // The program capability this part declared. The actions are validated
@@ -358,14 +426,20 @@ export async function attach(target, opts = {}) {
       ? (typeof part.programToken === "string" && part.programToken ? part.programToken : grantProgram(programActions).token)
       : null;
 
-    const rec = { id, where, programToken, bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map() };
+    const rec = { id, where, programToken, bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map(), netCleanups: [] };
     parts.set(id, rec);
     // Every page at once; wait for all to settle so a failure's cleanup sees
     // everything that was installed.
-    const results = await Promise.allSettled(targets.map(p => installOn(rec, p, { runNow: classify(p.info).access === "write" && urlMatches(where, p.info.url) })));
+    const results = await Promise.allSettled(targets.map(async (p) => {
+      if (bodies.length) await installOn(rec, p, { runNow: classify(p.info, { includeWorkers }).access === "write" && urlMatches(where, p.info.url) });
+      if (networkRules.length) {
+        const s = await ready(p);
+        rec.netCleanups.push(await installNetworkOn(s, networkRules));
+      }
+    }));
     const failed = results.find(r => r.status === "rejected");
     if (failed) { await removePart(id); throw failed.reason; }
-    return { handle: { adapter: name, id, ids: rec.bodies.map(b => b.id), pages: [...rec.on.keys()], ...(where && { where }), ...(programActions && { programActions }) } };
+    return { handle: { adapter: name, id, ids: rec.bodies.map(b => b.id), pages: [...rec.on.keys()], ...(where && { where }), ...(programActions && { programActions }), ...(networkRules.length && { network: networkRules.length }) } };
   }
 
   // Validate a web part's `program` declaration -> the action list, or null.

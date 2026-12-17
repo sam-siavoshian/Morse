@@ -9,10 +9,14 @@ import path from "node:path";
 import crypto from "node:crypto";
 import net from "node:net";
 import dns from "node:dns/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { Supervisor, dropSpares } from "./supervisor.js";
 import { validateManifest, ID_RE } from "./manifest.js";
 import { transcribe as runTranscribe } from "./transcribe.js";
 import { makeRedactor } from "./redact.js";
+
+const execFileAsync = promisify(execFile);
 
 const MAX_FETCH_BYTES = 64 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
@@ -34,6 +38,8 @@ export class Registry {
     this.onJobsChanged = onJobsChanged || (() => {});
     this.features = new Map(); // id -> Supervisor
     this.locks = new Map(); // id -> tail of that feature's deploy/remove chain
+    this.sockets = new Map(); // featureId -> Map<wsId, { ws, queue, waiters }>
+    this.wsSeq = 0;
   }
 
   // Deploys and removes of one feature run one after another.
@@ -127,6 +133,18 @@ export class Registry {
         await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.writeFile(dest, fileBytes(content));
       }
+      // If the feature declares the "packages" capability and ships a package.json
+      // without pre-bundled node_modules, install its local dependencies into staging.
+      if (v.manifest.permissions.capabilities.includes("packages")
+          && "package.json" in bundle.files
+          && !(await exists(path.join(staging, "node_modules")))) {
+        const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
+        await execFileAsync(npmBin, ["install", "--omit=dev", "--no-audit", "--no-fund"], {
+          cwd: staging,
+          timeout: 120_000,
+          maxBuffer: 8 << 20,
+        });
+      }
     } catch (e) {
       await fs.rm(staging, { recursive: true, force: true });
       return { ok: false, errors: [`could not write the bundle: ${e.message}`], permissions: v.permissions };
@@ -165,6 +183,7 @@ export class Registry {
   async #remove(id) {
     const s = this.features.get(id);
     if (!s) return false;
+    this.#closeSocketsFor(id);
     await s.stop();
     this.features.delete(id);
     await fs.rm(path.join(this.featuresDir, id), { recursive: true, force: true });
@@ -173,7 +192,10 @@ export class Registry {
     return true;
   }
 
-  async stopAll() { await Promise.all([...this.features.values()].map((s) => s.stop()), dropSpares()); }
+  async stopAll() {
+    for (const id of [...this.sockets.keys()]) this.#closeSocketsFor(id);
+    await Promise.all([...this.features.values()].map((s) => s.stop()), dropSpares());
+  }
 
   #dbFile(id) { return path.join(this.dataDir, "db", `${id}.sqlite`); }
 
@@ -228,8 +250,140 @@ export class Registry {
         return runTranscribe(Buffer.from(a.audio instanceof ArrayBuffer ? a.audio : new ArrayBuffer(0)), a.opts || {}, this.transcribeCfg, this.env);
       }
       case "fetch": return this.#fetch(manifest, a);
+      case "exec": return this.#exec(manifest, a);
+      case "fs.read":
+      case "fs.write":
+      case "fs.list": return this.#localFs(manifest, op, a);
+      case "ws.open":
+      case "ws.send":
+      case "ws.recv":
+      case "ws.close": return this.#wsOp(manifest, op, a);
       default: throw new Error(`unknown host op ${op}`);
     }
+  }
+
+  // ctx.exec: run a declared local command via execFile (no shell interpolation).
+  async #exec(manifest, { command, args = [], opts = {} }) {
+    if (!manifest.permissions.capabilities.includes("host_exec")) {
+      throw new Error(`feature "${manifest.id}" did not declare the "host_exec" capability`);
+    }
+    const allowed = manifest.permissions.commands || [];
+    const base = path.basename(String(command || ""));
+    if (!base || (!allowed.includes("*") && !allowed.includes(base))) {
+      throw new Error(`command "${command}" is not allowed by permissions.commands`);
+    }
+    const timeout = Math.min(manifest.limits.timeoutMs, Math.max(100, Number(opts?.timeoutMs) || manifest.limits.timeoutMs));
+    try {
+      const r = await execFileAsync(String(command), Array.isArray(args) ? args.map(String) : [], {
+        timeout,
+        maxBuffer: 8 << 20,
+        windowsHide: true,
+        ...(opts?.cwd ? { cwd: String(opts.cwd) } : {}),
+      });
+      return { ok: true, code: 0, stdout: this.redact(r.stdout || ""), stderr: this.redact(r.stderr || "") };
+    } catch (e) {
+      return {
+        ok: false,
+        code: typeof e.code === "number" ? e.code : 1,
+        stdout: this.redact(e.stdout || ""),
+        stderr: this.redact(e.stderr || e.message || ""),
+      };
+    }
+  }
+
+  // ctx.localFs: bounded file access inside manifest.permissions.paths.
+  async #localFs(manifest, op, a) {
+    if (!manifest.permissions.capabilities.includes("fs_local")) {
+      throw new Error(`feature "${manifest.id}" did not declare the "fs_local" capability`);
+    }
+    const roots = (manifest.permissions.paths || []).map((p) => path.resolve(p));
+    const target = path.resolve(String(a?.path || ""));
+    const inside = roots.some((r) => target === r || target.startsWith(r + path.sep));
+    if (!inside) throw new Error(`path "${target}" is outside permissions.paths`);
+    if (op === "fs.read") {
+      const buf = await fs.readFile(target);
+      return a.encoding === "base64" ? buf.toString("base64") : buf.toString("utf8");
+    }
+    if (op === "fs.write") {
+      const buf = a.encoding === "base64" ? Buffer.from(String(a.data || ""), "base64") : Buffer.from(String(a.data || ""), "utf8");
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, buf);
+      return true;
+    }
+    if (op === "fs.list") {
+      const entries = await fs.readdir(target, { withFileTypes: true });
+      return JSON.stringify(entries.map((e) => ({ name: e.name, dir: e.isDirectory() })));
+    }
+    throw new Error(`unknown fs op ${op}`);
+  }
+
+  // ctx.ws: persistent outbound WebSocket scoped to manifest.permissions.hosts.
+  async #wsOp(manifest, op, a) {
+    if (!manifest.permissions.capabilities.includes("realtime")) {
+      throw new Error(`feature "${manifest.id}" did not declare the "realtime" capability`);
+    }
+    let map = this.sockets.get(manifest.id);
+    if (!map) { map = new Map(); this.sockets.set(manifest.id, map); }
+
+    if (op === "ws.open") {
+      let u;
+      try { u = new URL(String(a?.url || "")); } catch { throw new Error(`invalid WebSocket URL: ${a?.url}`); }
+      if (u.protocol !== "ws:" && u.protocol !== "wss:") throw new Error(`blocked protocol ${u.protocol}`);
+      const allowed = new Set(manifest.permissions.hosts);
+      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts`);
+      await this.#checkAddress(u.hostname.replace(/^\[|\]$/g, ""));
+      const WS = globalThis.WebSocket;
+      if (!WS) throw new Error("WebSocket client is not available in this Node runtime");
+      const wsId = `ws_${++this.wsSeq}`;
+      const ws = new WS(u.href);
+      const rec = { ws, queue: [], waiters: [] };
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error("WebSocket connect timed out")), 10_000);
+        ws.addEventListener("open", () => { clearTimeout(t); resolve(); }, { once: true });
+        ws.addEventListener("error", () => { clearTimeout(t); reject(new Error("WebSocket connection failed")); }, { once: true });
+      });
+      ws.addEventListener("message", (ev) => {
+        const msg = typeof ev.data === "string" ? ev.data : String(ev.data);
+        const w = rec.waiters.shift();
+        if (w) w(msg);
+        else { rec.queue.push(msg); if (rec.queue.length > 500) rec.queue.shift(); }
+        const pushed = this.db.pushEvent(manifest.id, `ws:${wsId}`, msg);
+        this.onPush(manifest.id, pushed);
+      });
+      ws.addEventListener("close", () => {
+        map.delete(wsId);
+        while (rec.waiters.length) rec.waiters.shift()(null);
+      });
+      map.set(wsId, rec);
+      return wsId;
+    }
+
+    const rec = map.get(String(a?.id || ""));
+    if (!rec) throw new Error(`no open WebSocket "${a?.id}"`);
+    if (op === "ws.send") { rec.ws.send(String(a?.data ?? "")); return true; }
+    if (op === "ws.close") { map.delete(String(a.id)); try { rec.ws.close(); } catch {} return true; }
+    if (op === "ws.recv") {
+      if (rec.queue.length) return JSON.stringify(rec.queue.shift());
+      const ms = Math.max(50, Math.min(30_000, Number(a?.timeoutMs) || 5000));
+      const val = await new Promise((resolve) => {
+        const t = setTimeout(() => {
+          const idx = rec.waiters.indexOf(onMsg);
+          if (idx >= 0) rec.waiters.splice(idx, 1);
+          resolve(null);
+        }, ms);
+        const onMsg = (m) => { clearTimeout(t); resolve(m); };
+        rec.waiters.push(onMsg);
+      });
+      return JSON.stringify(val);
+    }
+    throw new Error(`unknown ws op ${op}`);
+  }
+
+  #closeSocketsFor(id) {
+    const map = this.sockets.get(id);
+    if (!map) return;
+    for (const rec of map.values()) { try { rec.ws.close(); } catch {} }
+    this.sockets.delete(id);
   }
 
   // ctx.fetch: only declared hosts, every redirect hop re-checked, bounded.

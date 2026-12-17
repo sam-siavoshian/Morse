@@ -40,6 +40,12 @@ export const SKILLS = [
     file: "morse-program.md",
     when: "the feature must list, open, close or focus the program's own tabs at runtime",
   },
+  {
+    id: "morse-surfaces",
+    title: "ways into an app (the surface map)",
+    file: "morse-surfaces.md",
+    when: "choosing a surface from the dossier: system web views, JVM/Qt/ObjC/Dart/CLR methods, playback audio filters, virtual MIDI/mic, Apple Events/COM, document import, unnamed controls, or host commands",
+  },
 ];
 
 // How the briefing points at one skill: by its heading in the instructions.

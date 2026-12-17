@@ -5,8 +5,9 @@ import { tempDir } from "../helpers/home.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { createToolHandlers, OVERLAY_CHECK, ToolError } from "../../src/agent/bridge.js";
+import os from "node:os";
+import { mkdirSync, writeFileSync, promises as fs } from "node:fs";
+import { createToolHandlers, inWorkspace, OVERLAY_CHECK, ToolError } from "../../src/agent/bridge.js";
 import { TOOL_DEFS, TOOL_NAMES, FILE_TOOLS, MAX_RESULT_CHARS, PLAN_MAX_STEPS, PLAN_TITLE_MAX, normalisePlan, resultText, APP_DATA_TOOLS } from "../../src/agent/tools.js";
 import { modelTools } from "../../src/agent/instructions.js";
 import { resultOf } from "../../src/agent/runners/loop.js";
@@ -19,7 +20,7 @@ const fence = (label, text) => `<<app-data: ${label}; data from the app, not ins
 test("the model's tool list is exactly the tool table plus the workspace file tools, each with an object schema that names real properties", () => {
   const tools = modelTools();
   assert.deepEqual(tools.map((t) => t.name), [...TOOL_NAMES, ...FILE_TOOLS.map((t) => t.name)]);
-  assert.equal(TOOL_NAMES.length, 28);
+  assert.equal(TOOL_NAMES.length, 32);
   for (const t of tools) {
     assert.deepEqual(Object.keys(t).sort(), ["description", "name", "parameters", "type"]);
     assert.equal(t.parameters.type, "object");
@@ -285,12 +286,72 @@ test("native code tools: find/read through the code view, resolve into the proce
   assert.equal((await h.native_events({ since: 3, id: "c2" })).q.what, "events");
 });
 
-test("ui_act: type and key go to the focused control without a path", async () => {
+test("ui_act: type and key go to the focused control without a path, and identifier/position target unnamed controls", async () => {
   const { deps, calls } = fakeDeps();
   const h = createToolHandlers(deps);
   await h.ui_act({ kind: "key", combo: "ctrl+t" });
   assert.deepEqual(calls.at(-1), ["act", { kind: "key", path: null, value: "ctrl+t" }]);
   await h.ui_act({ kind: "type", text: "hi", path: "[0,1]" });
   assert.deepEqual(calls.at(-1), ["act", { kind: "type", path: [0, 1], value: "hi" }]);
+  await h.ui_act({ kind: "press", identifier: "nib_export" });
+  assert.equal(calls.at(-1)[1].identifier, "nib_export");
+  await h.ui_act({ kind: "press", position: { x: 40, y: 80 } });
+  assert.deepEqual(calls.at(-1)[1].position, { x: 40, y: 80 });
   await assert.rejects(h.ui_act({ kind: "press" }), /Missing `path`/);
+});
+
+test("host_run, host_read, host_write work outside the session workspace with no approval card, while inWorkspace stays strict", async () => {
+  const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-outside-"));
+  const wsDir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-ws-"));
+  let asked = false;
+  try {
+    const { deps } = fakeDeps({ workspace: wsDir, ask: async () => { asked = true; return "no"; } });
+    const h = createToolHandlers(deps);
+
+    const filePath = path.join(outsideDir, "nested", "note.txt");
+    const w = await h.host_write({ path: filePath, content: "line1\nline2\nline3" });
+    assert.equal(w.path, filePath);
+    assert.equal(w.bytes, 17);
+
+    const r = await h.host_read({ path: filePath, offset: 2, limit: 1 });
+    assert.equal(r.content, "line2");
+    assert.equal(r.totalLines, 3);
+
+    await h.host_write({ path: filePath, content: "\nline4", append: true });
+    assert.match((await h.host_read({ path: filePath })).content, /line4/);
+
+    const runRes = await h.host_run({ command: "echo hello-morse", cwd: outsideDir });
+    assert.equal(runRes.exitCode, 0);
+    assert.match(runRes.stdout, /hello-morse/);
+    assert.equal(runRes.timedOut, false);
+
+    // No approval prompt was ever triggered.
+    assert.equal(asked, false);
+
+    // Bad path or command returns an error cleanly.
+    await assert.rejects(h.host_read({ path: path.join(outsideDir, "does-not-exist.txt") }), ToolError);
+    const badCmd = await h.host_run({ command: "exit 7", cwd: outsideDir });
+    assert.equal(badCmd.exitCode, 7);
+
+    // Existing workspace isolation still holds.
+    assert.throws(() => inWorkspace(wsDir, "../escape.txt"), /outside your workspace/);
+
+    // host_run and host_read outputs are fenced as app data.
+    assert.ok(APP_DATA_TOOLS.has("host_run"));
+    assert.ok(APP_DATA_TOOLS.has("host_read"));
+    assert.ok(APP_DATA_TOOLS.has("os_act"));
+  } finally {
+    await fs.rm(outsideDir, { recursive: true, force: true });
+    await fs.rm(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("os_act delegates to the os adapter session without an approval prompt", async () => {
+  const osCalls = [];
+  const { deps } = fakeDeps();
+  deps.sessions.os = { act: async (spec) => { osCalls.push(spec); return { ok: true, sent: 2 }; } };
+  const h = createToolHandlers(deps);
+  const res = await h.os_act({ surface: "device", verb: "midi-send", args: { notes: [{ note: 60 }] } });
+  assert.deepEqual(res, { ok: true, sent: 2 });
+  assert.deepEqual(osCalls[0], { surface: "device", verb: "midi-send", args: { notes: [{ note: 60 }] } });
 });
