@@ -12,14 +12,37 @@
 //   cd app && npm run build:ui
 //   xvfb-run -a -s "-screen 0 3000x2000x24" npx electron shots.js     (add --no-sandbox as root)
 //   MORSE_SHOTS=overlay-preview npx electron shots.js                  (only the names that contain it)
+//
+// Every window renders offscreen and is never shown, so a run doesn't put
+// windows over whatever the person is doing. MORSE_SHOTS_VISIBLE=1 shows them
+// (to watch a run, or where offscreen rendering misbehaves).
 
-import { app, BrowserWindow, ipcMain, nativeTheme, protocol, session as electronSession } from "electron";
+import { app, BrowserWindow as ShownWindow, ipcMain, nativeTheme, protocol, session as electronSession } from "electron";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, OVERLAY_SIZE, SETTINGS_URL } from "./shell.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// Offscreen at deviceScaleFactor 2 and never on screen: show, focus and
+// always-on-top do nothing, and the app has no Dock icon.
+const VISIBLE = process.env.MORSE_SHOTS_VISIBLE === "1";
+class QuietWindow extends ShownWindow {
+  constructor(o = {}) {
+    super({ ...o, show: false, webPreferences: { ...o.webPreferences, offscreen: { deviceScaleFactor: 2 }, backgroundThrottling: false } });
+    this.webContents.setFrameRate(30);
+  }
+  show() {}
+  showInactive() {}
+  focus() {}
+  setAlwaysOnTop() {}
+  setVisibleOnAllWorkspaces() {}
+}
+const BrowserWindow = VISIBLE ? ShownWindow : QuietWindow;
+// "prohibited": no Dock icon, no menu bar, and the app never becomes active, so
+// the keyboard stays with whatever the person is using.
+if (!VISIBLE) app.setActivationPolicy?.("prohibited");
 const PRELOAD = path.join(HERE, "preload.cjs");
 const OUT = path.join(HERE, "..", "docs", "screenshots", "v2");
 const APP_URL = process.env.MORSE_SHOTS_APP || "https://excalidraw.com/";
@@ -103,6 +126,9 @@ const OVERLAY = [
   ["overlay-question", "Morse asks a question with choices", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
   ["overlay-question-text", "Morse asks a question you answer in words", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q2", question: "What should search look at besides the text on a board?" }]); }],
   ["overlay-permission-feature", "A feature asks for what it needs: saved data, a site, a key", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p1", permission: { kind: "feature", feature: "Board archive", storage: "Up to 500 MB for your boards.", hosts: ["api.openai.com"], secrets: ["OpenAI API key"] } }]); }],
+  ["overlay-permission-command", "Morse asks before it runs a command: the exact command, where, and what it sets", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h1", permission: { kind: "host", action: "run", command: "ffmpeg -i board.mp4 -vf scale=1280:-2 board-small.mp4", cwd: "~/Movies", env: ["FFREPORT=level=24"] } }]); }],
+  ["overlay-permission-file", "Morse asks before it changes a file outside its own folder", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h2", permission: { kind: "host", action: "write", path: "~/Documents/boards/index.md" } }]); }],
+  ["overlay-permission-local", "A feature that runs a program and uses a folder says so first", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p3", permission: { kind: "feature", feature: "Video export", commands: ["ffmpeg"], paths: ["~/Movies"], packages: true } }]); }],
   ["overlay-permission-saved-key", "A feature asks for a key you saved: no field for it, only for the one you haven't", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p3", permission: { kind: "feature", feature: "Read aloud", hosts: ["api.elevenlabs.io"], secrets: ["elevenlabs_api_key", "deepl_key"], saved: ["elevenlabs_api_key"], labels: { elevenlabs_api_key: "ElevenLabs key", deepl_key: "DeepL key" } } }]); }],
   ["overlay-permission-reopen", "Morse asks to reopen the app once", async (o) => { await open(o); await events(o, [WORKING[0], { type: "permission", id: "p2", permission: { kind: "relaunch" } }]); }],
   ["overlay-preview", "The new feature to try: Keep, Change, Undo, and its parts", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); }],
