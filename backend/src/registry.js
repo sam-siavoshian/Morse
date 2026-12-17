@@ -31,6 +31,8 @@ const SEMVER_PART = /^(?:\^|~|[<>]=?|=)?v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(
 function registrySpec(spec) {
   if (typeof spec !== "string" || spec.length > 128) return false;
   const s = spec.trim();
+  // npm reads anything ending like an archive as a file to unpack ("1.0.0-a.tgz").
+  if (/\.(?:tgz|tar|tar\.gz|tar\.bz2|tar\.xz|zip)$/i.test(s) || /[\/:\\]/.test(s) || s.startsWith(".") || s.startsWith("~/")) return false;
   if (s === "latest" || s === "*" || s === "") return s !== "";
   return s.split("||").every((alt) => {
     const parts = alt.trim().split(/\s+/).filter(Boolean);

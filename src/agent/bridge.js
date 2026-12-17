@@ -323,7 +323,9 @@ function nativeCodeHandlers(deps, { need, required }) {
       if (command.length > MAX_COMMAND || command.split("\n").length > MAX_COMMAND_LINES) throw new ToolError(`That command is too long for the person to read (at most ${MAX_COMMAND} characters and ${MAX_COMMAND_LINES} lines). Split it into shorter commands.`);
       if (HIDDEN_CHARS.test(command)) throw new ToolError("That command has invisible or control characters, which the person couldn't see on the card. Write it in plain characters.");
       // Blank lines can push the part that matters out of sight on the card.
-      if (/^\s*\n|\n\s*$|\n[ \t]*\n[ \t]*\n/.test(command)) throw new ToolError("That command has blank lines at its start or end, or several in a row. Write it without them.");
+      // Only plain spaces, tabs and newlines: other spaces can draw a line that looks empty.
+      if (/[^\S \t\n]/.test(command)) throw new ToolError("That command has unusual spaces in it, which the person couldn't see on the card. Use plain spaces.");
+      if (/^\s*\n|\n\s*$|\n\s*\n\s*\n/.test(command)) throw new ToolError("That command has blank lines at its start or end, or several in a row. Write it without them.");
       const cwd = args.cwd ? commandDir(deps, args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : os.homedir());
       const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));
       const extra = commandEnv(args.env);
