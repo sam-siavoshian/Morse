@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cannotSign, makeApp, makeCertificate, signApp, signMac } from "../helpers/signing.js";
@@ -84,36 +84,64 @@ test("reads the keychain search list security prints, one quoted path a line", (
 // codesign on GitHub's Mac runners finds an identity only in a keychain on the
 // search list ("no identity found"). The build adds its keychain there, and the
 // person's own list comes back exactly as it was.
-test("signing puts its keychain on the search list, then gives the old list back", async () => {
+// /usr/bin/security as it treats the user's search list: create-keychain adds
+// the new keychain, delete-keychain takes it off, -s replaces the list.
+function fakeSecurity(list, { duringSign = () => {} } = {}) {
   const calls = [];
-  const before = '    "/Users/me/Library/Keychains/login.keychain-db"\n';
   const run = (cmd, args) => {
     calls.push(args);
-    if (args[0] === "list-keychains" && !args.includes("-s")) return before;
+    if (args[0] === "create-keychain") list.push(args.at(-1));
+    if (args[0] === "delete-keychain") list.splice(0, list.length, ...list.filter((k) => k !== args[1]));
+    if (args[0] === "list-keychains" && args.includes("-s")) list.splice(0, list.length, ...args.slice(args.indexOf("-s") + 1));
+    if (args[0] === "list-keychains" && !args.includes("-s")) return list.map((k) => `    "${k}"\n`).join("");
     if (args[0] === "find-identity") return `  1) ${"C".repeat(40)} "Morse"\n`;
     return "";
   };
-  let listAtSign = null;
-  const sign = async () => { listAtSign = calls.filter((a) => a[0] === "list-keychains" && a.includes("-s")).at(-1); };
-  await signWithOwnCertificate("/nowhere/Morse.app", { p12: Buffer.alloc(200, 1), password: "pw", run, sign });
-  const sets = calls.filter((a) => a[0] === "list-keychains" && a.includes("-s"));
-  assert.equal(sets.length, 2);
-  assert.match(listAtSign.at(-2), /morse-sign\.keychain-db$/, "the build's keychain comes first while signing");
-  assert.equal(listAtSign.at(-1), "/Users/me/Library/Keychains/login.keychain-db", "the person's keychains stay on the list");
-  assert.deepEqual(sets[1], ["list-keychains", "-d", "user", "-s", "/Users/me/Library/Keychains/login.keychain-db"], "the old list comes back");
-  assert.ok(calls.indexOf(sets[1]) < calls.findIndex((a) => a[0] === "delete-keychain"), "the list is put back before the keychain is deleted");
+  const sign = async () => { duringSign(); };
+  return { calls, run, sign };
+}
+
+test("signing puts its keychain first on the search list, then takes only it off", async () => {
+  const login = "/Users/me/Library/Keychains/login.keychain-db";
+  const other = "/Users/me/Library/Keychains/work.keychain-db";
+  const list = [login];
+  let atSign = null;
+  // Another program adds a keychain while Morse signs: it stays.
+  const fake = fakeSecurity(list, { duringSign: () => { atSign = [...list]; list.push(other); } });
+  await signWithOwnCertificate("/nowhere/Morse.app", { p12: Buffer.alloc(200, 1), password: "pw", run: fake.run, sign: fake.sign });
+  assert.match(atSign[0], /morse-sign\.keychain-db$/, "the build's keychain comes first while signing");
+  assert.deepEqual(atSign.slice(1), [login], "the person's keychains stay on the list");
+  assert.deepEqual(list, [login, other], "afterwards: the person's list, with the other program's change kept");
 });
 
-test("the old search list comes back when signing fails too", async () => {
-  const calls = [];
-  const run = (cmd, args) => {
-    calls.push(args);
-    if (args[0] === "list-keychains" && !args.includes("-s")) return '    "/k/login.keychain-db"\n';
-    if (args[0] === "find-identity") return `  1) ${"C".repeat(40)} "Morse"\n`;
-    return "";
-  };
-  await assert.rejects(signWithOwnCertificate("/nowhere/Morse.app", { p12: Buffer.alloc(200, 1), password: "pw", run, sign: async () => { throw new Error("codesign said no"); } }), /codesign said no/);
-  assert.deepEqual(calls.filter((a) => a[0] === "list-keychains" && a.includes("-s")).at(-1), ["list-keychains", "-d", "user", "-s", "/k/login.keychain-db"]);
+test("the signing keychain comes off the list when signing fails, and when delete-keychain leaves it there", async () => {
+  const login = "/k/login.keychain-db";
+  let list = [login];
+  let fake = fakeSecurity(list);
+  await assert.rejects(signWithOwnCertificate("/nowhere/Morse.app", { p12: Buffer.alloc(200, 1), password: "pw", run: fake.run, sign: async () => { throw new Error("codesign said no"); } }), /codesign said no/);
+  assert.deepEqual(list, [login]);
+
+  // A delete-keychain that doesn't touch the list (or fails): the keychain still comes off.
+  list = [login];
+  fake = fakeSecurity(list);
+  const run = (cmd, args) => (args[0] === "delete-keychain" ? "" : fake.run(cmd, args));
+  await signWithOwnCertificate("/nowhere/Morse.app", { p12: Buffer.alloc(200, 1), password: "pw", run, sign: fake.sign });
+  assert.deepEqual(list, [login]);
+});
+
+test("a signing keychain a stopped build left on the list is cleared; keychains that exist are not", async () => {
+  const dir = temp();
+  try {
+    const live = path.join(dir, "morse-sign-live01", "morse-sign.keychain-db");
+    mkdirSync(path.dirname(live), { recursive: true });
+    writeFileSync(live, "");
+    const gone = "/private/var/folders/xx/T/morse-sign-tvPgjJ/morse-sign.keychain-db";
+    const login = "/k/login.keychain-db";
+    const list = [gone, login, live];
+    const fake = fakeSecurity(list);
+    await signWithOwnCertificate("/nowhere/Morse.app", { p12: Buffer.alloc(200, 1), password: "pw", run: fake.run, sign: fake.sign });
+    assert.deepEqual(list, [login, live], "the one whose folder is gone comes off; another build's, still running, stays");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("signs with the certificate: hardened runtime, Morse's bundle id, pinned to the certificate", { skip: cannotSign }, async () => {
