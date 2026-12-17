@@ -33,34 +33,37 @@ import { applyBackendPart } from "./backend.js";
 
 const STATE = Symbol("morse.tx");
 
-export async function applyMod(mod, sessions = {}, { backend = null, validate = true } = {}) {
+export async function applyMod(mod, sessions = {}, { backend = null, validate = true, sessionsByTarget = null } = {}) {
   if (validate) {
     const v = validateMod(mod);
     if (!v.ok) return { ok: false, error: `invalid mod: ${[...v.errors, ...v.partErrors.map(p => `part ${p.index}: ${p.errors.join(", ")}`)].join("; ")}` };
   }
 
   const tx = { ok: true, mod, parts: [], backend: [], program: [] };
-  Object.defineProperty(tx, STATE, { value: { sessions, releases: [] } });
+  Object.defineProperty(tx, STATE, { value: { sessions, sessionsByTarget: sessionsByTarget || {}, releases: [] } });
   const order = mod.parts.map((part, index) => ({ part, index }))
     .sort((a, b) => (a.part.kind === "backend" ? 0 : 1) - (b.part.kind === "backend" ? 0 : 1));
+
+  const allSessionMaps = [sessions, ...Object.values(sessionsByTarget || {})].filter(Boolean);
 
   for (const { part, index } of order) {
     try {
       if (part.kind === "backend") {
         const { feature, endpoint } = await applyBackendPart(part, backend);
         tx.backend.push({ index, feature });
-        // Grant the feature to every client adapter that can route to it: the
-        // web page shim (morse.backend) and native-injected code (the same kit,
-        // src/adapters/native). The token stays in Node either way; each grant's
-        // release is stored so revert takes the channel back.
-        if (typeof sessions.web?.grantBackend === "function") tx[STATE].releases.push(sessions.web.grantBackend(feature, endpoint));
-        if (typeof sessions.native?.grantBackend === "function") tx[STATE].releases.push(sessions.native.grantBackend(feature, endpoint));
-        if (typeof sessions.ui?.grantBackend === "function") tx[STATE].releases.push(sessions.ui.grantBackend(feature, endpoint));
+        // Grant the feature to every client adapter across primary and secondary targets.
+        for (const sm of allSessionMaps) {
+          if (typeof sm.web?.grantBackend === "function") tx[STATE].releases.push(sm.web.grantBackend(feature, endpoint));
+          if (typeof sm.native?.grantBackend === "function") tx[STATE].releases.push(sm.native.grantBackend(feature, endpoint));
+          if (typeof sm.ui?.grantBackend === "function") tx[STATE].releases.push(sm.ui.grantBackend(feature, endpoint));
+        }
         continue;
       }
       const adapter = adapterForPart(part);
-      const session = sessions[adapter];
-      if (!session) throw new Error(`no ${adapter} adapter is attached for this part`);
+      const targetKey = part.targetKey || (part.kind !== "native" && typeof part.target === "string" ? part.target : null);
+      const sessionMap = (targetKey && sessionsByTarget?.[targetKey]) || sessions;
+      const session = sessionMap[adapter];
+      if (!session) throw new Error(`no ${adapter} adapter is attached for ${targetKey ? `target "${targetKey}"` : "this part"}`);
       // A web part's declared program capability: mint the grant and hand its
       // token to this part (like the backend endpoint grant above), so the
       // saved feature's own code — and only it — can use morse.program.
@@ -72,29 +75,36 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
         tx.program.push({ index, actions: [...part.program] });
       }
       const { handle } = await session.apply(applied);
-      tx.parts.push({ index, adapter, handle });
+      tx.parts.push({ index, adapter, handle, ...(targetKey ? { targetKey } : {}) });
     } catch (e) {
       await revertTransaction(tx);
       return { ok: false, error: `part ${index} (${part.kind}) failed: ${e.message}`, failedIndex: index };
     }
   }
   routeOverlayText(tx, sessions);
-  routeModEvents(tx, mod, sessions);
+  routeModEvents(tx, mod, sessions, sessionsByTarget || {});
   return tx;
 }
 
-// Cross-part event bus: forwards events emitted by one adapter session
-// (e.g. `native:tap`, `ui:click`, `web:event`, `audio:event`) to another
-// adapter's action or handler declared in `mod.routes`:
-//   [{ from: "native:tap", to: "ui:setText" | "os:apply" | "audio:apply" | "ui:act", match?, action? }]
-function routeModEvents(tx, mod, sessions) {
+// Cross-part / cross-app event bus: forwards events emitted by one adapter session
+// (either 2-part `adapter:event` or 3-part multi-app `targetKey:adapter:event`)
+// to another adapter's action or handler declared in `mod.routes`.
+function resolveEndpoint(spec, sessions, sessionsByTarget) {
+  const parts = String(spec || "").split(":");
+  if (parts.length >= 3) {
+    const [tKey, adapter, op] = parts;
+    return { session: sessionsByTarget?.[tKey]?.[adapter] || null, op };
+  }
+  const [adapter, op] = parts;
+  return { session: sessions?.[adapter] || null, op };
+}
+
+function routeModEvents(tx, mod, sessions, sessionsByTarget = {}) {
   const routes = Array.isArray(mod?.routes) ? mod.routes : [];
   if (!routes.length) return;
   for (const r of routes) {
-    const [srcAdapter, srcEvent] = String(r.from || "").split(":");
-    const [dstAdapter, dstOp] = String(r.to || "").split(":");
-    const src = sessions[srcAdapter];
-    const dst = sessions[dstAdapter];
+    const { session: src, op: srcEvent } = resolveEndpoint(r.from, sessions, sessionsByTarget);
+    const { session: dst, op: dstOp } = resolveEndpoint(r.to, sessions, sessionsByTarget);
     if (!src || typeof src.on !== "function" || !srcEvent || !dst) continue;
     const off = src.on(srcEvent, (payload) => {
       try {
@@ -145,12 +155,13 @@ export function partIndexOf(tx, adapter, handleId) {
 export async function revertTransaction(tx, sessions) {
   if (!tx || !Array.isArray(tx.parts)) return { ok: false, failures: [{ error: "not a transaction from applyMod" }] };
   if (tx.parts.some(p => !p || !p.handle || !p.adapter)) return { ok: false, failures: [{ error: "that is a mod, not the transaction applyMod returned; nothing was reverted" }] };
-  const state = tx[STATE] || { sessions: {}, releases: [] };
+  const state = tx[STATE] || { sessions: {}, sessionsByTarget: {}, releases: [] };
   const by = sessions || state.sessions;
+  const byTarget = state.sessionsByTarget || {};
   const failures = [];
   for (const p of tx.parts.slice().reverse()) {
     if (p.reverted) continue;
-    const session = by[p.adapter];
+    const session = (p.targetKey && byTarget[p.targetKey]?.[p.adapter]) || by[p.adapter];
     if (!session) { failures.push({ adapter: p.adapter, index: p.index, error: `no ${p.adapter} session to revert with` }); continue; }
     try {
       if ((await session.revert(p.handle)) === false) failures.push({ adapter: p.adapter, index: p.index, error: "the adapter couldn't revert it" });

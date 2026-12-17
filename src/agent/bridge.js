@@ -12,6 +12,8 @@ import { execFile } from "node:child_process";
 import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
 import { MAX_IMAGE_BASE64_CHARS, normalisePlan } from "./tools.js";
 import { codeFor } from "../rea/code.js";
+import { perceiveImage, perceiveWindow } from "../vision/index.js";
+import { synthesizeSignature } from "../adapters/native/sigscan.js";
 
 export class ToolError extends Error {}
 
@@ -153,7 +155,12 @@ export function createToolHandlers(deps) {
     async mod_preview(args = {}) {
       if (!Array.isArray(args.parts) || !args.parts.length) throw new ToolError("mod_preview needs a non-empty `parts` array.");
       const parts = args.parts.map((p) => (p?.kind === "backend" ? backendPart(deps.workspace, p) : p));
-      const preview = () => need(deps.mods, "Mods").preview(parts);
+      const meta = {
+        ...(args.scope ? { scope: args.scope } : {}),
+        ...(Array.isArray(args.targets) ? { targets: args.targets } : {}),
+        ...(Array.isArray(args.routes) ? { routes: args.routes } : {}),
+      };
+      const preview = () => need(deps.mods, "Mods").preview(parts, meta);
       const res = parts.some((p) => p?.kind === "native") ? await crashAware(deps, preview) : await preview();
       // An overlay is drawn by Morse, not the app: the app's accessibility tree
       // never holds it, so ui_tree can't confirm it. Say how to see it instead.
@@ -302,6 +309,47 @@ function nativeCodeHandlers(deps, { need, required }) {
         ...(args.args && typeof args.args === "object" ? { args: args.args } : {}),
         ...(args.undo && typeof args.undo === "object" ? { undo: args.undo } : {}),
       });
+    },
+
+    async vision_inspect(args = {}) {
+      if (args.imagePath) return perceiveImage(resolveHostPath(args.imagePath));
+      if (args.windowId != null) return perceiveWindow(Number(args.windowId));
+      const ui = deps.sessions?.ui;
+      if (ui && typeof ui.screenshot === "function") {
+        const shot = await ui.screenshot();
+        if (shot?.base64) {
+          const tmp = path.join(os.tmpdir(), `morse-vision-${process.pid}-${Date.now()}.png`);
+          await fs.writeFile(tmp, Buffer.from(shot.base64, "base64"));
+          try { return await perceiveImage(tmp); } finally { await fs.rm(tmp, { force: true }).catch(() => {}); }
+        }
+      }
+      throw new ToolError("vision_inspect needs `imagePath`, `windowId`, or an attached ui screenshot session.");
+    },
+
+    async system_inspect(args = {}) {
+      return need(deps.sessions?.system, "The system adapter").inspect(args);
+    },
+
+    async network_inspect(args = {}) {
+      return need(deps.sessions?.network, "The network adapter").inspect(args);
+    },
+
+    async pty_inspect(args = {}) {
+      return need(deps.sessions?.pty, "The pty adapter").inspect(args);
+    },
+
+    async native_scan_value(args = {}) {
+      return native().inspect({ what: "scan-value", ...args });
+    },
+
+    async native_synthesize_sig(args = {}) {
+      required(args, "hex");
+      const clean = String(args.hex).replace(/[^0-9a-fA-F]/g, "");
+      if (clean.length < 2 || clean.length % 2 !== 0) throw new ToolError("`hex` must contain an even number of hex digits.");
+      const bytes = new Uint8Array(clean.length / 2);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      const arch = args.arch || deps.target?.arch || (process.arch === "arm64" ? "arm64" : "x64");
+      return synthesizeSignature(bytes, { arch, maxBytes: args.maxBytes || 24 });
     },
 
     // Host shell and file tools: direct access to commands and files outside the

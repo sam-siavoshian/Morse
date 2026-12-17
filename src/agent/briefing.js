@@ -28,6 +28,11 @@ function adapterLines(caps = {}) {
     ui: "ui: the accessibility tree, and overlays Morse draws over the window",
     ...(caps.os ? { os: "os: Apple Events/COM scripting, document import, virtual MIDI/mic and unnamed controls" } : {}),
     ...(caps.audio ? { audio: "audio: playback filter (render hook or muted tap replay) and virtual microphone" } : {}),
+    ...(caps.system ? { system: "system: global hotkeys, clipboard watch, window tiling and input events" } : {}),
+    ...(caps.network ? { network: "network: local HTTP/HTTPS proxy rules, CSS/JS page injection and TLS taps" } : {}),
+    ...(caps.video ? { video: "video: live window capture and virtual camera output" } : {}),
+    ...(caps.gpu ? { gpu: "gpu: anti-cheat-aware Vulkan/Metal/DXGI frame hook" } : {}),
+    ...(caps.pty ? { pty: "pty: live terminal output rewrite and command triggers" } : {}),
   };
   return Object.keys(what).map((k) => {
     const c = caps[k];

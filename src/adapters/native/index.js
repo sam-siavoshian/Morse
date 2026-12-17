@@ -28,6 +28,7 @@ import { NativeFridaSession, loadFrida, fridaMissingMessage } from "./session.js
 import { validateNativePart } from "./schema.js";
 import { toFridaPattern } from "./sigscan.js";
 import { compileWebViewPayload } from "./webview.js";
+import { connectClrAgent, clrRelaunchEnv } from "./clr.js";
 
 // Signatures go to Frida in its own syntax.
 const fridaTarget = t => (t && t.kind === "signature" ? { ...t, pattern: toFridaPattern(t.pattern) } : t || null);
@@ -63,6 +64,15 @@ export async function attach(target, opts = {}) {
   const res = await fsess.attach({ spawn: opts.spawn || null });
   if (!res.ok) throw new Error(res.diagnostics || res.reason || "attach failed");
 
+  const clrEndpoint = opts.clrEndpoint || target?.clrEndpoint || null;
+  let clrClient = null;
+  const clrHooks = new Map();
+  async function ensureClr() {
+    if (!clrEndpoint) throw new Error("CoreCLR agent not connected: relaunch this .NET app with clrRelaunchEnv() (DOTNET_STARTUP_HOOKS)");
+    if (!clrClient) clrClient = await connectClrAgent(clrEndpoint);
+    return clrClient;
+  }
+
   let seq = 0;
   return {
     name,
@@ -70,6 +80,9 @@ export async function attach(target, opts = {}) {
     get pid() { return fsess.pid; },
 
     async inspect(query = {}) {
+      if (query.what === "clr-assemblies") return { assemblies: await (await ensureClr()).listAssemblies() };
+      if (query.what === "clr-types") return { types: await (await ensureClr()).listTypes(query.filter || "", query.limit || 200) };
+      if (query.what === "clr-methods") return { methods: await (await ensureClr()).listMethods(query.class || query.type) };
       if (query.what === "events") {
         const since = Number(query.since) || 0, limit = Math.max(1, Math.min(Number(query.limit) || 100, 500));
         const sel = events.filter(e => e.seq > since && (!query.id || e.id === query.id));
@@ -97,6 +110,12 @@ export async function attach(target, opts = {}) {
       }
       const v = validateNativePart(part);
       if (!v.ok) throw new Error(`invalid native part: ${v.errors.join("; ")}`);
+      if (part.target?.kind === "method" && part.target.runtime === "clr" && clrEndpoint) {
+        const clr = await ensureClr();
+        const hooked = await clr.hookMethod(part.target.class, part.target.method, part.action?.kind || "observe");
+        clrHooks.set(id, hooked.hookId);
+        return { handle: { adapter: name, id, clr: true }, clr: hooked };
+      }
       let action = part.action;
       if (action.kind === "webview") {
         const payload = compileWebViewPayload(id, action);
@@ -109,6 +128,11 @@ export async function attach(target, opts = {}) {
 
     async revert(handle) {
       if (!handle?.id) return false;
+      if (handle.clr && clrHooks.has(handle.id)) {
+        const hookId = clrHooks.get(handle.id);
+        clrHooks.delete(handle.id);
+        try { await (await ensureClr()).unhook(hookId); return true; } catch { return false; }
+      }
       return fsess.revert(handle.id);
     },
 
@@ -122,10 +146,15 @@ export async function attach(target, opts = {}) {
     // Node; the injected script reaches only features granted here.
     grantBackend: (feature, endpoint) => fsess.grantBackend(feature, endpoint),
 
-    detach: () => fsess.detach(),
+    detach: async () => {
+      if (clrClient) { try { clrClient.close(); } catch {} clrClient = null; }
+      clrHooks.clear();
+      return fsess.detach();
+    },
 
     on(event, fn) { emitter.on(event, fn); return () => emitter.off(event, fn); },
   };
 }
 
-export default { name, probe, attach };
+export { clrRelaunchEnv };
+export default { name, probe, attach, clrRelaunchEnv };

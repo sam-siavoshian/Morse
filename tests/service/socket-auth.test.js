@@ -40,7 +40,7 @@ test("a connection without the key gets no answer and is dropped", async (t) => 
   // The real client still works.
   const client = createClient({ socketPath: sock });
   t.after(() => client.close());
-  assert.equal((await client.call("status")).version, "2.0.7");
+  assert.equal((await client.call("status")).version, "2.0.8");
 });
 
 test("a client sends nothing to a server that can't prove it holds the key", async (t) => {

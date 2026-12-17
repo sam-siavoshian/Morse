@@ -6,6 +6,8 @@
 // (`nm`, `otool`, `llvm-objdump`, `objdump`, `swift demangle`, `c++filt`) to
 // recover readable function names, addresses, and class/method candidates.
 
+import { extractInterestingStrings } from "./disasm.js";
+
 const MAX_SYMBOLS = 300;
 const SYMBOL_LINE = /^\s*([0-9a-fA-F]{6,16})\s+[tTsS]\s+(.+)$/;
 
@@ -76,7 +78,8 @@ export function inspectBinaryLocally(exe, { host, limit = 150 } = {}) {
     if (out) tool = "llvm-nm";
   }
   const symbols = parseNmOutput(out, { limit });
-  if (!symbols.length) return { tool, symbols: [], demangledCount: 0 };
+  const strings = symbols.length < 20 ? extractInterestingStrings(exe, { host, limit: 60 }) : [];
+  if (!symbols.length) return { tool, symbols: [], demangledCount: 0, strings };
 
   const demangled = demangleSymbols(symbols.map((s) => s.name), { host });
   let demangledCount = 0;
@@ -90,7 +93,7 @@ export function inspectBinaryLocally(exe, { host, limit = 150 } = {}) {
       ...(changed ? { demangled: d } : {}),
     };
   });
-  return { tool, symbols: enriched, demangledCount };
+  return { tool, symbols: enriched, demangledCount, strings };
 }
 
 export default { parseNmOutput, detectSymbolLanguage, demangleSymbols, inspectBinaryLocally };

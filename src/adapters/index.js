@@ -14,8 +14,13 @@ import * as native from "./native/index.js";
 import * as ui from "./ui/index.js";
 import * as os from "./os/index.js";
 import * as audio from "./audio/index.js";
+import * as system from "./system/index.js";
+import * as pty from "./pty/index.js";
+import * as network from "./network/index.js";
+import * as video from "./video/index.js";
+import * as gpu from "./gpu/index.js";
 
-export const adapters = { web, native, ui, os, audio };
+export const adapters = { web, native, ui, os, audio, system, pty, network, video, gpu };
 export const ORDER = ["web", "native", "ui"];
 
 // [{ name, ok, reason, needsRelaunch?, relaunch? }] in preference order.
@@ -26,4 +31,4 @@ export async function adaptersFor(target, opts = {}) {
   }));
 }
 
-export { web, native, ui, os, audio };
+export { web, native, ui, os, audio, system, pty, network, video, gpu };

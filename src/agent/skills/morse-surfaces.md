@@ -117,18 +117,39 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
 `morse.ui.act(step)`, `morse.ui.tree()`, `morse.os.act(part)`,
 `morse.audio(part)`, and `morse.emit(name, data)`.
 
-## 6. Multi-app mods, network rules, and backend capabilities
+## 6. Multi-app mods, OS substrates, and backend capabilities
 
 - **Multi-app & system mods**: set `targets: [{ key, id, name }, ...]` on a mod
   (with `part.target` referencing each key), or `scope: "system"` for OS-wide
   mods, and wire events between parts with `routes: [{ from, to, key }]`.
-- **Network rules**: `kind: "web"` parts accept `network: [{ urlPattern, status?, headers?, body?, block? }]`
-  on Chromium (CDP Fetch) and Firefox (WebDriver BiDi).
-- **Morse Backend local capabilities**: declare in `feature.json` `permissions.capabilities`:
-  - `"realtime"`: live two-way WebSocket at `/f/<id>/_morse/ws` and outbound `ctx.ws`
-  - `"host_exec"`: run declared local commands (`permissions.commands`) via `ctx.exec(cmd, args)`
-  - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy
-  - `"fs_local"`: read and write inside declared folders (`permissions.paths`) via `ctx.localFs`
+- **Network rules**:
+  - `kind: "web"` parts accept `network: [{ urlPattern, status?, headers?, body?, block? }]`
+    on Chromium (CDP Fetch) and Firefox (WebDriver BiDi).
+  - `kind: "network"` runs Morse's local HTTP/HTTPS proxy with per-machine CA,
+    built-in safety pass-through for banking/payment/auth hosts, and HTML
+    CSS/JS injection (for Safari and native web views with no browser extensions).
+- **System & terminal substrates**:
+  - `kind: "system"`: OS-wide hotkeys (`action: "hotkey"`), clipboard watch
+    (`action: "clipboard"`), window move/resize/tile (`action: "window"`), and
+    input events (`action: "input"`).
+  - `kind: "pty"`: terminal stream rewrite and regex triggers on any shell or
+    TUI without modifying the terminal emulator.
+- **Video, virtual camera, and GPU**:
+  - `kind: "video"`: live window/display capture (`mode: "capture"`) or virtual
+    camera output (`mode: "vcam"`).
+  - `kind: "gpu"`: graphics frame hooks (Vulkan implicit layer, Metal
+    `CAMetalLayer`, DXGI `Present`); automatically steps back to OS compositor
+    overlays on kernel anti-cheat titles.
+- **Streaming backend & local AI**:
+  - In a `web` part, `morse.backend(id).ws(path)` opens a live two-way socket
+    proxied through Morse without exposing tokens to the page.
+  - In `feature.json` `permissions.capabilities`:
+    - `"realtime"`: live two-way WebSocket at `/f/<id>/_morse/ws` and outbound `ctx.ws`
+    - `"host_exec"`: run declared local commands (`permissions.commands`) via `ctx.exec(cmd, args)`
+    - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy
+    - `"fs_local"`: read and write inside declared folders (`permissions.paths`) via `ctx.localFs`
+    - `"daemon"`: keep declared local compute processes warm via `ctx.daemon.ensure(name)`
+    - `"local_ai"`: read `~/.morse/models` (`ctx.ai.models()`) and call local loopback AI servers (`ctx.ai.chat`, `ctx.ai.embed`)
 
 ## 7. Host commands and files (`host_run`, `host_read`, `host_write`)
 

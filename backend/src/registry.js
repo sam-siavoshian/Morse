@@ -15,6 +15,7 @@ import { Supervisor, dropSpares } from "./supervisor.js";
 import { validateManifest, ID_RE } from "./manifest.js";
 import { transcribe as runTranscribe } from "./transcribe.js";
 import { makeRedactor } from "./redact.js";
+import { DaemonManager, listCachedModels, callLocalAi } from "./daemons.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -40,6 +41,7 @@ export class Registry {
     this.locks = new Map(); // id -> tail of that feature's deploy/remove chain
     this.sockets = new Map(); // featureId -> Map<wsId, { ws, queue, waiters }>
     this.wsSeq = 0;
+    this.daemons = new DaemonManager({ env: this.env, log: this.log });
   }
 
   // Deploys and removes of one feature run one after another.
@@ -184,6 +186,7 @@ export class Registry {
     const s = this.features.get(id);
     if (!s) return false;
     this.#closeSocketsFor(id);
+    this.daemons.stopForFeature(id);
     await s.stop();
     this.features.delete(id);
     await fs.rm(path.join(this.featuresDir, id), { recursive: true, force: true });
@@ -194,6 +197,7 @@ export class Registry {
 
   async stopAll() {
     for (const id of [...this.sockets.keys()]) this.#closeSocketsFor(id);
+    this.daemons.stopAll();
     await Promise.all([...this.features.values()].map((s) => s.stop()), dropSpares());
   }
 
@@ -258,11 +262,40 @@ export class Registry {
       case "ws.send":
       case "ws.recv":
       case "ws.close": return this.#wsOp(manifest, op, a);
+      case "daemon.ensure":
+      case "daemon.status":
+      case "daemon.stop": return this.#daemonOp(manifest, op, a);
+      case "ai.models":
+      case "ai.chat":
+      case "ai.embed": return this.#localAiOp(manifest, op, a);
       default: throw new Error(`unknown host op ${op}`);
     }
   }
 
-  // ctx.exec: run a declared local command via execFile (no shell interpolation).
+  async #daemonOp(manifest, op, a) {
+    if (!manifest.permissions.capabilities.includes("daemon")) {
+      throw new Error(`feature "${manifest.id}" did not declare the "daemon" capability`);
+    }
+    const name = String(a?.name || "");
+    const spec = (manifest.daemons || []).find((d) => d.name === name);
+    if (!spec) throw new Error(`daemon "${name}" is not declared in feature.json "daemons"`);
+    if (op === "daemon.ensure") return this.daemons.ensure(manifest.id, spec);
+    if (op === "daemon.status") return this.daemons.status(manifest.id, name);
+    if (op === "daemon.stop") return this.daemons.stopOne(manifest.id, name);
+    throw new Error(`unknown daemon op ${op}`);
+  }
+
+  async #localAiOp(manifest, op, a) {
+    if (!manifest.permissions.capabilities.includes("local_ai")) {
+      throw new Error(`feature "${manifest.id}" did not declare the "local_ai" capability`);
+    }
+    if (op === "ai.models") return listCachedModels(this.env);
+    if (op === "ai.chat") return callLocalAi("chat", a || {}, { env: this.env });
+    if (op === "ai.embed") return callLocalAi("embed", a || {}, { env: this.env });
+    throw new Error(`unknown ai op ${op}`);
+  }
+
+  // ctx.exec: run a declared local command via execFile (or host broker in Docker mode).
   async #exec(manifest, { command, args = [], opts = {} }) {
     if (!manifest.permissions.capabilities.includes("host_exec")) {
       throw new Error(`feature "${manifest.id}" did not declare the "host_exec" capability`);
@@ -271,6 +304,14 @@ export class Registry {
     const base = path.basename(String(command || ""));
     if (!base || (!allowed.includes("*") && !allowed.includes(base))) {
       throw new Error(`command "${command}" is not allowed by permissions.commands`);
+    }
+    if (this.env.MORSE_HOST_BROKER_URL && this.env.MORSE_HOST_BROKER_TOKEN) {
+      const r = await this.#callHostBroker("exec", { command, args, opts }, manifest.permissions);
+      return {
+        ...r,
+        stdout: this.redact(r.stdout || ""),
+        stderr: this.redact(r.stderr || ""),
+      };
     }
     const timeout = Math.min(manifest.limits.timeoutMs, Math.max(100, Number(opts?.timeoutMs) || manifest.limits.timeoutMs));
     try {
@@ -291,7 +332,7 @@ export class Registry {
     }
   }
 
-  // ctx.localFs: bounded file access inside manifest.permissions.paths.
+  // ctx.localFs: bounded file access inside manifest.permissions.paths (or host broker in Docker mode).
   async #localFs(manifest, op, a) {
     if (!manifest.permissions.capabilities.includes("fs_local")) {
       throw new Error(`feature "${manifest.id}" did not declare the "fs_local" capability`);
@@ -300,6 +341,9 @@ export class Registry {
     const target = path.resolve(String(a?.path || ""));
     const inside = roots.some((r) => target === r || target.startsWith(r + path.sep));
     if (!inside) throw new Error(`path "${target}" is outside permissions.paths`);
+    if (this.env.MORSE_HOST_BROKER_URL && this.env.MORSE_HOST_BROKER_TOKEN) {
+      return this.#callHostBroker(op, a, manifest.permissions);
+    }
     if (op === "fs.read") {
       const buf = await fs.readFile(target);
       return a.encoding === "base64" ? buf.toString("base64") : buf.toString("utf8");
@@ -315,6 +359,21 @@ export class Registry {
       return JSON.stringify(entries.map((e) => ({ name: e.name, dir: e.isDirectory() })));
     }
     throw new Error(`unknown fs op ${op}`);
+  }
+
+  async #callHostBroker(op, args, permissions) {
+    const res = await fetch(`${String(this.env.MORSE_HOST_BROKER_URL).replace(/\/+$/, "")}/op`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${this.env.MORSE_HOST_BROKER_TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ op, args, permissions }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: `host broker HTTP ${res.status}` }));
+    if (!res.ok || data.ok === false) throw new Error(data.error || `host broker HTTP ${res.status}`);
+    return data.result;
   }
 
   // ctx.ws: persistent outbound WebSocket scoped to manifest.permissions.hosts.

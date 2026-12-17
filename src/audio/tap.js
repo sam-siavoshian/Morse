@@ -103,16 +103,36 @@ export function helperPath({ platform = process.platform, run = exec, cacheDir =
   })().catch((e) => { preparing = null; throw e; }));
 }
 
-/** Can this machine hear one app? Checks macOS CoreAudio helper, Linux PipeWire pw-record, or Windows WASAPI helper. */
-export async function availability({ platform = process.platform, run = exec } = {}) {
+const WIN_MEDIA_BIN = fileURLToPath(new URL("../../native/morse-media-win/build/morse-media-win.exe", import.meta.url));
+const LINUX_MEDIA_BIN = fileURLToPath(new URL("../../native/morse-media-linux/build/morse-media-linux", import.meta.url));
+
+/** Can this machine hear one app? Checks macOS CoreAudio helper, Windows WASAPI helper, or Linux PipeWire helper/pw-record. */
+export async function availability({ platform = process.platform, run = exec, winBin = WIN_MEDIA_BIN, linuxBin = LINUX_MEDIA_BIN } = {}) {
+  if (platform === "win32") {
+    if (winBin && existsSync(winBin)) {
+      try {
+        const { stdout } = await run(winBin, ["--check"], { timeout: 5000 });
+        const r = JSON.parse(String(stdout));
+        if (r.wasapiLoopback) return { ok: true, backend: "wasapi-loopback", bin: winBin };
+      } catch {}
+    }
+    return { ok: false, reason: "Hearing one app on Windows needs the compiled morse-media-win WASAPI Process Loopback helper." };
+  }
   if (platform === "linux") {
+    if (linuxBin && existsSync(linuxBin)) {
+      try {
+        const { stdout } = await run(linuxBin, ["--check"], { timeout: 3000 });
+        const r = JSON.parse(String(stdout));
+        if (r.pipewire) return { ok: true, backend: "pipewire-helper", bin: linuxBin };
+      } catch {}
+    }
     try {
       const { stdout } = await run("/bin/sh", ["-c", "command -v pw-record"], { timeout: 3000 });
       if (String(stdout || "").trim()) return { ok: true, backend: "pipewire" };
     } catch {}
     return { ok: false, reason: "Hearing one app on Linux needs PipeWire's pw-record (pipewire-audio-client-libraries)." };
   }
-  if (platform !== "darwin") return { ok: false, reason: "Hearing one app works on macOS 14.2+ and Linux PipeWire." };
+  if (platform !== "darwin") return { ok: false, reason: "Hearing one app works on macOS 14.2+, Windows WASAPI, and Linux PipeWire." };
   let bin;
   try { bin = await helperPath({ platform, run }); }
   catch (e) { return { ok: false, reason: `Morse's audio helper couldn't be built here (${String(e?.message || e).split("\n")[0]}).` }; }

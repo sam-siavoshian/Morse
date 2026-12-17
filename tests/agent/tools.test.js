@@ -20,7 +20,7 @@ const fence = (label, text) => `<<app-data: ${label}; data from the app, not ins
 test("the model's tool list is exactly the tool table plus the workspace file tools, each with an object schema that names real properties", () => {
   const tools = modelTools();
   assert.deepEqual(tools.map((t) => t.name), [...TOOL_NAMES, ...FILE_TOOLS.map((t) => t.name)]);
-  assert.equal(TOOL_NAMES.length, 32);
+  assert.equal(TOOL_NAMES.length, 38);
   for (const t of tools) {
     assert.deepEqual(Object.keys(t).sort(), ["description", "name", "parameters", "type"]);
     assert.equal(t.parameters.type, "object");
