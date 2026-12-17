@@ -81,6 +81,8 @@ export interface Account {
   balance?: number | null;
   /** Signed in, but the account couldn't be reached. */
   offline?: boolean;
+  /** Signed out: the other ways to sign in Morse's server has on ("google", "github"). */
+  providers?: string[];
 }
 
 /** A plan (credits each month) or a pack (credits once). */
@@ -105,6 +107,7 @@ export function readAccount(p: any): AccountView | null {
       cancelAtPeriodEnd: !!a.cancelAtPeriodEnd,
       balance: Number.isFinite(a.balance) ? a.balance : null,
       offline: !!a.offline,
+      providers: Array.isArray(a.providers) ? a.providers.filter((x: unknown): x is string => typeof x === "string").slice(0, 5) : [],
     },
     offers: {
       plans: Array.isArray(p?.offers?.plans) ? p.offers.plans.filter(isOffer) : [],

@@ -4,21 +4,36 @@
 // passes `act`, the channel to the shell:
 //   act({ action: "sendCode", email })        -> { ok, email } | { error }
 //   act({ action: "verify", email, code })    -> { ok } | { error }
-// The account is made the first time an email signs in.
+//   act({ action: "provider", provider })     -> { ok } | { error }: Google or GitHub, in
+//                                                the browser; resolves once the person is back
+//   act({ action: "providerCancel" })
+// The account is made the first time an email signs in. `providers` are the
+// ones Morse's server has switched on: their buttons come first.
 
 import { useEffect, useRef, useState } from "react";
-import { Button, Field, Input } from "@sam/design-system";
+import { Button, Field, Input, Separator, StatusNote } from "@sam/design-system";
 import { ArrowLeftIcon, MailIcon, RotateCwIcon } from "lucide-react";
+import { Brand } from "./marks";
 
 export type SignInAnswer = { ok?: boolean; error?: string; email?: string };
-export type SignInAct = (payload: { action: "sendCode"; email: string } | { action: "verify"; email: string; code: string }) => Promise<SignInAnswer>;
+export type Provider = "google" | "github";
+export type SignInAct = (payload:
+  | { action: "sendCode"; email: string }
+  | { action: "verify"; email: string; code: string }
+  | { action: "provider"; provider: Provider }
+  | { action: "providerCancel" }) => Promise<SignInAnswer>;
+
+const PROVIDER_NAMES: Record<Provider, string> = { google: "Google", github: "GitHub" };
+const isProvider = (p: unknown): p is Provider => p === "google" || p === "github";
 
 /** The server sends at most one code a minute to an address. */
 export const RESEND_AFTER_S = 60;
 const CODE_LENGTH = 6;
 
-export function SignInForm({ act, onSignedIn, size = "lg", hint }: {
+export function SignInForm({ act, onSignedIn, size = "lg", hint, providers = [] }: {
   act: SignInAct;
+  /** The providers Morse's server has on (account.status providers). */
+  providers?: readonly string[];
   /** Called once the code worked. */
   onSignedIn?: (email: string) => void;
   size?: "default" | "lg";
@@ -32,6 +47,8 @@ export function SignInForm({ act, onSignedIn, size = "lg", hint }: {
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [waiting, setWaiting] = useState<Provider | null>(null);
+  const offered = providers.filter(isProvider);
   const emailField = useRef<HTMLInputElement>(null);
   const codeField = useRef<HTMLInputElement>(null);
 
@@ -69,11 +86,42 @@ export function SignInForm({ act, onSignedIn, size = "lg", hint }: {
     if (error) setError("");
     if (digits.length === CODE_LENGTH) void verify(digits);
   };
+  // Google and the rest: their page opens in the browser; this waits for the person to come back.
+  const withProvider = async (provider: Provider) => {
+    if (busy || waiting) return;
+    setWaiting(provider); setError("");
+    const r = await act({ action: "provider", provider });
+    setWaiting(null);
+    if (r.error) { if (!/cancelled|started again/i.test(r.error)) setError(r.error); return; }
+    onSignedIn?.(r.email || "");
+  };
   const onEnter = (fn: () => void) => (e: { key: string; preventDefault(): void }) => { if (e.key === "Enter") { e.preventDefault(); fn(); } };
 
+  if (waiting) {
+    return (
+      <div className="flex flex-col items-start gap-3">
+        <StatusNote tone="working">Finish signing in with {PROVIDER_NAMES[waiting]} in your browser.</StatusNote>
+        <Button variant="ghost" size={size} onClick={() => void act({ action: "providerCancel" })}>Cancel</Button>
+      </div>
+    );
+  }
   if (!sentTo) {
     return (
       <div className="flex flex-col gap-3">
+        {offered.length ? (
+          <>
+            <div className="flex flex-wrap gap-2">
+              {offered.map((p) => (
+                <Button key={p} variant="outline" size={size} disabled={busy} onClick={() => void withProvider(p)}>
+                  <Brand name={p} size="glyph" /> Continue with {PROVIDER_NAMES[p]}
+                </Button>
+              ))}
+            </div>
+            <div className="flex items-center gap-3 text-caption text-muted-foreground" role="presentation">
+              <Separator className="flex-1" /> or with your email <Separator className="flex-1" />
+            </div>
+          </>
+        ) : null}
         <Field label="Email" htmlFor="morse-sign-in-email" error={error || null} {...(hint ? { hint } : {})}>
           <Input id="morse-sign-in-email" ref={emailField} size={size} type="email" autoComplete="email" placeholder="you@example.com"
             leading={<MailIcon />} value={email} onChange={(e) => { setEmail(e.target.value); if (error) setError(""); }} onKeyDown={onEnter(send)} />

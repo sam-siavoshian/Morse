@@ -94,6 +94,30 @@ output (CNAME); `deploy.sh` says so if it isn't yet.
    email, sign-in codes for Morse's app, one email per sign-in, at most 60 an
    hour. AWS usually answers within a day.
 
+### Google and GitHub sign-in
+
+Off until their keys are in Parameter Store (`/morse/backend/secret/`,
+SecureString). The app shows "Continue with Google" or "Continue with GitHub"
+only once the server says that one is on (`/auth/v1/settings`), so nothing
+changes for people until then. Run `deploy.sh backend` after setting them.
+
+1. **Google.** console.cloud.google.com → a project for Morse → Google Auth
+   Platform. Branding: app name Morse, `trymorse.xyz` as the authorized
+   domain. Audience: External, then Publish (email and profile need no Google
+   review). Clients → Create client → Web application, with the redirect URI
+   `<PublicUrl>/auth/v1/callback` (`https://api.trymorse.xyz/auth/v1/callback`).
+2. **GitHub.** github.com/settings/developers → New OAuth App: homepage
+   `https://trymorse.xyz`, callback `<PublicUrl>/auth/v1/callback`.
+
+| Parameter | Value |
+|---|---|
+| `google-client-id`, `google-client-secret` | the Google client's id and secret |
+| `github-client-id`, `github-client-secret` | the GitHub OAuth App's client id and a client secret |
+
+Each is on only when both its id and secret are set. The app sends the browser
+back to a one-time page on `127.0.0.1` (RFC 8252, with PKCE), which Auth
+accepts on any port, so there's no allow list to keep.
+
 ### Stripe
 
 The functions read these from Parameter Store (`/morse/backend/secret/`,

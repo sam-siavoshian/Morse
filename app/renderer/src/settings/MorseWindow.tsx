@@ -104,26 +104,29 @@ const Icon = ({ children }: { children: ReactNode }) => <span className="flex te
  */
 function Welcome({ settings, save }: { settings: Settings; save: Save }) {
   const [step, setStep] = useState<"wait" | "account" | "ready">("wait");
+  const [providers, setProviders] = useState<string[]>([]);
   useEffect(() => {
     const off = morse.on("account:state", (p) => {
       const v = readAccount(p);
-      if (v) setStep((s) => (s === "wait" ? (v.account.configured && !v.account.signedIn ? "account" : "ready") : s));
+      if (!v) return;
+      setProviders(v.account.providers || []);
+      setStep((s) => (s === "wait" ? (v.account.configured && !v.account.signedIn ? "account" : "ready") : s));
     });
     act({ action: "status" });
     const t = setTimeout(() => setStep((s) => (s === "wait" ? "ready" : s)), BACKEND_WAIT_MS);
     return () => { off(); clearTimeout(t); };
   }, []);
   if (step === "wait") return <div className="h-dvh bg-background"><LoadingState variant="rows" count={3} label="Loading" /></div>;
-  if (step === "account") return <WelcomeSignIn onDone={() => setStep("ready")} />;
+  if (step === "account") return <WelcomeSignIn providers={providers} onDone={() => setStep("ready")} />;
   return <WelcomeReady settings={settings} save={save} />;
 }
 
-function WelcomeSignIn({ onDone }: { onDone: () => void }) {
+function WelcomeSignIn({ providers, onDone }: { providers: string[]; onDone: () => void }) {
   return (
     <ScrollArea className="h-dvh bg-background">
       <WorkspacePageContainer className="animate-settle">
-        <SectionHeader level="page" inset={false} title="Sign in to Morse" description="Your email is all it takes. New accounts start with free credits for Morse’s models." />
-        <SignInForm act={act} onSignedIn={onDone} />
+        <SectionHeader level="page" inset={false} title="Sign in to Morse" description="New accounts start with free credits for Morse’s models." />
+        <SignInForm act={act} providers={providers} onSignedIn={onDone} />
         <Button variant="ghost" className="self-start" onClick={onDone}>Not now</Button>
       </WorkspacePageContainer>
     </ScrollArea>
@@ -519,7 +522,7 @@ function AccountPage() {
       ) : account.signedIn ? (
         <SignedIn view={view} open={open} />
       ) : (
-        <SignIn />
+        <SignIn providers={account.providers || []} />
       )}
       {/* Signed out of accounts that are set up, this computer's credits can't run Morse's models: no balance to show. */}
       {!account.configured ? (
@@ -537,11 +540,11 @@ function AccountPage() {
   );
 }
 
-function SignIn() {
+function SignIn({ providers }: { providers: string[] }) {
   return (
     <>
       <SectionHeader inset={false} title="Sign in" description="New accounts start with free credits. Buy more any time, on every computer." />
-      <SignInForm act={act} size="default" />
+      <SignInForm act={act} size="default" providers={providers} />
     </>
   );
 }

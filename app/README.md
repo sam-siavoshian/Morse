@@ -187,6 +187,8 @@ and inlined into the pages at build time (never fetched at runtime):
 | `docker.svg` | Docker | simple-icons 16.38.1, `docker` (from docker.com's media resources) | CC0 1.0 (the mark is Docker's trademark) |
 | `openai.svg` | OpenAI | [lobe-icons](https://github.com/lobehub/lobe-icons) `@lobehub/icons-static-svg` 1.106.0, `openai` | MIT (the mark is OpenAI's trademark) |
 | `zai.svg` | Z.ai, the maker of GLM (shown for Abliteration's models: GLM 5.3 (abliterated) is GLM-5.3) | lobe-icons `@lobehub/icons-static-svg` 1.106.0, `zai`, drawn white on Z.ai's black rounded tile | MIT (the mark is Z.ai's trademark) |
+| `google.svg` | Google, on "Continue with Google" | Google's standard "G" mark, from Google's Sign in with Google branding guidelines | Used as those guidelines allow for sign-in buttons (the mark is Google's trademark) |
+| `github.svg` | GitHub, on "Continue with GitHub" | simple-icons, `github` (GitHub's Invertocat mark) | CC0 1.0 (the mark is GitHub's trademark) |
 
 The two black marks turn white in dark mode (the kit's `LogoTile invertInDark`).
 The app Morse is over shows its own icon: `main.js` reads it from the app's

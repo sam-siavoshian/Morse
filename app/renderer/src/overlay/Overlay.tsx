@@ -232,8 +232,18 @@ function SignInHere({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     try { return (await morse.invoke("account:action", payload)) || {}; }
     catch { return { error: "Can’t reach Morse right now. Try again in a moment." }; }
   };
+  // The other ways to sign in the server has on (Google, ...), from the account's status.
+  const [providers, setProviders] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    morse.invoke("account:action", { action: "status" }).then(
+      (r) => { if (live && Array.isArray(r?.providers)) setProviders(r.providers.filter((x: unknown) => typeof x === "string")); },
+      () => {},
+    );
+    return () => { live = false; };
+  }, []);
   return <Settle>{[
-    <SignInForm key="form" act={act} size="default" hint="New accounts start with free credits." onSignedIn={() => dispatch({ type: "back" })} />,
+    <SignInForm key="form" act={act} size="default" providers={providers} hint="New accounts start with free credits." onSignedIn={() => dispatch({ type: "back" })} />,
     <Button key="back" variant="ghost" size="sm" className="self-start" onClick={() => dispatch({ type: "back" })}>
       <ArrowLeftIcon /> Back to {appName(s)}
     </Button>,

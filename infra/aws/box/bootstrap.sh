@@ -66,6 +66,10 @@ chmod 600 "$tmp"
       printf '%s=%s\n' "$key" "$value"
     done
 } > "$tmp"
+# Google and GitHub sign-in: on only with both their id and secret.
+for p in GOOGLE GITHUB; do
+  if grep -q "^${p}_CLIENT_ID=." "$tmp" && grep -q "^${p}_CLIENT_SECRET=." "$tmp"; then echo "${p}_ENABLED=true" >> "$tmp"; else echo "${p}_ENABLED=false" >> "$tmp"; fi
+done
 for k in POSTGRES_PASSWORD JWT_SECRET ANON_KEY SERVICE_ROLE_KEY; do
   grep -q "^$k=." "$tmp" || { echo "missing secret $k"; rm -f "$tmp"; exit 1; }
 done

@@ -7,6 +7,9 @@
 //   await account.status()                 -> { configured, signedIn, email, userId }
 //   await account.sendCode(email)          -> sends a one-time code (creates the account the first time)
 //   await account.verify(email, code)      -> signs in; the session is saved
+//   await account.providers()              -> ["google", "github"]: the ones Morse's server has on
+//   await account.startProviderSignIn(p)   -> { url, done }: open url in the browser; done resolves
+//                                             once the person signed in there (the session is saved)
 //   await account.signOut()                -> the session is gone from this computer
 //   await account.rpc(name, args)          -> a Postgres function, as this person
 //   await account.select(table, query)     -> rows of a table, as this person (RLS applies)
@@ -25,6 +28,8 @@
 // RLS decides what it can see.
 
 import { promises as fs } from "node:fs";
+import { createServer } from "node:http";
+import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import { paths } from "../shared/paths.js";
 
@@ -39,6 +44,23 @@ export class AccountError extends Error {
 }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** The sign-in providers Morse knows how to offer, in the order it shows them. */
+export const PROVIDERS = ["google", "github"];
+const PROVIDERS_FRESH_MS = 10 * 60_000;
+const PROVIDER_WAIT_MS = 5 * 60_000;     // the browser step: long enough to make a password, not forever
+const b64url = (buf) => buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const escapeHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// The page the browser lands on after the provider: plain, no scripts, nothing loaded.
+function landingPage(ok, detail) {
+  const title = ok ? "You’re signed in to Morse" : "Morse couldn’t sign you in";
+  const body = ok ? "You can close this tab and go back to Morse." : `${escapeHtml(detail)} Go back to Morse and try again.`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
+<style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f4f4f5;color:#18181b}
+main{max-width:28rem;padding:2rem}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;color:#52525b}
+@media (prefers-color-scheme:dark){body{background:#0b0b0c;color:#fafafa}p{color:#a1a1aa}}</style></head>
+<body><main><h1>${title}</h1><p>${body}</p></main></body></html>`;
+}
 const EARLY_MS = 60_000; // refresh this long before the access token ends
 
 export function createAccount({
@@ -52,6 +74,8 @@ export function createAccount({
   const configured = !!(base && anonKey);
   let cache;            // the saved session, undefined until read
   let refreshing = null;
+  let providersKnown = null;   // { list, at }
+  let pending = null;          // the provider sign-in waiting on the browser: { close }
 
   const notSetUp = () => new AccountError("Accounts aren’t set up in this copy of Morse (SUPABASE_URL and SUPABASE_ANON_KEY aren’t set).", { code: "not_configured" });
 
@@ -134,6 +158,20 @@ export function createAccount({
     return refreshing;
   }
 
+  /** The providers Morse's server has switched on (its Auth settings), asked at most every 10 minutes. */
+  async function providers() {
+    if (!configured) return [];
+    if (providersKnown && now() - providersKnown.at < PROVIDERS_FRESH_MS) return providersKnown.list;
+    try {
+      const s = await request("/auth/v1/settings", { method: "GET" });
+      const list = PROVIDERS.filter((p) => s?.external?.[p] === true);
+      providersKnown = { list, at: now() };
+      return list;
+    } catch {
+      return providersKnown?.list || [];
+    }
+  }
+
   /** A current access token for the signed-in person, refreshed when near its end. */
   async function accessToken() {
     if (!configured) throw notSetUp();
@@ -191,6 +229,75 @@ export function createAccount({
       await save(session);
       return { signedIn: true, email: session.email, userId: session.userId };
     },
+
+    providers,
+
+    /**
+     * Sign in with Google or GitHub, in the browser. The desktop-app way
+     * (RFC 8252 and PKCE): a one-time page on 127.0.0.1 at a random port and
+     * path takes the browser back, and only this process holds the verifier
+     * that turns the code it brings into a session. One at a time: starting
+     * another ends the one before.
+     */
+    async startProviderSignIn(provider, { waitMs = PROVIDER_WAIT_MS } = {}) {
+      if (!configured) throw notSetUp();
+      if (!PROVIDERS.includes(provider)) throw new AccountError("Pick Google or GitHub.", { code: "bad_provider" });
+      if (!(await providers()).includes(provider)) throw new AccountError("That way to sign in isn’t switched on yet. Use your email.", { code: "provider_off" });
+      pending?.close(new AccountError("Sign-in started again.", { code: "replaced" }));
+
+      const verifier = b64url(randomBytes(32));
+      const challenge = b64url(createHash("sha256").update(verifier).digest());
+      const route = `/morse-sign-in/${randomBytes(16).toString("hex")}`;
+      const server = createServer();
+      let settle;
+      const done = new Promise((resolve, reject) => { settle = { resolve, reject }; });
+      done.catch(() => {}); // it may end before anyone waits on it; whoever does still sees how
+      let over = false;
+      const close = (err, value) => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        server.close();
+        server.closeAllConnections?.();
+        if (pending?.close === close) pending = null;
+        if (err) settle.reject(err); else settle.resolve(value);
+      };
+      const timer = setTimeout(() => close(new AccountError("Sign-in took too long. Try again.", { code: "timeout" })), waitMs);
+      timer.unref?.();
+      pending = { close };
+
+      server.on("request", async (req, res) => {
+        const send = (status, html) => { res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" }); res.end(html); };
+        let u;
+        try { u = new URL(req.url || "/", "http://127.0.0.1"); } catch { send(400, ""); return; }
+        if (req.method !== "GET" || u.pathname !== route || over) { send(404, ""); return; }
+        const code = u.searchParams.get("code");
+        const failed = u.searchParams.get("error_description") || u.searchParams.get("error");
+        if (!code) {
+          const message = failed ? String(failed).slice(0, 300) : "The sign-in page didn’t send Morse a code.";
+          send(400, landingPage(false, message));
+          close(new AccountError(message, { code: "provider_failed" }));
+          return;
+        }
+        try {
+          const data = await request("/auth/v1/token?grant_type=pkce", { body: { auth_code: code, code_verifier: verifier } });
+          const session = fromAuth(data);
+          await save(session);
+          send(200, landingPage(true));
+          close(null, { signedIn: true, email: session.email, userId: session.userId });
+        } catch (e) {
+          send(400, landingPage(false, "The sign-in didn’t go through."));
+          close(e instanceof AccountError ? new AccountError("The sign-in didn’t go through. Try again.", { status: e.status, code: "provider_failed" }) : e);
+        }
+      });
+      await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+      const back = `http://127.0.0.1:${server.address().port}${route}`;
+      const q = new URLSearchParams({ provider, redirect_to: back, code_challenge: challenge, code_challenge_method: "s256" });
+      return { url: `${base}/auth/v1/authorize?${q}`, done };
+    },
+
+    /** Stop waiting on the browser (the person pressed Cancel). */
+    cancelProviderSignIn() { pending?.close(new AccountError("Sign-in cancelled.", { code: "cancelled" })); return { ok: true }; },
 
     async signOut() {
       const s = await load();

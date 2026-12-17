@@ -327,6 +327,9 @@ version number with the date when you cut a release.
   email and sends a 6-digit code. Type or paste it and you're in, with free
   credits for Morse's models. "Not now" skips it. The Account page uses the
   same two steps, and "Send a new code" comes back after a minute.
+- **Continue with Google or GitHub.** Next to the email code, once they're
+  switched on: your browser opens, you pick your account there, and Morse
+  signs you in when you're back. Cancel stops waiting.
 - **Sign in without leaving the app you're in.** "Sign in for free credits"
   under the request box, or a request that needs an account, now opens the
   sign-in right in Morse instead of the Morse window. Once you're in, your

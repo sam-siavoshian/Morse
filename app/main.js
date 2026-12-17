@@ -429,7 +429,7 @@ function wireIpc() {
   });
   // The Morse window does everything here; the overlay only signs in (its
   // sign-in screen), never pays or signs out.
-  const SIGN_IN = new Set(["sendCode", "verify", "status"]);
+  const SIGN_IN = new Set(["sendCode", "verify", "status", "provider", "providerCancel"]);
   onUiHandle("account:action", async (e, p = {}) => {
     const { action } = p || {};
     if (!fromSettings(e) && !SIGN_IN.has(action)) return { error: "unsupported" };
@@ -437,10 +437,19 @@ function wireIpc() {
       let r;
       if (action === "sendCode") r = await client.call("account.sendCode", { email: str(p.email, 320) || "" });
       else if (action === "verify") r = await client.call("account.verify", { email: str(p.email, 320) || "", code: str(p.code, 20) || "" });
+      else if (action === "provider") {
+        // Google or GitHub: their page opens in the browser, and this
+        // waits (up to 5 minutes) for the person to finish there.
+        const start = await client.call("account.providerStart", { provider: str(p.provider, 20) || "" });
+        if (!openHttps(start?.url)) throw new Error("Morse couldn’t open your browser.");
+        r = await client.call("account.providerWait", { id: start.id });
+        if (fromSettings(e) && settingsWin && !settingsWin.isDestroyed()) settingsWin.focus(); // back from the browser
+      }
+      else if (action === "providerCancel") r = await client.call("account.providerCancel");
       else if (action === "signOut") r = await client.call("account.signOut");
       else if (action === "checkout") { r = await client.call("billing.checkout", { kind: str(p.kind, 10), key: str(p.key, 60) }); openHttps(r?.url); }
       else if (action === "portal") { r = await client.call("billing.portal"); openHttps(r?.url); }
-      else if (action === "status") r = {};
+      else if (action === "status") r = await client.call("account.status");
       else return { error: "unsupported" };
       sendAccount();
       return { ok: true, ...(r && typeof r === "object" ? r : {}) };
@@ -565,7 +574,8 @@ async function sendAccount(status) {
 }
 // Stripe's pages open in the person's browser, and only https ones.
 function openHttps(url) {
-  try { if (new URL(url).protocol === "https:") shell.openExternal(url); } catch {}
+  try { if (new URL(url).protocol === "https:") { shell.openExternal(url); return true; } } catch {}
+  return false;
 }
 async function refreshSettings(next) {
   if (!settingsWin || settingsWin.isDestroyed()) return;

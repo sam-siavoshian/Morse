@@ -4,6 +4,8 @@
 // account_summary(), spend_credits() refusing at zero, and RLS (each request
 // sees only its own user's rows).
 
+import { createHash } from "node:crypto";
+
 export const URL_ = "https://proj.supabase.example";
 export const ANON = "anon-key-public";
 
@@ -15,6 +17,15 @@ export function fakeSupabase({ now = () => Date.now(), ttl = 3600 } = {}) {
   const ledger = [];                // { user_id, amount, kind, model, usage, note, created_at }
   const subs = new Map();           // user id -> { plan, status, current_period_end }
   const calls = [];
+  const pkce = new Map();           // auth code -> { challenge, email }: what the provider's page hands back
+  const userFor = (email) => {
+    if (!users.has(email)) {
+      const user = { id: `00000000-0000-4000-8000-${String(users.size + 1).padStart(12, "0")}`, email };
+      users.set(email, user);
+      ledger.push({ user_id: user.id, amount: 100, kind: "grant", note: "Starter credits", created_at: new Date(now()).toISOString() });
+    }
+    return users.get(email);
+  };
   let n = 0;
   const tok = (p) => `${p}-${++n}`;
 
@@ -47,6 +58,16 @@ export function fakeSupabase({ now = () => Date.now(), ttl = 3600 } = {}) {
         ledger.push({ user_id: user.id, amount: 100, kind: "grant", note: "Starter credits", created_at: new Date(now()).toISOString() });
       }
       return reply(200, {});
+    }
+    if (u.pathname === "/auth/v1/settings") {
+      return reply(200, { external: { email: true, google: fake.providers.includes("google"), github: fake.providers.includes("github"), apple: false, phone: false } });
+    }
+    if (u.pathname === "/auth/v1/token" && u.searchParams.get("grant_type") === "pkce") {
+      const flow = pkce.get(body.auth_code);
+      pkce.delete(body.auth_code);   // one use
+      const challenge = createHash("sha256").update(String(body.code_verifier || "")).digest("base64url");
+      if (!flow || flow.challenge !== challenge) return reply(400, { error_code: "flow_state_not_found", msg: "invalid flow state, no valid flow state found" });
+      return reply(200, session(userFor(flow.email)));
     }
     if (u.pathname === "/auth/v1/verify") {
       if (body.type !== "email" || codes.get(body.email) !== body.token) return reply(403, { code: 403, error_code: "otp_expired", msg: "Token has expired or is invalid" });
@@ -88,7 +109,14 @@ export function fakeSupabase({ now = () => Date.now(), ttl = 3600 } = {}) {
   }
 
   const fake = {
-    fetch, calls, users, ledger, subs, access, refresh, offline: false, lastCode: null, portalUrl: null, notOnSale: false,
+    fetch, calls, users, ledger, subs, access, refresh, offline: false, lastCode: null, portalUrl: null, notOnSale: false, providers: [],
+    /** What the person's browser does on the provider's page: an auth code for this authorize URL's challenge. */
+    providerCode(authorizeUrl, email) {
+      const q = new URL(authorizeUrl).searchParams;
+      const code = tok("pkce-code");
+      pkce.set(code, { challenge: q.get("code_challenge"), email });
+      return code;
+    },
     balance: (email) => balance(users.get(email).id),
     expireAll: () => { for (const v of access.values()) v.exp = 0; },
     revokeRefresh: () => refresh.clear(),

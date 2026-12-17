@@ -822,6 +822,36 @@ test("the Morse window's account: sign in with a code, then credits, packs, plan
   });
 });
 
+test("sign in with Google: shown only when the server has it on; waits on the browser, with Cancel", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await o.p.getByRole("radio", { name: "Account" }).click();
+    await o.emit("account:state", { account: { configured: true, signedIn: false, providers: [] }, offers: OFFERS });
+    await o.p.getByRole("textbox", { name: "Email" }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /Continue with/ }).count(), 0, "none on the server: email only");
+
+    // The browser step never ends by itself here: the page waits, and Cancel asks the shell to stop.
+    await o.p.evaluate(() => { window.__answers = { "account:action": (p) => (p.action === "provider" ? new Promise((resolve) => { window.__finish = resolve; }) : {}) }; });
+    await o.emit("account:state", { account: { configured: true, signedIn: false, providers: ["google", "github", "myspace"] }, offers: OFFERS });
+    await o.p.getByRole("button", { name: "Continue with Google" }).waitFor();
+    await o.p.getByRole("button", { name: "Continue with GitHub" }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /myspace/i }).count(), 0, "only providers Morse knows");
+    await o.p.getByRole("button", { name: "Continue with Google" }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "provider", provider: "google" });
+    await o.p.getByText("Finish signing in with Google in your browser.").waitFor();
+    await o.p.getByRole("button", { name: "Cancel" }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "providerCancel" });
+    // The shell answers the wait with the cancel: back to the choices, no error shown.
+    await o.p.evaluate(() => window.__finish({ error: "Sign-in cancelled." }));
+    await o.p.getByRole("button", { name: "Continue with Google" }).waitFor();
+    assert.doesNotMatch(await o.text(), /cancelled/i);
+    // A real failure says so.
+    await o.p.getByRole("button", { name: "Continue with GitHub" }).click();
+    await o.p.evaluate(() => window.__finish({ error: "The sign-in didn’t go through. Try again." }));
+    await o.p.getByText("The sign-in didn’t go through. Try again.").waitFor();
+  });
+});
+
 test("the account page, after Stripe's page opens: it asks again every few seconds until the payment shows, then stops", async (t) => {
   await withPage(t, "settings", async (o) => {
     await o.emit("settings:state", SETTINGS);
