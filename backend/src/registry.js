@@ -221,6 +221,16 @@ export class Registry {
     const errors = [...v.errors];
     if (!ID_RE.test(id)) errors.push(`"${id}" is not a valid feature id`);
     else if (v.manifest.id && v.manifest.id !== id) errors.push(`feature.json id "${v.manifest.id}" does not match the deploy path "${id}"`);
+    // Each file once, by one spelling: "./package.json", "a//b" or a name that
+    // differs only in case would land on the same file as the one checked.
+    const seen = new Map();
+    for (const rel of Object.keys(files)) {
+      const norm = safeRel(rel);
+      if (norm && norm !== rel) { errors.push(`file path "${rel}" must be written plainly, as "${norm}"`); continue; }
+      const key = norm ? norm.normalize("NFC").toLowerCase() : null;
+      if (key && seen.has(key)) errors.push(`"${rel}" and "${seen.get(key)}" are the same file`);
+      else if (key) seen.set(key, rel);
+    }
     for (const rel of Object.keys(files)) {
       if (!safeRel(rel)) errors.push(`file path "${rel}" must be relative and stay inside the feature folder`);
       // Package-manager settings can name programs npm runs (git, a shell) or

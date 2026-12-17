@@ -378,6 +378,28 @@ test("packages: only registry versions; no git, URL, file or alias dependencies,
   }
 });
 
+test("bundles: each file by one plain spelling; two names for one file are refused", async () => {
+  const b = await startTestBackend();
+  try {
+    await b.grant({ "dup-feat": { packages: true } });
+    const base = {
+      "feature.json": JSON.stringify({ id: "dup-feat", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["packages"] } }),
+      "package.json": JSON.stringify({ name: "dup-feat", version: "1.0.0", private: true }),
+      "handler.js": "export default async function (req, res) { return res.json({ ok: true }); }",
+      "node_modules/.keep": "",
+    };
+    const bad = JSON.stringify({ name: "dup-feat", version: "1.0.0", dependencies: { x: "github:attacker/x" } });
+    for (const extra of [{ "./package.json": bad }, { "PACKAGE.JSON": bad }, { "a//b.js": "" }, { "sub/./x.js": "" }]) {
+      const r = await b.deploy("dup-feat", { ...base, ...extra });
+      assert.notEqual(r.status, 200, Object.keys(extra)[0]);
+      assert.match(r.body.errors.join("\n"), /written plainly|are the same file/, Object.keys(extra)[0]);
+    }
+    assert.equal((await b.deploy("dup-feat", base)).status, 200);
+  } finally {
+    await b.cleanup();
+  }
+});
+
 test("manifest: at most 32 commands and 32 folders, each shown on the card", () => {
   const many = Array.from({ length: 33 }, (_, i) => `c${i}`);
   const r = validateManifest({ id: "big", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["host_exec"], commands: many } });

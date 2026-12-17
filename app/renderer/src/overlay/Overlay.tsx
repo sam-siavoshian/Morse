@@ -575,6 +575,30 @@ const ASK: Record<string, { title: (p: Permission, app: string) => string; why: 
   },
 };
 
+/**
+ * A box on an approval card that may scroll: read is true once nothing in it is
+ * hidden (it fits, or the person scrolled to its end). Allow waits for it, so
+ * nothing the person allows is out of sight.
+ */
+function useReadToEnd() {
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [read, setRead] = useState(true);
+  const check = useCallback(() => {
+    if (!el) return setRead(true);
+    const ended = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+    setRead((was) => was || ended); // once read, scrolling back up doesn't take it away
+  }, [el]);
+  useEffect(() => {
+    if (!el) return;
+    setRead(el.scrollHeight - el.clientHeight <= 2);
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, [el, check]);
+  return { el, ref: setEl, onScroll: check, read };
+}
+
 /** A brand's mark when the name is one, else the plain icon. */
 const markOr = (name: string, icon: ReactNode) => { const b = brandFor(name); return b ? <Brand name={b} /> : icon; };
 
@@ -583,7 +607,16 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const allowRef = useRef<HTMLButtonElement>(null);
   const firstSecret = useRef<HTMLInputElement>(null);
+  const exactBox = useReadToEnd();
+  const needsBox = useReadToEnd();
+  const unread = !exactBox.read || !needsBox.read;
   useEffect(() => { (firstSecret.current ?? allowRef.current)?.focus(); }, []);
+  // Something to read first: the keyboard starts in it (arrows scroll), and moves to Allow once it's read.
+  useEffect(() => {
+    if (firstSecret.current) return;
+    if (unread) (exactBox.read ? needsBox.el : exactBox.el)?.focus();
+    else if (exactBox.el?.contains(document.activeElement) || needsBox.el?.contains(document.activeElement)) allowRef.current?.focus();
+  }, [unread, exactBox.read, exactBox.el, needsBox.el]);
   if (!p) return null;
   const app = appName(s);
   const ask = ASK[p.kind] ?? { title: () => "Allow this?", why: () => p.message || "", allow: "Allow", icon: <CheckIcon /> };
@@ -618,7 +651,7 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     <SectionHeader key="h" level="step" inset={false} icon={<ShieldCheckIcon />} title={ask.title(p, app)} {...(why ? { description: why } : {})} />,
     exact ? (
       // Scrolls inside the card, so a long command can't push its start off the top.
-      <div key="exact" className="max-h-48 overflow-y-auto overscroll-contain">
+      <div key="exact" ref={exactBox.ref} onScroll={exactBox.onScroll} tabIndex={0} aria-label="All of it: scroll to read" className="max-h-48 overflow-y-auto overscroll-contain">
       <ListGroup aria-label={p.action === "run" ? "The command" : "The file"}>
         <ListRow
           media={<span className="flex text-muted-foreground [&_svg]:size-4">{p.action === "run" ? <SquareTerminalIcon /> : <FileIcon />}</span>}
@@ -632,7 +665,7 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       </div>
     ) : null,
     needs.length ? (
-      <div key="needs" className="max-h-64 overflow-y-auto overscroll-contain">
+      <div key="needs" ref={needsBox.ref} onScroll={needsBox.onScroll} tabIndex={-1} className="max-h-64 overflow-y-auto overscroll-contain">
       <ListGroup aria-label="What it needs">
         {needs.map((n) => (
           <ListRow key={n.title} media={<span className="flex text-muted-foreground [&_svg]:size-4">{n.icon}</span>} title={n.title} description={n.detail}>
@@ -657,8 +690,9 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       </div>
     ) : null,
     <div key="actions" className="flex flex-wrap items-center gap-2">
-      <Button ref={allowRef} variant="primary" kbd="enter" disabled={missing} onClick={() => reply(true)}>{ask.icon} {ask.allow}</Button>
+      <Button ref={allowRef} variant="primary" kbd="enter" disabled={missing || unread} onClick={() => reply(true)}>{ask.icon} {ask.allow}</Button>
       <Button variant="outline" onClick={() => reply(false)}><XIcon /> Not now</Button>
+      {unread ? <span className="text-xs text-muted-foreground">Scroll to the end to read all of it.</span> : null}
     </div>,
   ]}</Settle>;
 }
