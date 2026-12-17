@@ -48,12 +48,21 @@ version number with the date when you cut a release.
   iMessage bubbles in English, a cheat window for Undertale, a terminal that
   asks your phone before a force push, and Spotify lyrics translated as the
   song plays. The long idea list, the FAQ and the feature sections are gone.
+- **The demos are the real overlay.** Each one is the overlay from the Morse
+  app itself, not a picture of it. It types its request and builds when you
+  scroll to it. Keep, Change and Undo answer the way they do in Morse, then
+  the demo plays again; the rest of the overlay is there to see, not to use.
+- **Mac, Windows and Linux logos.** The Download button shows the logo of
+  the computer you're on, the install box shows them on its Mac and Linux
+  and Windows buttons, and the download page lists the three systems Morse
+  runs on.
 - **The Morse bar shows each app's real icon** as it types ideas for
   Ghostty, Spotify, Slack, Chrome, Figma and more.
 - **The glass top bar is back**: Demos, Pricing and Download, floating over
   the sky and darkening as you scroll.
-- **A new pricing page.** Free, Starter and Pro side by side, with Pro
-  raised as the best value (it comes with 300 extra credits). A switch shows
+- **A new pricing page.** Free, Starter and Pro side by side under the same
+  sky as the home page, in white cards like the Morse bar. Pro is marked as
+  the best value (it comes with 300 extra credits). A switch shows
   every plan in dollars or in credits. Prices are read from the same place
   Morse charges from, and the 250 free credits come with a new account.
 - **After paying**, the site says the payment went through and that your
