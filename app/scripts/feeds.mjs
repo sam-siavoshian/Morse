@@ -1,11 +1,11 @@
 // The update feeds a release publishes, and the names of its files.
 //
-// - latest.json: what Morse 2.0.8 and later read (the host's updater, Tauri's
+// - latest.json: what Morse 2.0.9 and later read (the host's updater, Tauri's
 //   format). One file for every platform, each entry a package and its
 //   minisign signature. publish-release.mjs writes it from the .sig files the
 //   builds left, so the three OS builds don't have to meet first.
 // - latest-mac.yml, latest.yml, latest-linux.yml: what the Electron builds
-//   (2.0.7 and earlier) read through electron-updater. They point those apps
+//   (2.0.8 and earlier) read through electron-updater. They point those apps
 //   at the new packages, once, and electron-updater checks each download
 //   against the SHA-512 here: on a Mac the zip of the new Morse.app (the
 //   Electron app's own updater also checks it's signed with Morse's

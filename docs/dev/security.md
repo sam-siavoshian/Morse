@@ -198,7 +198,7 @@ version the feed announces; the public key is in the host
 touches the repository. `app/scripts/publish-release.mjs` checks every
 signature the same way before anything is published. The feed is served over
 HTTPS from the GitHub release. On a Mac the app is also signed with Morse's
-certificate (or a Developer ID), so the Electron builds (2.0.7 and earlier)
+certificate (or a Developer ID), so the Electron builds (2.0.8 and earlier)
 install it only when it is signed by the same certificate. AGENTS.md step 10
 asks for a check on each OS before the feed is published. The app never runs
 against a service of another version (`app/daemon.js`). Packaging, signing

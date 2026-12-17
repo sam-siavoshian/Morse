@@ -8,7 +8,7 @@
 // (Accessibility, Screen Recording). Signed with the same certificate every
 // time, each version is the same app to macOS ("identifier app.morse.desktop
 // and certificate leaf = H…"), and an update is installed only when it's
-// signed by it too: the Electron builds (2.0.7 and earlier) check that before
+// signed by it too: the Electron builds (2.0.8 and earlier) check that before
 // they install the zip latest-mac.yml names (tests/app/migration.test.js runs
 // their check, frozen, against this app).
 //

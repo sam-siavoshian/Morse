@@ -346,7 +346,7 @@ the pointer enter its panel and never leave, and go on taking every click.
 - Windows runs the NSIS installer (`/UPDATE`); Linux replaces the AppImage.
 - The shell's `app/updater.js` state machine is unchanged; `app/host/electron.js`
   gives it an `autoUpdater` with electron-updater's events over `update.*`.
-- Moving existing Electron installs over: release 2.0.8 also publishes
+- Moving existing Electron installs over: release 2.0.9 also publishes
   `latest-mac.yml`, `latest.yml` and `latest-linux.yml` that point the Electron
   builds' updaters at the new packages (see docs/dev/releasing.md).
 

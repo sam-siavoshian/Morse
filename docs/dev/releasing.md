@@ -61,7 +61,7 @@ has no cap.
 
 ![Settings with an update ready](../screenshots/v2/window-settings-update-ready-light.png)
 
-### Moving people from the Electron Morse (2.0.7 and earlier)
+### Moving people from the Electron Morse (2.0.8 and earlier)
 
 Those apps update with their own code, which can't change any more. So every
 release also publishes the three files they read, `latest-mac.yml`,
@@ -237,7 +237,7 @@ Everything is in the GitHub release `v<version>`. The feed is the newest
 release: `https://github.com/sam-siavoshian/Morse/releases/latest/download`.
 
 ```
-latest.json                               read by Morse 2.0.8 and later, every OS
+latest.json                               read by Morse 2.0.9 and later, every OS
 latest-mac.yml, latest.yml, latest-linux.yml   read by the Electron builds, once
 SHA256SUMS                                what the install scripts check downloads against
 Morse-2.0.8-mac-arm64.zip                 first install on a Mac (Apple silicon), and the Electron Macs' update
