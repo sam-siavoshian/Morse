@@ -76,6 +76,7 @@ export function createAccount({
   let refreshing = null;
   let providersKnown = null;   // { list, at }
   let pending = null;          // the provider sign-in waiting on the browser: { close }
+  let saving = null;           // a provider sign-in's session being saved
 
   const notSetUp = () => new AccountError("Accounts aren’t set up in this copy of Morse (SUPABASE_URL and SUPABASE_ANON_KEY aren’t set).", { code: "not_configured" });
 
@@ -293,7 +294,8 @@ export function createAccount({
           // Cancelled, timed out or replaced while the code was being swapped: not signed in.
           if (over) { send(400, landingPage(false, "This sign-in was stopped in Morse. Start again there.")); return; }
           finishing = true;
-          await save(session);
+          saving = save(session);
+          await saving;
           send(200, landingPage(true));
           close(null, { signedIn: true, email: session.email, userId: session.userId });
         } catch (e) {
@@ -311,6 +313,9 @@ export function createAccount({
     cancelProviderSignIn() { pending?.close(new AccountError("Sign-in cancelled.", { code: "cancelled" })); return { ok: true }; },
 
     async signOut() {
+      // A sign-in that's being saved finishes first, so it can't land after this.
+      pending?.close(new AccountError("Signed out.", { code: "cancelled" }));
+      await saving?.catch(() => {});
       const s = await load();
       if (s && configured) {
         // Ends the session on Supabase too, when it can be reached. Signing

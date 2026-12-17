@@ -216,6 +216,9 @@ test("fetch reaches only declared hosts, including across redirects", async () =
   const host = `127.0.0.1:${up.address().port}`;
   try {
     const src = "export async function go(q,r,c){ try{ const x = await c.fetch(q.query.u); r.json({ ok:true, status:x.status, body: await x.text() }); }catch(e){ r.json({ ok:false, err:e.message }); } }";
+    // Not allowed yet: refused. Allowed: deploys.
+    assert.match((await S.deploy("net", bundle("net", { routes: [route("GET", "/go", "go")], permissions: { hosts: [host] } }, src))).errors.join(" "), /connect to/);
+    await S.grant({ net: { hosts: [host] } });
     await S.deploy("net", bundle("net", { routes: [route("GET", "/go", "go")], permissions: { hosts: [host] } }, src));
     const go = (u) => S.json(`/f/net/go?u=${encodeURIComponent(u)}`);
     assert.deepEqual(await go(`http://${host}/x`), { ok: true, status: 200, body: "UPSTREAM /x" });

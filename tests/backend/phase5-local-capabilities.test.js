@@ -319,8 +319,13 @@ test("grants: the backend refuses what the person didn't allow, at deploy and on
     // Packages need their own OK.
     const pkg = await b.deploy("g-feat", { "feature.json": manifest([], [], ["packages"]), "package.json": "{}", "handler.js": handler });
     assert.match(JSON.stringify(pkg.body), /install npm packages/);
-    // A bad grants shape is refused.
-    assert.equal((await b.grant({ "Bad Id": {} })).status, 400);
+    // A bad entry is skipped, not fatal: the others still apply.
+    const mixed = await b.grant({ "Bad Id": {}, "g-feat": { commands: [nodeName], paths: [dir] } });
+    assert.equal(mixed.status, 200);
+    assert.equal(mixed.body.ok, true);
+    assert.equal((await (await fetch(`${b.baseUrl}/f/g-feat/run`, { headers: b.headers })).json()).stdout.trim(), "ran", "the good entry still applies");
+    // Not an object at all: refused.
+    assert.equal((await b.grant([])).status, 400);
   } finally {
     await b.cleanup();
   }
@@ -361,7 +366,8 @@ test("packages: only registry versions; no git, URL, file or alias dependencies,
       "node_modules/.keep": "", // skips the install: this is about what's accepted
       ...extra,
     });
-    for (const spec of ["github:attacker/x", "attacker/x", "git+ssh://git@github.com/a/b.git", "https://evil.example/x.tgz", "file:../x", "link:../x", "npm:other@1", ""]) {
+    for (const spec of ["github:attacker/x", "attacker/x", "git+ssh://git@github.com/a/b.git", "https://evil.example/x.tgz", "file:../x", "link:../x", "npm:other@1", "",
+      ".inner", "..", "...", ".x", "x.tgz", "1.2.3.tgz", "../x", "~/x", "next", "beta", "1.2.3.4", "> =1"]) {
       const r = await deploy({ dependencies: { x: spec } });
       assert.notEqual(r.status, 200, spec);
       assert.match(JSON.stringify(r.body), /isn't a version from the npm registry/, spec);
@@ -369,7 +375,7 @@ test("packages: only registry versions; no git, URL, file or alias dependencies,
     assert.notEqual((await deploy({ optionalDependencies: { x: "github:a/b" } })).status, 200);
     assert.match((await deploy({ overrides: { x: "1.0.0" } })).body.errors.join("\n"), /"overrides" isn't supported/);
     assert.match((await deploy({}, { "package-lock.json": "{}" })).body.errors.join("\n"), /leave out "package-lock.json"/);
-    for (const spec of ["1.2.3", "^3.23.0", "~1.0", ">=1 <2", "1.x", "latest", "*", "1.0.0 || 2.0.0"]) {
+    for (const spec of ["1.2.3", "^3.23.0", "~1.0", ">=1 <2", "1.x", "latest", "*", "1.0.0 || 2.0.0", "1.0.0 - 2.0.0", "v1.2.3", "^1.2.3-beta.1", "=1.0.0"]) {
       const r = await deploy({ dependencies: { x: spec } });
       assert.equal(r.status, 200, `${spec}: ${JSON.stringify(r.body)}`);
     }
@@ -398,6 +404,45 @@ test("bundles: each file by one plain spelling; two names for one file are refus
     assert.equal((await b.deploy("dup-feat", base)).status, 200);
   } finally {
     await b.cleanup();
+  }
+});
+
+test("manifest: folders are written plainly, so the card shows exactly the folder allowed", () => {
+  const ok = (p) => validateManifest({ id: "p", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["fs_local"], paths: [p] } }).ok;
+  assert.equal(ok("/Users/x/Movies"), true);
+  for (const p of ["/Users/x/Projects/app/../../..", "/Users/x//Movies", "/Users/x/Movies/", "/Users/x/./Movies", "/Users/x/Mo\u202evies", "/" + "a".repeat(600)]) {
+    assert.equal(ok(p), false, p);
+  }
+});
+
+test("grants: a feature started before its grants arrive waits for them instead of failing", async () => {
+  process.env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ""}`;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-p5-restart-"));
+  const nodeName = path.basename(process.execPath);
+  const start = async () => {
+    const srv = await createServer({ host: "127.0.0.1", port: 0, token: "t-restart", instance: "i", featuresDir: path.join(dir, "features"), dataDir: path.join(dir, "data"), log: () => {} });
+    const { port } = await srv.listen();
+    return { srv, url: `http://127.0.0.1:${port}`, headers: { authorization: "Bearer t-restart", "content-type": "application/json" } };
+  };
+  const grant = (b) => fetch(`${b.url}/keys`, { method: "PUT", headers: b.headers, body: JSON.stringify({ features: {}, grants: { late: { commands: [nodeName] } } }) });
+  let b = await start();
+  try {
+    await grant(b);
+    const files = {
+      "feature.json": JSON.stringify({ id: "late", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["host_exec"], commands: [nodeName] } }),
+      "handler.js": `export default async function (req, res, ctx) { try { return res.json(await ctx.exec(${JSON.stringify(nodeName)}, ["-e", "console.log('ok')"])); } catch (e) { return res.status(403).json({ error: e.message }); } }`,
+    };
+    assert.equal((await fetch(`${b.url}/features/late`, { method: "PUT", headers: b.headers, body: JSON.stringify({ files }) })).status, 200);
+    await b.srv.close();
+    // Restarted: the feature loads from disk before the manager sends grants.
+    b = await start();
+    const call = fetch(`${b.url}/f/late/`, { headers: b.headers }).then((r) => r.json());
+    await new Promise((r) => setTimeout(r, 150));
+    await grant(b);
+    assert.equal((await call).stdout?.trim(), "ok", "the call waited for the grants");
+  } finally {
+    await b.srv.close();
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });
 

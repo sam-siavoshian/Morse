@@ -322,6 +322,8 @@ function nativeCodeHandlers(deps, { need, required }) {
       // The person reads all of it on the card: short, and nothing that hides or reorders text.
       if (command.length > MAX_COMMAND || command.split("\n").length > MAX_COMMAND_LINES) throw new ToolError(`That command is too long for the person to read (at most ${MAX_COMMAND} characters and ${MAX_COMMAND_LINES} lines). Split it into shorter commands.`);
       if (HIDDEN_CHARS.test(command)) throw new ToolError("That command has invisible or control characters, which the person couldn't see on the card. Write it in plain characters.");
+      // Blank lines can push the part that matters out of sight on the card.
+      if (/^\s*\n|\n\s*$|\n[ \t]*\n[ \t]*\n/.test(command)) throw new ToolError("That command has blank lines at its start or end, or several in a row. Write it without them.");
       const cwd = args.cwd ? commandDir(deps, args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : os.homedir());
       const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));
       const extra = commandEnv(args.env);
@@ -470,7 +472,9 @@ function baseEnv() {
 const SAFE_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR(_FORCE)?|COLORTERM|TERM|COLUMNS|LINES|CI|DEBUG|VERBOSE|PYTHONUNBUFFERED|PYTHONIOENCODING|PYTHONDONTWRITEBYTECODE|NODE_ENV|RUST_BACKTRACE|RUST_LOG|RUST_LOG_STYLE)$/;
 const MAX_COMMAND = 2000, MAX_COMMAND_LINES = 30, MAX_ENV = 8, MAX_ENV_VALUE = 256;
 // Control characters (but tab and newline), bidi controls, zero-width and other invisible marks.
-const HIDDEN_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/;
+const HIDDEN_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/;
+// A setting's value: words, never a path to a file (TZ=/some/file, LC_ALL=../x).
+const SAFE_ENV_VALUE = /^(?!\/)(?!.*\.\.)[\w.@:+,=\/-]*$/;
 function commandEnv(env) {
   if (env == null) return {};
   if (typeof env !== "object" || Array.isArray(env)) throw new ToolError("`env` is an object of NAME: value strings.");
@@ -480,6 +484,7 @@ function commandEnv(env) {
   for (const [k, v] of entries) {
     if (!SAFE_ENV.test(k)) throw new ToolError(`Morse doesn't set ${k} for a command. Only ${"LANG, LC_*, TZ, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, NODE_ENV"} and a few like them are set this way; put anything else in the command itself, where the person sees it.`);
     if (typeof v !== "string" || v.length > MAX_ENV_VALUE || HIDDEN_CHARS.test(v)) throw new ToolError(`${k} must be a plain string of at most ${MAX_ENV_VALUE} characters.`);
+    if (!SAFE_ENV_VALUE.test(v)) throw new ToolError(`${k} must be a plain value like "en_US.UTF-8" or "Europe/Paris", not a path to a file.`);
     out[k] = v;
   }
   return out;

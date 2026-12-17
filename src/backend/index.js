@@ -35,6 +35,8 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { paths } from "../shared/paths.js";
 import { vault, featureSecrets, featureGrants } from "../keys/index.js";
+import BACKEND_PKG from "../../backend/package.json" with { type: "json" };
+const BACKEND_VERSION = BACKEND_PKG.version;
 import { KEY_NAME } from "../keys/providers.js";
 
 const BACKEND_DIR = fileURLToPath(new URL("../../backend/", import.meta.url));
@@ -136,6 +138,7 @@ function serverEnv(tok, s, instance) {
   const out = {
     MORSE_BACKEND_TOKEN: tok,
     MORSE_INSTANCE_ID: instance,
+    MORSE_BACKEND_BUILD: process.env.MORSE_BACKEND_IMAGE ? "" : sourceHash(),
     MORSE_TRANSCRIBE_PROVIDER: e.MORSE_TRANSCRIBE_PROVIDER || s.transcription || "auto",
   };
   const key = e.MORSE_OPENAI_API_KEY || e.OPENAI_API_KEY;
@@ -190,6 +193,15 @@ async function dockerRootless() {
 // The image tag follows the server's source, so an upgraded Morse never runs an old image.
 function imageTag() {
   if (process.env.MORSE_BACKEND_IMAGE) return process.env.MORSE_BACKEND_IMAGE;
+  return `morse-backend:${sourceHash()}`;
+}
+
+// A hash of the server's source. The server reports it on /health, and a
+// server from an older Morse (another hash, or none) is restarted rather than
+// reused: it would run old code, without the checks this one has.
+let sourceHashOnce = null;
+export function sourceHash() {
+  if (sourceHashOnce) return sourceHashOnce;
   const h = crypto.createHash("sha256");
   const walk = (dir, rel = "") => {
     for (const e of readdirSync(path.join(dir, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -198,10 +210,19 @@ function imageTag() {
       else { h.update(r); h.update(readFileSync(path.join(dir, r))); }
     }
   };
-  for (const f of ["Dockerfile", "server.js", "package.json"]) { h.update(f); h.update(readFileSync(path.join(BACKEND_DIR, f))); }
-  walk(path.join(BACKEND_DIR, "src"));
-  return `morse-backend:${h.digest("hex").slice(0, 12)}`;
+  try {
+    for (const f of ["Dockerfile", "server.js", "package.json"]) { h.update(f); h.update(readFileSync(path.join(BACKEND_DIR, f))); }
+    walk(path.join(BACKEND_DIR, "src"));
+  } catch {
+    // The source can't be read here: fall back to the server's version, so a
+    // release still never reuses a server from an older one.
+    return (sourceHashOnce = `v${BACKEND_VERSION}`);
+  }
+  return (sourceHashOnce = h.digest("hex").slice(0, 12));
 }
+/** Tests only: pretend the server's source is `h` (a newer Morse), to see an older running server replaced. */
+export function setSourceHashForTests(h) { sourceHashOnce = h; }
+const current = (h) => !!h && (process.env.MORSE_BACKEND_IMAGE ? true : h.build === sourceHash());
 
 async function ensureImage(tag) {
   if (await execP("docker", ["image", "inspect", tag]).then(() => true, () => false)) return;
@@ -272,10 +293,16 @@ export function ensureRunning(opts = {}) {
 }
 
 async function doEnsure(opts) {
-  if (state && (await health(state))) { await keysOnce(state); return publicState(); }
+  if (state && current(await health(state))) { await keysOnce(state); return publicState(); }
+  if (state) await stop().catch(() => {}); // up but running older code: replaced
   const saved = await readState();
-  // A server from an earlier run is reused only once it proves it is ours (before it gets the token).
-  if (saved && (await proven(saved)) && (await health(saved))) { state = saved; await keysOnce(state); return publicState(); }
+  // A server from an earlier run is reused only once it proves it is ours (before it gets the token),
+  // and only when it runs this Morse's server code.
+  if (saved && (await proven(saved))) {
+    if (current(await health(saved))) { state = saved; await keysOnce(state); return publicState(); }
+    state = saved;
+    await stop().catch(() => {});
+  }
 
   const s = await settings();
   let mode = opts.mode || (opts.docker === false ? "process" : null) || { node: "process", docker: "docker", off: "off" }[s.backendMode] || "auto";

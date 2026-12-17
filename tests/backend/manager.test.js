@@ -190,6 +190,26 @@ test("keys: a record from before instance ids is never sent the token; a pid tha
   } finally { other.kill(); fake.close(); }
 });
 
+// A server left running by an older Morse is replaced, not reused: it would
+// run old code without the newer checks.
+test("a running server with older code is replaced, not reused", async () => {
+  const a = await mgr.ensureRunning({ mode: "process" });
+  const health = async (s) => (await fetch(`${s.url}/health`, { headers: { authorization: `Bearer ${s.token}` } })).json();
+  assert.equal((await health(a)).build, mgr.sourceHash(), "the server says which code it runs");
+  const same = await mgr.ensureRunning();
+  assert.equal(same.pid, a.pid, "the same code: reused");
+  const real = mgr.sourceHash();
+  mgr.setSourceHashForTests("newer000code");
+  try {
+    const b = await mgr.ensureRunning();
+    assert.notEqual(b.pid, a.pid, "older code: a new server");
+    assert.equal((await health(b)).build, "newer000code");
+  } finally {
+    mgr.setSourceHashForTests(real);
+    await mgr.stop();
+  }
+});
+
 // The person's OK reaches the real server: a feature's commands go from the
 // grants file to the backend child with the keys, and nothing beyond them deploys.
 test("grants: what the person allowed reaches the real server, and nothing beyond it deploys", async () => {

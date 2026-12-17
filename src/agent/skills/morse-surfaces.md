@@ -133,8 +133,9 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
     Install scripts don't run, so use packages that work without a build step. List each
     dependency by registry version (`"zod": "^3.23.0"`): no git, URL, file or `npm:` alias
     dependencies, no lockfile, no overrides.
-  - The person sees every command, folder and package on the feature's card before it
-    deploys, and the backend refuses anything they didn't allow. A mod's preview can't
+  - The person sees every site, command, folder and package on the feature's card before
+    it deploys, and the backend refuses anything they didn't allow. Folders are written
+    plainly (`/Users/me/Movies`, no `..` or trailing `/`). A mod's preview can't
     add more: deploy the feature with `backend_deploy_feature` first.
   - `"fs_local"`: read and write inside declared folders (`permissions.paths`) via `ctx.localFs`
 

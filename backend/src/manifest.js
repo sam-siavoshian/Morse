@@ -3,6 +3,7 @@
 // anything is loaded. validateManifest never throws; it returns
 // { ok, manifest, errors, permissions } so a caller can show what a feature
 // asks for before it takes effect.
+import path from "node:path";
 
 export const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SECRET_RE = /^[a-z0-9_.-]{1,128}$/; // compared lowercased
@@ -136,8 +137,11 @@ export function validateManifest(raw) {
   }
   for (const p of Array.isArray(perm.paths) ? perm.paths : []) {
     const s = typeof p === "string" ? p.trim() : "";
-    if (s && !s.includes("\0") && (s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s))) paths.push(s);
-    else errors.push(`permissions.paths: "${p}" must be an absolute directory path`);
+    // Written as it is (no "..", "//" or trailing "/"), short, and plain: the
+    // person reads it on the card and allows exactly that folder.
+    const resolved = /^[A-Za-z]:[\\/]/.test(s) ? path.win32.resolve(s) : path.posix.resolve(s);
+    if (s && s.length <= 512 && resolved === s && !/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/.test(s)) paths.push(s);
+    else errors.push(`permissions.paths: "${p}" must be an absolute folder path written plainly (no "..", "//" or "/" at the end), at most 512 characters`);
   }
 
   // audio: the POST route Morse sends what it hears to, with app_audio.

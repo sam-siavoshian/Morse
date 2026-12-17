@@ -422,6 +422,14 @@ test("sign in with a provider: one code per flow; a cancel before the exchange e
   assert.match(await page.text(), /stopped in Morse/);
   assert.equal((await ctx.account.status()).signedIn, false, "a cancelled sign-in saves nothing");
   ctx.fake.pkceGate = null;
+
+  // A sign-out right after a provider sign-in (signOut waits for any save in flight): signed out.
+  const c = await ctx.account.startProviderSignIn("google");
+  const landing = browserBack(c.url, { code: ctx.fake.providerCode(c.url, "ada@gmail.com") });
+  await c.done;
+  await ctx.account.signOut();
+  await landing;
+  assert.equal((await ctx.account.status()).signedIn, false);
 });
 
 test("the service's provider methods: start, wait (signed in, account.changed), cancel; the status lists providers when signed out", async () => {

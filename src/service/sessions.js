@@ -539,6 +539,8 @@ class Session {
           live();
           // Sites and secrets it hasn't been allowed yet: ask the person first.
           const asks = await featureAsks(dir);
+          // Checked before the card: an id the backend won't take mustn't reach the person's grants.
+          if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(asks.id)) throw new RpcError(`feature.json needs an "id" of lowercase letters, digits, "-" or "_" (got ${JSON.stringify(asks.id)}).`, RPC.invalidParams);
           const had = (await grants.all())[asks.id] || {};
           const hosts = asks.hosts.filter((h) => !(had.hosts || []).includes(h));
           const secrets = asks.secrets.filter((s) => !(had.secrets || []).includes(s));

@@ -77,6 +77,7 @@ test("ctx.fetch: a declared name that resolves to this computer or its network i
   try {
     const src = "export async function go(q,r,c){ try{ const x = await c.fetch(q.query.u); r.json({ ok:true, body: await x.text() }); }catch(e){ r.json({ ok:false, err:e.message }); } }";
     const hosts = [`rebind.example:${port}`, "lan.example", "meta.example", `127.0.0.1:${port}`, "169.254.169.254"];
+    await T.grant({ ssrf: { hosts } });
     assert.equal((await T.deploy("ssrf", bundle("ssrf", { routes: [route("GET", "/go", "go")], permissions: { hosts } }, src))).ok, true);
     const go = (u) => T.json(`/f/ssrf/go?u=${encodeURIComponent(u)}`);
     assert.match((await go(`http://rebind.example:${port}/`)).err, /resolves to 127\.0\.0\.1/);

@@ -28,6 +28,7 @@ export function sensitiveRoots({ home = os.homedir(), morse = morseHome(process.
     h("AppData", "Roaming", "Microsoft", "Credentials"), h("AppData", "Roaming", "Microsoft", "Protect"),
     h("AppData", "Local", "Microsoft", "Credentials"),
     "/etc/shadow", "/etc/sudoers", "/private/etc/sudoers", "/private/etc/master.passwd",
+    "/proc", // a process's environment and memory (the backend's token among them)
     morse,
   ].map((p) => path.resolve(p));
 }

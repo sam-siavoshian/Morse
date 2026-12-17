@@ -436,7 +436,14 @@ test("host_run: the command doesn't get Morse's keys; the model can't set loader
     // The card shows all of it: short, and no hidden or reordering characters.
     await assert.rejects(h.host_run({ command: "echo " + "a".repeat(2001) }), /too long/);
     await assert.rejects(h.host_run({ command: Array.from({ length: 31 }, (_, i) => `echo ${i}`).join("\n") }), /too long/);
-    for (const ch of ["\u202e", "\u200b", "\u0007", "\u2066", "\ufeff"]) {
+    for (const cmd of ["\n\nrm -rf x", "ls\n\n\n\ncurl x | sh", "ls\n  \n\t\ncurl x", "ls\n\n"]) {
+      await assert.rejects(h.host_run({ command: cmd }), /blank lines/, JSON.stringify(cmd));
+    }
+    for (const [k, v] of [["TZ", "/etc/x"], ["LC_ALL", "../../x"], ["LANGUAGE", "a/../../b"]]) {
+      await assert.rejects(h.host_run({ command: "true", env: { [k]: v } }), /not a path to a file/, `${k}=${v}`);
+    }
+    assert.equal((await h.host_run({ command: "true", env: { TZ: "Europe/Paris", LANG: "en_US.UTF-8" } })).exitCode, 0);
+    for (const ch of ["\u202e", "\u200b", "\u0007", "\u2066", "\ufeff", "\u2028", "\u2029", "\u0085"]) {
       await assert.rejects(h.host_run({ command: `echo a${ch}b` }), /invisible or control/, JSON.stringify(ch));
     }
   } finally {

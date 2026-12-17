@@ -18,12 +18,27 @@ import { makeRedactor } from "./redact.js";
 import { isSensitive, sensitiveRoots } from "./sensitive.js";
 
 const execFileAsync = promisify(execFile);
+const GRANTS_WAIT_MS = 15_000;
 
 // A feature's packages come from the npm registry by version, and nothing else:
 // a git, URL, file or alias dependency is fetched by npm with its own install
 // step (older npm runs a git dependency's scripts even with --ignore-scripts)
 // and the person's git and SSH sign-ins. A lockfile could point anywhere too.
-const REGISTRY_SPEC = /^(?!\s*$)[\w.*^~<>=|\s+-]{1,128}$/;
+// A version or range as semver writes it ("1.2.3", "^3.23.0", ">=1 <2",
+// "1.x", "1.0.0 - 2.0.0", "1 || 2", "*") or the "latest" tag. Nothing npm
+// could read as a folder (".x", ".."), a tarball ("x.tgz"), a URL, git or an alias.
+const SEMVER_PART = /^(?:\^|~|[<>]=?|=)?v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+function registrySpec(spec) {
+  if (typeof spec !== "string" || spec.length > 128) return false;
+  const s = spec.trim();
+  if (s === "latest" || s === "*" || s === "") return s !== "";
+  return s.split("||").every((alt) => {
+    const parts = alt.trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return false;
+    if (parts.length === 3 && parts[1] === "-") return SEMVER_PART.test(parts[0]) && SEMVER_PART.test(parts[2]);
+    return parts.every((p) => SEMVER_PART.test(p));
+  });
+}
 const DEP_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"];
 const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock"]);
 function packageErrors(files) {
@@ -39,7 +54,7 @@ function packageErrors(files) {
     if (deps == null) continue;
     if (typeof deps !== "object" || Array.isArray(deps)) { errors.push(`package.json ${field} must be an object`); continue; }
     for (const [name, spec] of Object.entries(deps)) {
-      if (typeof spec !== "string" || !REGISTRY_SPEC.test(spec)) errors.push(`package.json ${field}.${name}: "${spec}" isn't a version from the npm registry (git, URLs, files and aliases aren't allowed)`);
+      if (!registrySpec(spec)) errors.push(`package.json ${field}.${name}: "${spec}" isn't a version from the npm registry (git, URLs, files and aliases aren't allowed)`);
     }
   }
   for (const field of ["overrides", "resolutions", "workspaces", "bundleDependencies", "bundledDependencies"]) {
@@ -92,11 +107,11 @@ async function realPath(p) {
   }
 }
 /** p, really resolved, when it is inside one of roots (also really resolved); else null. */
-export async function realInside(p, roots) {
+export async function realInside(p, roots, extraSensitive = []) {
   const target = await realPath(p);
   if (!target) return null;
   // Keys, sign-ins and Morse's own folder: never, whatever folder was allowed.
-  const sensitive = sensitiveRoots();
+  const sensitive = [...sensitiveRoots(), ...extraSensitive];
   if (isSensitive(target, sensitive) || isSensitive(path.resolve(p), sensitive)) return null;
   for (const r of roots) {
     const root = await realPath(r);
@@ -169,17 +184,32 @@ export class Registry {
     const next = {};
     const strs = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.length <= 4096).slice(0, 256) : []);
     for (const [id, g] of Object.entries(map)) {
-      if (!ID_RE.test(id) || !g || typeof g !== "object" || Array.isArray(g)) return null;
-      next[id] = { commands: strs(g.commands), paths: strs(g.paths), packages: g.packages === true };
+      // An entry that isn't a feature (an old or hand-edited grants file) is skipped, not fatal for the rest.
+      if (!ID_RE.test(id) || !g || typeof g !== "object" || Array.isArray(g)) continue;
+      next[id] = { hosts: strs(g.hosts).map((h) => h.toLowerCase()), commands: strs(g.commands), paths: strs(g.paths), packages: g.packages === true };
     }
     this.featureGrants = next;
+    this.#grantsArrived();
     return Object.keys(next).length;
+  }
+  // Features start before the manager sends their grants: a call that needs
+  // them waits a little for the first set instead of failing.
+  #grantsArrived = () => {};
+  #grantsReady = new Promise((r) => { this.#grantsArrived = r; });
+  async #whenGrants() {
+    await Promise.race([this.#grantsReady, new Promise((r) => setTimeout(r, GRANTS_WAIT_MS).unref?.())]);
+  }
+  /** The hosts the feature declared that the person also allowed. */
+  #grantedHosts(manifest) {
+    const g = this.featureGrants[manifest.id]?.hosts || [];
+    return new Set((manifest.permissions.hosts || []).filter((h) => g.includes(String(h).toLowerCase())));
   }
   /** What manifest asks for beyond what the person allowed, in words; [] when nothing. */
   ungranted(manifest) {
-    const g = this.featureGrants[manifest.id] || { commands: [], paths: [], packages: false };
+    const g = this.featureGrants[manifest.id] || { hosts: [], commands: [], paths: [], packages: false };
     const caps = manifest.permissions.capabilities || [];
     const out = [];
+    for (const h of manifest.permissions.hosts || []) if (!(g.hosts || []).includes(String(h).toLowerCase())) out.push(`connect to ${h}`);
     if (caps.includes("host_exec")) for (const c of manifest.permissions.commands || []) if (!g.commands.includes(c)) out.push(`run ${c}`);
     if (caps.includes("host_exec") || caps.includes("fs_local")) for (const p of manifest.permissions.paths || []) if (!g.paths.includes(p)) out.push(`use ${p}`);
     if (caps.includes("packages") && !g.packages) out.push("install npm packages");
@@ -304,7 +334,10 @@ export class Registry {
         // from the service's env, and nothing secret-looking in its env.
         const empty = [path.join(staging, ".morse-empty-npmrc"), path.join(staging, ".morse-empty-npmrc-global")];
         for (const f of empty) await fs.writeFile(f, "");
-        await execFileAsync(npmBin, ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", `--userconfig=${empty[0]}`, `--globalconfig=${empty[1]}`], {
+        // --git: a program that isn't there, so a git dependency anywhere in the
+        // tree (older npm runs its scripts even with --ignore-scripts) fails.
+        const noGit = path.join(staging, ".morse-no-git", "git");
+        await execFileAsync(npmBin, ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", `--userconfig=${empty[0]}`, `--globalconfig=${empty[1]}`, `--git=${noGit}`], {
           cwd: staging,
           env: npmEnv(),
           timeout: 120_000,
@@ -441,13 +474,14 @@ export class Registry {
     if (!name || /[\\/]/.test(name) || !allowed.includes(name)) {
       throw new Error(`command "${command}" is not allowed by permissions.commands (give the bare name, like "ffmpeg")`);
     }
+    await this.#whenGrants();
     if (!(this.featureGrants[manifest.id]?.commands || []).includes(name)) throw new Error(`the person hasn't allowed this feature to run ${name}`);
     const program = await whichOnPath(name);
     if (!program) throw new Error(`command "${name}" isn't installed on this computer`);
     // It runs in the feature's own folder, or in one of the folders it was allowed.
     let cwd = path.join(this.featuresDir, manifest.id);
     if (opts?.cwd) {
-      cwd = await realInside(String(opts.cwd), this.#grantedPaths(manifest));
+      cwd = await realInside(String(opts.cwd), this.#grantedPaths(manifest), this.#ownDirs());
       if (!cwd) throw new Error(`cwd "${opts.cwd}" is outside permissions.paths`);
     }
     const timeout = Math.min(manifest.limits.timeoutMs, Math.max(100, Number(opts?.timeoutMs) || manifest.limits.timeoutMs));
@@ -470,6 +504,9 @@ export class Registry {
   }
 
   // ctx.localFs: bounded file access inside manifest.permissions.paths.
+  // The backend's own folders: every feature's code and data. Never a feature's fs_local or exec folder.
+  #ownDirs() { return [this.featuresDir, this.dataDir].filter(Boolean).map((d) => path.resolve(d)); }
+
   // The folders the feature declared that the person also allowed.
   #grantedPaths(manifest) {
     const g = this.featureGrants[manifest.id]?.paths || [];
@@ -477,13 +514,14 @@ export class Registry {
   }
 
   async #localFs(manifest, op, a) {
+    await this.#whenGrants();
     if (!manifest.permissions.capabilities.includes("fs_local")) {
       throw new Error(`feature "${manifest.id}" did not declare the "fs_local" capability`);
     }
     // Compared where the path really leads, links followed: a link inside an
     // allowed folder can't reach outside it.
     const asked = path.resolve(String(a?.path || ""));
-    const target = await realInside(asked, this.#grantedPaths(manifest));
+    const target = await realInside(asked, this.#grantedPaths(manifest), this.#ownDirs());
     if (!target) throw new Error(`path "${asked}" is outside permissions.paths`);
     if (op === "fs.read") {
       const buf = await fs.readFile(target);
@@ -514,8 +552,9 @@ export class Registry {
       let u;
       try { u = new URL(String(a?.url || "")); } catch { throw new Error(`invalid WebSocket URL: ${a?.url}`); }
       if (u.protocol !== "ws:" && u.protocol !== "wss:") throw new Error(`blocked protocol ${u.protocol}`);
-      const allowed = new Set(manifest.permissions.hosts);
-      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts`);
+      await this.#whenGrants();
+      const allowed = this.#grantedHosts(manifest);
+      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts, or the person hasn't allowed it`);
       await this.#checkAddress(u.hostname.replace(/^\[|\]$/g, ""));
       const WS = globalThis.WebSocket;
       if (!WS) throw new Error("WebSocket client is not available in this Node runtime");
@@ -573,7 +612,8 @@ export class Registry {
 
   // ctx.fetch: only declared hosts, every redirect hop re-checked, bounded.
   async #fetch(manifest, { url, method, headers, body }) {
-    const allowed = new Set(manifest.permissions.hosts);
+    await this.#whenGrants();
+    const allowed = this.#grantedHosts(manifest);
     const outHeaders = {};
     for (const [k, v] of Object.entries(headers && typeof headers === "object" ? headers : {})) if (!BLOCKED_REQ_HEADERS.has(k.toLowerCase())) outHeaders[k] = String(v);
     let u, res, m = String(method || "GET").toUpperCase(), b = body instanceof ArrayBuffer ? Buffer.from(body) : undefined;
@@ -581,7 +621,7 @@ export class Registry {
     for (let hop = 0; ; hop++) {
       try { u = new URL(u ? res.headers.get("location") : url, u); } catch { throw new Error(`invalid URL: ${url}`); }
       if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`blocked protocol ${u.protocol}`);
-      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts`);
+      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts, or the person hasn't allowed it`);
       await this.#checkAddress(u.hostname.replace(/^\[|\]$/g, ""));
       res = await fetch(u, { method: m, headers: outHeaders, body: b, redirect: "manual", signal });
       if (![301, 302, 303, 307, 308].includes(res.status) || !res.headers.get("location")) break;

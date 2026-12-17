@@ -25,7 +25,7 @@ import crypto from "node:crypto";
 import { transcribeStatus } from "./transcribe.js";
 import { RESERVED_SEGMENT } from "./manifest.js";
 
-export const VERSION = "2.1.1";
+export const VERSION = "2.1.2";
 const MGMT_BODY_CAP = 32 * 1024 * 1024;
 const KEYS_BODY_CAP = 1024 * 1024;
 const MAX_WAIT_MS = 30_000;
@@ -160,7 +160,7 @@ export async function createServer(config) {
 
     if (req.method === "GET" && url.pathname === "/health") {
       return sendJson(res, 200, {
-        ok: true, version: VERSION, pid: process.pid, uptimeMs: Date.now() - startedAt,
+        ok: true, version: VERSION, build: process.env.MORSE_BACKEND_BUILD || null, pid: process.pid, uptimeMs: Date.now() - startedAt,
         features: registry.list().map((f) => ({ id: f.id, state: f.state })),
         transcribe: await transcribeStatus(config.transcribeCfg, config.env),
       });
