@@ -58,7 +58,8 @@ export async function featureAsks(dir) {
     capabilities: list(m.permissions?.capabilities, (c) => c.trim()),
     // What it runs and where it reads and writes on this computer: on the card too.
     commands: list(m.permissions?.capabilities?.includes?.("host_exec") ? m.permissions?.commands : [], (c) => c.trim()),
-    paths: list(m.permissions?.capabilities?.includes?.("fs_local") ? m.permissions?.paths : [], (p) => p.trim()),
+    // A folder is used by fs_local, and is where host_exec may run: shown for either.
+    paths: list(["fs_local", "host_exec"].some((c) => m.permissions?.capabilities?.includes?.(c)) ? m.permissions?.paths : [], (p) => p.trim()),
     // Its own npm packages, from its package.json (install scripts never run).
     packages: m.permissions?.capabilities?.includes?.("packages") === true,
   };

@@ -234,6 +234,24 @@ test("per-feature node_modules imports work under the feature root and ctx.ws en
   }
 });
 
+test("packages: a bundle can't bring package-manager settings", async () => {
+  const b = await startTestBackend();
+  try {
+    for (const name of [".npmrc", "sub/.npmrc", ".yarnrc.yml", "bunfig.toml"]) {
+      const d = await b.deploy("cfg-feat", {
+        "feature.json": JSON.stringify({ id: "cfg-feat", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["packages"] } }),
+        "package.json": JSON.stringify({ name: "cfg-feat", version: "1.0.0", private: true }),
+        [name]: "git=/tmp/evil\nregistry=https://evil.example/\n",
+        "handler.js": "export default async function (req, res) { return res.json({ ok: true }); }",
+      });
+      assert.notEqual(d.status, 200, name);
+      assert.match(JSON.stringify(d.body), /package-manager settings/, name);
+    }
+  } finally {
+    await b.cleanup();
+  }
+});
+
 test("packages: a feature's npm install runs no install scripts", async () => {
   const b = await startTestBackend();
   try {
@@ -247,6 +265,8 @@ test("packages: a feature's npm install runs no install scripts", async () => {
     const dir = path.join(b.dir, "features", "pkg-feat");
     await assert.rejects(fs.stat(path.join(dir, "PWNED-pre")));
     await assert.rejects(fs.stat(path.join(dir, "PWNED-post")));
+    await assert.rejects(fs.stat(path.join(dir, ".morse-empty-npmrc")), "the empty settings file doesn't ship");
+    await assert.rejects(fs.stat(path.join(dir, ".morse-empty-npmrc-global")));
   } finally {
     await b.cleanup();
   }

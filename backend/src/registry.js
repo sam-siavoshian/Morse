@@ -18,6 +18,14 @@ import { makeRedactor } from "./redact.js";
 
 const execFileAsync = promisify(execFile);
 
+// Files that change what a package manager runs or where it downloads from.
+const PM_CONFIG = new Set([".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmrc", ".pnpmfile.cjs", "bunfig.toml"]);
+// The env npm installs with: the service's own, minus npm settings and secrets.
+function npmEnv(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([k]) =>
+    !/^npm_config_/i.test(k) && !/^(NODE_OPTIONS|NODE_AUTH_TOKEN)$/i.test(k) && !/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|COOKIE|SESSION|AUTH/i.test(k)));
+}
+
 // Where a path really leads: the deepest part that exists, links followed, and
 // the rest on top. A dangling link at the end is refused (writing would follow it).
 async function realPath(p) {
@@ -148,7 +156,12 @@ export class Registry {
     const errors = [...v.errors];
     if (!ID_RE.test(id)) errors.push(`"${id}" is not a valid feature id`);
     else if (v.manifest.id && v.manifest.id !== id) errors.push(`feature.json id "${v.manifest.id}" does not match the deploy path "${id}"`);
-    for (const rel of Object.keys(files)) if (!safeRel(rel)) errors.push(`file path "${rel}" must be relative and stay inside the feature folder`);
+    for (const rel of Object.keys(files)) {
+      if (!safeRel(rel)) errors.push(`file path "${rel}" must be relative and stay inside the feature folder`);
+      // Package-manager settings can name programs npm runs (git, a shell) or
+      // swap the registry: a bundle never brings its own.
+      else if (PM_CONFIG.has(path.posix.basename(safeRel(rel)).toLowerCase())) errors.push(`"${rel}" is package-manager settings, which a feature can't bring`);
+    }
     if (v.manifest.handler && !(v.manifest.handler in files)) errors.push(`handler file "${v.manifest.handler}" is not in the bundle`);
     return { ok: errors.length === 0, manifest: v.manifest, errors, permissions: v.permissions };
   }
@@ -180,11 +193,18 @@ export class Registry {
         // --ignore-scripts: a package's install scripts would run as the
         // person, outside every limit the feature has. Packages that need a
         // build step aren't supported; ship them built.
-        await execFileAsync(npmBin, ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
+        // npm reads no settings but these: empty user and global files (not
+        // the person's ~/.npmrc, which may hold their tokens), no npm_config_*
+        // from the service's env, and nothing secret-looking in its env.
+        const empty = [path.join(staging, ".morse-empty-npmrc"), path.join(staging, ".morse-empty-npmrc-global")];
+        for (const f of empty) await fs.writeFile(f, "");
+        await execFileAsync(npmBin, ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", `--userconfig=${empty[0]}`, `--globalconfig=${empty[1]}`], {
           cwd: staging,
+          env: npmEnv(),
           timeout: 120_000,
           maxBuffer: 8 << 20,
         });
+        for (const f of empty) await fs.rm(f, { force: true });
       }
     } catch (e) {
       await fs.rm(staging, { recursive: true, force: true });

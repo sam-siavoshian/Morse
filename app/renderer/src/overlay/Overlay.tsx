@@ -621,8 +621,11 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
         <ListRow
           media={<span className="flex text-muted-foreground [&_svg]:size-4">{p.action === "run" ? <SquareTerminalIcon /> : <FileIcon />}</span>}
           title={<code className="font-mono text-xs break-all whitespace-pre-wrap">{exact}</code>}
-          description={[p.action === "run" && p.cwd ? `In ${p.cwd}` : "", p.env?.length ? `Sets ${p.env.join(", ")}` : ""].filter(Boolean).join(". ") || undefined}
+          description={p.action === "run" && p.cwd ? `In ${p.cwd}` : undefined}
         />
+        {p.action === "run" ? (p.env || []).map((v) => (
+          <ListRow key={v} title={<code className="font-mono text-xs break-all whitespace-pre-wrap">{v}</code>} description="Set for this command" />
+        )) : null}
       </ListGroup>
     ) : null,
     needs.length ? (

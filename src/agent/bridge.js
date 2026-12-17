@@ -323,7 +323,8 @@ function nativeCodeHandlers(deps, { need, required }) {
       const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));
       const extra = commandEnv(args.env);
       const env = { ...baseEnv(), ...extra };
-      await approve(deps, `run\0${cwd}\0${command}\0${JSON.stringify(extra)}`, { action: "run", command, cwd, ...(Object.keys(extra).length && { env: Object.keys(extra) }) });
+      // The card shows every variable with its value: nothing it sets is hidden.
+      await approve(deps, `run\0${cwd}\0${command}\0${JSON.stringify(extra)}`, { action: "run", command, cwd, ...(Object.keys(extra).length && { env: Object.entries(extra).map(([k, v]) => `${k}=${v}`) }) });
       if (typeof deps.host?.run === "function") {
         return deps.host.run({ command, cwd, timeoutMs: timeout, env });
       }
@@ -472,7 +473,9 @@ function baseEnv() {
 }
 // What the model may add: plain names, short values, and nothing that loads
 // code into the command (DYLD_*, LD_*, NODE_OPTIONS and the like).
-const LOADER_NAME = /^(DYLD_|LD_|NODE_OPTIONS$|NODE_PATH$|ELECTRON_|PYTHONSTARTUP$|PERL5OPT$|RUBYOPT$|BASH_ENV$|ENV$|PROMPT_COMMAND$|IFS$)/i;
+// Also anything that names a program or a library the command may load or
+// start (PATH, GIT_SSH_COMMAND, PAGER, EDITOR, PYTHONPATH, npm_config_*, ...).
+const LOADER_NAME = /^(DYLD_|LD_|NODE_OPTIONS$|NODE_PATH$|ELECTRON_|PYTHONSTARTUP$|PYTHONPATH$|PYTHONHOME$|PERL5OPT$|PERL5LIB$|PERLLIB$|RUBYOPT$|RUBYLIB$|BASH_ENV$|ENV$|SHELLOPTS$|BASHOPTS$|PROMPT_COMMAND$|IFS$|PATH$|PATHEXT$|COMSPEC$|SHELL$|GIT_|NPM_CONFIG_|EDITOR$|VISUAL$|BROWSER$|.*PAGER$|.*_COMMAND$|.*_PROGRAM$|.*_ASKPASS$|SSH_ASKPASS|SUDO_ASKPASS)/i;
 function commandEnv(env) {
   if (env == null) return {};
   if (typeof env !== "object" || Array.isArray(env)) throw new ToolError("`env` is an object of NAME: value strings.");

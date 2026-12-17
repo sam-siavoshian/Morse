@@ -257,7 +257,7 @@ export function appScript(opts = {}) {
         ? { hosts: ["api.weather.example", ...(r.includes("more") ? ["tiles.weather.example"] : [])], secrets: ["weather_key"] }
         : id === "translate" ? { hosts: ["api.openai.com"], secrets: ["openai_api_key"] }
         : id === "lyrics" ? { capabilities: ["transcribe", "app_audio"] }
-        : id === "convert" ? { capabilities: ["host_exec", "fs_local", "packages"], commands: ["ffmpeg", ...(r.includes("more") ? ["sox"] : [])], paths: ["/Users/x/Movies"] }
+        : id === "convert" ? { capabilities: ["host_exec", "packages"], commands: ["ffmpeg", ...(r.includes("more") ? ["sox"] : [])], paths: ["/Users/x/Movies"] }
         : { hosts: ["radar.example"] };
       const title = { weather: "Weather", radar: "Radar", translate: "Translate", lyrics: "Synced lyrics", convert: "Convert" }[id];
       steps.push(() => reply(tool("workspace_write", { path: `${id}/feature.json`, content: JSON.stringify({ id, title, routes: [], permissions }) })));

@@ -414,7 +414,13 @@ test("host_run: the command doesn't get Morse's keys; the model can't set loader
     assert.doesNotMatch(env, /sk-secret-test|anon-test/);
     assert.match(env, /GREETING=hi/);
     assert.match(env, /PATH=/);
-    for (const bad of ["DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "NODE_OPTIONS", "BASH_ENV"]) {
+    // The card shows each variable with its value.
+    const seen = [];
+    deps.approveHost = async (p) => { seen.push(p); return true; };
+    const h2 = createToolHandlers(deps);
+    await h2.host_run({ command: "true", env: { LANG: "C" } });
+    assert.deepEqual(seen.at(-1).env, ["LANG=C"]);
+    for (const bad of ["DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "NODE_OPTIONS", "BASH_ENV", "PATH", "GIT_SSH_COMMAND", "PAGER", "GIT_PAGER", "EDITOR", "PYTHONPATH", "npm_config_git", "SSH_ASKPASS"]) {
       await assert.rejects(h.host_run({ command: "true", env: { [bad]: "/tmp/x" } }), /loads code/, bad);
     }
     await assert.rejects(h.host_run({ command: "true", env: { "A=B": "x" } }), /isn't a variable name/);

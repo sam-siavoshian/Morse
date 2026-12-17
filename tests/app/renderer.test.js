@@ -354,11 +354,12 @@ test("overlay: working, a question, a permission, the live change, an error, and
     assert.deepEqual(await o.last("morse:answer"), { id: "p1", grant: true, secrets: { "Slack token": "xoxb-1" } });
 
     // A command on this computer: shown whole, where it runs and what it sets.
-    await o.event({ type: "permission", id: "h1", permission: { kind: "host", action: "run", command: "brew install ffmpeg && ffmpeg -version", cwd: "/Users/x/Movies", env: ["HOMEBREW_NO_ANALYTICS"] } });
+    await o.event({ type: "permission", id: "h1", permission: { kind: "host", action: "run", command: "brew install ffmpeg && ffmpeg -version", cwd: "/Users/x/Movies", env: ["HOMEBREW_NO_ANALYTICS=1"] } });
     await o.p.getByText("Let Morse run this command?").waitFor();
     const cmd = o.p.getByLabel("The command");
     assert.match(await cmd.innerText(), /brew install ffmpeg && ffmpeg -version/);
-    assert.match(await cmd.innerText(), /In \/Users\/x\/Movies\. Sets HOMEBREW_NO_ANALYTICS/);
+    assert.match(await cmd.innerText(), /In \/Users\/x\/Movies/);
+    assert.match(await cmd.innerText(), /HOMEBREW_NO_ANALYTICS=1/, "each variable with its value");
     await o.p.getByRole("button", { name: "Not now" }).click();
     assert.deepEqual(await o.last("morse:answer"), { id: "h1", grant: false });
     // A file outside Morse's folder.

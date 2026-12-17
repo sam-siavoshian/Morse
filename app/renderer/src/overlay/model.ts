@@ -74,7 +74,7 @@ export interface Permission {
   command?: string;
   cwd?: string;
   path?: string;
-  /** The variables it sets for the command (names only). */
+  /** The variables it sets for the command, as NAME=value. */
   env?: string[];
   message?: string;
   name?: string;

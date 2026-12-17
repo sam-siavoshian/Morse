@@ -280,7 +280,7 @@ test("a feature's commands, folders and npm packages are on the person's card; a
   const ask = await s.c.waitFor("permission");
   assert.equal(ask.permission.kind, "feature");
   assert.deepEqual(ask.permission.commands, ["ffmpeg"]);
-  assert.deepEqual(ask.permission.paths, ["/Users/x/Movies"]);
+  assert.deepEqual(ask.permission.paths, ["/Users/x/Movies"], "host_exec alone can run there, so the folder is shown");
   assert.equal(ask.permission.packages, true);
   assert.deepEqual((await s.client.call("backend.status")).features, [], "nothing deployed before the person answers");
   await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: true });
