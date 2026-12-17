@@ -92,9 +92,9 @@ test("the placeholder's ideas: the app's own first, typed, held, deleted, round 
   const fixed = () => 0.5;
   const ghostty = ideasFor("Ghostty", fixed);
   assert.ok(ghostty.some((i) => /command fails/.test(i)), "a terminal gets terminal ideas");
-  assert.ok(ghostty.indexOf("Add a dark mode to this app") > ghostty.findIndex((i) => /command/.test(i)), "its own ideas come before the ones for any app");
+  assert.ok(ghostty.indexOf("Give this app an undo history it never had") > ghostty.findIndex((i) => /command/.test(i)), "its own ideas come before the ones for any app");
   assert.ok(ideasFor("Spotify", fixed).some((i) => /lyrics/.test(i)));
-  assert.ok(ideasFor("Brave Browser", fixed).some((i) => /price history/.test(i)));
+  assert.ok(ideasFor("Brave Browser", fixed).some((i) => /Fork a tab/.test(i)), "a browser gets browser ideas");
   const unknown = ideasFor("Some App", fixed);
   assert.ok(unknown.length >= 5 && unknown.every((i) => !/command fails|lyrics|tests/.test(i)), "an app Morse doesn't know gets ideas for any app");
   assert.equal(new Set(ideasFor("Microsoft Teams", fixed)).size, ideasFor("Microsoft Teams", fixed).length, "no idea twice");
