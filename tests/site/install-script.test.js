@@ -21,7 +21,8 @@ const FAKE_CURL = `#!/bin/sh
 # curl as install.sh calls it, answering from $FIXTURE like GitHub would:
 # a file that's there is 200, one that isn't is 404, and -w prints the code.
 # $FIXTURE/offline: nothing answers. $FIXTURE/api-status: what the releases
-# list answers instead of 200.
+# list answers instead of 200. $FIXTURE/drop: an app download starts (200)
+# and the connection drops partway (curl exits 18).
 out=""; fmt=""; url=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -48,6 +49,7 @@ case "$url" in
     answer "$FIXTURE/releases.json" ;;
   */releases/download/*)
     rest=\${url#*/releases/download/}
+    case "$url" in *SHA256SUMS) ;; *) if [ -f "$FIXTURE/drop" ]; then printf 200; exit 18; fi ;; esac
     answer "$FIXTURE/\${rest%%/*}/\${rest#*/}" ;;
   *) printf 000; exit 6 ;;
 esac
@@ -242,6 +244,15 @@ test("on Linux: the x86_64 AppImage in ~/Applications, ready to run; other syste
   const t = setup({ uname: ["Linux", "x86_64"] });
   try {
     release(t.fixture, "v2.0.6", { "Morse-2.0.6-linux-x86_64.AppImage": (f) => writeFileSync(f, "#!/bin/sh\necho morse\n") });
+    // The connection drops partway through the download: said plainly, nothing installed.
+    writeFileSync(path.join(t.fixture, "drop"), "");
+    const dropped = run(t, { DISPLAY: "", WAYLAND_DISPLAY: "" });
+    assert.equal(dropped.status, 1);
+    assert.match(dropped.out, /the download stopped partway\. Check your connection/);
+    assert.doesNotMatch(dropped.out, /answered 200/);
+    assert.ok(!existsSync(path.join(t.dest, "Morse.AppImage")));
+    rmSync(path.join(t.fixture, "drop"));
+
     const r = run(t, { DISPLAY: "", WAYLAND_DISPLAY: "" });
     assert.equal(r.status, 0, r.out);
     const app = path.join(t.dest, "Morse.AppImage");
@@ -365,5 +376,111 @@ test("install.ps1 run for real: the newest Windows installer, a fallback while t
     for (const v of ["1.0.0", "2.0", "2.0.6;calc"]) assert.match(runPs(t, { MORSE_VERSION: v }).out, /isn't a Morse version \(like 2\.0\.6\)/, v);
     assert.match(runPs(t, { MORSE_VERSION: "2.0.9" }).out, /Morse 2\.0\.9 has no download for Windows/);
     assert.ok(!existsSync(path.join(t.fixture, "ran.exe")), "no installer ran on any failure");
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+// How install.sh looks. Off a terminal (these tests, CI logs, a pipe) and with
+// NO_COLOR: plain lines and not one escape code. On a terminal: the banner, a
+// tick per step, and the cursor given back at the end.
+const ESC = /\x1b/;
+const linux = (t) => release(t.fixture, "v2.0.6", { "Morse-2.0.6-linux-x86_64.AppImage": (f) => writeFileSync(f, "#!/bin/sh\necho morse\n") });
+
+test("install.sh parses as POSIX sh (and under dash, Ubuntu's sh)", { skip }, () => {
+  const sh = spawnSync("/bin/sh", ["-n", SCRIPT], { encoding: "utf8" });
+  assert.equal(sh.status, 0, sh.stderr);
+  const dash = ["/bin/dash", "/usr/bin/dash", "/opt/homebrew/bin/dash"].find((p) => existsSync(p));
+  if (dash) {
+    const d = spawnSync(dash, ["-n", SCRIPT], { encoding: "utf8" });
+    assert.equal(d.status, 0, d.stderr);
+  }
+});
+
+test("off a terminal, or with NO_COLOR: plain lines, no escape codes, and the end says it's ready and done", { skip }, () => {
+  const t = setup({ uname: ["Linux", "x86_64"] });
+  try {
+    linux(t);
+    for (const env of [{}, { NO_COLOR: "1", TERM: "xterm-256color", COLORTERM: "truecolor", LANG: "en_US.UTF-8" }]) {
+      const r = run(t, { DISPLAY: "", WAYLAND_DISPLAY: "", ...env });
+      assert.equal(r.status, 0, r.out);
+      assert.doesNotMatch(r.out, ESC, "no escape codes");
+      assert.match(r.out, /^Morse installer\n/);
+      assert.match(r.out, /Found Morse 2\.0\.6 for Linux \(x86_64\)\nDownloading Morse 2\.0\.6 \(Morse-2\.0\.6-linux-x86_64\.AppImage\)\.\.\.\nDownloaded 1 KB\nChecked against SHA256SUMS\nInstalled in .*Morse\.AppImage\n/);
+      assert.match(r.out, /Morse 2\.0\.6 is ready\.\nPress Ctrl\+Shift\+Space in any app to open Morse\.\nDone\. Morse updates itself from here\.\n$/);
+    }
+    // A failure: the same plain words on stderr.
+    const bad = run(t, { MORSE_VERSION: "nope" });
+    assert.equal(bad.status, 1);
+    assert.doesNotMatch(bad.out, ESC);
+    assert.match(bad.stderr, /^Morse install: "nope" isn't a Morse version \(like 2\.0\.6\)\.\n$/);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+// util-linux script and BSD script take their arguments differently.
+const SCRIPT_BIN = ["/usr/bin/script"].find((p) => existsSync(p));
+function runTty(t, env = {}) {
+  const args = MAC ? ["-q", "/dev/null", "/bin/sh", SCRIPT] : ["-qec", `/bin/sh '${SCRIPT}'`, "/dev/null"];
+  const r = spawnSync(SCRIPT_BIN, args, {
+    encoding: "utf8",
+    timeout: 60_000,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { PATH: `${t.bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: t.dir, TMPDIR: path.join(t.dir, "tmp"), FIXTURE: t.fixture, MORSE_INSTALL_DIR: t.dest, MORSE_NO_OPEN: "1", DISPLAY: "", WAYLAND_DISPLAY: "", TERM: "xterm-256color", LANG: "en_US.UTF-8", ...env },
+  });
+  return { ...r, out: r.stdout + r.stderr };
+}
+
+test("on a terminal: the banner, a tick per step, and the cursor given back; NO_COLOR still turns it all off", { skip: skip || (!SCRIPT_BIN && "no script(1) for a terminal") }, () => {
+  const t = setup({ uname: ["Linux", "x86_64"] });
+  mkdirSync(path.join(t.dir, "tmp"));
+  try {
+    linux(t);
+    const r = runTty(t);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(existsSync(path.join(t.dest, "Morse.AppImage")));
+    const text = r.out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+    assert.match(text, /███╗   ███╗ ██████╗ ██████╗ ███████╗███████╗/, "the banner");
+    assert.match(text, /−− −−− ·−· ··· ·/);
+    assert.match(r.out, /\x1b\[38;5;117m███╗/, "256 colors: the banner's first line is sky blue");
+    for (const line of ["✓ Found Morse 2.0.6 for Linux (x86_64)", "Downloading Morse 2.0.6 (Morse-2.0.6-linux-x86_64.AppImage)", "✓ Downloaded 1 KB in", "✓ Checked against SHA256SUMS", "✓ Installed in ", "Morse 2.0.6 is ready.", "Press Ctrl+Shift+Space in any app to open Morse."]) {
+      assert.ok(text.includes(line), `${line}\n${text}`);
+    }
+    assert.ok(r.out.lastIndexOf("\x1b[?25h") > r.out.lastIndexOf("\x1b[?25l"), "the cursor is shown again");
+    assert.deepEqual(tmpLeft(t), [], "nothing left in the temporary folder");
+
+    // 24-bit color when the terminal says so.
+    assert.match(runTty(t, { COLORTERM: "truecolor" }).out, /\x1b\[38;2;125;211;252m███╗/);
+    // A failure on a terminal: a red cross, the same words, cursor back.
+    const bad = runTty(t, { MORSE_VERSION: "2.0.9" });
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""), /✗ Morse 2\.0\.9 has no download for Linux \(x86_64\)\./);
+    assert.ok(bad.out.lastIndexOf("\x1b[?25h") > bad.out.lastIndexOf("\x1b[?25l"), "the cursor is shown again after a failure");
+
+    // NO_COLOR, or a dumb terminal: plain, on a terminal too.
+    for (const env of [{ NO_COLOR: "1" }, { TERM: "dumb" }]) {
+      const plain = runTty(t, env);
+      assert.equal(plain.status, 0, plain.out);
+      assert.doesNotMatch(plain.out, ESC, JSON.stringify(env));
+      assert.match(plain.out, /Done\. Morse updates itself from here\./);
+    }
+    // No UTF-8: the ASCII banner and marks.
+    const ascii = runTty(t, { LANG: "C", LC_ALL: "C" }).out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+    assert.match(ascii, /\|  \\\/  \|\/ _ \\\|/, "the ASCII banner");
+    assert.match(ascii, /\+ Checked against SHA256SUMS/);
+    assert.doesNotMatch(ascii, /[✓█━]/);
+  } finally { rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test("install.ps1 off a console, or with NO_COLOR: plain lines, no escape codes, and the end says it's ready and done", { skip: !PWSH && "PowerShell isn't installed here" }, () => {
+  const t = setup({ latest: "v2.0.8" });
+  try {
+    release(t.fixture, "v2.0.8", { "Morse-2.0.8-win-x64.exe": (f) => writeFileSync(f, "new") });
+    for (const env of [{}, { NO_COLOR: "1" }]) {
+      const r = runPs(t, env);
+      assert.doesNotMatch(r.out, ESC, r.out);
+      assert.match(r.out, /^Morse installer\r?\nFound Morse 2\.0\.8 for Windows\r?\nDownloading Morse 2\.0\.8 \(Morse-2\.0\.8-win-x64\.exe\)\.\.\.\r?\nDownloaded 1 KB in /, r.out);
+      assert.match(r.out, /Morse 2\.0\.8 is ready\.\r?\nPress Ctrl\+Shift\+Space in any app to open Morse\.\r?\nDone\. /, r.out);
+    }
+    const bad = runPs(t, { MORSE_VERSION: "2.0" });
+    assert.doesNotMatch(bad.out, ESC);
+    assert.match(bad.out, /Morse install: '2\.0' isn't a Morse version/);
   } finally { rmSync(t.dir, { recursive: true, force: true }); }
 });
