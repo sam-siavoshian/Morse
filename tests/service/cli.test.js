@@ -74,4 +74,8 @@ test("cli: a feature's permission is said in full, hearing the app included", as
     "Synced lyrics wants to connect to api.openai.com; use your OpenAI key (saved); hear Spotify's sound while this feature is on.",
   );
   assert.equal(describePermission({ kind: "feature", feature: "Notes" }), "Notes wants to run on the Morse server.");
+  assert.equal(describePermission({ kind: "host", action: "run", command: "ffmpeg -version", cwd: "/tmp/w", env: ["A"] }), "Morse wants to run `ffmpeg -version` in /tmp/w, setting A.");
+  assert.equal(describePermission({ kind: "host", action: "write", path: "/Users/x/a.txt" }), "Morse wants to change /Users/x/a.txt.");
+  assert.equal(describePermission({ kind: "feature", feature: "Convert", commands: ["ffmpeg"], paths: ["/m"], packages: true }),
+    "Convert wants to run ffmpeg on this computer; read and change files in /m; download its code packages from npm.");
 });

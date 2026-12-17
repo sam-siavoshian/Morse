@@ -71,8 +71,9 @@ export async function createServer(config) {
   // bidirectional push & RPC without external dependencies.
   server.on("upgrade", (req, socket) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
-    const qToken = url.searchParams.get("token");
-    if (!req.headers.authorization && qToken) req.headers.authorization = `Bearer ${qToken}`;
+    // The token comes in the Authorization header only, as on every other
+    // route: never in the URL, where logs, proxies and history would keep it.
+    // Morse's own clients connect from Node, which can send the header.
     const denied = guard(req, config.token);
     const parts = url.pathname.split("/").filter(Boolean);
     if (denied || parts[0] !== "f" || !parts[1] || parts[2] !== RESERVED_SEGMENT || parts[3] !== "ws") {

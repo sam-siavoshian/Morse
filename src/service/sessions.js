@@ -56,6 +56,11 @@ export async function featureAsks(dir) {
     hosts: list(m.permissions?.hosts, (h) => h.trim().toLowerCase()),
     secrets: list(m.permissions?.secrets, (s) => s.trim().toLowerCase()),
     capabilities: list(m.permissions?.capabilities, (c) => c.trim()),
+    // What it runs and where it reads and writes on this computer: on the card too.
+    commands: list(m.permissions?.capabilities?.includes?.("host_exec") ? m.permissions?.commands : [], (c) => c.trim()),
+    paths: list(m.permissions?.capabilities?.includes?.("fs_local") ? m.permissions?.paths : [], (p) => p.trim()),
+    // Its own npm packages, from its package.json (install scripts never run).
+    packages: m.permissions?.capabilities?.includes?.("packages") === true,
   };
 }
 
@@ -462,6 +467,8 @@ class Session {
       dossier: this.dossier,
       currentDossier: () => this.dossier,  // the pass may finish after the run started
       ask: (q) => { live(); return this.ask(q); },
+      // host_run, and host_read/host_write outside the workspace: the exact command or file, on the card.
+      approveHost: (p) => { live(); return this.askPermission({ kind: "host", ...p }); },
       sessions: {
         web: {
           inspect: async (q) => (await web()).inspect(q || {}),   // { what?, selector?, at?, fields? }: the adapter reads it
@@ -534,21 +541,25 @@ class Session {
           const had = (await grants.all())[asks.id] || {};
           const hosts = asks.hosts.filter((h) => !(had.hosts || []).includes(h));
           const secrets = asks.secrets.filter((s) => !(had.secrets || []).includes(s));
+          const commands = asks.commands.filter((c) => !(had.commands || []).includes(c));
+          const folders = asks.paths.filter((p) => !(had.paths || []).includes(p));
+          const packages = asks.packages && had.packages !== true;
           // Hearing this app (app_audio) is asked once per feature and app.
           const app = this.target?.name || "this app";
           const hear = asks.capabilities.includes("app_audio") && !(await audioGrants.allows(asks.id, appKey(this.target)));
-          if (hosts.length || secrets.length || hear) {
+          if (hosts.length || secrets.length || hear || commands.length || folders.length || packages) {
             // Keys the person already saved are offered as they are; only the others are typed in.
             const saved = await vault().names().catch(() => []);
             const r = await this.askFeature({
               kind: "feature", feature: asks.title || asks.id, hosts, secrets,
+              ...(commands.length && { commands }), ...(folders.length && { paths: folders }), ...(packages && { packages: true }),
               saved: secrets.filter((n) => saved.includes(n)),
               labels: Object.fromEntries(secrets.map((n) => [n, keyLabel(n)])),
               ...(hear && { hear: { app, words: `Hear ${app}'s sound while this feature is on` } }),
             });
             live();
             if (!r.grant) {
-              throw new RpcError(`The person didn't allow ${asks.title || asks.id} to ${[hosts.length && `connect to ${hosts.join(", ")}`, secrets.length && `use ${secrets.join(", ")}`, hear && `hear ${app}`].filter(Boolean).join(" or ")}. Build it without that, or say plainly what is missing.`, RPC.permission);
+              throw new RpcError(`The person didn't allow ${asks.title || asks.id} to ${[hosts.length && `connect to ${hosts.join(", ")}`, secrets.length && `use ${secrets.join(", ")}`, hear && `hear ${app}`, commands.length && `run ${commands.join(", ")}`, folders.length && `use files in ${folders.join(", ")}`, packages && "install its npm packages"].filter(Boolean).join(" or ")}. Build it without that, or say plainly what is missing.`, RPC.permission);
             }
             if (Object.keys(r.secrets).length && typeof this.comp.backend.setSecrets === "function") {
               await this.comp.backend.setSecrets(r.secrets);
@@ -557,7 +568,7 @@ class Session {
             // Allowed only what now has a value: a key with nothing saved is asked for again next time.
             const have = await vault().names().catch(() => []);
             const allowed = secrets.filter((n) => have.includes(n));
-            await grants.add(asks.id, { hosts, secrets: allowed });
+            await grants.add(asks.id, { hosts, secrets: allowed, commands, paths: folders, packages });
             if (hear) await audioGrants.add(asks.id, appKey(this.target));
             await this.comp.backend.refreshKeys?.();
             const missing = secrets.filter((n) => !allowed.includes(n));

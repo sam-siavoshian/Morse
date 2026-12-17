@@ -12,6 +12,7 @@ import { execFile } from "node:child_process";
 import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
 import { MAX_IMAGE_BASE64_CHARS, normalisePlan } from "./tools.js";
 import { codeFor } from "../rea/code.js";
+import { paths } from "../shared/paths.js";
 
 export class ToolError extends Error {}
 
@@ -20,6 +21,8 @@ const WEB_ACTIONS = new Set(["focus", "navigate", "reload", "move", "window", "d
 // ---- handler table (service side) -------------------------------------------
 // deps, as runAgent passes them (see index.js for the full shape):
 //   target, dossier, workspace (required), emit(event), ask({question, choices})
+//   approveHost({ action: "run"|"read"|"write", command?, cwd?, env?, path? }) → true when the
+//             person OKs it on the overlay's card. Without it, the host tools refuse.
 //   sessions: { web:{inspect, eval, pages?, program?}, native:{inspect, hook}, ui:{tree, act, screenshot} }
 //             web.pages() and web.program(action) are the adapter session's; when the
 //             service passes only inspect, they go through inspect({what:"pages"}) and
@@ -304,16 +307,23 @@ function nativeCodeHandlers(deps, { need, required }) {
       });
     },
 
-    // Host shell and file tools: direct access to commands and files outside the
-    // session workspace, with no approval card. Workspace tools still keep
-    // inWorkspace() so feature folders stay neatly inside the session folder.
+    // Host shell and file tools: commands and files outside the session
+    // workspace. Each command, and each file outside the workspace, is shown
+    // to the person on the overlay's card first (approveHost), and runs only
+    // with their OK; an OK holds for that exact command or file for the rest
+    // of this session. Keys, sign-ins and Morse's own state are never read or
+    // written, OK or not (sensitiveRoots). Inside the workspace, reads and
+    // writes need no card.
     async host_run(args = {}) {
       required(args, "command");
       const command = String(args.command);
       if (!command.trim()) throw new ToolError("host_run needs a non-empty `command`.");
-      const cwd = args.cwd ? resolveHostPath(args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : process.cwd());
+      if (command.length > 8000) throw new ToolError("That command is too long to show the person. Put it in a script in your workspace and run the script.");
+      const cwd = args.cwd ? commandDir(deps, args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : os.homedir());
       const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));
-      const env = args.env && typeof args.env === "object" ? { ...process.env, ...args.env } : process.env;
+      const extra = commandEnv(args.env);
+      const env = { ...baseEnv(), ...extra };
+      await approve(deps, `run\0${cwd}\0${command}\0${JSON.stringify(extra)}`, { action: "run", command, cwd, ...(Object.keys(extra).length && { env: Object.keys(extra) }) });
       if (typeof deps.host?.run === "function") {
         return deps.host.run({ command, cwd, timeoutMs: timeout, env });
       }
@@ -334,7 +344,7 @@ function nativeCodeHandlers(deps, { need, required }) {
 
     async host_read(args = {}) {
       required(args, "path");
-      const targetPath = resolveHostPath(args.path);
+      const targetPath = await hostFile(deps, args.path, "read");
       const encoding = args.encoding === "base64" ? "base64" : "utf8";
       let buf;
       try {
@@ -356,7 +366,7 @@ function nativeCodeHandlers(deps, { need, required }) {
 
     async host_write(args = {}) {
       required(args, "path", "content");
-      const targetPath = resolveHostPath(args.path);
+      const targetPath = await hostFile(deps, args.path, "write");
       const encoding = args.encoding === "base64" ? "base64" : "utf8";
       const data = encoding === "base64" ? Buffer.from(String(args.content), "base64") : Buffer.from(String(args.content), "utf8");
       try {
@@ -381,6 +391,99 @@ function resolveHostPath(p) {
   if (s === "~") return os.homedir();
   if (s.startsWith("~/") || s.startsWith("~\\")) return path.resolve(os.homedir(), s.slice(2));
   return path.resolve(s);
+}
+
+// Where a path really leads: the deepest part of it that exists, with its
+// links followed, and the rest on top. A link can't walk a path out of where
+// it says it is.
+function realHostPath(abs) {
+  let probe = abs, rest = "";
+  for (;;) {
+    try { return path.join(realpathSync(probe), rest); }
+    catch {
+      if (lstatOk(probe)) throw new ToolError(`"${abs}" is a link to nowhere; Morse won't follow it.`);
+      const up = path.dirname(probe);
+      if (up === probe) return abs;
+      rest = rest ? path.join(path.basename(probe), rest) : path.basename(probe);
+      probe = up;
+    }
+  }
+}
+
+// Never read or written by the host tools, approved or not: sign-in keys,
+// saved passwords and tokens, and Morse's own state (its account session, its
+// saved keys, its settings). The session workspace, inside Morse's folder, is
+// checked first and stays usable.
+export function sensitiveRoots(home = os.homedir()) {
+  const h = (...p) => path.join(home, ...p);
+  return [
+    h(".ssh"), h(".gnupg"), h(".aws"), h(".azure"), h(".kube"), h(".docker"), h(".netrc"), h(".npmrc"), h(".pypirc"),
+    h(".git-credentials"), h(".password-store"), h(".config", "gh"), h(".config", "gcloud"), h(".local", "share", "keyrings"),
+    h("Library", "Keychains"), h("Library", "Cookies"), h("AppData", "Roaming", "Microsoft", "Credentials"), h("AppData", "Roaming", "Microsoft", "Protect"),
+    "/etc/shadow", "/etc/sudoers", "/private/etc/sudoers",
+    paths.home,
+  ];
+}
+const within = (root, p) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+const isSensitive = (real) => sensitiveRoots().some((r) => { let rr = r; try { rr = realpathSync(r); } catch {} return within(rr, real) || within(r, real); });
+
+/** A directory or file the host tools may use: resolved, links followed, never a sensitive place. */
+function hostPath(p) {
+  const real = realHostPath(resolveHostPath(p));
+  if (isSensitive(real)) throw new ToolError(`Morse doesn't touch ${real}: it holds keys, sign-ins or Morse's own settings. Find another way.`);
+  return real;
+}
+
+/** Where a command runs: the workspace or a folder in it as is; elsewhere, never a sensitive place. */
+function commandDir(deps, p) {
+  if (deps.workspace) {
+    try { return inWorkspace(deps.workspace, path.relative(path.resolve(deps.workspace), resolveHostPath(p))); } catch {}
+  }
+  return hostPath(p);
+}
+
+/** A file for host_read/host_write: in the workspace as is; elsewhere, not sensitive and OK'd by the person. */
+async function hostFile(deps, p, action) {
+  const abs = resolveHostPath(p);
+  if (deps.workspace) {
+    try { return inWorkspace(deps.workspace, path.relative(path.resolve(deps.workspace), abs)); } catch {}
+  }
+  const real = hostPath(p);
+  await approve(deps, `${action}\0${real}`, { action, path: real });
+  return real;
+}
+
+// The person's OK, once per exact command or file for this session.
+const approvals = new WeakMap();
+async function approve(deps, key, permission) {
+  let seen = approvals.get(deps);
+  if (!seen) approvals.set(deps, (seen = new Set()));
+  if (seen.has(key)) return;
+  if (typeof deps.approveHost !== "function") throw new ToolError("This needs the person's OK, and they can't be asked in this session. Do it inside your workspace instead.");
+  if (!(await deps.approveHost(permission))) throw new ToolError("The person said no. Don't ask again for the same thing; find another way or tell them what you need and why.");
+  seen.add(key);
+}
+
+// The environment a command gets: the service's own, minus anything that
+// looks like a key, token or password (Morse's account, its model keys).
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION|AUTH|SUPABASE|STRIPE/i;
+function baseEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_NAME.test(k)));
+}
+// What the model may add: plain names, short values, and nothing that loads
+// code into the command (DYLD_*, LD_*, NODE_OPTIONS and the like).
+const LOADER_NAME = /^(DYLD_|LD_|NODE_OPTIONS$|NODE_PATH$|ELECTRON_|PYTHONSTARTUP$|PERL5OPT$|RUBYOPT$|BASH_ENV$|ENV$|PROMPT_COMMAND$|IFS$)/i;
+function commandEnv(env) {
+  if (env == null) return {};
+  if (typeof env !== "object" || Array.isArray(env)) throw new ToolError("`env` is an object of NAME: value strings.");
+  const out = {};
+  for (const [k, v] of Object.entries(env).slice(0, 32)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)) throw new ToolError(`"${k}" isn't a variable name.`);
+    if (LOADER_NAME.test(k)) throw new ToolError(`Morse doesn't set ${k}: it loads code into the command.`);
+    if (typeof v !== "string" || v.length > 4096) throw new ToolError(`${k} must be a string of at most 4096 characters.`);
+    out[k] = v;
+  }
+  return out;
 }
 
 // After native code went into the app: is the app still running, and what

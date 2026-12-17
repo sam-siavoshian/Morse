@@ -127,8 +127,9 @@ export function validateManifest(raw) {
   }
   for (const cmd of Array.isArray(perm.commands) ? perm.commands : []) {
     const s = typeof cmd === "string" ? cmd.trim() : "";
-    if (s === "*" || /^[A-Za-z0-9._+-]{1,64}$/.test(s)) commands.push(s);
-    else errors.push(`permissions.commands: "${cmd}" must be a bare command name or "*"`);
+    // Named one by one, never "*": the person sees and allows each (the approval card).
+    if (/^[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,63}$/.test(s)) commands.push(s);
+    else errors.push(`permissions.commands: "${cmd}" must be a bare command name, like "ffmpeg"`);
   }
   for (const p of Array.isArray(perm.paths) ? perm.paths : []) {
     const s = typeof p === "string" ? p.trim() : "";

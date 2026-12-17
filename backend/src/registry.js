@@ -4,7 +4,7 @@
 // Deploy swaps a feature in place (staged, rolled back if the new version does
 // not load); remove unloads it and deletes its code and data.
 
-import { promises as fs } from "node:fs";
+import { promises as fs, constants as fsc } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import net from "node:net";
@@ -17,6 +17,44 @@ import { transcribe as runTranscribe } from "./transcribe.js";
 import { makeRedactor } from "./redact.js";
 
 const execFileAsync = promisify(execFile);
+
+// Where a path really leads: the deepest part that exists, links followed, and
+// the rest on top. A dangling link at the end is refused (writing would follow it).
+async function realPath(p) {
+  let probe = path.resolve(p), rest = "";
+  for (;;) {
+    try { return path.join(await fs.realpath(probe), rest); }
+    catch {
+      try { await fs.lstat(probe); return null; } catch {}
+      const up = path.dirname(probe);
+      if (up === probe) return path.resolve(p);
+      rest = rest ? path.join(path.basename(probe), rest) : path.basename(probe);
+      probe = up;
+    }
+  }
+}
+/** p, really resolved, when it is inside one of roots (also really resolved); else null. */
+export async function realInside(p, roots) {
+  const target = await realPath(p);
+  if (!target) return null;
+  for (const r of roots) {
+    const root = await realPath(r);
+    if (root && (target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep))) return target;
+  }
+  return null;
+}
+/** The program a bare name runs, from PATH (and PATHEXT on Windows); null when it isn't there. */
+export async function whichOnPath(name, env = process.env) {
+  const dirs = String(env.PATH || env.Path || "").split(path.delimiter).filter((d) => d && path.isAbsolute(d));
+  const exts = process.platform === "win32" ? ["", ...String(env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)] : [""];
+  for (const d of dirs) {
+    for (const e of exts) {
+      const f = path.join(d, name + e);
+      try { const st = await fs.stat(f); if (st.isFile()) { await fs.access(f, process.platform === "win32" ? fsc.F_OK : fsc.X_OK); return f; } } catch {}
+    }
+  }
+  return null;
+}
 
 const MAX_FETCH_BYTES = 64 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
@@ -139,7 +177,10 @@ export class Registry {
           && "package.json" in bundle.files
           && !(await exists(path.join(staging, "node_modules")))) {
         const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
-        await execFileAsync(npmBin, ["install", "--omit=dev", "--no-audit", "--no-fund"], {
+        // --ignore-scripts: a package's install scripts would run as the
+        // person, outside every limit the feature has. Packages that need a
+        // build step aren't supported; ship them built.
+        await execFileAsync(npmBin, ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
           cwd: staging,
           timeout: 120_000,
           maxBuffer: 8 << 20,
@@ -267,18 +308,28 @@ export class Registry {
     if (!manifest.permissions.capabilities.includes("host_exec")) {
       throw new Error(`feature "${manifest.id}" did not declare the "host_exec" capability`);
     }
+    // A bare name the person allowed, found on PATH here: never a path the
+    // feature picks (an allowed "git" must not mean /tmp/evil/git).
     const allowed = manifest.permissions.commands || [];
-    const base = path.basename(String(command || ""));
-    if (!base || (!allowed.includes("*") && !allowed.includes(base))) {
-      throw new Error(`command "${command}" is not allowed by permissions.commands`);
+    const name = String(command || "");
+    if (!name || /[\\/]/.test(name) || !allowed.includes(name)) {
+      throw new Error(`command "${command}" is not allowed by permissions.commands (give the bare name, like "ffmpeg")`);
+    }
+    const program = await whichOnPath(name);
+    if (!program) throw new Error(`command "${name}" isn't installed on this computer`);
+    // It runs in the feature's own folder, or in one of the folders it was allowed.
+    let cwd = path.join(this.featuresDir, manifest.id);
+    if (opts?.cwd) {
+      cwd = await realInside(String(opts.cwd), manifest.permissions.paths || []);
+      if (!cwd) throw new Error(`cwd "${opts.cwd}" is outside permissions.paths`);
     }
     const timeout = Math.min(manifest.limits.timeoutMs, Math.max(100, Number(opts?.timeoutMs) || manifest.limits.timeoutMs));
     try {
-      const r = await execFileAsync(String(command), Array.isArray(args) ? args.map(String) : [], {
+      const r = await execFileAsync(program, Array.isArray(args) ? args.map(String) : [], {
         timeout,
         maxBuffer: 8 << 20,
         windowsHide: true,
-        ...(opts?.cwd ? { cwd: String(opts.cwd) } : {}),
+        cwd,
       });
       return { ok: true, code: 0, stdout: this.redact(r.stdout || ""), stderr: this.redact(r.stderr || "") };
     } catch (e) {
@@ -296,10 +347,11 @@ export class Registry {
     if (!manifest.permissions.capabilities.includes("fs_local")) {
       throw new Error(`feature "${manifest.id}" did not declare the "fs_local" capability`);
     }
-    const roots = (manifest.permissions.paths || []).map((p) => path.resolve(p));
-    const target = path.resolve(String(a?.path || ""));
-    const inside = roots.some((r) => target === r || target.startsWith(r + path.sep));
-    if (!inside) throw new Error(`path "${target}" is outside permissions.paths`);
+    // Compared where the path really leads, links followed: a link inside an
+    // allowed folder can't reach outside it.
+    const asked = path.resolve(String(a?.path || ""));
+    const target = await realInside(asked, manifest.permissions.paths || []);
+    if (!target) throw new Error(`path "${asked}" is outside permissions.paths`);
     if (op === "fs.read") {
       const buf = await fs.readFile(target);
       return a.encoding === "base64" ? buf.toString("base64") : buf.toString("utf8");

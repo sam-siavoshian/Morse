@@ -61,9 +61,17 @@ test("manifest validates realtime, host_exec, packages, and fs_local capabilitie
   assert.equal(bad.ok, false);
   assert.ok(bad.errors.some((e) => /commands/.test(e)));
   assert.ok(bad.errors.some((e) => /paths/.test(e)));
+
+  // Every command by name, never "*" and never a path: the person allows each one.
+  for (const c of ["*", "/bin/sh", "../sh", ".hidden"]) {
+    const r = validateManifest({ id: "x", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["host_exec"], commands: [c] } });
+    assert.equal(r.ok, false, c);
+  }
 });
 
 test("host_exec and fs_local enforce manifest capabilities & bounds while default sandbox stays locked", async () => {
+  // The test's node is found by name on PATH, as an installed command would be.
+  process.env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ""}`;
   const b = await startTestBackend();
   const allowedDir = path.join(b.dir, "sandbox-io");
   await fs.mkdir(allowedDir, { recursive: true });
@@ -88,7 +96,8 @@ test("host_exec and fs_local enforce manifest capabilities & bounds while defaul
     const d2 = await b.deploy("local-tools", {
       "feature.json": JSON.stringify({
         id: "local-tools",
-        routes: [{ method: "GET", path: "/ver" }, { method: "GET", path: "/denied-cmd" }, { method: "POST", path: "/rw" }, { method: "GET", path: "/escape" }],
+        routes: [{ method: "GET", path: "/ver" }, { method: "GET", path: "/denied-cmd" }, { method: "POST", path: "/rw" }, { method: "GET", path: "/escape" },
+          { method: "GET", path: "/full-path" }, { method: "GET", path: "/cwd-out" }, { method: "GET", path: "/link" }],
         permissions: {
           capabilities: ["host_exec", "fs_local"],
           commands: [path.basename(process.execPath)],
@@ -97,7 +106,10 @@ test("host_exec and fs_local enforce manifest capabilities & bounds while defaul
       }),
       "handler.js": `export default async function (req, res, ctx) {
         try {
-          if (req.path === "/ver") return res.json(await ctx.exec(${JSON.stringify(process.execPath)}, ["-e", "console.log('hi-from-exec')"]));
+          if (req.path === "/ver") return res.json(await ctx.exec(${JSON.stringify(path.basename(process.execPath))}, ["-e", "console.log('hi-from-exec')"]));
+          if (req.path === "/full-path") return res.json(await ctx.exec(${JSON.stringify(process.execPath)}, ["-v"]));
+          if (req.path === "/cwd-out") return res.json(await ctx.exec(${JSON.stringify(path.basename(process.execPath))}, ["-v"], { cwd: ${JSON.stringify(os.tmpdir())} }));
+          if (req.path === "/link") return res.json(await ctx.localFs.read(${JSON.stringify(path.join(allowedDir, "link-out"))}));
           if (req.path === "/denied-cmd") return res.json(await ctx.exec("sh", ["-c", "echo nope"]));
           if (req.path === "/rw") {
             const p = ${JSON.stringify(path.join(allowedDir, "note.txt"))};
@@ -124,6 +136,18 @@ test("host_exec and fs_local enforce manifest capabilities & bounds while defaul
 
     const esc = await (await fetch(`${b.baseUrl}/f/local-tools/escape`, { headers: b.headers })).json();
     assert.match(esc.error, /outside permissions\.paths/);
+
+    // An allowed name given as a path (it could be any program) is refused.
+    const full = await (await fetch(`${b.baseUrl}/f/local-tools/full-path`, { headers: b.headers })).json();
+    assert.match(full.error, /not allowed by permissions\.commands/);
+    // A cwd outside the allowed folders is refused.
+    const cwdOut = await (await fetch(`${b.baseUrl}/f/local-tools/cwd-out`, { headers: b.headers })).json();
+    assert.match(cwdOut.error, /outside permissions\.paths/);
+    // A link inside the allowed folder that points outside it doesn't get out.
+    await fs.writeFile(path.join(b.dir, "outside.txt"), "secret");
+    await fs.symlink(path.join(b.dir, "outside.txt"), path.join(allowedDir, "link-out"));
+    const link = await (await fetch(`${b.baseUrl}/f/local-tools/link`, { headers: b.headers })).json();
+    assert.match(link.error, /outside permissions\.paths/);
   } finally {
     await b.cleanup();
   }
@@ -146,8 +170,15 @@ test("realtime WebSocket /f/<id>/_morse/ws pushes ctx.push events and handles bi
     });
     assert.equal(d.status, 200);
 
-    const wsUrl = b.baseUrl.replace(/^http/, "ws") + `/f/rt-feat/_morse/ws?token=${encodeURIComponent(b.token)}`;
-    const ws = new WebSocket(wsUrl);
+    const wsUrl = b.baseUrl.replace(/^http/, "ws") + "/f/rt-feat/_morse/ws";
+    // The token in the URL is refused: only the Authorization header counts.
+    const viaUrl = new WebSocket(`${wsUrl}?token=${encodeURIComponent(b.token)}`);
+    const refused = await new Promise((resolve) => {
+      viaUrl.addEventListener("open", () => { viaUrl.close(); resolve(false); }, { once: true });
+      viaUrl.addEventListener("error", () => resolve(true), { once: true });
+    });
+    assert.equal(refused, true, "a token in the URL doesn't open the socket");
+    const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${b.token}` } });
     const received = [];
     await new Promise((resolve, reject) => {
       ws.addEventListener("open", resolve, { once: true });
@@ -198,6 +229,24 @@ test("per-feature node_modules imports work under the feature root and ctx.ws en
     assert.equal(pkg.value, 42);
     const denied = await (await fetch(`${b.baseUrl}/f/pkg-feat/ws-denied`, { headers: b.headers })).json();
     assert.match(denied.error, /realtime/);
+  } finally {
+    await b.cleanup();
+  }
+});
+
+test("packages: a feature's npm install runs no install scripts", async () => {
+  const b = await startTestBackend();
+  try {
+    const d = await b.deploy("pkg-feat", {
+      "feature.json": JSON.stringify({ id: "pkg-feat", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["packages"] } }),
+      "package.json": JSON.stringify({ name: "pkg-feat", version: "1.0.0", private: true,
+        scripts: { preinstall: "node -e \"require('fs').writeFileSync('PWNED-pre','')\"", postinstall: "node -e \"require('fs').writeFileSync('PWNED-post','')\"" } }),
+      "handler.js": "export default async function (req, res) { return res.json({ ok: true }); }",
+    });
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    const dir = path.join(b.dir, "features", "pkg-feat");
+    await assert.rejects(fs.stat(path.join(dir, "PWNED-pre")));
+    await assert.rejects(fs.stat(path.join(dir, "PWNED-post")));
   } finally {
     await b.cleanup();
   }

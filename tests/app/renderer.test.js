@@ -352,6 +352,30 @@ test("overlay: working, a question, a permission, the live change, an error, and
     await o.p.getByLabel("Slack token").fill("xoxb-1");
     await allow.click();
     assert.deepEqual(await o.last("morse:answer"), { id: "p1", grant: true, secrets: { "Slack token": "xoxb-1" } });
+
+    // A command on this computer: shown whole, where it runs and what it sets.
+    await o.event({ type: "permission", id: "h1", permission: { kind: "host", action: "run", command: "brew install ffmpeg && ffmpeg -version", cwd: "/Users/x/Movies", env: ["HOMEBREW_NO_ANALYTICS"] } });
+    await o.p.getByText("Let Morse run this command?").waitFor();
+    const cmd = o.p.getByLabel("The command");
+    assert.match(await cmd.innerText(), /brew install ffmpeg && ffmpeg -version/);
+    assert.match(await cmd.innerText(), /In \/Users\/x\/Movies\. Sets HOMEBREW_NO_ANALYTICS/);
+    await o.p.getByRole("button", { name: "Not now" }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "h1", grant: false });
+    // A file outside Morse's folder.
+    await o.event({ type: "permission", id: "h2", permission: { kind: "host", action: "write", path: "/Users/x/notes.txt" } });
+    await o.p.getByText("Let Morse change this file?").waitFor();
+    assert.match(await o.p.getByLabel("The file").innerText(), /\/Users\/x\/notes\.txt/);
+    await o.p.getByRole("button", { name: /^Allow/ }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "h2", grant: true });
+    // A feature that runs a program and uses a folder says so on its card.
+    await o.event({ type: "permission", id: "p3", permission: { kind: "feature", feature: "Convert", commands: ["ffmpeg"], paths: ["/Users/x/Movies"], packages: true } });
+    await o.p.getByText("Allow Convert?").waitFor();
+    assert.match(await o.text(), /Run ffmpeg/);
+    assert.match(await o.text(), /Read and change files in \/Users\/x\/Movies/);
+    assert.match(await o.text(), /Download its code packages from npm/);
+    await o.p.getByRole("button", { name: /^Allow/ }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "p3", grant: true });
+
     await o.event({ type: "permission", id: "p2", permission: { kind: "relaunch", again: true } });
     // Seen for real: the agent's parallel tool calls replaced the prompt with
     // the working screen, so the person never saw it. The prompt stays.

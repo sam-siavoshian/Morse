@@ -57,6 +57,10 @@ export interface Permission {
   /** A Morse Backend feature asking for what it needs (kind "feature"). */
   feature?: string;
   hosts?: string[];
+  /** A feature's local commands, folders and npm packages (kind "feature"). */
+  commands?: string[];
+  paths?: string[];
+  packages?: boolean;
   secrets?: string[];
   /** The keys it asks for that are saved already (the Morse window's Keys): used without typing them. */
   saved?: string[];
@@ -65,6 +69,13 @@ export interface Permission {
   /** It asks to hear the app's sound while it is on: the words to show ("Hear Spotify's sound while this feature is on"). */
   hear?: { app?: string; words?: string };
   storage?: string | boolean;
+  /** Morse wants to run a command, or read or change a file outside its own folder (kind "host"). */
+  action?: "run" | "read" | "write";
+  command?: string;
+  cwd?: string;
+  path?: string;
+  /** The variables it sets for the command (names only). */
+  env?: string[];
   message?: string;
   name?: string;
   /** relaunch: a change kept from this session reopens the app the same way each time it starts. */

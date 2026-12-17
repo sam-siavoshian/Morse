@@ -16,7 +16,7 @@ import {
 import {
   ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, CircleDashedIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ServerIcon, SettingsIcon,
-  ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon,
+  ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
@@ -561,6 +561,12 @@ const ASK: Record<string, { title: (p: Permission, app: string) => string; why: 
     allow: "Open Settings",
     icon: <SettingsIcon />,
   },
+  host: {
+    title: (p) => (p.action === "run" ? "Let Morse run this command?" : p.action === "write" ? "Let Morse change this file?" : "Let Morse read this file?"),
+    why: (p) => (p.action === "run" ? "It runs on this computer as you. Only allow it if it looks right." : p.action === "write" ? "It’s outside Morse’s own folder. Undo won’t put it back." : "It’s outside Morse’s own folder."),
+    allow: "Allow",
+    icon: <CheckIcon />,
+  },
   native: {
     title: (_p, app) => `Let Morse look inside ${app}?`,
     why: () => "Nothing changes until you keep it.",
@@ -584,6 +590,9 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const needs: { icon: ReactNode; title: string; detail?: string; secret?: string }[] = [];
   if (p.storage) needs.push({ icon: <DatabaseIcon />, title: "Save data", ...(typeof p.storage === "string" ? { detail: p.storage } : {}) });
   for (const host of p.hosts || []) needs.push({ icon: markOr(host, <GlobeIcon />), title: `Connect to ${host}` });
+  for (const c of p.commands || []) needs.push({ icon: <SquareTerminalIcon />, title: `Run ${c}`, detail: "A program on this computer, as you." });
+  for (const f of p.paths || []) needs.push({ icon: <FolderIcon />, title: `Read and change files in ${f}` });
+  if (p.packages) needs.push({ icon: <PackageIcon />, title: "Download its code packages from npm", detail: "Their install scripts don't run." });
   // Hearing the app is asked in so many words: the person allows it knowingly, or not at all.
   if (p.hear) needs.push({ icon: <Volume2Icon />, title: p.hear.words || `Hear ${p.hear.app || app}'s sound while this feature is on`, detail: "Only this app, only while the feature is on. The sound itself isn't kept." });
   // A key saved in the Morse window's Keys is used as it is: no field, nothing typed.
@@ -596,6 +605,8 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       : { icon: markOr(name, <KeyRoundIcon />), title: `Use your ${label}`, detail: "Stays on this computer.", secret: name });
   }
   const missing = typed.some((n) => !secrets[n]?.trim());
+  // A command or a file: shown whole, as it will run or be touched.
+  const exact = p.kind === "host" ? (p.action === "run" ? p.command : p.path) : undefined;
   const reply = (grant: boolean) => {
     // Only what was typed here goes back: a saved key never passes through the page.
     const sent = Object.fromEntries(typed.map((n) => [n, secrets[n] ?? ""]));
@@ -605,6 +616,15 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const why = ask.why(p, app);
   return <Settle>{[
     <SectionHeader key="h" level="step" inset={false} icon={<ShieldCheckIcon />} title={ask.title(p, app)} {...(why ? { description: why } : {})} />,
+    exact ? (
+      <ListGroup key="exact" aria-label={p.action === "run" ? "The command" : "The file"}>
+        <ListRow
+          media={<span className="flex text-muted-foreground [&_svg]:size-4">{p.action === "run" ? <SquareTerminalIcon /> : <FileIcon />}</span>}
+          title={<code className="font-mono text-xs break-all whitespace-pre-wrap">{exact}</code>}
+          description={[p.action === "run" && p.cwd ? `In ${p.cwd}` : "", p.env?.length ? `Sets ${p.env.join(", ")}` : ""].filter(Boolean).join(". ") || undefined}
+        />
+      </ListGroup>
+    ) : null,
     needs.length ? (
       <ListGroup key="needs" aria-label="What it needs">
         {needs.map((n) => (

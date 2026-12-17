@@ -126,12 +126,20 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
   on Chromium (CDP Fetch) and Firefox (WebDriver BiDi).
 - **Morse Backend local capabilities**: declare in `feature.json` `permissions.capabilities`:
   - `"realtime"`: live two-way WebSocket at `/f/<id>/_morse/ws` and outbound `ctx.ws`
-  - `"host_exec"`: run declared local commands (`permissions.commands`) via `ctx.exec(cmd, args)`
-  - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy
+  - `"host_exec"`: run declared local commands via `ctx.exec(name, args, { cwd? })`. List each
+    by its bare name in `permissions.commands` (`["ffmpeg"]`, never `"*"` or a path); Morse
+    finds it on PATH. It runs in the feature's folder, or a `cwd` inside `permissions.paths`.
+  - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy.
+    Install scripts don't run, so use packages that work without a build step.
   - `"fs_local"`: read and write inside declared folders (`permissions.paths`) via `ctx.localFs`
 
 ## 7. Host commands and files (`host_run`, `host_read`, `host_write`)
 
 Use `host_run`, `host_read`, and `host_write` to run terminal commands or read
-and write files anywhere on the machine when a task needs them. Keep feature
-folders in the session workspace with `workspace_*` tools.
+and write files outside your workspace when a task needs them. The person sees
+each exact command, and each file outside your workspace, and OKs it first
+(once per session for the same one), so ask for little, keep commands short and
+plain, and say why in your progress line first. A "no" is final for that thing.
+Keys and sign-ins (`~/.ssh`, `~/.aws`, keychains, ...) and Morse's own folder
+are refused even with an OK, and commands don't get Morse's keys or tokens.
+Keep feature folders in the session workspace with `workspace_*` tools.
