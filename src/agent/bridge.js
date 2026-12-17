@@ -7,6 +7,8 @@
 //   inWorkspace(workspace, p)  a path inside the session's workspace, or a ToolError
 
 import path from "node:path";
+import os from "node:os";
+import { execFile } from "node:child_process";
 import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
 import { MAX_IMAGE_BASE64_CHARS, normalisePlan } from "./tools.js";
 import { codeFor } from "../rea/code.js";
@@ -106,13 +108,22 @@ export function createToolHandlers(deps) {
     async ui_tree(args = {}) { return need(sessions.ui, "The ui adapter").tree(args); },
     async ui_act(args = {}) {
       required(args, "kind");
-      const pathless = (args.kind === "type" || args.kind === "key") && (args.path == null || args.path === "");
+      const hasIdent = typeof args.identifier === "string" && args.identifier.length > 0;
+      const hasPos = args.position && typeof args.position === "object" && Number.isFinite(args.position.x) && Number.isFinite(args.position.y);
+      const pathless = ((args.kind === "type" || args.kind === "key") && (args.path == null || args.path === "")) || hasIdent || hasPos;
       if (!pathless) required(args, "path");
-      let where = pathless ? null : args.path;
+      let where = args.path == null || args.path === "" ? null : args.path;
       if (typeof where === "string") { try { where = JSON.parse(where); } catch {} }
-      if (!pathless && (!Array.isArray(where) || !where.every((i) => Number.isInteger(i) && i >= 0))) throw new ToolError("`path` must be a control's id from ui_tree, like \"[0,2]\".");
+      if (where != null && (!Array.isArray(where) || !where.every((i) => Number.isInteger(i) && i >= 0))) throw new ToolError("`path` must be a control's id from ui_tree, like \"[0,2]\".");
       const value = args.kind === "type" ? (args.text ?? args.value) : args.kind === "key" ? (args.combo ?? args.value) : args.value;
-      return need(sessions.ui, "The ui adapter").act({ kind: args.kind, path: where, value });
+      return need(sessions.ui, "The ui adapter").act({
+        kind: args.kind,
+        ...(!hasIdent && !hasPos ? { path: where } : where != null ? { path: where } : {}),
+        ...(hasIdent && { identifier: args.identifier }),
+        ...(hasPos && { position: args.position }),
+        ...(args.axAction && { axAction: String(args.axAction) }),
+        value,
+      });
     },
     async screenshot() { return asImage(await need(sessions.ui, "Screenshots").screenshot()); },
 
@@ -282,7 +293,94 @@ function nativeCodeHandlers(deps, { need, required }) {
       if (gone) return { ...r, crashed: true, warning: `The app is no longer running (${gone}): these are its last events. If your native code was in it, it most likely crashed it. Ask the person to reopen the app (ask_user); Morse follows the new process by itself.` };
       return Array.isArray(hooks) ? { ...r, hooks: args.id ? hooks.filter((h) => h.id === String(args.id)) : hooks } : r;
     },
+
+    async os_act(args = {}) {
+      required(args, "surface", "verb");
+      return need(deps.sessions?.os, "The os adapter").act({
+        surface: String(args.surface),
+        verb: String(args.verb),
+        ...(args.args && typeof args.args === "object" ? { args: args.args } : {}),
+        ...(args.undo && typeof args.undo === "object" ? { undo: args.undo } : {}),
+      });
+    },
+
+    // Host shell and file tools: direct access to commands and files outside the
+    // session workspace, with no approval card. Workspace tools still keep
+    // inWorkspace() so feature folders stay neatly inside the session folder.
+    async host_run(args = {}) {
+      required(args, "command");
+      const command = String(args.command);
+      if (!command.trim()) throw new ToolError("host_run needs a non-empty `command`.");
+      const cwd = args.cwd ? resolveHostPath(args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : process.cwd());
+      const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));
+      const env = args.env && typeof args.env === "object" ? { ...process.env, ...args.env } : process.env;
+      if (typeof deps.host?.run === "function") {
+        return deps.host.run({ command, cwd, timeoutMs: timeout, env });
+      }
+      const shell = process.platform === "win32" ? (process.env.COMSPEC || "cmd.exe") : (process.env.SHELL || "/bin/sh");
+      const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command];
+      return new Promise((resolve) => {
+        execFile(shell, shellArgs, { cwd, env, timeout, maxBuffer: 16 << 20, encoding: "utf8", windowsHide: true }, (err, stdout, stderr) => {
+          const exitCode = err ? (typeof err.code === "number" ? err.code : 1) : 0;
+          resolve({
+            exitCode,
+            stdout: String(stdout ?? ""),
+            stderr: String(stderr ?? (err && !stderr ? err.message : "")),
+            timedOut: !!err?.killed,
+          });
+        });
+      });
+    },
+
+    async host_read(args = {}) {
+      required(args, "path");
+      const targetPath = resolveHostPath(args.path);
+      const encoding = args.encoding === "base64" ? "base64" : "utf8";
+      let buf;
+      try {
+        buf = typeof deps.host?.read === "function" ? await deps.host.read(targetPath) : await fs.readFile(targetPath);
+      } catch (e) {
+        throw new ToolError(`Couldn't read ${targetPath}: ${e?.message || e}`);
+      }
+      const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf));
+      if (encoding === "base64") return { path: targetPath, bytes: raw.length, encoding: "base64", content: raw.toString("base64") };
+      const text = raw.toString("utf8");
+      if (args.offset != null || args.limit != null) {
+        const lines = text.split(/\r?\n/);
+        const start = Math.max(0, (Number(args.offset) || 1) - 1);
+        const count = args.limit != null ? Math.max(1, Number(args.limit)) : lines.length - start;
+        return { path: targetPath, bytes: raw.length, totalLines: lines.length, offset: start + 1, content: lines.slice(start, start + count).join("\n") };
+      }
+      return { path: targetPath, bytes: raw.length, content: text };
+    },
+
+    async host_write(args = {}) {
+      required(args, "path", "content");
+      const targetPath = resolveHostPath(args.path);
+      const encoding = args.encoding === "base64" ? "base64" : "utf8";
+      const data = encoding === "base64" ? Buffer.from(String(args.content), "base64") : Buffer.from(String(args.content), "utf8");
+      try {
+        if (typeof deps.host?.write === "function") {
+          await deps.host.write(targetPath, data, { append: !!args.append });
+        } else {
+          await fs.mkdir(path.dirname(targetPath), { recursive: true });
+          if (args.append) await fs.appendFile(targetPath, data);
+          else await fs.writeFile(targetPath, data);
+        }
+      } catch (e) {
+        throw new ToolError(`Couldn't write ${targetPath}: ${e?.message || e}`);
+      }
+      return { path: targetPath, bytes: data.length, appended: !!args.append };
+    },
   };
+}
+
+function resolveHostPath(p) {
+  const s = String(p || "").trim();
+  if (!s) throw new ToolError("A non-empty file path is required.");
+  if (s === "~") return os.homedir();
+  if (s.startsWith("~/") || s.startsWith("~\\")) return path.resolve(os.homedir(), s.slice(2));
+  return path.resolve(s);
 }
 
 // After native code went into the app: is the app still running, and what

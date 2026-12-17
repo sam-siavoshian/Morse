@@ -52,10 +52,12 @@ function normalise(v, pick) {
     const kids = (pick.children(n) || []).slice(0, LINUX_LIMITS.kids);
     const secret = !!pick.secret?.(n);
     const states = pick.states?.(n);
+    const ident = pick.identifier?.(n);
     return {
       id: JSON.stringify(p),
       role: pick.role(n),
       name: String(pick.name(n) ?? ""),
+      ...(ident ? { identifier: String(ident) } : {}),
       ...(!secret && pick.value(n) != null ? { value: String(pick.value(n)) } : {}),
       bounds: pick.bounds(n),
       actions: (pick.actions(n) || []).map(String),
@@ -77,11 +79,12 @@ export function frameOf(f) {
   return Object.values(r).every(Number.isFinite) ? r : null;
 }
 
-// macOS: { role:"AXButton", title|AXTitle|name|AXDescription, value|AXValue, frame|AXFrame, actions|AXActions, children|AXChildren }
+// macOS: { role:"AXButton", title|AXTitle|name|AXDescription, identifier|AXIdentifier, value|AXValue, frame|AXFrame, actions|AXActions, children|AXChildren }
 export function parseMacAx(input) {
   return normalise(json(input), {
     role: n => stripAx(n.role || n.AXRole || "unknown"),
     name: n => n.title ?? n.AXTitle ?? n.name ?? n.AXDescription ?? "",
+    identifier: n => n.identifier || n.AXIdentifier || null,
     value: n => n.value ?? n.AXValue,
     bounds: n => frameOf(n.frame || n.AXFrame),
     actions: n => (n.actions || n.AXActions || []).map(stripAx),
@@ -90,11 +93,12 @@ export function parseMacAx(input) {
   });
 }
 
-// Windows UIA: { ControlType:"ControlType.Button", Name, Value, BoundingRectangle:[x,y,w,h], Patterns, Children }
+// Windows UIA: { ControlType:"ControlType.Button", Name, AutomationId, Value, BoundingRectangle:[x,y,w,h], Patterns, Children }
 export function parseWinUia(input) {
   return normalise(json(input), {
     role: n => String(n.ControlType || "unknown").replace(/^ControlType\./, "").replace(/ControlType$/, ""),
     name: n => n.Name ?? "",
+    identifier: n => n.AutomationId || n.identifier || null,
     value: n => n.Value,
     bounds: n => rect4(n.BoundingRectangle),
     actions: n => n.Patterns,
@@ -104,11 +108,12 @@ export function parseWinUia(input) {
   });
 }
 
-// AT-SPI2 (our pyatspi dump): { role, name, value, extents:[x,y,w,h], actions, states, secret, children }
+// AT-SPI2 (our pyatspi dump): { role, name, identifier?, value, extents:[x,y,w,h], actions, states, secret, children }
 export function parseAtspi(input) {
   return normalise(json(input), {
     role: n => n.role || "unknown",
     name: n => n.name ?? "",
+    identifier: n => n.identifier || n["accessible-id"] || null,
     value: n => n.value,
     bounds: n => rect4(n.extents),
     actions: n => n.actions,
@@ -177,7 +182,84 @@ export function nodeAt(tree, p) {
   return n;
 }
 
-// Nodes whose name/value/role contains `text` (case-insensitive substring), or
+// Find an unnamed (or named) control by its accessibility identifier
+// (AXIdentifier on macOS nibs, AutomationId on Windows UIA, accessible-id on AT-SPI).
+export function findByIdentifier(tree, identifier) {
+  if (!tree || !identifier) return null;
+  const want = String(identifier);
+  let found = null;
+  const walk = (n) => {
+    if (found) return;
+    if (n.identifier === want) { found = n; return; }
+    for (const c of n.children || []) walk(c);
+  };
+  walk(tree);
+  return found;
+}
+
+// Find the deepest control in the tree whose bounding rectangle contains (x, y).
+// Skips the root window container itself by default so clicks on an unnamed
+// canvas region fall through to coordinate clicking.
+export function nodeAtPosition(tree, pos, { includeRoot = false } = {}) {
+  if (!tree || !pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return null;
+  const contains = (b) => b && pos.x >= b.x && pos.x <= b.x + b.width && pos.y >= b.y && pos.y <= b.y + b.height;
+  let best = null;
+  let bestDepth = -1;
+  const walk = (n, depth) => {
+    if ((includeRoot || depth > 0) && contains(n.bounds) && depth >= bestDepth) {
+      best = n;
+      bestDepth = depth;
+    }
+    for (const c of n.children || []) walk(c, depth + 1);
+  };
+  walk(tree, 0);
+  return best;
+}
+
+// Click directly at a window-relative (default) or screen-absolute position { x, y }.
+// Used for unnamed controls or canvas/nib items that do not expose AXPress.
+export async function clickAtPosition(target, pos, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null } = {}) {
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+    return { ok: false, reason: "clickAtPosition needs finite numeric { x, y }" };
+  }
+  let x = Math.round(pos.x);
+  let y = Math.round(pos.y);
+  if (pos.relative !== false) {
+    const b = await windowBounds(target, { platform, run, helper, cache });
+    if (!b.ok) return b;
+    x = Math.round(b.bounds.x + pos.x);
+    y = Math.round(b.bounds.y + pos.y);
+  }
+  if (platform === "darwin") {
+    const jxa = `ObjC.import("CoreGraphics");
+var p = { x: ${x}, y: ${y} };
+var down = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, p, $.kCGMouseButtonLeft);
+var up = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, p, $.kCGMouseButtonLeft);
+$.CGEventPost($.kCGHIDEventTap, down);
+$.CGEventPost($.kCGHIDEventTap, up);
+"ok";`;
+    const out = await run("osascript", ["-l", "JavaScript", "-e", jxa]);
+    return out && String(out).trim().endsWith("ok") ? { ok: true, position: { x, y } } : unavailable("CoreGraphics mouse click failed (needs Accessibility permission)");
+  }
+  if (platform === "win32") {
+    const ps = `Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, int dwExtraInfo);' -Name Mouse -Namespace Morse
+[void][Morse.Mouse]::SetCursorPos(${x}, ${y}); [Morse.Mouse]::mouse_event(2,0,0,0,0); [Morse.Mouse]::mouse_event(4,0,0,0,0); 'ok'`;
+    const out = await run("powershell", psArgs(ps));
+    return out && String(out).trim().endsWith("ok") ? { ok: true, position: { x, y } } : unavailable("Win32 click failed");
+  }
+  const out = await run("xdotool", ["mousemove", "--sync", String(x), String(y), "click", "1"]);
+  if (out != null) return { ok: true, position: { x, y } };
+  if (isWayland()) {
+    const ydo = await run("ydotool", ["mousemove", "--absolute", "-x", String(x), "-y", String(y)]);
+    if (ydo != null) {
+      const clk = await run("ydotool", ["click", "0xC0"]);
+      if (clk != null) return { ok: true, position: { x, y }, transport: "wayland" };
+    }
+  }
+  return unavailable("mouse click failed (needs xdotool on X11 or ydotool on Wayland)");
+}
+
+// Nodes whose name/value/role/identifier contains `text` (case-insensitive substring), or
 // matches it as a regular expression (case-insensitive, per field, so "^7$"
 // finds the button named 7 and "save|export" either): agents write both.
 // An exact name match comes first, then what is on screen, then the rest, in
@@ -189,10 +271,10 @@ export function findNodes(tree, text, { role = null, limit = 50 } = {}) {
   if (needle && /[\^$|()[\]*+?\\{}.]/.test(needle)) { try { rx = new RegExp(String(text), "i"); } catch { rx = null; } }
   const hits = [];
   const walk = n => {
-    const hay = `${n.name}\n${n.value ?? ""}\n${n.role}`.toLowerCase();
-    const hit = !needle || hay.includes(needle) || (rx && [n.name, n.value, n.role].some(f => f != null && rx.test(String(f))));
+    const hay = `${n.name}\n${n.identifier ?? ""}\n${n.value ?? ""}\n${n.role}`.toLowerCase();
+    const hit = !needle || hay.includes(needle) || (rx && [n.name, n.identifier, n.value, n.role].some(f => f != null && rx.test(String(f))));
     if (hit && (!role || n.role.toLowerCase() === String(role).toLowerCase())) {
-      hits.push({ id: n.id, role: n.role, name: n.name, value: n.value, path: n.path, bounds: n.bounds, actions: n.actions,
+      hits.push({ id: n.id, role: n.role, name: n.name, ...(n.identifier ? { identifier: n.identifier } : {}), value: n.value, path: n.path, bounds: n.bounds, actions: n.actions,
         ...(n.states ? { states: n.states } : {}), ...(n.secret ? { secret: true } : {}) });
     }
     n.children.forEach(walk);
@@ -218,8 +300,67 @@ export async function windowBounds(target, { platform = target?.platform || proc
     return b ? { ok: true, bounds: b } : unavailable("couldn't read the window's rectangle (no main window?)");
   }
   const w = await x11Window(target, run, cache);
-  return w ? { ok: true, bounds: w.bounds, window: w.wid, frontmost: w.frontmost }
-    : unavailable("no X11 window for this app: it has no visible window, the desktop is Wayland-only, or xdotool isn't installed");
+  if (w) return { ok: true, bounds: w.bounds, window: w.wid, frontmost: w.frontmost };
+  if (isWayland()) {
+    const wl = await waylandWindow(target, run);
+    if (wl) return { ok: true, bounds: wl.bounds, window: wl.wid, frontmost: wl.frontmost, transport: "wayland", compositor: wl.compositor };
+  }
+  return unavailable("no visible window found for this app (on X11 needs xdotool; on Wayland needs hyprctl or swaymsg)");
+}
+
+export function isWayland(env = process.env) {
+  return Boolean(env && (env.WAYLAND_DISPLAY || env.XDG_SESSION_TYPE === "wayland"));
+}
+
+// Parse Hyprland (`hyprctl clients -j`) or Sway (`swaymsg -t get_tree`) window list for `target`.
+export function parseHyprClients(text, pids) {
+  const list = json(text);
+  if (!Array.isArray(list)) return null;
+  const set = new Set(pids);
+  let best = null;
+  for (const c of list) {
+    if (!set.has(Number(c?.pid))) continue;
+    const at = Array.isArray(c.at) ? c.at : [0, 0];
+    const sz = Array.isArray(c.size) ? c.size : [0, 0];
+    const bounds = { x: Number(at[0]) || 0, y: Number(at[1]) || 0, width: Number(sz[0]) || 0, height: Number(sz[1]) || 0 };
+    if (bounds.width <= 1 || bounds.height <= 1) continue;
+    const item = { wid: String(c.address || c.pid), bounds, frontmost: Boolean(c.focusHistoryID === 0 || c.focused), compositor: "hyprland" };
+    if (!best || item.frontmost || bounds.width * bounds.height > best.bounds.width * best.bounds.height) best = item;
+  }
+  return best;
+}
+
+export function parseSwayTree(text, pids) {
+  const root = json(text);
+  if (!root || typeof root !== "object") return null;
+  const set = new Set(pids);
+  let best = null;
+  const walk = (n) => {
+    if (!n || typeof n !== "object") return;
+    if (set.has(Number(n.pid)) && n.rect && n.rect.width > 1 && n.rect.height > 1) {
+      const bounds = { x: Number(n.rect.x) || 0, y: Number(n.rect.y) || 0, width: Number(n.rect.width) || 0, height: Number(n.rect.height) || 0 };
+      const item = { wid: String(n.id), bounds, frontmost: Boolean(n.focused), compositor: "sway" };
+      if (!best || item.frontmost || bounds.width * bounds.height > best.bounds.width * best.bounds.height) best = item;
+    }
+    for (const k of [...(n.nodes || []), ...(n.floating_nodes || [])]) walk(k);
+  };
+  walk(root);
+  return best;
+}
+
+export async function waylandWindow(target, run = defaultRun) {
+  const pids = pidsOf(target);
+  const hypr = await run("hyprctl", ["clients", "-j"]);
+  if (hypr) {
+    const hit = parseHyprClients(hypr, pids);
+    if (hit) return hit;
+  }
+  const sway = await run("swaymsg", ["-t", "get_tree"]);
+  if (sway) {
+    const hit = parseSwayTree(sway, pids);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 const ids = out => (out || "").trim().split(/\s+/).filter(w => /^\d+$/.test(w));
@@ -256,16 +397,30 @@ export async function x11Window(target, run = defaultRun, cache = null) {
   return { ...best, frontmost: active === best.wid };
 }
 
-// Bring the app's window to the front and give it the keyboard (X11).
+// Bring the app's window to the front and give it the keyboard (X11 or Wayland).
 export async function focusWindow(target, { run = defaultRun, cache = null } = {}) {
   const w = await x11Window(target, run, cache);
-  if (!w) return unavailable("no X11 window to bring to the front (no display, Wayland, or xdotool missing)");
-  const out = await run("xdotool", ["windowactivate", "--sync", w.wid], { timeout: 5000 });
-  if (out == null) {
-    // Some window managers don't do _NET_ACTIVE_WINDOW; the plain X focus is the fallback.
-    if ((await run("xdotool", ["windowfocus", "--sync", w.wid], { timeout: 5000 })) == null) return unavailable("the window manager wouldn't bring the window to the front");
+  if (w) {
+    const out = await run("xdotool", ["windowactivate", "--sync", w.wid], { timeout: 5000 });
+    if (out == null) {
+      // Some window managers don't do _NET_ACTIVE_WINDOW; the plain X focus is the fallback.
+      if ((await run("xdotool", ["windowfocus", "--sync", w.wid], { timeout: 5000 })) == null) return unavailable("the window manager wouldn't bring the window to the front");
+    }
+    return { ok: true, window: w.wid };
   }
-  return { ok: true, window: w.wid };
+  if (isWayland()) {
+    const wl = await waylandWindow(target, run);
+    if (wl) {
+      if (wl.compositor === "hyprland") {
+        const r = await run("hyprctl", ["dispatch", "focuswindow", `address:${wl.wid}`]);
+        if (r != null) return { ok: true, window: wl.wid, transport: "wayland" };
+      } else if (wl.compositor === "sway") {
+        const r = await run("swaymsg", [`[con_id=${wl.wid}]`, "focus"]);
+        if (r != null) return { ok: true, window: wl.wid, transport: "wayland" };
+      }
+    }
+  }
+  return unavailable("no window to bring to the front (needs xdotool on X11 or hyprctl/swaymsg on Wayland)");
 }
 
 // ---- actions -----------------------------------------------------------------
@@ -294,7 +449,8 @@ export async function performAction(target, action, { platform = target?.platfor
     catch (e) { return { ok: false, reason: e.message }; }
   }
   const expect = action.expect && typeof action.expect === "object" ? { role: action.expect.role ?? null, name: action.expect.name ?? null } : null;
-  const a = JSON.stringify({ kind: action.kind, path: pathless ? null : action.path, value: action.value == null ? null : String(action.value), ...(expect && { expect }), ...(keys != null && { keys }) });
+  const axAction = typeof action.axAction === "string" && action.axAction ? action.axAction : null;
+  const a = JSON.stringify({ kind: action.kind, path: pathless ? null : action.path, value: action.value == null ? null : String(action.value), ...(axAction && { axAction }), ...(expect && { expect }), ...(keys != null && { keys }) });
   const pid = String(target.pid);
   let out;
   if (platform === "darwin") out = helper ? await run(helper, ["act", pid, a]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_ACT, pid, a]);
@@ -313,6 +469,12 @@ export async function performAction(target, action, { platform = target?.platfor
   // the keystrokes go to the app's window, through the X server.
   const front = await focusWindow(target, { run, cache });
   if (!front.ok) return front;
+  if (front.transport === "wayland") {
+    const typed = action.kind === "type"
+      ? ((await run("wtype", ["--", String(action.value)], { timeout: 60000 })) ?? (await run("ydotool", ["type", "--", String(action.value)], { timeout: 60000 })))
+      : await run("wtype", ["-k", String(action.value)]);
+    return typed == null ? unavailable("Wayland keystroke failed (install wtype or ydotool)") : { ok: true };
+  }
   const typed = action.kind === "type"
     ? await run("xdotool", ["type", "--clearmodifiers", "--delay", "12", "--", String(action.value)], { timeout: 60000 })
     : await run("xdotool", ["key", "--clearmodifiers", "--", ...String(action.value).split(" ")]);
@@ -328,8 +490,16 @@ export async function captureWindow(target, { platform = target?.platform || pro
     let out = null;
     if (platform === "linux") {
       const w = await x11Window(target, run, cache);
-      if (!w) return unavailable("no X11 window to capture (no display, Wayland, or xdotool missing)");
-      out = await run("import", ["-silent", "-window", w.wid, file]);
+      if (w) {
+        out = await run("import", ["-silent", "-window", w.wid, file]);
+      } else if (isWayland()) {
+        const wl = await waylandWindow(target, run);
+        if (!wl) return unavailable("no Wayland window found to capture (needs hyprctl or swaymsg)");
+        const { x, y, width, height } = wl.bounds;
+        out = await run("grim", ["-g", `${x},${y} ${width}x${height}`, file]);
+      } else {
+        return unavailable("no X11 window to capture (no display, Wayland, or xdotool missing)");
+      }
     } else {
       const b = await windowBounds(target, { platform, run, helper });
       if (!b.ok) return unavailable(`can't capture: ${b.reason}`);
@@ -427,6 +597,7 @@ var GET = {
   role: function (s) { return s.role(); },
   name: function (s) { return s.name(); },
   description: function (s) { return s.description(); },
+  identifier: function (s) { return s.attributes.byName("AXIdentifier").value(); },
   subrole: function (s) { return s.subrole(); },
   value: function (s) { return s.value(); },
   position: function (s) { return s.position(); },
@@ -471,28 +642,31 @@ function children(el, d) {
   }
   for (var k = 0; known && k < total; k++) if (secureRe.test(String(subAll[k] || ""))) anySecret = true;
   var description = unnamed ? every(el, total, n, "description") : [];
+  var identifier = el.uiElements.attributes ? (safe(function () { return el.uiElements.attributes.byName("AXIdentifier").value(); }) || []) : [];
   // A password field's value is never read: with one among the children (or
   // their subroles unknown), the others are asked one by one.
   var value = every(el, total, n, "value", anySecret ? function (i) { return !secret[i]; } : null);
   var out = [];
   for (var j = 0; j < n; j++) {
-    out.push(shape(el.uiElements[j], d + 1, { role: role[j], name: name[j], description: description[j], subrole: subrole[j],
+    out.push(shape(el.uiElements[j], d + 1, { role: role[j], name: name[j], description: description[j], identifier: identifier[j], subrole: subrole[j],
       value: secret[j] ? null : value[j], position: position[j], size: size[j], actions: actions[j] }));
   }
   return out;
 }
 function shape(el, d, a) {
   var kids = children(el, d);
-  return { role: a.role || "unknown",
+  var o = { role: a.role || "unknown",
     title: a.name || a.description || "",
     value: a.value == null ? null : String(a.value),
     frame: a.position && a.size ? { x: a.position[0], y: a.position[1], w: a.size[0], h: a.size[1] } : null,
     subrole: a.subrole || null,
     actions: a.actions || [], children: kids };
+  if (a.identifier) o.identifier = String(a.identifier);
+  return o;
 }
 // The window itself, attribute by attribute.
 function single(el) {
-  var a = { role: own(el, "role"), name: own(el, "name"), subrole: own(el, "subrole"), position: own(el, "position"), size: own(el, "size"), actions: own(el, "actions") };
+  var a = { role: own(el, "role"), name: own(el, "name"), identifier: el.attributes ? own(el, "identifier") : null, subrole: own(el, "subrole"), position: own(el, "position"), size: own(el, "size"), actions: own(el, "actions") };
   if (!a.name) a.description = own(el, "description");
   if (!secureRe.test(String(a.subrole || ""))) a.value = own(el, "value");
   return a;
@@ -513,7 +687,7 @@ function run(argv) {
     if (a.expect.name != null && String(safe(function () { return el.name(); }) || safe(function () { return el.description(); }) || "") !== a.expect.name) return "the control changed; read the tree again";
     if (a.expect.role != null && String(safe(function () { return el.role(); }) || "").replace(/^AX/, "").toLowerCase() !== a.expect.role) return "the control changed; read the tree again";
   }
-  if (a.kind === "press") el.actions.byName("AXPress").perform();
+  if (a.kind === "press") el.actions.byName(a.axAction || "AXPress").perform();
   else if (a.kind === "setValue") { if (secure(el)) return "refused: a password field"; el.value = a.value; }
   else if (a.kind === "focus") el.focused = true;
   else if (a.kind === "type" || a.kind === "key") {
@@ -699,7 +873,18 @@ def node(a, d):
             except Exception:
                 c = None
             kids.append(node(c, d + 1) if c is not None else {"role": "unknown", "name": "", "children": []})
+    acc_id = None
+    try:
+        if hasattr(a, "get_accessible_id"):
+            acc_id = a.get_accessible_id() or None
+        if not acc_id:
+            attrs = dict(x.split(":", 1) for x in (a.getAttributes() or []) if ":" in x)
+            acc_id = attrs.get("id") or attrs.get("accessible-id") or None
+    except Exception:
+        acc_id = None
     n = {"role": a.getRoleName(), "name": a.name or "", "value": value, "extents": extents, "actions": actions, "states": states(a), "children": kids}
+    if acc_id:
+        n["id"] = acc_id
     if hidden:
         n["secret"] = True
     return n

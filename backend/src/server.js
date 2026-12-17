@@ -67,6 +67,80 @@ export async function createServer(config) {
     });
   });
 
+  // Native RFC 6455 WebSocket endpoint at `/f/<id>/_morse/ws` for low-latency
+  // bidirectional push & RPC without external dependencies.
+  server.on("upgrade", (req, socket) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const qToken = url.searchParams.get("token");
+    if (!req.headers.authorization && qToken) req.headers.authorization = `Bearer ${qToken}`;
+    const denied = guard(req, config.token);
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (denied || parts[0] !== "f" || !parts[1] || parts[2] !== RESERVED_SEGMENT || parts[3] !== "ws") {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const id = parts[1];
+    const sup = registry.get(id);
+    const key = req.headers["sec-websocket-key"];
+    if (!sup || !key) {
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const accept = crypto.createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+      "Upgrade: websocket\r\n" +
+      "Connection: Upgrade\r\n" +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    const sendWs = (obj) => {
+      if (socket.destroyed) return;
+      try { socket.write(encodeWsText(JSON.stringify(obj))); } catch {}
+    };
+    const channels = url.searchParams.get("channel") ? url.searchParams.get("channel").split(",").filter(Boolean) : null;
+    const off = listen(id, (ev) => {
+      if (!channels || channels.includes(ev.channel)) sendWs({ type: "event", event: ev });
+    });
+    let rxBuf = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      rxBuf = Buffer.concat([rxBuf, chunk]);
+      while (rxBuf.length >= 2) {
+        const parsed = decodeWsFrame(rxBuf);
+        if (!parsed) break;
+        rxBuf = rxBuf.subarray(parsed.consumed);
+        if (parsed.opcode === 0x8) { socket.end(); return; }
+        if (parsed.opcode === 0x9) { socket.write(encodeWsFrame(0xA, parsed.payload)); continue; }
+        if (parsed.opcode !== 0x1) continue;
+        let msg = null;
+        try { msg = JSON.parse(parsed.payload.toString("utf8")); } catch {}
+        if (!msg) continue;
+        if (msg.type === "ping") { sendWs({ type: "pong", t: Date.now() }); continue; }
+        if (msg.type === "invoke" && typeof msg.path === "string") {
+          const rid = msg.rid ?? null;
+          const bodyBuf = msg.body == null ? null : Buffer.from(typeof msg.body === "string" ? msg.body : JSON.stringify(msg.body), "utf8");
+          const chunks = [];
+          let status = 200;
+          const sink = {
+            sent: false,
+            head(st) { status = st; sink.sent = true; },
+            chunk(b) { chunks.push(Buffer.from(b)); },
+            end() { sendWs({ type: "reply", rid, status, body: Buffer.concat(chunks).toString("utf8") }); },
+            full(st, _h, b) { status = st; sink.sent = true; sendWs({ type: "reply", rid, status, body: b ? Buffer.from(b).toString("utf8") : "" }); },
+            abort() { sendWs({ type: "reply", rid, status: 500, error: "aborted" }); },
+          };
+          const ab = bodyBuf ? bodyBuf.buffer.slice(bodyBuf.byteOffset, bodyBuf.byteOffset + bodyBuf.byteLength) : null;
+          sup.dispatch({ method: String(msg.method || "GET").toUpperCase(), path: msg.path, query: msg.query || {}, headers: msg.headers || {}, body: ab }, sink)
+            .done.catch((e) => { if (!sink.sent) sendWs({ type: "reply", rid, status: e.httpStatus || 500, error: String(e?.message || e) }); });
+        }
+      }
+    });
+    const cleanup = () => { off(); };
+    socket.on("close", cleanup);
+    socket.on("error", cleanup);
+  });
+
   async function handle(req, res) {
     // The one route without the token: proof that this server holds it,
     // HMAC(token, "morse-proof:" + nonce + ":" + instance), for the manager
@@ -265,3 +339,53 @@ function sendText(res, status, text) {
 }
 // { events, next } from ServerDb.eventsText, the same bytes JSON.stringify writes.
 function sendEvents(res, { text, last }) { sendText(res, 200, `{"events":[${text}],"next":${last}}`); }
+
+// Minimal RFC 6455 WebSocket frame codec (server -> client unmasked; client -> server masked).
+function encodeWsFrame(opcode, payload) {
+  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload || "");
+  const len = data.length;
+  let hdr;
+  if (len < 126) {
+    hdr = Buffer.from([0x80 | opcode, len]);
+  } else if (len < 65536) {
+    hdr = Buffer.alloc(4);
+    hdr[0] = 0x80 | opcode;
+    hdr[1] = 126;
+    hdr.writeUInt16BE(len, 2);
+  } else {
+    hdr = Buffer.alloc(10);
+    hdr[0] = 0x80 | opcode;
+    hdr[1] = 127;
+    hdr.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([hdr, data]);
+}
+function encodeWsText(str) { return encodeWsFrame(0x1, Buffer.from(String(str), "utf8")); }
+
+function decodeWsFrame(buf) {
+  if (buf.length < 2) return null;
+  const opcode = buf[0] & 0x0f;
+  const masked = (buf[1] & 0x80) !== 0;
+  let len = buf[1] & 0x7f;
+  let offset = 2;
+  if (len === 126) {
+    if (buf.length < 4) return null;
+    len = buf.readUInt16BE(2);
+    offset = 4;
+  } else if (len === 127) {
+    if (buf.length < 10) return null;
+    len = Number(buf.readBigUInt64BE(2));
+    offset = 10;
+  }
+  const maskLen = masked ? 4 : 0;
+  if (buf.length < offset + maskLen + len) return null;
+  const payload = Buffer.alloc(len);
+  if (masked) {
+    const mask = buf.subarray(offset, offset + 4);
+    offset += 4;
+    for (let i = 0; i < len; i++) payload[i] = buf[offset + i] ^ mask[i & 3];
+  } else {
+    buf.copy(payload, 0, offset, offset + len);
+  }
+  return { opcode, payload, consumed: offset + len };
+}

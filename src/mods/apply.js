@@ -55,6 +55,7 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
         // release is stored so revert takes the channel back.
         if (typeof sessions.web?.grantBackend === "function") tx[STATE].releases.push(sessions.web.grantBackend(feature, endpoint));
         if (typeof sessions.native?.grantBackend === "function") tx[STATE].releases.push(sessions.native.grantBackend(feature, endpoint));
+        if (typeof sessions.ui?.grantBackend === "function") tx[STATE].releases.push(sessions.ui.grantBackend(feature, endpoint));
         continue;
       }
       const adapter = adapterForPart(part);
@@ -78,7 +79,43 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
     }
   }
   routeOverlayText(tx, sessions);
+  routeModEvents(tx, mod, sessions);
   return tx;
+}
+
+// Cross-part event bus: forwards events emitted by one adapter session
+// (e.g. `native:tap`, `ui:click`, `web:event`, `audio:event`) to another
+// adapter's action or handler declared in `mod.routes`:
+//   [{ from: "native:tap", to: "ui:setText" | "os:apply" | "audio:apply" | "ui:act", match?, action? }]
+function routeModEvents(tx, mod, sessions) {
+  const routes = Array.isArray(mod?.routes) ? mod.routes : [];
+  if (!routes.length) return;
+  for (const r of routes) {
+    const [srcAdapter, srcEvent] = String(r.from || "").split(":");
+    const [dstAdapter, dstOp] = String(r.to || "").split(":");
+    const src = sessions[srcAdapter];
+    const dst = sessions[dstAdapter];
+    if (!src || typeof src.on !== "function" || !srcEvent || !dst) continue;
+    const off = src.on(srcEvent, (payload) => {
+      try {
+        if (r.match && typeof r.match === "object") {
+          for (const [k, v] of Object.entries(r.match)) if (payload?.[k] !== v) return;
+        }
+        if (dstOp === "setText" && typeof dst.setText === "function") {
+          const key = r.key || payload?.key || "e0";
+          const text = typeof r.text === "string" ? r.text : String(payload?.text ?? payload?.data ?? "");
+          dst.setText(key, text);
+        } else if (dstOp === "act" && typeof dst.act === "function" && r.action) {
+          Promise.resolve(dst.act(r.action)).catch(() => {});
+        } else if (dstOp === "apply" && typeof dst.apply === "function" && r.part) {
+          Promise.resolve(dst.apply(r.part)).catch(() => {});
+        } else if (typeof dst.emit === "function") {
+          dst.emit(dstOp || "event", { route: r, payload });
+        }
+      } catch {}
+    });
+    if (typeof off === "function") tx[STATE].releases.push(off);
+  }
 }
 
 // A mod with native parts and a ui overlay part: what its injected code shows

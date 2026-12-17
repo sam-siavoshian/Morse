@@ -31,7 +31,7 @@
 //          countdown's length. The overlay is re-sent at its new place.
 
 import { EventEmitter } from "node:events";
-import { readTree, windowBounds, performAction, captureWindow, findNodes, nodeAt, focusWindow, ACTION_KINDS } from "./ax.js";
+import { readTree, windowBounds, performAction, captureWindow, findNodes, findByIdentifier, nodeAtPosition, clickAtPosition, nodeAt, focusWindow, ACTION_KINDS } from "./ax.js";
 import { validateOverlayPart, overlayPayload, normaliseOverlay, elementByKey, clickSteps, cleanOffset, validSeconds } from "./overlay.js";
 
 export const name = "ui";
@@ -49,6 +49,8 @@ export async function attach(target, opts = {}) {
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
   const emitter = new EventEmitter();
   const overlays = new Map(); // id -> overlay
+  const backends = new Map(); // feature -> { url, token }
+  const fetchImpl = opts.fetchImpl || fetch;
   let lastBounds = null, lastFront = undefined, timer = null, unsubscribe = null, polling = false, gone = false, seq = 0;
 
   const bounds = () => windowBounds(target, env);
@@ -200,6 +202,61 @@ export async function attach(target, opts = {}) {
       return made;
     },
 
+    // Grant a Morse Backend feature to interactive web overlays drawn by this
+    // session. The secret token stays here in Node; overlay code calls
+    // `morse.backend(feature)` through `callBridge`.
+    grantBackend(feature, endpoint) {
+      if (!feature || !endpoint?.url) return () => {};
+      backends.set(feature, { url: String(endpoint.url).replace(/\/+$/, ""), token: endpoint.token || null });
+      return () => { backends.delete(feature); };
+    },
+
+    // Bridge call from an interactive web overlay (app/parts.js -> service -> here).
+    async callBridge(overlayId, req = {}, { osAct = null, audioApply = null } = {}) {
+      if (gone) throw new Error("the ui adapter is detached");
+      if (!overlays.has(overlayId)) throw Object.assign(new Error("that overlay isn't shown any more"), { code: "gone" });
+      const op = String(req.op || "");
+      if (op === "backend") {
+        const feature = String(req.feature || "");
+        const ep = backends.get(feature);
+        if (!ep) throw new Error(`feature "${feature}" is not granted to this overlay`);
+        const rel = String(req.path || "/").replace(/^\/+/, "");
+        const url = `${ep.url}/${rel}`;
+        const headers = { ...(req.headers && typeof req.headers === "object" ? req.headers : {}) };
+        if (ep.token) headers.authorization = `Bearer ${ep.token}`;
+        const init = { method: String(req.method || "GET").toUpperCase(), headers };
+        if (req.body != null && init.method !== "GET" && init.method !== "HEAD") {
+          init.body = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+          if (!headers["content-type"] && !headers["Content-Type"]) headers["content-type"] = "application/json";
+        }
+        const res = await fetchImpl(url, init);
+        const text = await res.text();
+        let json = null;
+        try { json = JSON.parse(text); } catch {}
+        return { ok: res.ok, status: res.status, text, ...(json !== null && { json }) };
+      }
+      if (op === "ui.act") return act(req.step || req.automation || {});
+      if (op === "ui.tree") {
+        const t = await readTree(target, env);
+        if (!t.ok) return t;
+        if (req.query != null || req.role) return { ok: true, matches: findNodes(t.tree, req.query ?? "", { role: req.role || null, limit: req.limit || 50 }) };
+        return { ok: true, tree: prune(t.tree, Number.isInteger(req.depth) && req.depth > 0 ? req.depth : 6) };
+      }
+      if (op === "os.act") {
+        if (typeof osAct !== "function") throw new Error("os surface bridge is not available");
+        return osAct(req.part);
+      }
+      if (op === "audio") {
+        if (typeof audioApply !== "function") throw new Error("audio surface bridge is not available");
+        return audioApply(req.part);
+      }
+      if (op === "event") {
+        emitter.emit("overlay-event", { id: overlayId, name: String(req.name || "event"), data: req.data });
+        return { ok: true };
+      }
+      throw new Error(`unknown overlay bridge op: ${op}`);
+    },
+
     // Bring the app's window to the front (X11; elsewhere the OS does this when a control is pressed).
     async focusWindow() {
       const r = await focusWindow(target, env);
@@ -221,21 +278,45 @@ export async function attach(target, opts = {}) {
     if (!ACTION_KINDS.includes(kind)) throw new Error(`ui automation needs kind ${ACTION_KINDS.join(" | ")}`);
     let p = Array.isArray(a.path) ? a.path : null;
     if (!p && typeof a.element === "string") { try { const j = JSON.parse(a.element); if (Array.isArray(j)) p = j; } catch {} }
+    const hasIdent = typeof a.identifier === "string" && a.identifier.length > 0;
+    const hasPos = a.position && typeof a.position === "object" && Number.isFinite(a.position.x) && Number.isFinite(a.position.y);
     const text = a.selector ?? (p ? null : a.element);
-    const pathless = (kind === "type" || kind === "key") && !p && text == null;
+    const pathless = (kind === "type" || kind === "key") && !p && text == null && !hasIdent && !hasPos;
     const needTree = !pathless && (!p || kind === "setValue" || kind === "type");
-    const t = needTree ? await tree() : null;
+    const t = needTree ? await tree().catch(() => null) : null;
     let node = null;
     if (!p && !pathless) {
-      if (text == null) throw new Error("ui automation needs the element (path, element id, or selector text)");
-      node = findNodes(t, text, { limit: 1, role: a.role || null })[0];
-      if (!node) throw new Error(`no element matching ${JSON.stringify(text)}${a.role ? ` (${a.role})` : ""} in the accessibility tree`);
-      p = node.path;
+      if (hasIdent) {
+        if (!t) throw new Error("couldn't read the accessibility tree to look up identifier");
+        node = findByIdentifier(t, a.identifier);
+        if (!node) throw new Error(`no element with identifier ${JSON.stringify(a.identifier)} in the accessibility tree`);
+        p = node.path;
+      } else if (hasPos) {
+        if (t) {
+          const b = a.position.relative !== false ? await windowBounds(target, env) : null;
+          const pt = b?.ok ? { x: b.bounds.x + a.position.x, y: b.bounds.y + a.position.y } : { x: a.position.x, y: a.position.y };
+          node = nodeAtPosition(t, pt);
+          if (node) p = node.path;
+        }
+        if (!p && kind === "press") {
+          const c = await clickAtPosition(target, a.position, env);
+          if (!c.ok) throw Object.assign(new Error(c.reason), c.unavailable ? { code: "unavailable" } : {});
+          const id = `ui-act-${++seq}-${Date.now().toString(36)}`;
+          return { handle: { adapter: name, id, oneShot: true }, position: c.position };
+        }
+        if (!p) throw new Error(`no element at position (${a.position.x}, ${a.position.y}) in the accessibility tree`);
+      } else {
+        if (text == null) throw new Error("ui automation needs the element (path, identifier, position, element id, or selector text)");
+        if (!t) throw new Error("couldn't read the accessibility tree");
+        node = findNodes(t, text, { limit: 1, role: a.role || null })[0];
+        if (!node) throw new Error(`no element matching ${JSON.stringify(text)}${a.role ? ` (${a.role})` : ""} in the accessibility tree`);
+        p = node.path;
+      }
     } else if (p && t) node = nodeAt(t, p);
     if (node?.secret && kind !== "press" && kind !== "focus") throw new Error("Morse doesn't read or fill password fields");
     const expect = a.expect || (node ? { role: node.role, name: node.name } : null);
     const before = kind === "setValue" ? node : null;
-    const r = await performAction(target, { kind, path: p, value: a.value, ...(expect && { expect }) }, env);
+    const r = await performAction(target, { kind, path: p, value: a.value, ...(a.axAction && { axAction: a.axAction }), ...(expect && { expect }) }, env);
     if (!r.ok) throw Object.assign(new Error(r.reason), r.unavailable ? { code: "unavailable" } : {});
     const id = `ui-act-${++seq}-${Date.now().toString(36)}`;
     if (kind === "setValue") return { handle: { adapter: name, id, restore: { path: p, value: before?.value ?? "" } } };

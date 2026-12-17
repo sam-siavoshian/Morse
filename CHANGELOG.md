@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- Morse now supports interactive web overlays over any window (with keyboard input and backend access), multi-app and system-wide mods, Firefox and worker/network rules, pure C-ABI WebView and JVM bridges, safe APFS shadow clones for hardened Mac apps, live macOS/Windows/Linux sound EQ/pitch/MIDI helpers, and backend WebSockets, local commands, folders, and packages.
+- Morse now tries every write instead of stopping early on hardened Mac apps, system web views (Tauri, WebView2, WKWebView, WebKitGTK), JVM/Qt/ObjC/Dart/CLR runtimes, playback sound filters, virtual MIDI and microphone devices, Apple Events/COM scripting, document imports, unnamed controls, or host commands and files.
 - Morse tries the request you make. It stops when a tool is missing, the input is wrong, or the page is a password or payment page.
 
 ### Getting Morse

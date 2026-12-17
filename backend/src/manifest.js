@@ -12,7 +12,11 @@ const METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIO
 // transcribe: speech to text (transcribe.js). app_audio: the person allowed
 // the feature to hear the app it adds to; Morse POSTs what it hears, in WAV
 // chunks, to the route the feature names in "audio" (src/audio).
-const CAPABILITIES = new Set(["transcribe", "app_audio"]);
+// realtime: outbound persistent WebSockets (ctx.ws) & /_morse/ws push socket.
+// host_exec: run declared local binaries (permissions.commands) via ctx.exec.
+// packages: install and import feature-local npm dependencies (package.json).
+// fs_local: read/write files inside declared host directories (permissions.paths).
+const CAPABILITIES = new Set(["transcribe", "app_audio", "realtime", "host_exec", "packages", "fs_local"]);
 // Paths under /f/<id>/_morse/ belong to the server (the event feed), not the feature.
 export const RESERVED_SEGMENT = "_morse";
 
@@ -109,7 +113,7 @@ export function validateManifest(raw) {
   } else if (m.database != null && m.database !== false) errors.push("database must be true or { migrations: \"<folder>\" }");
 
   const perm = m.permissions && typeof m.permissions === "object" ? m.permissions : {};
-  const hosts = [], secrets = [], capabilities = [];
+  const hosts = [], secrets = [], capabilities = [], commands = [], paths = [];
   for (const h of Array.isArray(perm.hosts) ? perm.hosts : []) {
     const host = typeof h === "string" ? h.trim().toLowerCase() : "";
     if (HOST_RE.test(host)) hosts.push(host); else errors.push(`permissions.hosts: "${h}" is not a bare hostname`);
@@ -120,6 +124,16 @@ export function validateManifest(raw) {
   }
   for (const c of Array.isArray(perm.capabilities) ? perm.capabilities : []) {
     if (CAPABILITIES.has(c)) capabilities.push(c); else errors.push(`permissions.capabilities: "${c}" is not a known capability`);
+  }
+  for (const cmd of Array.isArray(perm.commands) ? perm.commands : []) {
+    const s = typeof cmd === "string" ? cmd.trim() : "";
+    if (s === "*" || /^[A-Za-z0-9._+-]{1,64}$/.test(s)) commands.push(s);
+    else errors.push(`permissions.commands: "${cmd}" must be a bare command name or "*"`);
+  }
+  for (const p of Array.isArray(perm.paths) ? perm.paths : []) {
+    const s = typeof p === "string" ? p.trim() : "";
+    if (s && !s.includes("\0") && (s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s))) paths.push(s);
+    else errors.push(`permissions.paths: "${p}" must be an absolute directory path`);
   }
 
   // audio: the POST route Morse sends what it hears to, with app_audio.
@@ -139,13 +153,22 @@ export function validateManifest(raw) {
     memoryMb: clampInt(lim.memoryMb, DEFAULT_LIMITS.memoryMb, 32, MAX_LIMITS.memoryMb),
   };
 
-  const manifest = { id, title, description, handler, routes, jobs, schedules, database, permissions: { hosts, secrets, capabilities }, limits, ...(audio && { audio }) };
+  const permOut = {
+    hosts,
+    secrets,
+    capabilities,
+    ...(commands.length ? { commands } : {}),
+    ...(paths.length ? { paths } : {}),
+  };
+  const manifest = { id, title, description, handler, routes, jobs, schedules, database, permissions: permOut, limits, ...(audio && { audio }) };
   const summary = [
     hosts.length ? `reach ${hosts.join(", ")}` : null,
     secrets.length ? `use secrets: ${secrets.join(", ")}` : null,
     capabilities.length ? `capabilities: ${capabilities.join(", ")}` : null,
+    commands.length ? `run commands: ${commands.join(", ")}` : null,
+    paths.length ? `access folders: ${paths.join(", ")}` : null,
   ].filter(Boolean).join("; ") || "no outbound access";
-  return { ok: errors.length === 0, manifest, errors, permissions: { hosts, secrets, capabilities, limits, summary } };
+  return { ok: errors.length === 0, manifest, errors, permissions: { ...permOut, limits, summary } };
 }
 
 // Compile routes into matchers. test(path) -> params | null; throws a

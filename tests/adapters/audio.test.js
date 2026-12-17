@@ -287,6 +287,14 @@ test("release builds carry what hearing an app needs: the audio-input entitlemen
   assert.equal(cfg.mac.entitlementsInherit, "build/entitlements.mac.plist", "helpers get the same entitlements");
 });
 
-test("availability says plainly where hearing an app isn't done yet", async () => {
-  for (const platform of ["win32", "linux"]) assert.deepEqual(await availability({ platform }), { ok: false, reason: "Hearing one app works on macOS only, for now." });
+test("availability checks macOS CoreAudio, Linux PipeWire, and explains where hearing an app isn't done yet", async () => {
+  assert.deepEqual(await availability({ platform: "win32" }), { ok: false, reason: "Hearing one app works on macOS 14.2+ and Linux PipeWire." });
+  assert.deepEqual(await availability({ platform: "linux", run: async () => ({ stdout: "" }) }), {
+    ok: false,
+    reason: "Hearing one app on Linux needs PipeWire's pw-record (pipewire-audio-client-libraries).",
+  });
+  assert.deepEqual(await availability({ platform: "linux", run: async () => ({ stdout: "/usr/bin/pw-record\n" }) }), {
+    ok: true,
+    backend: "pipewire",
+  });
 });

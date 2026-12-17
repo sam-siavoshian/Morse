@@ -22,6 +22,11 @@ const BROWSER_IDS = new Set([
   "com.operasoftware.Opera",
 ]);
 const BROWSER_EXE = /^(google-?chrome(-stable|-beta|-unstable)?|chrome|chromium(-browser)?|msedge|microsoft-edge(-stable|-beta|-dev)?|brave(-browser)?|vivaldi(-bin|-stable)?|opera|arc)$/i;
+const FIREFOX_IDS = new Set([
+  "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
+  "app.zen-browser.zen", "io.gitlab.librewolf-community.librewolf",
+]);
+const FIREFOX_EXE = /^(firefox(-esr|-bin|-nightly|-developer-edition)?|zen(-browser|-bin)?|librewolf)$/i;
 
 export function classify(exe, { host } = {}) {
   if (!host) throw new Error("classify needs a host (createHost)");
@@ -90,6 +95,7 @@ function decide({ pp, binaryPath, meta, header, head, ev }) {
     return { kind: "electron", runtimes: [{ type: "electron", version: ev.electron === "unknown" ? null : ev.electron }, { type: "chromium" }, { type: "node" }] };
   }
   if (BROWSER_IDS.has(meta?.bundleId) || BROWSER_EXE.test(base)) return { kind: "browser", runtimes: [{ type: "chromium" }] };
+  if (FIREFOX_IDS.has(meta?.bundleId) || FIREFOX_EXE.test(base)) return { kind: "browser", runtimes: [{ type: "gecko" }, { type: "bidi" }] };
   if (ev.cef) return { kind: "cef", runtimes: [{ type: "cef" }, { type: "chromium" }] };
   // Chromium's own files next to the binary but no app.asar: a Chromium build
   // (or NW.js-style shell); the web adapter treats it as a browser.

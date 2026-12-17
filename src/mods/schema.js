@@ -19,13 +19,15 @@
 import { randomBytes } from "node:crypto";
 import { validateNativePart } from "../adapters/native/schema.js";
 import { validateOverlayPart } from "../adapters/ui/overlay.js";
+import { validateOsPart } from "../adapters/os/schema.js";
+import { validateAudioPart } from "../audio/filter.js";
 
 // Ids become file names in the store; keep them to a safe alphabet.
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 import { ACTION_KINDS as UI_ACTIONS } from "../adapters/ui/ax.js";
 
 export const MOD_VERSION = 2;
-export const PART_KINDS = ["web", "native", "ui", "backend"];
+export const PART_KINDS = ["web", "native", "ui", "backend", "os", "audio"];
 
 // The runtime "program" capability a web part may declare to let a SAVED
 // feature's own code act on the program's tabs through Morse at runtime
@@ -39,8 +41,8 @@ export function newId() {
   return "mod_" + randomBytes(6).toString("hex");
 }
 
-export function createMod({ id, title, request, match, parts, active, createdAt } = {}) {
-  return {
+export function createMod({ id, title, request, match, targets, scope, routes, parts, active, createdAt } = {}) {
+  const out = {
     morse: MOD_VERSION,
     id: id || newId(),
     title: title || (request ? String(request).slice(0, 48) : "Untitled mod"),
@@ -50,6 +52,16 @@ export function createMod({ id, title, request, match, parts, active, createdAt 
     parts: Array.isArray(parts) ? parts : [],
     active: active !== false,
   };
+  if (scope === "system" || scope === "app") out.scope = scope;
+  if (Array.isArray(targets) && targets.length) out.targets = targets.map(normalizeTargetEntry);
+  if (Array.isArray(routes) && routes.length) out.routes = routes;
+  return out;
+}
+
+export function normalizeTargetEntry(t) {
+  const base = normalizeMatch(t);
+  if (t && typeof t.key === "string" && t.key.trim()) base.key = t.key.trim();
+  return base;
 }
 
 export function normalizeMatch(m) {
@@ -72,6 +84,21 @@ export function validateMod(mod) {
   if (mod.morse !== MOD_VERSION) bad(`unknown mod version ${mod.morse} (expected ${MOD_VERSION})`);
   if (typeof mod.id !== "string" || !ID_PATTERN.test(mod.id)) bad("mod needs an id of letters, digits, '.', '_' or '-' (at most 64)");
   if (mod.match != null && typeof mod.match !== "object") bad("mod.match must be an object");
+  if (mod.scope != null && mod.scope !== "app" && mod.scope !== "system") bad('mod.scope must be "app" or "system"');
+  if (mod.targets != null) {
+    if (!Array.isArray(mod.targets) || !mod.targets.length) bad("mod.targets must be a non-empty array");
+    else mod.targets.forEach((t, i) => {
+      if (!t || typeof t !== "object" || (!t.id && !t.name)) bad(`mod.targets[${i}] needs id or name`);
+    });
+  }
+  if (mod.routes != null) {
+    if (!Array.isArray(mod.routes)) bad("mod.routes must be an array");
+    else mod.routes.forEach((r, i) => {
+      if (!r || typeof r !== "object" || typeof r.from !== "string" || typeof r.to !== "string") {
+        bad(`mod.routes[${i}] needs string from and to`);
+      }
+    });
+  }
   if (!Array.isArray(mod.parts)) bad("mod.parts must be an array");
   else if (mod.parts.length === 0) bad("mod has no parts");
   else mod.parts.forEach((p, i) => {
@@ -90,9 +117,17 @@ export function validatePart(part) {
 
   if (part.kind === "web") {
     const errors = [];
-    if (!part.css && !part.js) errors.push("web part needs css and/or js");
+    const hasNet = Array.isArray(part.network) && part.network.length > 0;
+    if (!part.css && !part.js && !hasNet) errors.push("web part needs css, js and/or network");
     if (part.css != null && typeof part.css !== "string") errors.push("web part css must be a string");
     if (part.js != null && typeof part.js !== "string") errors.push("web part js must be a string");
+    if (part.network != null && (!Array.isArray(part.network) || !part.network.every(r => r && typeof r === "object"))) {
+      errors.push("web part network must be an array of interception rules");
+    }
+    if (part.via != null && !["cdp", "webview", "bidi"].includes(part.via)) errors.push('web part via must be "cdp", "webview" or "bidi"');
+    if (part.engine != null && !["auto", "webview2", "wkwebview", "webkit2gtk"].includes(part.engine)) {
+      errors.push('web part engine must be one of auto, webview2, wkwebview, webkit2gtk');
+    }
     if (part.program != null) {
       if (!Array.isArray(part.program) || part.program.length === 0) errors.push("web part program must be a non-empty array of actions");
       else {
@@ -100,7 +135,7 @@ export function validatePart(part) {
         if (!part.js) errors.push("a web part that declares program needs js to use it");
       }
     }
-    return { ok: errors.length === 0, errors, adapter: "web" };
+    return { ok: errors.length === 0, errors, adapter: part.via === "webview" ? "native" : "web" };
   }
   if (part.kind === "native") return { ...validateNativePart(part), adapter: "native" };
   if (part.kind === "ui") {
@@ -109,13 +144,16 @@ export function validatePart(part) {
       if (typeof a !== "object") errors.push("ui automation must be an object");
       else {
         if (!UI_ACTIONS.includes(a.kind || a.action)) errors.push(`ui automation kind must be one of ${UI_ACTIONS.join(", ")}`);
-        const where = Array.isArray(a.path) || typeof a.element === "string" || typeof a.selector === "string";
-        if (!where) errors.push("ui automation needs the element: path, element or selector");
+        const hasPos = a.position && typeof a.position === "object" && Number.isFinite(a.position.x) && Number.isFinite(a.position.y);
+        const where = Array.isArray(a.path) || typeof a.element === "string" || typeof a.selector === "string" || typeof a.identifier === "string" || hasPos;
+        if (!where) errors.push("ui automation needs the element: path, identifier, position, element or selector");
       }
       return { ok: errors.length === 0, errors, adapter: "ui" };
     }
     return { ...validateOverlayPart(part), adapter: "ui" };
   }
+  if (part.kind === "os") return { ...validateOsPart(part), adapter: "os" };
+  if (part.kind === "audio") return { ...validateAudioPart(part), adapter: "audio" };
   if (part.kind === "backend") {
     const ok = typeof part.feature === "string" && ID_PATTERN.test(part.feature);
     return { ok, errors: ok ? [] : ["backend part needs a feature id (letters, digits, '.', '_' or '-')"], adapter: "backend" };
@@ -125,8 +163,10 @@ export function validatePart(part) {
 
 // Which adapter applies a given part.
 export function adapterForPart(part) {
-  if (part.kind === "web") return "web";
+  if (part.kind === "web") return part.via === "webview" ? "native" : "web";
   if (part.kind === "native") return "native";
   if (part.kind === "ui") return "ui";
+  if (part.kind === "os") return "os";
+  if (part.kind === "audio") return "audio";
   return null; // backend parts aren't applied through an adapter session
 }

@@ -31,6 +31,7 @@ using Accessibility;
 public abstract class MorseNode {
   public abstract string Role { get; }
   public abstract string Name { get; }
+  public virtual string AutomationId { get { return null; } }
   public abstract string Value { get; }
   public abstract double[] Rect { get; }
   public abstract string[] Patterns { get; }
@@ -123,6 +124,7 @@ public static class MorseWin {
   static void Write(StringBuilder sb, MorseNode n, int d, int maxDepth, int maxKids) {
     sb.Append("{\"ControlType\":").Append(J("ControlType." + n.Role));
     sb.Append(",\"Name\":").Append(J(n.Name));
+    if (!string.IsNullOrEmpty(n.AutomationId)) sb.Append(",\"AutomationId\":").Append(J(n.AutomationId));
     bool secret = n.Secret;
     sb.Append(",\"Value\":").Append(secret ? "null" : J(n.Value));
     sb.Append(",\"IsPassword\":").Append(secret ? "true" : "false");
@@ -199,6 +201,7 @@ public class UiaNode : MorseNode {
   object Pat(AutomationPattern p) { object o; return e.TryGetCurrentPattern(p, out o) ? o : null; }
   public override string Role { get { return e.Current.ControlType.ProgrammaticName.Replace("ControlType.", ""); } }
   public override string Name { get { return e.Current.Name; } }
+  public override string AutomationId { get { try { return e.Current.AutomationId; } catch { return null; } } }
   public override bool Secret { get { return e.Current.IsPassword; } }
   public override string Value { get {
     if (e.Current.IsPassword) return null;

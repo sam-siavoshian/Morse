@@ -23,7 +23,7 @@ export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, 
     session.on?.("overlay", (payload) => {
       if (!payload?.id) return;
       if (payload.visible === false) shown.delete(payload.id);
-      else shown.set(payload.id, { session, targetId: target.id, payload });
+      else shown.set(payload.id, { session, target, targetId: target.id, payload });
       onOverlay({ targetId: target.id, pid: target.pid, ...payload });
     });
     session.on?.("click", (e) => onClick({ targetId: target.id, ...e }));
@@ -83,10 +83,30 @@ export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, 
     return o.session.adjust(overlayId, change);
   }
 
+  // An interactive web overlay's bridge call (backend, ui.act, ui.tree, os.act, audio, event).
+  async function bridge(overlayId, req) {
+    const o = shown.get(overlayId);
+    if (!o) throw Object.assign(new Error("That overlay isn't shown any more"), { code: "gone" });
+    if (typeof o.session.callBridge !== "function") throw new Error("This overlay doesn't support bridge calls");
+    return o.session.callBridge(overlayId, req, {
+      osAct: async (part) => {
+        const lease = await acquire(o.target, "os");
+        try { return await lease.session.apply(part); }
+        finally { await lease.release(); }
+      },
+      audioApply: async (part) => {
+        const lease = await acquire(o.target, "audio");
+        try { return await lease.session.apply(part); }
+        finally { await lease.release(); }
+      },
+    });
+  }
+
   return {
     acquire,
     click,
     adjust,
+    bridge,
     overlays: () => [...shown.values()].map((o) => ({ targetId: o.targetId, ...o.payload })),
     get size() { return pool.size; },
   };

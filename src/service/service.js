@@ -192,6 +192,12 @@ export async function createService({
       try { return await attachments.click(id, key); }
       catch (e) { throw new RpcError(e?.message || String(e), e?.code === "gone" ? RPC.invalidParams : RPC.app); }
     },
+    async "ui.bridge"(p) {
+      const id = str(p, "id");
+      const req = p?.req && typeof p.req === "object" ? p.req : {};
+      try { return await attachments.bridge(id, req); }
+      catch (e) { throw new RpcError(e?.message || String(e), e?.code === "gone" ? RPC.invalidParams : RPC.app); }
+    },
 
     // The person dragged a part (offset from its anchor's spot) or set a
     // countdown's length. It changes on screen, then in whatever owns it: the

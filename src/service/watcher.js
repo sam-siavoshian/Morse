@@ -17,6 +17,8 @@
 
 import { isSystemProcess } from "../targets/discover.js";
 import { partIndexOf } from "../mods/apply.js";
+import { adapterForPart } from "../mods/schema.js";
+import { partsForTarget } from "../mods/match.js";
 import { amendOverlayPart } from "../adapters/ui/overlay.js";
 
 export function createWatcher({ comp, attachments, emit = () => {}, log = () => {}, interval = 4000, crashWindowMs = 20_000, retryMs = 60_000, platform = process.platform } = {}) {
@@ -87,9 +89,21 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     return entry.sessions[name];
   }
 
+  function modSlice(mod, target) {
+    if (!Array.isArray(mod?.targets) || !mod.targets.length) return mod;
+    const parts = partsForTarget(mod, target);
+    return { ...mod, parts };
+  }
+
   async function sessionsFor(entry, mod) {
     const out = {};
-    for (const p of mod.parts || []) if (["web", "native", "ui"].includes(p.kind) && !out[p.kind]) out[p.kind] = (await sessionFor(entry, p.kind, { mayReopen: mod.reopen === true })).session;
+    const slice = modSlice(mod, entry.target);
+    for (const p of slice.parts || []) {
+      const adapter = adapterForPart(p);
+      if (adapter && !out[adapter]) {
+        out[adapter] = (await sessionFor(entry, adapter, { mayReopen: mod.reopen === true })).session;
+      }
+    }
     return out;
   }
 
@@ -144,7 +158,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
       entry.unreachable.delete(mod.id);
       if (recheck && !(await stillWanted(mod))) continue;
       try {
-        const tx = await comp.mods.apply(mod, sessions, comp.backend.forMods);
+        const tx = await comp.mods.apply(modSlice(mod, target), sessions, comp.backend.forMods);
         entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now(), off: logNativeErrors(sessions.native, mod.id, tx) });
         emit({ type: "mod.applied", modId: mod.id, targetId: target.id });
       } catch (e) {
@@ -204,7 +218,19 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     const live = new Set(procs.map((p) => p.pid));
     // Trust the listing; ask the OS directly only when the listing came back empty (it failed).
     const gone = (pid) => (procs.length ? !live.has(pid) : !alive(pid));
-    for (const entry of [...tracked.values()]) if (gone(entry.target.pid)) await exited(entry);
+    for (const entry of [...tracked.values()]) {
+      if (entry.target.kind === "system") continue;
+      if (gone(entry.target.pid)) await exited(entry);
+    }
+
+    // Reconcile system-scoped mods (global hotkeys, OS scripting, audio/MIDI
+    // pipelines that do not belong to one single app window).
+    const systemMods = wanted.filter((m) => m.scope === "system");
+    const systemTarget = { id: "system", name: "System", kind: "system", pid: process.pid, platform };
+    const systemTracked = tracked.get(keyOf(systemTarget));
+    if (systemMods.length || systemTracked) {
+      await reconcile(systemTarget, systemMods, { recheck: true });
+    }
 
     // OS plumbing isn't an app instance. On Windows this matters for cost: each
     // pass's own PowerShell and its console host come and go, and counted as

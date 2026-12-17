@@ -44,7 +44,8 @@ test("macOS signing reads codesign's stderr report even when it exits non-zero",
   assert.equal(c.signing.hardened, true);
   assert.equal(c.signing.getTaskAllow, false);
   const caps = computeCapabilities({ ...c, owner: mine, platform: "darwin" });
-  assert.equal(caps.native.ok, false);
+  assert.equal(caps.native.ok, true);
+  assert.match(caps.native.reason, /hardened runtime/);
   assert.match(caps.native.reason, /get-task-allow/);
   assert.equal(caps.ui.ok, true);
 });
@@ -57,14 +58,14 @@ test("macOS hardened app WITH get-task-allow stays natively attachable", () => {
   assert.equal(computeCapabilities({ ...c, owner: mine, platform: "darwin" }).native.ok, true);
 });
 
-test("a SIP-protected system app still records sip; hardened runtime is what blocks native", () => {
+test("a SIP-protected system app records sip and hardened runtime without pre-refusing native", () => {
   const { run } = codesign("CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1\nIdentifier=com.apple.Notes\n");
   const host = makeHost({ platform: "darwin", files: macNotesApp(), run });
   const c = classify("/System/Applications/Notes.app", { host });
   assert.equal(c.signing.sip, true);
   const caps = computeCapabilities({ ...c, owner: mine, platform: "darwin" });
   assert.equal(caps.ui.ok, true);
-  assert.equal(caps.native.ok, false);
+  assert.equal(caps.native.ok, true);
   assert.match(caps.native.reason, /hardened runtime/);
 });
 
@@ -135,10 +136,11 @@ test("capabilities: whose process it is does not turn the adapters off", () => {
   assert.equal(unknown.native.ok, true);
 });
 
-test("capabilities: web only for Chromium-family kinds; not-running apps are judged statically", () => {
+test("capabilities: web works for Chromium-family and system webview kinds; not-running apps are judged statically", () => {
   assert.equal(computeCapabilities({ kind: "electron", format: "elf", owner: mine, platform: "linux" }).web.ok, true);
   assert.equal(computeCapabilities({ kind: "native", format: "elf", owner: mine, platform: "linux" }).web.ok, false);
-  assert.equal(computeCapabilities({ kind: "webview", format: "pe", owner: null, platform: "win32" }).web.ok, false);
+  assert.equal(computeCapabilities({ kind: "webview", format: "pe", owner: null, platform: "win32" }).web.ok, true);
+  assert.equal(computeCapabilities({ kind: "tauri", format: "macho", owner: null, platform: "darwin" }).web.ok, true);
   assert.equal(computeCapabilities({ kind: "native", format: "elf", owner: null, platform: "linux" }).native.ok, true);
   assert.equal(computeCapabilities({ kind: "unknown", format: null, owner: mine, platform: "linux" }).native.ok, false);
 });

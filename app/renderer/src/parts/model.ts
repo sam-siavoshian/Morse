@@ -23,7 +23,16 @@ export interface PartElement {
   autostart?: boolean;
 }
 
-export interface Overlay { anchor?: string; title?: string; elements: PartElement[] }
+export interface Overlay {
+  anchor?: string;
+  title?: string;
+  mode?: "widgets" | "web";
+  html?: string;
+  css?: string;
+  js?: string;
+  interactive?: boolean;
+  elements: PartElement[];
+}
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Part { id: string; overlay: Overlay; rect: Rect }
 
@@ -32,15 +41,98 @@ export type Outcome = { state: "running" } | { state: "done" } | { state: "faile
 
 export const outcomeKey = (id: string, key: string) => `${id} ${key}`;
 
-/** A bar (buttons in a row) unless the overlay holds a panel. */
-export const isPanel = (o: Overlay) => o.elements.some((e) => e.type === "panel");
+export const isWebOverlay = (o: Overlay) =>
+  o.mode === "web" || typeof o.html === "string" || typeof o.js === "string";
 
-/** A part the page can draw: a rectangle and at least one element. */
+/** A bar (buttons in a row) unless the overlay holds a panel. */
+export const isPanel = (o: Overlay) => isWebOverlay(o) || o.elements.some((e) => e.type === "panel");
+
+/** A part the page can draw: a rectangle and either web content or at least one element. */
 export function validParts(input: unknown): Part[] {
   if (!Array.isArray(input)) return [];
   return input.filter((p): p is Part =>
     !!p && typeof p.id === "string" && !!p.rect && Number.isFinite(p.rect.x) && Number.isFinite(p.rect.width)
-    && Array.isArray(p.overlay?.elements) && p.overlay.elements.length > 0);
+    && !!p.overlay
+    && (isWebOverlay(p.overlay) || (Array.isArray(p.overlay.elements) && p.overlay.elements.length > 0)));
+}
+
+/** Build the sandboxed iframe HTML document for an interactive web overlay part. */
+export function buildWebOverlayDoc(partId: string, overlay: Overlay, tokenCss = ""): string {
+  const safeId = JSON.stringify(partId);
+  const safeJs = String(overlay.js || "").replace(/<\/script/gi, "<\\/script");
+  const safeCss = String(overlay.css || "").replace(/<\/style/gi, "<\\/style");
+  const safeHtml = String(overlay.html || "");
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+:root { ${tokenCss} }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; color: var(--foreground, inherit); font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; overflow: auto; }
+${safeCss}
+</style>
+</head>
+<body>
+${safeHtml}
+<script>
+(function () {
+  var PART_ID = ${safeId};
+  var seq = 0;
+  var pending = new Map();
+  window.addEventListener("message", function (ev) {
+    var d = ev.data;
+    if (!d || d.type !== "morse:bridge-res" || d.partId !== PART_ID) return;
+    var p = pending.get(d.rid);
+    if (!p) return;
+    pending.delete(d.rid);
+    if (d.error) p.reject(new Error(d.error));
+    else p.resolve(d.result);
+  });
+  function call(req) {
+    return new Promise(function (resolve, reject) {
+      var rid = "r" + (++seq);
+      pending.set(rid, { resolve: resolve, reject: reject });
+      window.parent.postMessage({ type: "morse:bridge-req", partId: PART_ID, rid: rid, req: req }, "*");
+    });
+  }
+  window.morse = {
+    backend: function (feature) {
+      return {
+        fetch: function (path, init) {
+          init = init || {};
+          return call({ op: "backend", feature: feature, path: path || "/", method: init.method || "GET", headers: init.headers, body: init.body });
+        },
+        get: function (path) { return call({ op: "backend", feature: feature, path: path || "/", method: "GET" }); },
+        post: function (path, body) { return call({ op: "backend", feature: feature, path: path || "/", method: "POST", body: body }); },
+      };
+    },
+    ui: {
+      act: function (step) { return call({ op: "ui.act", step: step }); },
+      tree: function (query) { return call({ op: "ui.tree", ...(query || {}) }); },
+    },
+    os: {
+      act: function (part) { return call({ op: "os.act", part: part }); },
+    },
+    audio: function (part) { return call({ op: "audio", part: part }); },
+    emit: function (name, data) { return call({ op: "event", name: name, data: data }); },
+    focus: function (on) { window.parent.postMessage({ type: "morse:focus", partId: PART_ID, on: !!on }, "*"); },
+  };
+  window.addEventListener("pointerdown", function () {
+    if (${overlay.interactive ? "true" : "false"}) window.morse.focus(true);
+  });
+  window.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") window.morse.focus(false);
+  });
+  try {
+    ${safeJs}
+  } catch (err) {
+    console.error("[morse overlay]", err);
+  }
+})();
+</script>
+</body>
+</html>`;
 }
 
 // ---------------------------------------------------------------- timers

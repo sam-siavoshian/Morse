@@ -358,6 +358,8 @@ function wireIpc() {
   // Dragging a part, and a countdown's new length: checked against the parts that window draws.
   ipcMain.on("parts:drag", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.drag(e.sender, p || {}); });
   ipcMain.on("parts:set", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.set(e.sender, p || {}); });
+  ipcMain.on("parts:focus", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.focus(e.sender, p || {}); });
+  ipcMain.handle("parts:bridge", (e, p) => (parts?.isPartsWindow(e.sender) ? parts.bridge(e.sender, p || {}) : { ok: false, error: "blocked" }));
   ipcMain.on("parts:ready", () => {});
   // The renderer reports how tall its card is; the window follows, keeping its
   // bottom edge, so no empty transparent area sits over the app.
@@ -677,7 +679,8 @@ app.whenReady().then(async () => {
   wireIpc();
   parts = createPartsLayer({ BrowserWindow, screen, preload: PRELOAD, url: PARTS_URL, log,
     onClick: ({ id, key }) => client.call("ui.click", { id, key }),
-    onAdjust: (change) => client.call("ui.adjust", change) });
+    onAdjust: (change) => client.call("ui.adjust", change),
+    onBridge: ({ id, req }) => client.call("ui.bridge", { id, req }) });
   ensureOverlay(); // pre-created hidden, so the overlay paints fast on the shortcut
   tray = new Tray(markImage(MAC ? 16 : 22));
   tray.setToolTip("Morse");

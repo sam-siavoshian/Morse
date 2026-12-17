@@ -79,8 +79,7 @@ for (const [name, bundle] of Object.entries(APPS)) {
     assert.equal(c.signing.sip, true, "a system app is SIP-protected");
     assert.equal(isSipProtected(c.exe), true);
     const v = computeCapabilities({ format: c.format, platform: "darwin", signing: c.signing, owner: { isCurrentUser: true } });
-    const blocked = c.signing.hardened === true && c.signing.getTaskAllow !== true;
-    assert.equal(v.native.ok, !blocked, v.native.reason);
+    assert.equal(v.native.ok, true, v.native.reason);
     assert.equal(v.ui.ok, true);
   });
 }
@@ -94,8 +93,7 @@ test("macOS: Morse reads whether SIP is on", { skip }, async (t) => {
   assert.equal(c.signing.sipEnabled, on, "signing.sipEnabled is what csrutil says");
   const target = { platform: "darwin", kind: c.kind, format: c.format, signing: c.signing, owner: { isCurrentUser: true } };
   const v = computeCapabilities(target);
-  const blocked = c.signing.hardened === true && c.signing.getTaskAllow !== true;
-  assert.equal(v.native.ok, !blocked, v.native.reason);
+  assert.equal(v.native.ok, true, v.native.reason);
 });
 
 test("macOS: a running app: fromPid, list, find by name", { skip }, async (t) => {
@@ -113,7 +111,7 @@ test("macOS: a running app: fromPid, list, find by name", { skip }, async (t) =>
   assert.equal(target.id, id);
   assert.equal(target.owner.uid, process.getuid());
   assert.equal(target.owner.isCurrentUser, true);
-  assert.equal(target.capabilities.native.ok, false, "SIP: no native hooks");
+  assert.equal(target.capabilities.native.ok, true, "hardened/SIP apps still attempt attach and fall through to outside surfaces");
   assert.equal(target.capabilities.ui.ok, true);
   assert.equal(list().filter((a) => a.id === id).length, 1, "list() shows it once, by bundle");
   assert.equal(find("Calculator").id, id);
@@ -160,7 +158,7 @@ test("macOS: a program compiled here: ad-hoc signed and attachable; with the har
   assert.equal(hard.signing.hardened, true, "codesign's flags=…(runtime) is read");
   assert.equal(hard.signing.getTaskAllow, false);
   const vHard = computeCapabilities({ format: hard.format, kind: hard.kind, platform: "darwin", signing: hard.signing, owner: { isCurrentUser: true } });
-  assert.equal(vHard.native.ok, false);
+  assert.equal(vHard.native.ok, true);
   assert.match(vHard.native.reason, /hardened runtime/);
 });
 

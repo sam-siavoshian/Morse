@@ -24,6 +24,8 @@ import { paths } from "../shared/paths.js";
 import { createHost } from "../targets/index.js";
 import { ReaClient } from "./client.js";
 import { reaCommand } from "./provision.js";
+import { buildSurfaceMap, summarizeSurfaces } from "./surfaces.js";
+import { inspectBinaryLocally } from "./local-bin.js";
 
 const CALL_TIMEOUT_MS = 60000;
 // REA's default per-file read cap is 64 MiB; Electron Framework, Chrome and
@@ -94,7 +96,7 @@ export async function buildDossier(target, {
     client = new ReaClient({ command: cmd.command, args: cmd.args, env });
     try { await client.start(); } catch (e) {
       // Not cached: REA may well be there next time.
-      return dossierOf(target, { limits: [`REA unavailable: ${oneLine(e.message)}`] });
+      return dossierOf(target, { host, limits: [`REA unavailable: ${oneLine(e.message)}`] });
     }
     own = true;
   }
@@ -124,7 +126,7 @@ export async function buildDossier(target, {
   return dossier;
 }
 
-function dossierOf(target, { reaVersion = null, components, js = null, native = null, dotnet = null, evidence = [], limits = [] }) {
+function dossierOf(target, { reaVersion = null, components, js = null, native = null, dotnet = null, evidence = [], limits = [], host = null }) {
   components ??= [{ type: "runtime", runtimes: target.runtimes || [] }];
   const d = {
     target: {
@@ -137,9 +139,11 @@ function dossierOf(target, { reaVersion = null, components, js = null, native = 
     summary: "",
     components,
     js, native, dotnet,
+    surfaces: [],
     evidence: dedupe(evidence, e => e.id).slice(0, 100),
     limits,
   };
+  d.surfaces = buildSurfaceMap({ target, dossier: d, host });
   d.summary = summarize(d);
   return d;
 }
@@ -331,7 +335,21 @@ async function routeNative(ctx) {
     const session = await call(ctx, "binary_session", { detail: "summary" });
     const provider = session.ok ? session.data?.result?.analysis_provider_binding?.provider?.id || null : null;
     if (!provider) {
-      ctx.limits.push("no decompiler is bound (Ghidra/Hopper/IDA/Kuna), so function boundaries and pseudocode aren't available; the hook candidates are exports only");
+      const local = inspectBinaryLocally(exe, { host: ctx.host, limit: Math.max(ctx.depth * 3, 60) });
+      if (local.symbols.length) {
+        native.localSymbols = { tool: local.tool, count: local.symbols.length, demangledCount: local.demangledCount, sample: local.symbols.slice(0, 80) };
+        if (!native.candidates.length) {
+          native.candidates = local.symbols.slice(0, ctx.depth).map((s) => ({
+            name: s.demangled || s.name,
+            symbol: s.name,
+            address: s.address,
+            language: s.language,
+            evidence: s.evidence,
+          }));
+        }
+      } else {
+        ctx.limits.push("no decompiler is bound (Ghidra/Hopper/IDA/Kuna), so function boundaries and pseudocode aren't available; the hook candidates are exports only");
+      }
       return;
     }
     const procs = await call(ctx, "list_procedures", { detail: "summary" });
@@ -444,6 +462,8 @@ function summarize(d) {
     if (n.candidates.length) parts.push(`hook candidates: ${n.candidates.map(c => c.name).join(", ")}`);
   }
   if (d.dotnet) parts.push(`.NET ${d.dotnet.frameworks.join(", ") || "assembly"}${d.dotnet.counts?.types != null ? `, ${d.dotnet.counts.types} types` : ""}`);
+  const surf = summarizeSurfaces(d.surfaces);
+  if (surf) parts.push(`surfaces (${surf})`);
   if (d.limits.length) parts.push(`${d.limits.length} limit(s) recorded`);
   return parts.join(" · ");
 }

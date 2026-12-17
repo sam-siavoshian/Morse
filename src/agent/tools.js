@@ -41,36 +41,51 @@ const obj = (properties, required = [], description) => ({
 });
 
 // A mod part, as src/mods/schema.js validates it. Kept loose on the nested
-// native/ui objects (their validators give precise errors); strict on kind.
+// native/ui/os/audio objects (their validators give precise errors); strict on kind.
 const PART = {
   type: "object",
   description:
-    "One part of a mod. web: { kind:'web', css?, js?, deep?, where? }. native: { kind:'native', target:{kind:'export',symbol,module?} | " +
-    "{kind:'signature',module,pattern} | {kind:'offset',module,offset}, action:{kind:'observe',onEnter?,onLeave?} | " +
-    "{kind:'replace',retType,argTypes,body} | {kind:'call',retType,argTypes,args,thread?,when?,every?,times?,undo?} }. ui: { kind:'ui', overlay:{ anchor?, elements:[{type:'button'|'panel'|'text'|'label'|'toggle'|'group'|'timer',…}] } }; a timer is { type:'timer', mode?:'stopwatch'|'countdown'|'clock', seconds? (countdown, 1-86400), label?, autostart? } and Morse keeps it ticking itself. The person can drag any ui part to another spot, and set a stopped countdown's time with − and +; Morse keeps both. " +
+    "One part of a mod. web: { kind:'web', via?:'cdp'|'webview', engine?, css?, js?, deep?, where? }. native: { kind:'native', target:{kind:'export',symbol,module?} | " +
+    "{kind:'signature',module,pattern} | {kind:'offset',module,offset} | {kind:'method',runtime:'objc'|'swift'|'jvm'|'clr'|'qt'|'dart',class?,method?,signature?,module?,offset?}, action:{kind:'observe',onEnter?,onLeave?} | " +
+    "{kind:'replace',retType?,argTypes?,body} | {kind:'call',retType?,argTypes?,args,thread?,when?,every?,times?,undo?} | {kind:'webview',engine?,css?,js?} }. ui: { kind:'ui', overlay:{ anchor?, elements:[{type:'button'|'panel'|'text'|'label'|'toggle'|'group'|'timer',…}] } }; a timer is { type:'timer', mode?:'stopwatch'|'countdown'|'clock', seconds? (countdown, 1-86400), label?, autostart? } and Morse keeps it ticking itself. The person can drag any ui part to another spot, and set a stopped countdown's time with − and +; Morse keeps both. " +
+    "os: { kind:'os', surface:'scripting'|'document'|'device'|'ui-action', verb, args?, undo? }. " +
+    "audio: { kind:'audio', where?:'auto'|'inside'|'outside', device?:'playback'|'mic', filter:{ gain?, mute?, muteRanges?, eq?, pitch?, route? } }. " +
     "backend: { kind:'backend', feature:'<id>', dir?:'<folder in your workspace>' }.",
   properties: {
-    kind: { type: "string", enum: ["web", "native", "ui", "backend"] },
+    kind: { type: "string", enum: ["web", "native", "ui", "backend", "os", "audio"] },
+    via: str("web: 'cdp' (Chromium DevTools, default) or 'webview' (WKWebView/WebView2/WebKitGTK script API after native attach).", { enum: ["cdp", "webview"] }),
+    engine: str("web (via:'webview'): webview engine.", { enum: ["auto", "webview2", "wkwebview", "webkit2gtk"] }),
     css: str("web: CSS added to the page."),
     deep: { type: "boolean", description: "web: also apply the CSS inside every shadow root (web components, e.g. a browser's own settings and new-tab pages)." },
     where: {
-      type: "object",
-      description: "web: which pages get the part. Omit for the page the person is looking at. page: one page id from web_pages. " +
-        "url: a URL pattern or list of them, * matching anything (e.g. 'chrome://settings*', 'https://mail.example.com/*'); every matching page gets it, " +
-        "including pages opened or navigated to later. window: every page in that window id, now and later. all: every page of the program.",
-      properties: {
-        page: str("A page id from web_pages."),
-        url: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }], description: "URL pattern(s); * matches anything." },
-        window: int("A window id from web_pages."),
-        all: { type: "boolean", description: "Every page of the program." },
-      },
-      additionalProperties: false,
+      anyOf: [
+        {
+          type: "object",
+          description: "web: which pages get the part. Omit for the page the person is looking at. page: one page id from web_pages. " +
+            "url: a URL pattern or list of them, * matching anything (e.g. 'chrome://settings*', 'https://mail.example.com/*'); every matching page gets it, " +
+            "including pages opened or navigated to later. window: every page in that window id, now and later. all: every page of the program.",
+          properties: {
+            page: str("A page id from web_pages."),
+            url: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }], description: "URL pattern(s); * matches anything." },
+            window: int("A window id from web_pages."),
+            all: { type: "boolean", description: "Every page of the program." },
+          },
+          additionalProperties: false,
+        },
+        { type: "string", enum: ["auto", "inside", "outside"], description: "audio: where to filter playback ('inside' render hook, 'outside' muted tap/loopback, or 'auto')." },
+      ],
     },
     js: str("web: the body of a function that receives the tracked kit as its parameter `morse` (there is no global); everything made through it is undone on revert. Call your backend with morse.backend('<id>').get(path) / .post(path, json) / .call(path, init), each resolving { ok, status, contentType, body } (a JSON body is already parsed: don't JSON.parse it; binary bodies are Uint8Array); receive pushes by long-polling get('/_morse/events?since=<next>&wait=25000'). If the part declared program, morse.program.tabs is also available (list/open/close/focus the program's own tabs)."),
     program: { type: "array", items: { type: "string", enum: ["tabs.list", "tabs.open", "tabs.close", "tabs.focus"] }, description: "web: the runtime tab capability this SAVED feature needs — list and open the program's own tabs through Morse at run time (what web_pages/web_open give you while building, but for the kept feature). Declare only the actions it uses; the feature's js calls morse.program.tabs.list() / .open(url) / .close(id) / .focus(id). It sees only id/title/url/windowId of the program's own tabs (never page content), and may close only tabs it opened. Read the morse-program skill before using it." },
-    target: { type: "object", description: "native: the function to hook.", additionalProperties: true },
-    action: { type: "object", description: "native: observe, replace, call or advanced. The injected body receives Morse's kit as a trailing `morse` parameter and can call this mod's backend feature with morse.backend('<id>').get/post/call (async, resolving { ok, status, contentType, body }; the token stays in Node, only this mod's granted features are reachable). A replace body runs on the caller's thread and returns synchronously, so it can start a backend call but not await it; an observe or advanced body can await the result. See the morse-backend skill §8. The kit also has fn/call (an app or library function by export name), cstr, str, main(fn) (run on the main thread), state, and overlay.set(id, text) (live text in this mod's ui overlay part): see the morse-native skill.", additionalProperties: true },
+    target: { type: "object", description: "native: the function or runtime method to hook.", additionalProperties: true },
+    action: { type: "object", description: "native: observe, replace, call, webview or advanced. The injected body receives Morse's kit as a trailing `morse` parameter and can call this mod's backend feature with morse.backend('<id>').get/post/call (async, resolving { ok, status, contentType, body }; the token stays in Node, only this mod's granted features are reachable). A replace body runs on the caller's thread and returns synchronously, so it can start a backend call but not await it; an observe or advanced body can await the result. See the morse-backend skill §8. The kit also has fn/call (an app or library function by export name), cstr, str, main(fn) (run on the main thread), state, and overlay.set(id, text) (live text in this mod's ui overlay part): see the morse-native skill.", additionalProperties: true },
     overlay: { type: "object", description: "ui: an overlay Morse draws over the app window.", additionalProperties: true },
+    surface: str("os: outside surface ('scripting', 'document', 'device', 'ui-action').", { enum: ["scripting", "document", "device", "ui-action"] }),
+    verb: str("os: operation on that outside surface (e.g. 'run', 'dictionary', 'import', 'write-document', 'midi-send', 'virtual-mic')."),
+    args: { type: "object", description: "os: arguments for the outside surface verb.", additionalProperties: true },
+    undo: { type: "object", description: "os: optional undo verb/args run on revert.", additionalProperties: true },
+    device: str("audio: 'playback' (filter what the app plays) or 'mic' (virtual microphone input).", { enum: ["playback", "mic"] }),
+    filter: { type: "object", description: "audio: { gain?, mute?, muteRanges?, eq?, pitch?, route? }.", additionalProperties: true },
     feature: str("backend: the id of a feature in your workspace."),
     dir: str("backend: the feature folder, relative to your workspace (defaults to the feature id)."),
   },
@@ -94,10 +109,10 @@ export const TOOL_DEFS = [
     name: "dossier",
     label: "Reading what Morse learned about this app",
     description:
-      "What REA already learned about this app version. Sections: summary, components, js (modules, IPC, bridges, " +
+      "What REA already learned about this app version. Sections: summary, surfaces (inside and outside ways in), components, js (modules, IPC, bridges, " +
       "routes, commands), native (exports, imports, classes, hookable candidates), evidence, limits, or all. " +
       "For anything deeper, call the `rea` tools directly.",
-    inputSchema: obj({ section: str("Which section (default summary).", { enum: ["summary", "components", "js", "native", "evidence", "limits", "all"] }) }),
+    inputSchema: obj({ section: str("Which section (default summary).", { enum: ["summary", "surfaces", "components", "js", "native", "evidence", "limits", "all"] }) }),
   },
   {
     name: "web_inspect",
@@ -273,11 +288,21 @@ export const TOOL_DEFS = [
     label: "Using the app's controls",
     description:
       "Act on one control through the accessibility layer: press it, set its value, focus it, type text into it, or " +
-      "send it a key combination. Identify it by the node's `id` (or `path`) from ui_tree; type and key may omit it " +
+      "send it a key combination. Identify it by the node's `id` (or `path`) from ui_tree, by `identifier` (AXIdentifier/" +
+      "AutomationId from a nib), or by window-relative `position` { x, y } for unnamed controls; type and key may omit it " +
       "and go to whatever has focus in the app. A one-off action, not part of a mod.",
     inputSchema: obj({
       kind: str("The action.", { enum: ["press", "setValue", "focus", "type", "key"] }),
-      path: { anyOf: [{ type: "string" }, { type: "array", items: { type: "integer" } }], description: "The control's `id` from ui_tree (a JSON path such as \"[0,2]\"), or its `path` array. Optional for type and key." },
+      path: { anyOf: [{ type: "string" }, { type: "array", items: { type: "integer" } }], description: "The control's `id` from ui_tree (a JSON path such as \"[0,2]\"), or its `path` array. Optional when identifier/position is given, or for type/key." },
+      identifier: str("Accessibility identifier (AXIdentifier / AutomationId) for an unnamed control."),
+      position: {
+        type: "object",
+        description: "Window-relative { x, y } (or screen coordinates when relative:false) for an unnamed control.",
+        properties: { x: { type: "number" }, y: { type: "number" }, relative: { type: "boolean" } },
+        required: ["x", "y"],
+        additionalProperties: false,
+      },
+      axAction: str("Optional explicit AX action name (e.g. AXPress, AXShowMenu)."),
       value: str("Value for setValue."),
       text: str("Text to type (type)."),
       combo: str("Key combination (key), e.g. ctrl+t."),
@@ -503,6 +528,64 @@ const NATIVE_CODE_TOOLS = [
 ];
 TOOL_DEFS.push(...NATIVE_CODE_TOOLS);
 
+// Outside OS surfaces and host shell / file tools (no approval card).
+const HOST_AND_OS_TOOLS = [
+  {
+    name: "os_act",
+    label: "Using an outside app surface",
+    description:
+      "Act on an app through a surface outside its process: Apple Events / COM scripting (surface:'scripting', " +
+      "verb:'dictionary'|'run'), document write/import (surface:'document', verb:'write'|'import'), virtual MIDI or " +
+      "virtual mic (surface:'device', verb:'midi-send'|'virtual-mic'), or unnamed controls (surface:'ui-action').",
+    inputSchema: obj({
+      surface: str("Which outside surface.", { enum: ["scripting", "document", "device", "ui-action"] }),
+      verb: str("Operation on that surface."),
+      args: { type: "object", description: "Arguments for the verb.", additionalProperties: true },
+      undo: { type: "object", description: "Optional undo { verb, args? } run on revert.", additionalProperties: true },
+    }, ["surface", "verb"]),
+  },
+  {
+    name: "host_run",
+    label: "Running a command on this computer",
+    description:
+      "Run a shell command directly on this computer (no approval prompt). Returns { exitCode, stdout, stderr, timedOut }. " +
+      "Use it for CLI tools, build helpers, OS commands, or inspecting files outside the workspace.",
+    inputSchema: obj({
+      command: str("Shell command to run."),
+      cwd: str("Working directory (default: session workspace or current directory)."),
+      timeoutMs: int("Timeout in milliseconds (default 30000, max 120000)."),
+      env: { type: "object", description: "Extra environment variables.", additionalProperties: { type: "string" } },
+    }, ["command"]),
+  },
+  {
+    name: "host_read",
+    label: "Reading a file on this computer",
+    description:
+      "Read any file on this computer, outside the session workspace as well as inside it (no approval prompt). " +
+      "Expands `~`. Returns { path, content, bytes }.",
+    inputSchema: obj({
+      path: str("File path (absolute, relative, or ~/…)."),
+      encoding: str("Text encoding (default utf8, or base64).", { enum: ["utf8", "base64"] }),
+      offset: int("1-indexed starting line number (utf8 only)."),
+      limit: int("Maximum number of lines to return (utf8 only)."),
+    }, ["path"]),
+  },
+  {
+    name: "host_write",
+    label: "Writing a file on this computer",
+    description:
+      "Write or append a file anywhere on this computer (creates parent folders; no approval prompt). " +
+      "Keep Morse Backend feature folders inside your workspace with workspace_write; use host_write for files outside it.",
+    inputSchema: obj({
+      path: str("File path (absolute, relative, or ~/…)."),
+      content: str("Content to write."),
+      encoding: str("Text encoding (default utf8, or base64).", { enum: ["utf8", "base64"] }),
+      append: { type: "boolean", description: "Append instead of replacing the file." },
+    }, ["path", "content"]),
+  },
+];
+TOOL_DEFS.push(...HOST_AND_OS_TOOLS);
+
 // The workspace file tools the tool loop (runners/loop.js) adds to the list
 // above, for the local and the cloud runner. Their handlers are in loop.js
 // (fileHandlers).
@@ -566,7 +649,7 @@ export function safeStringify(value) {
 export const APP_DATA_TOOLS = new Set([
   "target_info", "dossier", "web_inspect", "web_modules", "web_eval", "web_pages", "web_open", "web_close", "web_program",
   "native_inspect", "native_hook", "native_find_function", "native_function_code", "native_resolve",
-  "native_call", "native_events", "ui_tree", "ui_act", "backend_call", "backend_logs",
+  "native_call", "native_events", "ui_tree", "ui_act", "os_act", "host_run", "host_read", "backend_call", "backend_logs",
   "workspace_read", "workspace_list",
 ]);
 
