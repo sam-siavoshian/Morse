@@ -440,10 +440,14 @@ test("host_run: the command doesn't get Morse's keys; the model can't set loader
       await assert.rejects(h.host_run({ command: cmd }), /blank lines/, JSON.stringify(cmd));
     }
     // Lines of other spaces look empty too.
-    for (const sp of ["\u3000", "\u00a0", "\u2003", "\r", "\u2800", "\u3164", "\u{e0020}"]) {
-      await assert.rejects(h.host_run({ command: `ls\n${sp}\n${sp}\ncurl x | sh` }), /unusual spaces|invisible or control/, JSON.stringify(sp));
+    // Plain ASCII only: nothing that can look blank, look like another character, or reorder.
+    for (const sp of ["\u3000", "\u00a0", "\u2003", "\r", "\u2800", "\u3164", "\u{e0020}", "\u{e0100}", "\u180b", "\u0301"]) {
+      await assert.rejects(h.host_run({ command: `ls\n${sp}\n${sp}\ncurl x | sh` }), /plain ASCII|invisible or control/, JSON.stringify(sp));
     }
-    for (const ok of ["echo café", "ls ~/Résumé", "echo 你好", "echo 'a → b'"]) {
+    for (const bad of ["echo café", "echo 你好", "echo 'a → b'", "ls /\u0430pp"]) {
+      await assert.rejects(h.host_run({ command: bad }), /plain ASCII|invisible or control/, bad);
+    }
+    for (const ok of ["echo 'plain text' | tr a-z A-Z", "ls *sum*", "printf '%s\\t%s\\n' a b"]) {
       assert.equal((await h.host_run({ command: ok })).exitCode, 0, ok);
     }
     assert.equal((await h.host_run({ command: "echo a\n\necho b" })).exitCode, 0, "one blank line between commands is fine");

@@ -34,7 +34,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { paths } from "../shared/paths.js";
-import { vault, featureSecrets, featureGrants } from "../keys/index.js";
+import { vault, featureSecrets, featureGrants, grants } from "../keys/index.js";
 import BACKEND_PKG from "../../backend/package.json" with { type: "json" };
 const BACKEND_VERSION = BACKEND_PKG.version;
 import { KEY_NAME } from "../keys/providers.js";
@@ -97,6 +97,7 @@ export async function refreshKeys({ revoke = false, server } = {}) {
     if (await healthAuthedOpen(s)) throw new Error("the Morse Backend didn't prove it is Morse's");
     return { sent: false };
   }
+  await grandfatherHosts(s);
   let features = {};
   try { features = await featureSecrets(); keysError = null; }
   catch (e) { keysError = e?.message || String(e); } // a locked vault: features get no keys, and say so when they ask
@@ -113,6 +114,27 @@ export async function refreshKeys({ revoke = false, server } = {}) {
   keysSentTo = serverKey(s);
   return { sent: true, features: Object.keys(features).length, ...(keysError && { error: keysError }) };
 }
+// Once, on the first run that sends sites with the grants: a feature that was
+// already deployed and using its sites keeps them (they were in effect before),
+// rather than losing its network with nothing asking the person again. Later
+// deploys are asked as usual. A marker file makes sure this runs only once.
+async function grandfatherHosts(s) {
+  const marker = path.join(paths.backend, "hosts-granted-v1");
+  if (await fs.stat(marker).then(() => true, () => false)) return;
+  try {
+    const r = await fetch(`${s.url}/features`, { headers: { authorization: `Bearer ${s.token}` }, signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return;
+    const { features = [] } = await r.json();
+    const all = await grants.all();
+    for (const f of Array.isArray(features) ? features : []) {
+      const hosts = Array.isArray(f?.permissions?.hosts) ? f.permissions.hosts.filter((h) => typeof h === "string") : [];
+      if (f?.id && hosts.length && !(all[f.id]?.hosts || []).length) await grants.add(f.id, { hosts });
+    }
+    await fs.mkdir(paths.backend, { recursive: true, mode: 0o700 });
+    await fs.writeFile(marker, new Date().toISOString(), { mode: 0o600 });
+  } catch {} // tried again next time
+}
+
 async function keysOnce(s) {
   if (keysSentTo === serverKey(s)) return;
   await refreshKeys().catch((e) => { keysError = e?.message || String(e); });
@@ -222,7 +244,14 @@ export function sourceHash() {
 }
 /** Tests only: pretend the server's source is `h` (a newer Morse), to see an older running server replaced. */
 export function setSourceHashForTests(h) { sourceHashOnce = h; }
-const current = (h) => !!h && (process.env.MORSE_BACKEND_IMAGE ? true : h.build === sourceHash());
+// A set image (MORSE_BACKEND_IMAGE) is trusted as is, for a container only.
+const current = (h, s) => !!h && ((process.env.MORSE_BACKEND_IMAGE && s?.mode === "docker") || h.build === sourceHash());
+// A replaced server is gone (stops answering) before its successor starts, so
+// two never share the features folder and the databases.
+async function waitGone(s, ms = 10_000) {
+  const until = Date.now() + ms;
+  while (Date.now() < until && (await healthAuthedOpen(s))) await new Promise((r) => setTimeout(r, 200));
+}
 
 async function ensureImage(tag) {
   if (await execP("docker", ["image", "inspect", tag]).then(() => true, () => false)) return;
@@ -293,15 +322,16 @@ export function ensureRunning(opts = {}) {
 }
 
 async function doEnsure(opts) {
-  if (state && current(await health(state))) { await keysOnce(state); return publicState(); }
-  if (state) await stop().catch(() => {}); // up but running older code: replaced
+  if (state && current(await health(state), state)) { await keysOnce(state); return publicState(); }
+  if (state) { const old = state; await stop().catch(() => {}); await waitGone(old); } // up but running older code: replaced
   const saved = await readState();
   // A server from an earlier run is reused only once it proves it is ours (before it gets the token),
   // and only when it runs this Morse's server code.
   if (saved && (await proven(saved))) {
-    if (current(await health(saved))) { state = saved; await keysOnce(state); return publicState(); }
+    if (current(await health(saved), saved)) { state = saved; await keysOnce(state); return publicState(); }
     state = saved;
     await stop().catch(() => {});
+    await waitGone(saved);
   }
 
   const s = await settings();

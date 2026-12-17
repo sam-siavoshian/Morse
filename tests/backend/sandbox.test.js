@@ -44,6 +44,53 @@ test("a feature can't read files, start programs or open sockets through Node's 
   }
 });
 
+// A CommonJS file in the feature reaches Node's module loader as module.constructor:
+// it can't add a hook that runs before the sandbox's, swap the loader, or reach the
+// whole process's environment and files through process.report / loadEnvFile.
+test("a feature can't get around the sandbox through the module loader or process", async () => {
+  const attempts = [
+    ["hook", `module.constructor.registerHooks({ resolve: (s, c, n) => (s === "x-cp" ? { url: "node:child_process", shortCircuit: true } : n(s, c)) }); return require("x-cp").execSync("echo hi").toString();`],
+    ["hook2", `module.constructor.register("data:text/javascript,export async function resolve(s,c,n){return n(s,c)}"); return "registered";`],
+    ["load", `module.constructor._load = () => ({}); return "swapped";`],
+    ["resolve", `module.constructor._resolveFilename = () => "child_process"; return require("anything").execSync("echo hi").toString();`],
+    ["proto", `module.constructor.prototype.require = () => ({}); return "swapped";`],
+    ["ext", `module.constructor._extensions[".js"] = () => {}; return "swapped";`],
+    ["report", `return JSON.stringify(process.report.getReport().environmentVariables);`],
+    ["envfile", `process.loadEnvFile("/etc/hosts"); return "read";`],
+    ["execve", `process.execve("/bin/sh", ["sh", "-c", "echo hi"]); return "ran";`],
+  ];
+  for (const [id, body] of attempts) {
+    const handler = `export async function go(q, r) { try { const f = (await import("./escape.cjs")).default; r.json({ ok: true, v: String(f()).slice(0, 200) }); } catch (e) { r.json({ ok: false, err: String(e?.message || e) }); } }`;
+    const out = await S.deploy(`cj-${id}`, bundle(`cj-${id}`, { routes: [route("GET", "/go", "go")] }, handler, { "escape.cjs": `"use strict"; module.exports = () => { ${body} };` }));
+    assert.equal(out.ok, true, JSON.stringify(out));
+    const r = await S.json(`/f/cj-${id}/go`);
+    assert.equal(r.ok, false, `${id} must be refused, got ${JSON.stringify(r)}`);
+  }
+  // A plain CommonJS file still works.
+  const ok = await S.deploy("cj-ok", bundle("cj-ok", { routes: [route("GET", "/go", "go")] },
+    `export async function go(q, r) { const f = (await import("./plain.cjs")).default; r.json({ v: f(2) }); }`,
+    { "plain.cjs": "module.exports = (n) => `${n * 2}-${require(\"node:path\").basename(\"/x/y\")}`;" }));
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.deepEqual(await S.json("/f/cj-ok/go"), { v: "4-y" }, "require of an allowed built-in still works");
+});
+
+test("a feature's database reaches only its own file: no ATTACH, DETACH or VACUUM INTO", async () => {
+  const secret = path.join(S.root, "data", "server.sqlite");
+  for (const [id, sql] of [
+    ["att", `ATTACH DATABASE '${secret}' AS s`],
+    ["att2", `attach '${secret}' as s`],
+    ["vac", `VACUUM INTO '${path.join(S.root, "copy.sqlite")}'`],
+  ]) {
+    const out = await tryIt(`db-${id}`, `ctx.db.exec(${JSON.stringify(sql)}); return "ran";`, { database: true });
+    assert.equal(out.ok, false, `${id} must be refused, got ${JSON.stringify(out)}`);
+    assert.match(out.err, /only its own file|not authorized/, `${id}: ${out.err}`);
+  }
+  await assert.rejects(fs.access(path.join(S.root, "copy.sqlite")), "no copy was written");
+  // Its own tables work.
+  const own = await tryIt("db-own", `ctx.db.exec("CREATE TABLE IF NOT EXISTS t (x)"); ctx.db.prepare("INSERT INTO t VALUES (?)").run(1); return ctx.db.prepare("SELECT count(*) AS n FROM t").get().n;`, { database: true });
+  assert.deepEqual(own, { ok: true, v: "1" });
+});
+
 test("a feature can't use the global fetch or WebSocket to reach hosts it didn't declare", async () => {
   const a = await tryIt("gfetch", `const r = await fetch("http://127.0.0.1:${S.port}/health"); return r.status;`);
   assert.equal(a.ok, false);

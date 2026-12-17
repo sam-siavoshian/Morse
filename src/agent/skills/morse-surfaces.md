@@ -132,7 +132,8 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
   - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy.
     Install scripts don't run, so use packages that work without a build step. List each
     dependency by registry version (`"zod": "^3.23.0"`): no git, URL, file or `npm:` alias
-    dependencies, no lockfile, no overrides.
+    dependencies, no lockfile, no overrides. Installing needs npm 12.1 or newer on the
+    computer (older npm runs git dependencies' scripts); otherwise ship `node_modules`.
   - The person sees every site, command, folder and package on the feature's card before
     it deploys, and the backend refuses anything they didn't allow. Folders are written
     plainly (`/Users/me/Movies`, no `..` or trailing `/`). A mod's preview can't

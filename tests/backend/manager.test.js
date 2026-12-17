@@ -228,3 +228,23 @@ test("grants: what the person allowed reaches the real server, and nothing beyon
   await mgr.refreshKeys();
   await assert.rejects(mgr.deployFeature(feature(["ffmpeg"])), /hasn't allowed/);
 });
+
+// Upgrading: a feature already deployed and using its sites keeps them (once),
+// instead of losing its network with nothing asking the person again.
+test("features already deployed before sites were granted keep their sites, once", async () => {
+  const { grants } = await import("../../src/keys/index.js");
+  const { paths } = await import("../../src/shared/paths.js");
+  await mgr.stop();
+  const dir = path.join(paths.backendFeatures, "old-feat");
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "feature.json"), JSON.stringify({ id: "old-feat", routes: [{ method: "GET", path: "/" }], permissions: { hosts: ["api.example.com"] } }));
+  await fs.writeFile(path.join(dir, "handler.js"), "export default async function (q, r) { r.json({ ok: true }); }");
+  await fs.rm(path.join(paths.backend, "hosts-granted-v1"), { force: true });
+  await mgr.ensureRunning({ mode: "process" });
+  assert.deepEqual((await grants.all())["old-feat"]?.hosts, ["api.example.com"], "kept the sites it already used");
+  await fs.access(path.join(paths.backend, "hosts-granted-v1"));
+  // Once: a feature that turns up later isn't given its sites this way.
+  await grants.dropFeature("old-feat");
+  await mgr.refreshKeys();
+  assert.equal((await grants.all())["old-feat"], undefined, "not again");
+});

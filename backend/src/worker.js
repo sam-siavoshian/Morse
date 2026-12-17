@@ -21,6 +21,32 @@ let id, dir, manifest, dbFile, routes;
 let mod = null;
 let db = null;
 
+// A feature's database reaches only its own file: no ATTACH (which would open
+// the server's database or another feature's) and no VACUUM INTO (which writes
+// a copy anywhere). Refused by SQLite's authorizer where Node has one, and by
+// the SQL text everywhere; defensive mode keeps the schema from being forged.
+const OTHER_FILES = /\battach\b|\bdetach\b|\bvacuum\b[\s\S]*\binto\b/i;
+export function guardDb(raw, C = {}) {
+  try { raw.enableDefensive?.(true); } catch {}
+  if (typeof raw.setAuthorizer === "function" && C.SQLITE_ATTACH != null) {
+    raw.setAuthorizer((action) => (action === C.SQLITE_ATTACH || action === C.SQLITE_DETACH ? C.SQLITE_DENY : C.SQLITE_OK));
+  }
+  const check = (sql) => {
+    if (OTHER_FILES.test(String(sql))) throw new Error("A feature's database can't ATTACH, DETACH or VACUUM INTO: it reaches only its own file.");
+  };
+  return new Proxy(raw, {
+    get(target, key) {
+      if (key === "exec") return (sql) => { check(sql); return target.exec(sql); };
+      if (key === "prepare") return (sql, ...rest) => { check(sql); return target.prepare(sql, ...rest); };
+      if (key === "setAuthorizer" || key === "enableDefensive" || key === "enableLoadExtension" || key === "loadExtension" || key === "deserialize") {
+        return () => { throw new Error(`A feature's database can't use ${String(key)}.`); };
+      }
+      const v = Reflect.get(target, key, target);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+}
+
 const pending = new Map(); // cid -> { resolve, reject }
 let cidSeq = 0;
 function call(op, args, transfer = []) {
@@ -87,7 +113,7 @@ async function load() {
     if (missing.length) throw new Error(`handler module does not export: ${[...new Set(missing)].join(", ")}`);
     if (manifest.database) {
       mkdirSync(path.dirname(dbFile), { recursive: true });
-      db = new sqlite.DatabaseSync(dbFile);
+      db = guardDb(new sqlite.DatabaseSync(dbFile), sqlite.constants);
       await migrate();
     }
     emit({ type: "ready" });

@@ -19,6 +19,14 @@ import { isSensitive, sensitiveRoots } from "./sensitive.js";
 
 const execFileAsync = promisify(execFile);
 const GRANTS_WAIT_MS = 15_000;
+/** "12.2.3" (or "v12.2.3-pre") at least [12, 1, 0]. */
+export function npmAtLeast(version, min) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version || ""));
+  if (!m) return false;
+  const v = m.slice(1, 4).map(Number);
+  for (let i = 0; i < 3; i++) { if (v[i] !== min[i]) return v[i] > min[i]; }
+  return true;
+}
 
 // A feature's packages come from the npm registry by version, and nothing else:
 // a git, URL, file or alias dependency is fetched by npm with its own install
@@ -335,6 +343,12 @@ export class Registry {
         // npm reads no settings but these: empty user and global files (not
         // the person's ~/.npmrc, which may hold their tokens), no npm_config_*
         // from the service's env, and nothing secret-looking in its env.
+        // npm before 12.1 runs a git dependency's scripts (fetched as a tarball, no git
+        // needed) even with --ignore-scripts (pacote's git fetcher): refuse to install with it.
+        const npmVersion = await execFileAsync(npmBin, ["--version"], { env: npmEnv(), timeout: 20_000 }).then((r) => String(r.stdout).trim(), () => "");
+        if (!npmAtLeast(npmVersion, [12, 1, 0])) {
+          throw new Error(`installing a feature's npm packages needs npm 12.1 or newer (this computer has ${npmVersion || "no npm"}); update npm, or ship the feature with its node_modules already in place`);
+        }
         const empty = [path.join(staging, ".morse-empty-npmrc"), path.join(staging, ".morse-empty-npmrc-global")];
         for (const f of empty) await fs.writeFile(f, "");
         // --git: a program that isn't there, so a git dependency anywhere in the

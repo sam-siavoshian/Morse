@@ -6,7 +6,11 @@
 #
 # The server is the same code as `node backend/server.js`; only the bind host
 # differs (0.0.0.0 inside the container, published on the host's 127.0.0.1).
-FROM node:22-alpine
+FROM node:24-alpine
+
+# npm 12.1+ is the first that honours --ignore-scripts for git dependencies
+# (registry.js refuses to install a feature's packages with an older npm).
+RUN npm install -g npm@12.2.3 && npm cache clean --force
 
 WORKDIR /app
 COPY server.js package.json ./
@@ -24,5 +28,5 @@ RUN mkdir -p /data/features /data/state && chown -R node:node /data
 USER node
 EXPOSE 8787
 
-# node:sqlite prints an ExperimentalWarning on Node 22; it is expected.
+# node:sqlite may print an ExperimentalWarning; it is expected.
 CMD ["node", "--disable-warning=ExperimentalWarning", "server.js"]

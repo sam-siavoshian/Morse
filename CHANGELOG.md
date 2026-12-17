@@ -22,6 +22,10 @@ version number with the date when you cut a release.
   program, uses a folder or downloads code packages says so on its card first,
   and can't do more than you allowed, even if it changes later. Packages come
   from the npm registry by version only.
+- **Features stay in their box.** A feature's code can no longer reach past
+  Morse's limits through Node's module loader, read the server's settings or
+  other files through `process`, or open other databases from its own. The
+  server's container now runs Node 24 with npm 12.
 
 ### Getting Morse
 

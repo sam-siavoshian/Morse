@@ -91,6 +91,18 @@ export function prepareLockDown() {
   const define = (obj, key, value) => {
     try { Object.defineProperty(obj, key, { value, writable: false, configurable: false, enumerable: false }); } catch {}
   };
+  // The module loader is the wall: once the hook above is in, feature code (a
+  // CommonJS file reaches it as module.constructor) can't add a hook that runs
+  // before it, or swap the functions that resolve and load a module.
+  define(module, "registerHooks", blocked("module.registerHooks"));
+  define(module, "register", blocked("module.register"));
+  for (const key of ["_load", "_resolveFilename", "_findPath", "_resolveLookupPaths", "_nodeModulePaths", "_initPaths", "runMain", "wrap", "_preloadModules", "createRequire", "syncBuiltinESMExports"]) {
+    if (key in module) { const v = module[key]; define(module, key, typeof v === "function" ? v : v); }
+  }
+  if (module._extensions) { Object.freeze(module._extensions); define(module, "_extensions", module._extensions); }
+  if (module.prototype) {
+    for (const key of ["require", "_compile", "load"]) { const v = module.prototype[key]; if (typeof v === "function") define(module.prototype, key, v); }
+  }
   define(globalThis, "fetch", blocked("the global fetch", "ctx.fetch (it reaches the hosts in permissions.hosts)"));
   define(globalThis, "WebSocket", blocked("WebSocket", "ctx.fetch"));
   define(globalThis, "EventSource", blocked("EventSource", "ctx.fetch"));
@@ -98,6 +110,11 @@ export function prepareLockDown() {
   define(process, "_linkedBinding", blocked("process._linkedBinding"));
   define(process, "dlopen", blocked("native add-ons"));
   define(process, "kill", blocked("process.kill"));
+  // The whole process's environment (the server's token and keys) and files anywhere:
+  define(process, "report", undefined);
+  define(process, "loadEnvFile", blocked("process.loadEnvFile"));
+  define(process, "execve", blocked("process.execve"));
+  define(process, "setSourceMapsEnabled", blocked("process.setSourceMapsEnabled"));
   const getBuiltin = process.getBuiltinModule?.bind(process);
   if (getBuiltin) {
     define(process, "getBuiltinModule", (id) => {

@@ -5,6 +5,8 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { createServer } from "../../backend/src/server.js";
 import { validateManifest } from "../../backend/src/manifest.js";
+import { npmAtLeast } from "../../backend/src/registry.js";
+import { execFileSync } from "node:child_process";
 
 async function startTestBackend() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-p5-backend-"));
@@ -268,6 +270,18 @@ test("packages: a bundle can't bring package-manager settings", async () => {
   }
 });
 
+test("npmAtLeast: npm 12.1 or newer", () => {
+  assert.equal(npmAtLeast("12.1.0", [12, 1, 0]), true);
+  assert.equal(npmAtLeast("12.2.3", [12, 1, 0]), true);
+  assert.equal(npmAtLeast("13.0.0", [12, 1, 0]), true);
+  assert.equal(npmAtLeast("v12.1.0", [12, 1, 0]), true);
+  for (const v of ["12.0.9", "11.6.2", "10.9.4", "", "garbage", "12"]) assert.equal(npmAtLeast(v, [12, 1, 0]), false, v);
+});
+
+// With npm older than 12.1 (git dependencies' scripts would run), Morse refuses to install
+// and says why; with npm 12.1+, it installs without running any scripts.
+const NPM_VERSION = (() => { try { return execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["--version"], { encoding: "utf8" }).trim(); } catch { return ""; } })();
+
 test("packages: a feature's npm install runs no install scripts", async () => {
   const b = await startTestBackend();
   try {
@@ -278,6 +292,11 @@ test("packages: a feature's npm install runs no install scripts", async () => {
         scripts: { preinstall: "node -e \"require('fs').writeFileSync('PWNED-pre','')\"", postinstall: "node -e \"require('fs').writeFileSync('PWNED-post','')\"" } }),
       "handler.js": "export default async function (req, res) { return res.json({ ok: true }); }",
     });
+    if (!npmAtLeast(NPM_VERSION, [12, 1, 0])) {
+      assert.notEqual(d.status, 200);
+      assert.match(JSON.stringify(d.body), /needs npm 12\.1 or newer/);
+      return;
+    }
     assert.equal(d.status, 200, JSON.stringify(d.body));
     const dir = path.join(b.dir, "features", "pkg-feat");
     await assert.rejects(fs.stat(path.join(dir, "PWNED-pre")));
