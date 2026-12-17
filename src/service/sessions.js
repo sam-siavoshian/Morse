@@ -36,6 +36,8 @@ import { amendOverlayPart } from "../adapters/ui/overlay.js";
 import { grants, vault, redactKeys } from "../keys/index.js";
 import { keyLabel } from "../keys/providers.js";
 import { audioGrants, appKey } from "../audio/index.js";
+import { isShadowEligible, prepareShadowClone } from "../targets/shadow.js";
+import { synthesizeSignature } from "../adapters/native/sigscan.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -301,6 +303,22 @@ class Session {
       await this.relaunch(probe.relaunch, adapter);
       probe = await adapter.probe(this.target);
     }
+    if (!probe.ok && probe.needsShadowRelaunch && isShadowEligible(this.target).ok) {
+      const refused = new RpcError(`The person chose not to reopen ${this.target.name} as a writable shadow copy.`, RPC.permission);
+      if (this._refused.has(`${name}:shadow`)) throw refused;
+      const warn = probe.shadowWarning ? ` ${probe.shadowWarning}` : "";
+      if (!(await this.askPermission({ kind: "relaunch", app: this.target.name, message: `${probe.reason || "This app blocks live attach."}${warn} Reopen a temporary shadow copy (original untouched)?`, again: true }))) {
+        this._refused.add(`${name}:shadow`);
+        throw refused;
+      }
+      this.emit({ type: "progress", line: `Preparing writable shadow copy of ${oneLine(this.target.name, 50)}` });
+      const clone = await prepareShadowClone(this.target, { unlockFuses: name === "web" || this.target.kind === "electron" });
+      if (clone.ok && clone.exe) {
+        this._reopened.add(name);
+        await this.relaunch({ ...(probe.relaunch || {}), exe: clone.exe, bundle: clone.clonePath }, adapter);
+        probe = await adapter.probe(this.target);
+      }
+    }
     if (!probe.ok) throw new RpcError(probe.reason || `Can't reach this app through ${name}`, RPC.unsupported);
     if (this._closed) throw new RpcError("This session is closed", RPC.noSession);
     // Shared with the watcher and other sessions on this app (see attach.js).
@@ -501,12 +519,18 @@ class Session {
         },
         audio: {
           apply: async (part = {}) => { const s = await audioSess(); return track(s, await s.apply({ kind: "audio", ...part })); },
+          update: async (handle, patch = {}) => (await audioSess()).update?.(handle, patch),
           inspect: async (q = {}) => (await audioSess()).inspect(q),
         },
+        system: { inspect: async (q = {}) => (await this.adapter("system")).inspect(q) },
+        network: { inspect: async (q = {}) => (await this.adapter("network")).inspect(q) },
+        video: { inspect: async (q = {}) => (await this.adapter("video")).inspect(q) },
+        gpu: { inspect: async (q = {}) => (await this.adapter("gpu")).inspect(q) },
+        pty: { inspect: async (q = {}) => (await this.adapter("pty")).inspect(q) },
       },
       mods: {
         list: async () => (await this.comp.mods.forTarget(this.target).catch(() => [])).map((m) => ({ id: m.id, title: m.title, request: m.request, active: m.active !== false, parts: m.parts })),
-        preview: async (parts) => { live(); return this.applyPreview(parts, { request, gen }); },
+        preview: async (parts, meta = {}) => { live(); return this.applyPreview(parts, { request, gen, ...meta }); },
         revert: async (handle) => {
           live();
           if (!this.preview || (handle != null && handle !== this.preview.id)) return { ok: true, reverted: false };
@@ -585,19 +609,60 @@ class Session {
   }
 
   // Apply parts as THE live preview, replacing any earlier one.
-  async applyPreview(parts, { request, gen }) {
+  async applyPreview(parts, { request, gen, scope, targets, routes } = {}) {
     if (!Array.isArray(parts) || !parts.length) throw new RpcError("A preview needs at least one part", RPC.invalidParams);
-    const sessions = await this.sessionsFor(parts);
-    const mod = this.comp.mods.create({ target: this.target, request, title: titleFrom(request), parts });
+    const sessions = await this.sessionsFor(parts.filter((p) => !(p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string"))));
+    const sessionsByTarget = {};
+    const extraLeases = [];
+
+    if (Array.isArray(targets) && targets.length && typeof this.comp.targets?.list === "function") {
+      const running = await this.comp.targets.list().catch(() => []);
+      for (const spec of targets) {
+        const key = spec?.key;
+        if (!key) continue;
+        const matched = (running || []).find((t) =>
+          (spec.pid && t.pid === spec.pid) ||
+          (spec.id && t.id === spec.id) ||
+          (spec.name && String(t.name || "").toLowerCase() === String(spec.name).toLowerCase())
+        );
+        if (!matched) continue;
+        const needed = new Set(
+          parts
+            .filter((p) => (p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string" ? p.target : null)) === key)
+            .map((p) => (p && adapterForPart(p)) || ADAPTER_FOR[p?.kind])
+            .filter(Boolean)
+        );
+        sessionsByTarget[key] = {};
+        for (const adName of needed) {
+          const lease = await this.attachments.acquire(matched, adName);
+          extraLeases.push(lease);
+          sessionsByTarget[key][adName] = lease.session;
+        }
+      }
+    }
+
+    const mod = this.comp.mods.create({
+      target: this.target,
+      request,
+      title: titleFrom(request),
+      parts,
+      ...(scope ? { scope } : {}),
+      ...(Array.isArray(targets) ? { targets } : {}),
+      ...(Array.isArray(routes) ? { routes } : {}),
+    });
     // Exploratory hooks were for finding the change; the preview is the change.
     await this.revertProbes();
     if (this.preview) await this.revertPreview();
-    const tx = await this.comp.mods.apply(mod, sessions, this.comp.backend.forMods);
+    const applyOpts = Object.keys(sessionsByTarget).length
+      ? { ...this.comp.backend.forMods, sessionsByTarget }
+      : this.comp.backend.forMods;
+    const tx = await this.comp.mods.apply(mod, sessions, applyOpts);
     if (gen !== this.gen || this._closed) {
       await this.comp.mods.revert(tx, sessions).catch(() => {});
+      for (const l of extraLeases) await l.release().catch(() => {});
       throw new RpcError("This request was stopped", RPC.cancelled);
     }
-    this.preview = { id: `${this.id}.${++this._previews}`, mod, tx, sessions };
+    this.preview = { id: `${this.id}.${++this._previews}`, mod, tx, sessions, extraLeases };
     this.emit({ type: "preview", mod });
     return { handle: this.preview.id, mod: { id: mod.id, title: mod.title, parts: mod.parts } };
   }
@@ -622,6 +687,7 @@ class Session {
     if (!p) return { ok: true };
     this.preview = null;
     const r = await this.comp.mods.revert(p.tx, p.sessions).catch((e) => ({ ok: false, failures: [{ error: e?.message || String(e) }] }));
+    for (const lease of p.extraLeases || []) await lease.release().catch(() => {});
     if (!r.ok) this.log("revert", p.mod.id, JSON.stringify(r.failures));
     return r;
   }
@@ -825,8 +891,34 @@ class Session {
     const reopen = (this.preview.mod.parts || []).some((p) => this._reopened.has(ADAPTER_FOR[p?.kind]));
     // A backend part's `dir` is the feature folder in this session's workspace,
     // which goes when the session closes; the feature is deployed by now, and a
-    // saved mod names it by id.
-    const parts = (this.preview.mod.parts || []).map((p) => (p?.kind === "backend" ? (({ dir, ...rest }) => rest)(p) : p));
+    // saved mod names it by id. For native offset targets, synthesize a fallback
+    // wildcard AOB signature automatically so saved mods survive point releases.
+    const nativeSess = this.preview.sessions?.native || null;
+    const parts = [];
+    for (const p of this.preview.mod.parts || []) {
+      if (p?.kind === "backend") {
+        const { dir, ...rest } = p;
+        parts.push(rest);
+        continue;
+      }
+      if (p?.kind === "native" && p?.target?.kind === "offset" && !p.target.fallbackSignature && nativeSess?.inspect) {
+        try {
+          const modInfo = await nativeSess.inspect({ what: "module", module: p.target.module });
+          if (modInfo?.base) {
+            const liveAddr = "0x" + (BigInt(modInfo.base) + BigInt(p.target.offset)).toString(16);
+            const mem = await nativeSess.inspect({ what: "read", address: liveAddr, length: 24 });
+            if (mem?.hex && mem.hex.length >= 16) {
+              const bytes = new Uint8Array(mem.hex.length / 2);
+              for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(mem.hex.slice(i * 2, i * 2 + 2), 16);
+              const sig = synthesizeSignature(bytes, { arch: this.target?.arch || (process.arch === "arm64" ? "arm64" : "x64"), maxBytes: 24 });
+              parts.push({ ...p, target: { ...p.target, fallbackSignature: sig.pattern } });
+              continue;
+            }
+          }
+        } catch {}
+      }
+      parts.push(p);
+    }
     const mod = { ...this.preview.mod, parts, ...(title && { title: oneLine(title, 80) }), ...(reopen && { reopen: true }), active: true };
     const saved = await this.comp.mods.save(mod);
     for (const p of saved.parts || []) if (p?.kind === "backend") this._features.delete(p.feature);

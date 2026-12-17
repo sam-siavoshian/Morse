@@ -136,7 +136,7 @@ export function createPartsLayer({
     Promise.resolve().then(() => onAdjust({ id: d.id, offset: d.offset }))
       .then(() => log("part moved", d.id), (e) => log("part move", d.id, e?.message || e));
   }
-  const keyOf = (p) => `${p.targetId || "?"}|${p.pid || "?"}`;
+  const keyOf = (p) => (p.windowId != null ? `${p.targetId || "?"}|${p.pid || "?"}|${p.windowId}` : `${p.targetId || "?"}|${p.pid || "?"}`);
 
   function windowFor(key) {
     let w = windows.get(key);
@@ -146,7 +146,7 @@ export function createPartsLayer({
       resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
       skipTaskbar: true, hasShadow: false, focusable: false, acceptFirstMouse: true,
     });
-    win.setAlwaysOnTop(true, platform === "darwin" ? "screen-saver" : "floating");
+    win.setAlwaysOnTop(true, platform === "linux" ? "floating" : "screen-saver");
     win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
     win.on("blur", () => { try { win.setFocusable?.(false); } catch {} });
     w = { win, ready: false, pending: null, ids: new Set() };

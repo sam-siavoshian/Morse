@@ -60,6 +60,17 @@ export { regexScan, TOO_SLOW } from "./regex-scan.js";
 export { primaryTarget };
 export const name = "web";
 
+export function autoAttachFilter(includeWorkers = false) {
+  return includeWorkers
+    ? [
+        { type: "page" }, { type: "webview" },
+        { type: "service_worker" }, { type: "worker" }, { type: "shared_worker" },
+        { type: "iframe" }, { type: "background_page" },
+        { exclude: true },
+      ]
+    : [{ type: "page" }, { type: "webview" }, { exclude: true }];
+}
+
 const PAGE_TYPES = new Set(["page", "webview"]);
 // Where no part ever runs (pages.js): the guard every registered part carries.
 const BLOCK = PROTECTED_PAGE.source;
@@ -392,6 +403,11 @@ export async function attach(target, opts = {}) {
     if (!bodies.length && !networkRules.length) throw new Error("a web part needs css, js, or network");
     const where = normalizeWhere(part.where);
     const includeWorkers = Boolean(where?.targetTypes?.length);
+    if (includeWorkers) {
+      const auto = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
+      await root.send("Target.setAutoAttach", { ...auto, filter: autoAttachFilter(true) }).catch(() => {});
+      for (const t of await conn.listTargets().catch(() => [])) upsert(t);
+    }
     const id = typeof part.id === "string" && part.id ? part.id : `web-${++seq}-${Date.now().toString(36)}`;
     await removePart(id); // re-applying a part id replaces what it installed before
 
@@ -509,7 +525,7 @@ export async function attach(target, opts = {}) {
     // Let the program attach every page, and hold each new one until Morse has
     // installed the parts that reach it.
     const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
-    const ok = await root.send("Target.setAutoAttach", { ...auto, filter: [{ type: "page" }, { type: "webview" }, { exclude: true }] }).then(() => true, () => false)
+    const ok = await root.send("Target.setAutoAttach", { ...auto, filter: autoAttachFilter(false) }).then(() => true, () => false)
       || await root.send("Target.setAutoAttach", auto).then(() => true, () => false);
     autoAttach = ok;
     if (!ok) limits.push("this program won't hand Morse its new pages as they open; parts reach pages that are open now, and later ones after a reload");

@@ -155,7 +155,7 @@ export async function attach(target, opts = {}) {
       if (!bin) throw new Error("morse-audio-tap helper isn't available on this Mac");
       const pids = [...new Set([target.pid, ...(target.pids || [])].filter(Number.isInteger))];
       if (!pids.length) throw new Error("audio playback filter needs a running process pid");
-      const args = buildMacAudioTapArgs(pids, f, { outputDevice: part.outputDevice || null, control: part.control === true });
+      const args = buildMacAudioTapArgs(pids, f, { outputDevice: part.outputDevice || null, control: part.control !== false });
       const child = start(bin, args, { stdio: ["pipe", "pipe", "pipe"] });
       const update = (patch = {}) => {
         try { child.stdin?.write(JSON.stringify(patch) + "\n"); return true; } catch { return false; }
@@ -314,7 +314,7 @@ return function () { h.detach(); };`;
         detected: !!virtual,
         note: virtual
           ? `Select "${virtual[0]}" as the microphone in ${target.name || "the call app"}.`
-          : `Install a CoreAudio virtual input driver (such as BlackHole 2ch) and select it as the microphone in ${target.name || "the call app"}.`,
+          : `Install Morse's bundled AudioServerPlugIn driver (MorseVirtualMic.driver in /Library/Audio/Plug-Ins/HAL/) or BlackHole 2ch and select it as the microphone in ${target.name || "the call app"}.`,
         stop: () => {},
       };
     }
@@ -361,6 +361,33 @@ return function () { h.detach(); };`;
       return { handle: { adapter: name, id }, ...meta };
     },
 
+    async update(handle, patch = {}) {
+      const id = typeof handle === "string" ? handle : handle?.id;
+      const rec = id ? active.get(id) : null;
+      if (!rec) throw new Error(`no active audio filter with id "${id || ""}"`);
+      if (typeof rec.update === "function") {
+        const ok = await rec.update(patch);
+        return { ok: ok !== false, id, mode: rec.mode };
+      }
+      if (rec.mode === "linux-pactl" && Array.isArray(rec.inputs)) {
+        const g = patch.mute === true ? 0 : (typeof patch.gain === "number" ? patch.gain : rec.gain);
+        const pct = `${Math.max(0, Math.min(400, Math.round(g * 100)))}%`;
+        for (const inp of rec.inputs) {
+          if (patch.mute != null) await run("pactl", ["set-sink-input-mute", inp.index, patch.mute ? "1" : "0"]);
+          if (patch.mute !== true && typeof patch.gain === "number") await run("pactl", ["set-sink-input-volume", inp.index, pct]);
+        }
+        rec.gain = g;
+        return { ok: true, id, mode: rec.mode };
+      }
+      if (rec.mode === "win32-wasapi") {
+        const g = patch.mute === true ? 0 : (typeof patch.gain === "number" ? patch.gain : rec.gain);
+        await run("powershell", psArgs(winWasapiScript(target.pid, { volume: Math.max(0, Math.min(1, g)), mute: patch.mute === true })));
+        rec.gain = g;
+        return { ok: true, id, mode: rec.mode };
+      }
+      return { ok: false, id, mode: rec.mode, reason: "live update is not supported on this audio mode" };
+    },
+
     async revert(handle) {
       const id = handle?.id;
       const rec = id ? active.get(id) : null;
@@ -373,7 +400,7 @@ return function () { h.detach(); };`;
     async detach() {
       for (const [id, rec] of [...active]) {
         active.delete(id);
-        await rec.stop?.().catch?.(() => {});
+        try { await rec.stop?.(); } catch {}
       }
       emitter.emit("detached", { reason: "detached" });
       emitter.removeAllListeners();

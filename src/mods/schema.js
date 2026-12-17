@@ -21,13 +21,18 @@ import { validateNativePart } from "../adapters/native/schema.js";
 import { validateOverlayPart } from "../adapters/ui/overlay.js";
 import { validateOsPart } from "../adapters/os/schema.js";
 import { validateAudioPart } from "../audio/filter.js";
+import { validateSystemPart } from "../adapters/system/index.js";
+import { validatePtyPart } from "../adapters/pty/index.js";
+import { validateNetworkPart } from "../adapters/network/index.js";
+import { validateVideoPart } from "../adapters/video/index.js";
+import { validateGpuPart } from "../adapters/gpu/index.js";
 
 // Ids become file names in the store; keep them to a safe alphabet.
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 import { ACTION_KINDS as UI_ACTIONS } from "../adapters/ui/ax.js";
 
 export const MOD_VERSION = 2;
-export const PART_KINDS = ["web", "native", "ui", "backend", "os", "audio"];
+export const PART_KINDS = ["web", "native", "ui", "backend", "os", "audio", "system", "pty", "network", "video", "gpu"];
 
 // The runtime "program" capability a web part may declare to let a SAVED
 // feature's own code act on the program's tabs through Morse at runtime
@@ -154,6 +159,11 @@ export function validatePart(part) {
   }
   if (part.kind === "os") return { ...validateOsPart(part), adapter: "os" };
   if (part.kind === "audio") return { ...validateAudioPart(part), adapter: "audio" };
+  if (part.kind === "system") return { ...validateSystemPart(part), adapter: "system" };
+  if (part.kind === "pty") return { ...validatePtyPart(part), adapter: "pty" };
+  if (part.kind === "network") return { ...validateNetworkPart(part), adapter: "network" };
+  if (part.kind === "video") return { ...validateVideoPart(part), adapter: "video" };
+  if (part.kind === "gpu") return { ...validateGpuPart(part), adapter: "gpu" };
   if (part.kind === "backend") {
     const ok = typeof part.feature === "string" && ID_PATTERN.test(part.feature);
     return { ok, errors: ok ? [] : ["backend part needs a feature id (letters, digits, '.', '_' or '-')"], adapter: "backend" };
@@ -168,5 +178,10 @@ export function adapterForPart(part) {
   if (part.kind === "ui") return "ui";
   if (part.kind === "os") return "os";
   if (part.kind === "audio") return "audio";
+  if (part.kind === "system") return "system";
+  if (part.kind === "pty") return "pty";
+  if (part.kind === "network") return "network";
+  if (part.kind === "video") return "video";
+  if (part.kind === "gpu") return "gpu";
   return null; // backend parts aren't applied through an adapter session
 }

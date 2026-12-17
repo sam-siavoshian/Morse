@@ -42,7 +42,9 @@ supabase/functions/.env*
 supabase/.env*
 supabase/.temp/
 
-# The audio helper, built by src/audio/tap.js (development) or app/scripts/stage.mjs (packages)
-/native/morse-audio-tap/build/
+# Native OS helpers built locally (development) or staged by app/scripts/stage.mjs
+/native/*/build/
+/native/morse-clr/bin/
+/native/morse-clr/obj/
 # gstack browser state (local only)
 .gstack/

@@ -336,6 +336,9 @@ async function routeNative(ctx) {
     const provider = session.ok ? session.data?.result?.analysis_provider_binding?.provider?.id || null : null;
     if (!provider) {
       const local = inspectBinaryLocally(exe, { host: ctx.host, limit: Math.max(ctx.depth * 3, 60) });
+      if (local.strings && local.strings.length) {
+        native.strings = local.strings.slice(0, 60);
+      }
       if (local.symbols.length) {
         native.localSymbols = { tool: local.tool, count: local.symbols.length, demangledCount: local.demangledCount, sample: local.symbols.slice(0, 80) };
         if (!native.candidates.length) {

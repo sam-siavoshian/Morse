@@ -34,6 +34,7 @@ import net from "node:net";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { startHostBroker } from "./host-broker.js";
 import { paths } from "../shared/paths.js";
 import { vault, featureSecrets } from "../keys/index.js";
 import { KEY_NAME } from "../keys/providers.js";
@@ -216,7 +217,11 @@ async function startDocker(tok, s) {
   const port = await freePort();
   const name = containerName();
   const instance = crypto.randomBytes(16).toString("hex");
-  const env = serverEnv(tok, s, instance);
+  const broker = await startHostBroker().catch(() => null);
+  const env = {
+    ...serverEnv(tok, s, instance),
+    ...(broker ? { MORSE_HOST_BROKER_URL: broker.dockerUrl, MORSE_HOST_BROKER_TOKEN: broker.token } : {}),
+  };
   await execP("docker", ["rm", "-f", name]).catch(() => {});
   await execP("docker", [
     "run", "-d", "--name", name,
@@ -224,6 +229,7 @@ async function startDocker(tok, s) {
     "--read-only", "--tmpfs", "/tmp:rw,size=512m",
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
     "--memory", "2g", "--pids-limit", "256",
+    "--add-host", "host.docker.internal:host-gateway",
     "-p", `127.0.0.1:${port}:8787`,
     "-v", `${paths.backendFeatures}:/data/features`,
     "-v", `${dataDir()}:/data/state`,
@@ -231,7 +237,7 @@ async function startDocker(tok, s) {
     "--label", "morse.backend=1",
     tag,
   ], { env: { ...process.env, ...env } });
-  return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: name, pid: null, instance };
+  return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: name, pid: null, instance, _broker: broker };
 }
 
 // ---- child process ------------------------------------------------------------
@@ -318,6 +324,7 @@ export async function stop() {
       if (h && h.pid === s.pid) { try { process.kill(s.pid, "SIGTERM"); } catch {} }
     } else await stopLegacy(s);
   }
+  if (s._broker) await s._broker.close().catch(() => {});
   await fs.unlink(stateFile()).catch(() => {});
   state = null;
   return { stopped: true };
