@@ -86,6 +86,16 @@ test("a feature's database reaches only its own file: no ATTACH, DETACH or VACUU
     assert.match(out.err, /only its own file|not authorized/, `${id}: ${out.err}`);
   }
   await assert.rejects(fs.access(path.join(S.root, "copy.sqlite")), "no copy was written");
+  // The database class itself is out of reach: by the constructor, the prototype or a statement.
+  for (const [id, body] of [
+    ["ctor", `const D = ctx.db.constructor; return new D(${JSON.stringify(secret)}).prepare("select 1").get();`],
+    ["proto", `const D = Object.getPrototypeOf(ctx.db).constructor; return new D(${JSON.stringify(secret)});`],
+    ["stmt", `const S2 = ctx.db.prepare("select 1").constructor; return new S2();`],
+    ["add", `ctx.db.exec2 = 1; ctx.db.exec = () => 1; return ctx.db.exec("ATTACH 'x' AS y");`],
+  ]) {
+    const out = await tryIt(`db-${id}`, body, { database: true });
+    assert.equal(out.ok, false, `${id} must fail, got ${JSON.stringify(out)}`);
+  }
   // Its own tables work.
   const own = await tryIt("db-own", `ctx.db.exec("CREATE TABLE IF NOT EXISTS t (x)"); ctx.db.prepare("INSERT INTO t VALUES (?)").run(1); return ctx.db.prepare("SELECT count(*) AS n FROM t").get().n;`, { database: true });
   assert.deepEqual(own, { ok: true, v: "1" });
