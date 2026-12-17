@@ -48,6 +48,26 @@ function packageErrors(files) {
   return errors;
 }
 
+/** packageErrors on the files as written to the staging folder, plus any package settings or lockfile there under any spelling. */
+async function stagedPackageErrors(staging) {
+  const errors = [];
+  const walk = async (dir, rel = "") => {
+    for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      const low = e.name.toLowerCase();
+      if (e.isSymbolicLink()) { errors.push(`"${r}" is a link`); continue; }
+      if (e.isDirectory()) { if (!(rel === "" && low === "node_modules")) await walk(path.join(dir, e.name), r); continue; }
+      if (PM_CONFIG.has(low)) errors.push(`"${r}" is package-manager settings, which a feature can't bring`);
+      if (rel === "" && LOCKFILES.has(low)) errors.push(`leave out "${r}"`);
+    }
+  };
+  await walk(staging);
+  let text = null;
+  try { text = await fs.readFile(path.join(staging, "package.json"), "utf8"); } catch {}
+  if (text != null) errors.push(...packageErrors({ "package.json": text }));
+  return errors;
+}
+
 // Files that change what a package manager runs or where it downloads from.
 const PM_CONFIG = new Set([".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmrc", ".pnpmfile.cjs", "bunfig.toml"]);
 // The env npm installs with: the service's own, minus npm settings and secrets.
@@ -227,7 +247,10 @@ export class Registry {
     for (const rel of Object.keys(files)) {
       const norm = safeRel(rel);
       if (norm && norm !== rel) { errors.push(`file path "${rel}" must be written plainly, as "${norm}"`); continue; }
-      const key = norm ? norm.normalize("NFC").toLowerCase() : null;
+      // Plain ASCII names only: the disk's own idea of "the same name" (case,
+      // Unicode folding and normalisation) then matches this check exactly.
+      if (norm && !/^[A-Za-z0-9._@+/-]+$/.test(norm)) { errors.push(`file path "${rel}" must use only letters, digits and . _ - @ + /`); continue; }
+      const key = norm ? norm.toLowerCase() : null;
       if (key && seen.has(key)) errors.push(`"${rel}" and "${seen.get(key)}" are the same file`);
       else if (key) seen.set(key, rel);
     }
@@ -261,6 +284,11 @@ export class Registry {
         const dest = path.join(staging, ...safeRel(rel).split("/"));
         await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.writeFile(dest, fileBytes(content));
+      }
+      // What npm will read is what's on disk now: checked again from there.
+      if (v.manifest.permissions.capabilities.includes("packages")) {
+        const onDisk = await stagedPackageErrors(staging);
+        if (onDisk.length) throw new Error(onDisk.join("; "));
       }
       // If the feature declares the "packages" capability and ships a package.json
       // without pre-bundled node_modules, install its local dependencies into staging.

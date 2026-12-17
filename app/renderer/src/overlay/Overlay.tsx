@@ -96,7 +96,8 @@ function Body({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     case "bar": return <Bar s={s} dispatch={dispatch} />;
     case "working": return <Working s={s} />;
     case "question": return <Question s={s} dispatch={dispatch} />;
-    case "permission": return <PermissionAsk s={s} dispatch={dispatch} />;
+    // Keyed by the request: each one starts fresh, nothing (like "read to the end") carries over.
+    case "permission": return <PermissionAsk key={s.permission?.id ?? "permission"} s={s} dispatch={dispatch} />;
     case "preview": return <PreviewReady s={s} dispatch={dispatch} />;
     case "error": return <Failed s={s} dispatch={dispatch} />;
     case "mods": return <Mods s={s} dispatch={dispatch} />;
@@ -582,14 +583,14 @@ const ASK: Record<string, { title: (p: Permission, app: string) => string; why: 
  */
 function useReadToEnd() {
   const [el, setEl] = useState<HTMLDivElement | null>(null);
-  const [read, setRead] = useState(true);
+  const [read, setRead] = useState(false); // not until measured
   const check = useCallback(() => {
-    if (!el) return setRead(true);
+    if (!el) return;
     const ended = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
     setRead((was) => was || ended); // once read, scrolling back up doesn't take it away
   }, [el]);
   useEffect(() => {
-    if (!el) return;
+    if (!el) { setRead(true); return; } // no box on this card: nothing hidden
     setRead(el.scrollHeight - el.clientHeight <= 2);
     const ro = new ResizeObserver(check);
     ro.observe(el);

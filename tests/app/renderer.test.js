@@ -370,8 +370,14 @@ test("overlay: working, a question, a permission, the live change, an error, and
     assert.ok(await allowLong.isDisabled(), "Allow waits while part of the command is out of sight");
     await o.p.getByLabel("All of it: scroll to read").evaluate((el) => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); });
     await o.p.waitForFunction(() => ![...document.querySelectorAll("button")].find((b) => /^Allow/.test(b.textContent || ""))?.disabled);
+    // A second long request replacing the first starts unread again: nothing carries over.
+    await o.event({ type: "permission", id: "h4", permission: { kind: "host", action: "run", command: long.replace(/step/g, "next"), cwd: "/tmp" } });
+    await o.p.getByText("echo next-0").waitFor();
+    assert.ok(await o.p.getByRole("button", { name: /^Allow/ }).isDisabled(), "a new request is read afresh");
+    await o.p.getByLabel("All of it: scroll to read").evaluate((el) => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); });
+    await o.p.waitForFunction(() => ![...document.querySelectorAll("button")].find((b) => /^Allow/.test(b.textContent || ""))?.disabled);
     await allowLong.click();
-    assert.deepEqual(await o.last("morse:answer"), { id: "h3", grant: true });
+    assert.deepEqual(await o.last("morse:answer"), { id: "h4", grant: true });
     // A file outside Morse's folder.
     await o.event({ type: "permission", id: "h2", permission: { kind: "host", action: "write", path: "/Users/x/notes.txt" } });
     await o.p.getByText("Let Morse change this file?").waitFor();

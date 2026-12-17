@@ -389,10 +389,11 @@ test("bundles: each file by one plain spelling; two names for one file are refus
       "node_modules/.keep": "",
     };
     const bad = JSON.stringify({ name: "dup-feat", version: "1.0.0", dependencies: { x: "github:attacker/x" } });
-    for (const extra of [{ "./package.json": bad }, { "PACKAGE.JSON": bad }, { "a//b.js": "" }, { "sub/./x.js": "" }]) {
+    for (const extra of [{ "./package.json": bad }, { "PACKAGE.JSON": bad }, { "a//b.js": "" }, { "sub/./x.js": "" },
+      { "pac\u212Aage.json": bad }, { "pa\u017Fkage.json": bad }, { "caf\u00e9.js": "" }]) {
       const r = await b.deploy("dup-feat", { ...base, ...extra });
       assert.notEqual(r.status, 200, Object.keys(extra)[0]);
-      assert.match(r.body.errors.join("\n"), /written plainly|are the same file/, Object.keys(extra)[0]);
+      assert.match(r.body.errors.join("\n"), /written plainly|are the same file|only letters, digits/, Object.keys(extra)[0]);
     }
     assert.equal((await b.deploy("dup-feat", base)).status, 200);
   } finally {
