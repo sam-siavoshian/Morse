@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-setup-retry"
+description = "Enables the setup_retry command without any pre-configured scope."
+commands.allow = ["setup_retry"]
+
+[[permission]]
+identifier = "deny-setup-retry"
+description = "Denies the setup_retry command without any pre-configured scope."
+commands.deny = ["setup_retry"]

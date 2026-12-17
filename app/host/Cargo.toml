@@ -1,0 +1,81 @@
+# The native host: the binary a person runs (docs/dev/native-host.md).
+[package]
+name = "morse-host"
+version = "0.0.0"            # the app's version is app/package.json's (tauri.conf.json)
+edition = "2021"
+rust-version = "1.92"
+publish = false
+
+[[bin]]
+name = "morse-host"
+path = "src/main.rs"
+
+[features]
+# The screenshot harness's win.eval / win.capture / win.input. Never in a
+# release build: app/scripts builds releases without it, and the methods are
+# compiled out entirely, so a release binary can't run code in its pages on
+# request. Even when built in, they answer only with MORSE_SHOTS=1.
+shots = []
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", default-features = false, features = [] }
+
+[dependencies]
+# Only the parts of Tauri Morse uses: the web view, the tray, transparent
+# windows on macOS. No asset compression (there are no embedded assets), no
+# runtime ACL changes (dynamic-acl).
+tauri = { version = "2.13.1", default-features = false, features = ["wry", "common-controls-v6", "x11", "macos-private-api", "tray-icon"] }
+tauri-plugin-global-shortcut = "2.4.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+base64 = "0.22"
+url = "2"
+http = "1"
+flate2 = "1"
+tokio = { version = "1", default-features = false, features = ["time", "sync", "rt", "macros", "signal"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "zip"] }
+tar = { version = "0.4", default-features = false }
+lzma-rs = "0.3"
+libc = "0.2"
+objc2 = "0.6"
+block2 = "0.6"
+# Their default features are every class in the framework; unused ones cost
+# compile time only.
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-service-management = "0.3"
+objc2-user-notifications = "0.3"
+objc2-web-kit = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tauri-winrt-notification = "0.8"
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_UI_Shell_Common"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "zip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tar = { version = "0.4", default-features = false }
+lzma-rs = "0.3"
+gtk = "0.19"
+notify-rust = "4"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+# Unit tests and dev builds stay quick.
+[profile.dev]
+debug = 1

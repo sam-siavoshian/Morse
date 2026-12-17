@@ -1,0 +1,24 @@
+{
+  "version": "24.24.0",
+  "team": "HX7739G8FX",
+  "files": {
+    "darwin-arm64": {
+      "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.xz",
+      "sha256": "b44dda7ea8b483f634fc68905757ce3f75f20a52467d748a12dfc364eb605960",
+      "cdhash": "45134319e050f231c1a1f616bb713b5febd65e70"
+    },
+    "darwin-x64": {
+      "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-x64.tar.xz",
+      "sha256": "9f749d88dc6e897408052afabe47634f9543b3f79a1e019324cbc8adba4c4862",
+      "cdhash": "cdef7086af0af3954a32dfd220cccdcb6b178f47"
+    },
+    "win32-x64": {
+      "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip",
+      "sha256": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
+    },
+    "linux-x64": {
+      "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz",
+      "sha256": "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "setup",
+  "description": "The first-run window that shows the Node.js download: its progress, and Try again.",
+  "local": true,
+  "windows": ["setup"],
+  "permissions": ["allow-setup-state", "allow-setup-retry"]
+}

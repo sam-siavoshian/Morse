@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-morse-ipc"
+description = "Enables the morse_ipc command without any pre-configured scope."
+commands.allow = ["morse_ipc"]
+
+[[permission]]
+identifier = "deny-morse-ipc"
+description = "Denies the morse_ipc command without any pre-configured scope."
+commands.deny = ["morse_ipc"]
