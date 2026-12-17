@@ -323,8 +323,9 @@ function nativeCodeHandlers(deps, { need, required }) {
       if (command.length > MAX_COMMAND || command.split("\n").length > MAX_COMMAND_LINES) throw new ToolError(`That command is too long for the person to read (at most ${MAX_COMMAND} characters and ${MAX_COMMAND_LINES} lines). Split it into shorter commands.`);
       if (HIDDEN_CHARS.test(command)) throw new ToolError("That command has invisible or control characters, which the person couldn't see on the card. Write it in plain characters.");
       // Blank lines can push the part that matters out of sight on the card.
-      // Only plain spaces, tabs and newlines: other spaces can draw a line that looks empty.
-      if (/[^\S \t\n]/.test(command)) throw new ToolError("That command has unusual spaces in it, which the person couldn't see on the card. Use plain spaces.");
+      // Only what draws something (letters, marks, digits, punctuation, symbols) and plain
+      // spaces, tabs and newlines; and none of the glyphs that draw nothing (U+2800 and the like).
+      if (!VISIBLE_TEXT.test(command) || BLANK_GLYPHS.test(command)) throw new ToolError("That command has unusual spaces or blank-looking characters in it, which the person couldn't see on the card. Use plain characters.");
       if (/^\s*\n|\n\s*$|\n\s*\n\s*\n/.test(command)) throw new ToolError("That command has blank lines at its start or end, or several in a row. Write it without them.");
       const cwd = args.cwd ? commandDir(deps, args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : os.homedir());
       const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));
@@ -475,6 +476,8 @@ const SAFE_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR(_FO
 const MAX_COMMAND = 2000, MAX_COMMAND_LINES = 30, MAX_ENV = 8, MAX_ENV_VALUE = 256;
 // Control characters (but tab and newline), bidi controls, zero-width and other invisible marks.
 const HIDDEN_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/;
+const VISIBLE_TEXT = /^[\p{L}\p{M}\p{N}\p{P}\p{S} \t\n]*$/u;
+const BLANK_GLYPHS = /[\u2800\u3164\u115f\u1160\uffa0\u17b4\u17b5\u180e\u034f\u{1d159}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}]/u;
 // A setting's value: words, never a path to a file (TZ=/some/file, LC_ALL=../x).
 const SAFE_ENV_VALUE = /^(?!\/)(?!.*\.\.)[\w.@:+,=\/-]*$/;
 function commandEnv(env) {

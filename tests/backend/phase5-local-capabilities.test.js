@@ -368,7 +368,7 @@ test("packages: only registry versions; no git, URL, file or alias dependencies,
     });
     for (const spec of ["github:attacker/x", "attacker/x", "git+ssh://git@github.com/a/b.git", "https://evil.example/x.tgz", "file:../x", "link:../x", "npm:other@1", "",
       ".inner", "..", "...", ".x", "x.tgz", "1.2.3.tgz", "../x", "~/x", "next", "beta", "1.2.3.4", "> =1",
-      "1.0.0-a.tgz", "1.0.0-a.tar", "1.0.0-x.TGZ", "^1.0.0-pkg.tar"]) {
+      "1.0.0-a.tgz", "1.0.0-a.tar", "1.0.0-x.TGZ", "^1.0.0-pkg.tar", "1.0.0-a.tarxgz", "1.0.0-a.tar-gz"]) {
       const r = await deploy({ dependencies: { x: spec } });
       assert.notEqual(r.status, 200, spec);
       assert.match(JSON.stringify(r.body), /isn't a version from the npm registry/, spec);

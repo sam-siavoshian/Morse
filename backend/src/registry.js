@@ -32,7 +32,8 @@ function registrySpec(spec) {
   if (typeof spec !== "string" || spec.length > 128) return false;
   const s = spec.trim();
   // npm reads anything ending like an archive as a file to unpack ("1.0.0-a.tgz").
-  if (/\.(?:tgz|tar|tar\.gz|tar\.bz2|tar\.xz|zip)$/i.test(s) || /[\/:\\]/.test(s) || s.startsWith(".") || s.startsWith("~/")) return false;
+  // Both ours and npm's own test (npm-package-arg: /[.](?:tgz|tar.gz|tar)$/i, "." there matching anything).
+  if (/\.(?:tgz|tar|tar\.gz|tar\.bz2|tar\.xz|zip)$/i.test(s) || /[.](?:tgz|tar.gz|tar)$/i.test(s) || /[\/:\\]/.test(s) || s.startsWith(".") || s.startsWith("~/")) return false;
   if (s === "latest" || s === "*" || s === "") return s !== "";
   return s.split("||").every((alt) => {
     const parts = alt.trim().split(/\s+/).filter(Boolean);
