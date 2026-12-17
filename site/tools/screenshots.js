@@ -7,7 +7,8 @@
 //
 // Needs Playwright (require("playwright")) and its Chromium; WebKit for
 // --webkit. If WebKit is installed somewhere else than Chromium, pass its
-// launcher with --webkit-path <.../webkit-NNNN/pw_run.sh>.
+// launcher with --webkit-path <.../webkit-NNNN/pw_run.sh>; for a Chromium
+// other than the one this Playwright expects, --chromium-path <binary>.
 
 import { createRequire } from "node:module";
 import http from "node:http";
@@ -24,7 +25,7 @@ const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args
 const OUT = path.resolve(opt("--out", path.join(root, "docs", "screenshots", "site")));
 const SCALE = Number(opt("--scale", 2));
 
-const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript; charset=utf-8", ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".xml": "application/xml", ".txt": "text/plain" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript; charset=utf-8", ".webp": "image/webp", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".xml": "application/xml", ".txt": "text/plain" };
 
 export function serve(dir) {
   const server = http.createServer(async (req, res) => {
@@ -53,7 +54,7 @@ async function main() {
   const name = p => (p.path === "/" ? "home" : p.path.slice(1));
   const problems = [];
 
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(opt("--chromium-path") ? { executablePath: opt("--chromium-path") } : {});
   for (const width of [1440, 390]) {
     for (const theme of ["light", "dark"]) {
       const ctx = await browser.newContext({ viewport: { width, height: width > 600 ? 900 : 844 }, deviceScaleFactor: SCALE, colorScheme: theme, isMobile: width < 600, hasTouch: width < 600 });

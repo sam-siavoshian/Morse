@@ -3,18 +3,20 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { promises as fs, existsSync, statSync } from "node:fs";
+import { promises as fs, existsSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { build, INSTALL_SCRIPTS } from "../../site/build.js";
+import { build, INSTALL_SCRIPTS, OVERLAY_FILES } from "../../site/build.js";
 import { SITE, PRICING, INSTALL, AGENT_PROMPT } from "../../site/config.js";
 import { renderMarkdown } from "../../site/markdown.js";
 import { CREDIT_USD, PACKS, PLANS, STARTER_CREDITS } from "../../src/billing/plans.js";
 import { pathToFileURL } from "node:url";
 import IDEAS from "../../src/shared/ideas.json" with { type: "json" };
 import { KINDS, ideaGroups, BAR_IDEAS } from "../../site/ideas.js";
-import { createScene } from "../../site/assets/scenes.js";
-import { finalState, overlayScene } from "../../site/pages.js";
+import { DEMOS, demoData, demoFrame } from "../../site/pages.js";
+import { osIcon, OS_ICONS } from "../../site/os.js";
+import { DEFAULT_MODEL, modelList } from "../../src/agent/models.js";
+import vm from "node:vm";
 import { TIMING as SITE_TIMING, typingAt, sequence } from "../../site/assets/ideas.js";
 
 let out;
@@ -82,7 +84,8 @@ test("every internal link and picture resolves", () => {
       assert.ok(resolve(ref), `${p} links to ${ref}, which is not built`);
       const hash = ref.split("#")[1];
       if (hash) {
-        const target = ref.split("#")[0] === "/" ? html["index.html"] : html[p];
+        const file = ref.split("#")[0];
+        const target = file === "/" ? html["index.html"] : file === "" ? html[p] : readFileSync(path.join(out, decodeURIComponent(file.split("?")[0])), "utf8");
         assert.match(target, new RegExp(`id="${hash}"`), `${p} links to ${ref}, which has no #${hash}`);
       }
     }
@@ -382,7 +385,7 @@ test("the typing is hidden from screen readers, runs only on the home page, and 
   assert.match(hero, /<div class="ideas-bar" data-ideas-bar aria-hidden="true">/);
   assert.match(hero, /<figcaption class="visually-hidden">[^<]+<\/figcaption>/, "a fixed label instead of the letters");
   assert.match(home(), /<script type="module" src="\/assets\/ideas\.js\?v=[0-9a-f]{10}"><\/script>/);
-  for (const p of PAGES.filter(p => p !== "index.html")) assert.doesNotMatch(html[p], /ideas\.js|scenes\.js/, p);
+  for (const p of PAGES.filter(p => p !== "index.html")) assert.doesNotMatch(html[p], /ideas\.js|\/demo\//, p);
   const js = await fs.readFile(path.join(out, "assets", "ideas.js"), "utf8");
   assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
   assert.match(js, /IntersectionObserver/);
@@ -393,147 +396,211 @@ test("the typing is hidden from screen readers, runs only on the home page, and 
   assert.match(css, /\.ideas-box \{[^}]*height: calc\(/, "the box has a fixed height, so the page doesn't move as it types");
 });
 
-// The demos: looping scenes, each with one line under it.
+// The demos: the Morse app's own overlay, each in a frame of its own, with
+// site/assets/demo.js standing in for Morse's service.
 
 const DEMO_IDS = ["zoom", "messages", "undertale", "ghostty", "spotify"];
-const demoOf = id => /<figure class="demo" id="demo-[^"]+">[\s\S]*?<\/figure>/g;
+const demoOf = () => /<figure class="demo" id="demo-[^"]+">[\s\S]*?<\/figure>/g;
 
-test("each demo is a scene screen readers skip, with a caption they read", () => {
+test("each demo is the Morse overlay in a frame, with its app's icon and a caption screen readers read", () => {
   const figures = [...home().matchAll(demoOf())].map(m => m[0]);
   assert.deepEqual(figures.map(f => /id="demo-([^"]+)"/.exec(f)[1]), DEMO_IDS);
-  for (const f of figures) {
-    assert.match(f, /<div class="scene scene-[a-z]+" data-scene data-steps="(\d+,)+\d+" aria-hidden="true">/);
+  for (const [i, f] of figures.entries()) {
+    const id = DEMO_IDS[i];
+    assert.match(f, new RegExp(`<iframe class="demo-frame" src="/demo/${id}\\.html" title="Morse in [^"]+\\. Try it: [^"]+" loading="lazy"></iframe>`));
     assert.match(f, /<span class="demo-caption">[^<]{10,}<\/span>/);
     assert.match(f, /<span class="visually-hidden">[^<]{20,}<\/span>/, "what happens, in words");
+    assert.match(f, new RegExp(`<img class="demo-icon" src="/assets/img/apps/[a-z]+-lg\\.webp"`), "the app's real icon");
   }
   assert.match(home(), /Zoom thinks I speak Japanese\./);
   assert.match(home(), /iMessage translated the bubble\./);
-  assert.match(home(), /<script type="module" src="\/assets\/scenes\.js\?v=[0-9a-f]{10}"><\/script>/);
   for (const m of home().matchAll(/<img class="(?:app|demo)-icon"[^>]* src="([^"]+)"|<img class="(?:app|demo)-icon" src="([^"]+)"/g)) assert.ok(existsSync(path.join(out, m[1] || m[2])), m[1] || m[2]);
-  assert.equal([...home().matchAll(/<img class="demo-icon" src="\/assets\/img\/apps\/[a-z]+-lg\.webp"/g)].length, DEMO_IDS.length, "each demo shows its app's real icon");
+  assert.doesNotMatch(home(), /scenes\.js|data-scene/, "the drawn scenes are gone");
 });
 
-test("each demo plays the overlay's real states, with time to type the request", () => {
-  const d = { app: "Zoom", icon: "zoom", request: "Make it so", making: "Making it", steps: ["One", "Two", "Three"], title: "It", blurb: "Done.", parts: [["app", "In Zoom", "Here."], ["data", "Saved data", "There."]] };
-  const { html, steps } = overlayScene(d);
-  const t = steps.split(",").map(Number);
-  assert.equal(t.length, 3 + d.steps.length, "empty bar, typed, one step per line, Try it");
-  assert.ok(t[1] >= d.request.length * 42, "the typing finishes before Building");
-  assert.match(html, /data-at="0-1"/);
-  assert.match(html, new RegExp(`class="ob-panel ob-work" data-at="2-${1 + d.steps.length}"`));
-  assert.match(html, new RegExp(`class="ob-panel ob-done" data-at="${2 + d.steps.length}"`));
-  assert.equal([...html.matchAll(/<li data-at="(\d+)"><span class="ob-mark">/g)].map(m => Number(m[1])).join(), "3,4,5", "a line checks off each step");
-  // Text from the demo's data is escaped.
-  const evil = overlayScene({ ...d, request: '<img src=x onerror=alert(1)>"', title: "<b>x</b>" }).html;
-  assert.doesNotMatch(evil, /<img src=x|<b>x<\/b>/);
-});
-
-test("without the script, each scene shows how it ends", () => {
-  for (const [f] of home().matchAll(demoOf())) {
-    assert.match(f, /class="ob-panel ob-done on"/, "the overlay shows what was built");
-    assert.match(f, /class="ob-status ob-try on"/);
-    assert.doesNotMatch(f, /class="ob-panel ob-work on"|class="ob-panel on"/, "and only that");
+test("the demo frames run the app's own overlay, unchanged, behind demo.js, and aren't indexed", async () => {
+  for (const f of OVERLAY_FILES) {
+    const copied = await fs.readFile(path.join(out, "assets", "overlay", f));
+    assert.ok(copied.equals(await fs.readFile(path.join(process.cwd(), "app", "ui", f))), `${f} is the app's, byte for byte`);
   }
-  const steps = 5;
-  assert.equal(finalState('<i data-at="1"></i><i data-at="1-2"></i><i class="a" data-at="4"></i>', steps), '<i class="on" data-at="1"></i><i data-at="1-2"></i><i class="a on" data-at="4"></i>');
-  assert.equal(finalState('<span data-type-at="3" data-text="Hi"></span>', steps), '<span data-type-at="3" data-text="Hi">Hi</span>');
-  assert.equal(finalState('<span data-type-at="3" data-until="3" data-text="Hi"></span>', steps), '<span data-type-at="3" data-until="3" data-text="Hi"></span>', "typing that clears stays clear");
-  assert.equal(finalState('<b data-count-at="3" data-from="5" data-to="1200">5</b>', steps), '<b data-count-at="3" data-from="5" data-to="1200">1,200</b>');
-  assert.equal(finalState('<b data-by-step="a|b|c"></b>', steps), '<b data-by-step="a|b|c">c</b>');
+  const sitemap = await fs.readFile(path.join(out, "sitemap.xml"), "utf8");
+  assert.doesNotMatch(sitemap, /\/demo/);
+  for (const d of DEMOS) {
+    const page = await fs.readFile(path.join(out, "demo", `${d.id}.html`), "utf8");
+    assert.match(page, /<meta name="robots" content="noindex">/);
+    const order = ["/assets/overlay/overlay.css", "/assets/demo.css", 'id="morse-demo"', "/assets/demo.js", "/assets/overlay/overlay.js"].map(x => page.indexOf(x));
+    assert.ok(order.every(i => i > 0) && order.every((i, k) => !k || i > order[k - 1]), "demo.js sets up the bridge before the overlay reads it");
+    assert.match(page, /<script type="module" src="\/assets\/overlay\/overlay\.js\?v=[0-9a-f]{10}"><\/script>/);
+    assert.match(page, /<body data-page="overlay"><div id="root"><\/div><\/body>/, "the same page the app loads");
+    const json = JSON.parse(/<script type="application\/json" id="morse-demo">([\s\S]*?)<\/script>/.exec(page)[1]);
+    assert.deepEqual(json, demoData(d));
+    assert.ok(existsSync(path.join(out, json.icon)), json.icon);
+  }
+  // Only our own pages may put a demo in a frame.
+  const vercel = JSON.parse(await fs.readFile(path.join(process.cwd(), "vercel.json"), "utf8"));
+  const demoHeaders = Object.fromEntries(vercel.headers.find(h => h.source === "/demo/(.*)").headers.map(h => [h.key, h.value]));
+  assert.equal(demoHeaders["Content-Security-Policy"], "frame-ancestors 'self'");
+  assert.equal(demoHeaders["X-Frame-Options"], "SAMEORIGIN");
+  assert.equal(demoHeaders["X-Robots-Tag"], "noindex");
+  // Nothing in a demo's words can end the JSON's script tag.
+  const evil = demoFrame({ ...DEMOS[0], request: "</script><script>alert(1)</script>", app: "<b>x</b>" }, "0000000000");
+  assert.doesNotMatch(evil, /<\/script><script>alert|<b>x<\/b>/);
 });
 
-// A small stand-in for the page, enough for scenes.js: elements with
-// attributes, classes and text, and timers we move by hand.
-function fakeScene(steps, children) {
-  const make = attrs => {
-    const el = { attrs: { ...attrs }, textContent: "", classes: new Set(),
-      getAttribute: k => (k in el.attrs ? el.attrs[k] : null), hasAttribute: k => k in el.attrs,
-      setAttribute: (k, v) => { el.attrs[k] = String(v); } };
-    el.classList = { toggle: (c, on) => (on ? el.classes.add(c) : el.classes.delete(c)), add: c => el.classes.add(c), remove: c => el.classes.delete(c) };
-    return el;
+test("a demo's frame gets Morse's real models and a new account's credits, and its parts are the overlay's own kinds", () => {
+  for (const d of DEMOS) {
+    const data = demoData(d);
+    assert.deepEqual(data.catalog, { models: modelList(), defaultModel: DEFAULT_MODEL });
+    assert.equal(data.credits, STARTER_CREDITS);
+    assert.ok(data.parts.length >= 1 && data.parts.every(p => ["app", "server", "data"].includes(p.kind) && p.summary.length > 10), d.id);
+    assert.equal(data.parts[0].kind, "app", "what it adds to the app comes first");
+    assert.ok(data.steps.length >= 3 && data.steps.length <= 7, "the overlay shows at most 7 steps");
+  }
+});
+
+// demo.js in a sandbox: the bridge it gives the overlay, with timers moved by hand.
+function runBridge(d = DEMOS[0], { focused = false } = {}) {
+  let now = 0, id = 0; const timers = new Map();
+  const tick = (ms) => { const end = now + ms; for (;;) { const due = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0]; if (!due) break; timers.delete(due[0]); now = due[1].at; due[1].fn(); } now = end; };
+  const focusCalls = [];
+  class HTMLElement { focus(o) { focusCalls.push(o); } }
+  class HTMLTextAreaElement extends HTMLElement {}
+  Object.defineProperty(HTMLTextAreaElement.prototype, "value", { set() {}, get() { return ""; }, configurable: true });
+  const ctx = {
+    document: { getElementById: () => ({ textContent: JSON.stringify(demoData(d)) }), querySelector: () => null, hasFocus: () => focused },
+    navigator: { userAgent: "Mac" },
+    matchMedia: () => ({ matches: false }),
+    addEventListener() {},
+    setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
+    clearTimeout: (t) => timers.delete(t),
+    HTMLElement, HTMLTextAreaElement, Event: class {},
   };
-  const root = make({ "data-steps": steps });
-  const kids = children.map(make);
-  root.querySelectorAll = sel => kids.filter(k => k.hasAttribute(sel.slice(1, -1)));
-  let now = 0; let id = 0; const timers = new Map();
-  const clock = {
-    setTimer: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
-    clearTimer: t => timers.delete(t),
-    tick(ms) { const end = now + ms; for (;;) { const due = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0]; if (!due) break; timers.delete(due[0]); now = due[1].at; due[1].fn(); } now = end; },
-    pending: () => timers.size,
-  };
-  return { root, kids, clock };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(readFileSync(path.join(process.cwd(), "site", "assets", "demo.js"), "utf8"), ctx);
+  const heard = [];
+  const morse = ctx.window.morse;
+  for (const ch of ["morse:open", "session.event", "morse:mods", "morse:hide"]) morse.on(ch, (p) => heard.push([ch, ch === "session.event" ? p.event : p]));
+  const events = () => heard.filter(([ch]) => ch === "session.event").map(([, e]) => e);
+  return { morse, heard, events, tick, focusCalls, HTMLElement, clear: () => (heard.length = 0) };
 }
 
-test("a scene plays its steps, types, counts, loops, and stops when paused", () => {
-  const { root, kids: [shown, range, typed, counted, byStep], clock } = fakeScene("100,100,2000", [
-    { "data-at": "1" }, { "data-at": "0-1" }, { "data-type-at": "1", "data-until": "1", "data-text": "abc" },
-    { "data-count-at": "2", "data-from": "0", "data-to": "5000" }, { "data-by-step": "x|y|z" },
-  ]);
-  const scene = createScene(root, clock);
-  scene.play();
-  assert.equal(scene.step, 0);
-  assert.ok(!shown.classes.has("on") && range.classes.has("on"));
-  assert.equal(byStep.textContent, "x");
-  clock.tick(100);
-  assert.equal(scene.step, 1);
-  assert.ok(shown.classes.has("on") && range.classes.has("on"));
-  clock.tick(60);
-  assert.ok(typed.textContent.length > 0 && typed.textContent.length < 3, "it types letter by letter");
-  clock.tick(40);
-  assert.equal(scene.step, 2);
-  assert.equal(typed.textContent, "", "typing clears after data-until");
-  assert.ok(!range.classes.has("on"));
-  clock.tick(500);
-  assert.ok(Number(counted.textContent.replace(/,/g, "")) > 0 && counted.textContent !== "5,000", "it counts up");
-  clock.tick(700);
-  assert.equal(counted.textContent, "5,000");
-  assert.equal(byStep.textContent, "z");
-  clock.tick(1300);
-  assert.equal(root.attrs["data-step"], "0", "it loops back to the start");
-  assert.equal(counted.textContent, "0");
-  scene.pause();
-  assert.equal(clock.pending(), 0, "nothing runs while paused");
-  const at = scene.step;
-  clock.tick(10_000);
-  assert.equal(scene.step, at);
-  scene.play(); scene.play();
-  clock.tick(100);
-  assert.equal(scene.step, at + 1, "playing twice doesn't double the speed");
+test("demo.js opens the overlay over the demo's app, builds the demo's request step by step, then shows the feature", () => {
+  const d = DEMOS.find(x => x.id === "spotify");
+  const b = runBridge(d);
+  b.morse.send("morse:ready");
+  const [ch, open] = b.heard[0];
+  assert.equal(ch, "morse:open");
+  assert.deepEqual(JSON.parse(JSON.stringify(open)), { target: { name: "Spotify", icon: "/assets/img/apps/spotify.webp" }, capabilities: {}, sessionId: "demo", settings: { catalog: demoData(d).catalog, credits: { balance: STARTER_CREDITS } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(b.heard[1])), ["morse:mods", { mods: [] }]);
+
+  b.clear();
+  b.morse.send("morse:submit", { text: `  ${d.request.toUpperCase()} ` });
+  b.tick(100);
+  assert.equal(b.events().length, 0, "nothing before Morse starts");
+  b.tick(60_000);
+  const ev = b.events();
+  const plans = ev.filter(e => e.type === "plan");
+  assert.equal(plans.length, d.steps.length + 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(plans[0].steps.map(s => s.state))), ["now", ...d.steps.slice(1).map(() => "next")]);
+  assert.ok(plans.at(-1).steps.every(s => s.state === "done"), "every step done before the feature shows");
+  assert.deepEqual(JSON.parse(JSON.stringify(ev.filter(e => e.type === "progress").map(e => e.line))), d.steps);
+  const preview = ev.at(-1);
+  assert.equal(preview.type, "preview");
+  assert.equal(preview.summary, d.blurb);
+  assert.equal(preview.mod.title, d.title);
+  assert.deepEqual(JSON.parse(JSON.stringify(preview.mod.parts)), [
+    { kind: "ui", summary: d.parts[0][1] }, { kind: "backend", summary: d.parts[1][1] }, { kind: "ui", storage: true, summary: d.parts[2][1] },
+  ], "In Spotify, Server, Saved data");
 });
 
-test("typing left over from one step never writes into the next", () => {
-  const { root, kids: [typed], clock } = fakeScene("50,50,50", [{ "data-type-at": "1", "data-until": "1", "data-text": "a long line that takes a while" }]);
-  const scene = createScene(root, clock);
-  scene.play();
-  clock.tick(120);
-  assert.equal(scene.step, 2);
-  assert.equal(typed.textContent, "");
-  clock.tick(25);
-  assert.equal(typed.textContent, "", "the rest of the letters were cancelled");
+test("demo.js answers any other request plainly, and Stop, Undo, Keep, Close and the features list do what they do in Morse", () => {
+  const d = DEMOS[0];
+  const b = runBridge(d);
+  b.morse.send("morse:ready");
+  b.clear();
+  b.morse.send("morse:submit", { text: "Make it purple" });
+  b.tick(5000);
+  const done = b.events().at(-1);
+  assert.equal(done.type, "done");
+  assert.match(done.summary, /^This is a demo, so it can only build what it shows\. Get Morse to build that in Zoom on your computer\.$/);
+  assert.ok(!b.events().some(e => e.type === "preview"), "it never pretends to build something else");
+
+  b.clear();
+  b.morse.send("morse:submit", { text: d.request });
+  b.tick(1700);
+  b.morse.send("morse:cancel");
+  b.tick(60_000);
+  assert.equal(b.events().at(-1).type, "cancelled", "Stop ends the build");
+  assert.ok(!b.events().some(e => e.type === "preview"));
+
+  b.clear();
+  b.morse.send("morse:undo");
+  b.tick(1000);
+  assert.equal(b.events().map(e => e.type).join(), "reverted");
+
+  b.clear();
+  b.morse.send("morse:keep");
+  b.tick(700);
+  assert.equal(b.events().map(e => e.type).join(), "kept", "Keep closes the overlay");
+  b.tick(1200);
+  const mods = b.heard.filter(([ch]) => ch === "morse:mods").at(-1)[1].mods;
+  assert.equal(b.heard.filter(([ch]) => ch === "morse:open").length, 1, "then it opens again");
+  assert.deepEqual(JSON.parse(JSON.stringify(mods.map(m => [m.title, m.active]))), [[d.title, true]], "with the kept feature in its list");
+
+  b.clear();
+  b.morse.send("morse:mod", { action: "toggle", id: mods[0].id });
+  assert.equal(b.heard.at(-1)[1].mods[0].active, false);
+  b.morse.send("morse:mod", { action: "toggle", id: mods[0].id });
+  assert.equal(b.heard.at(-1)[1].mods[0].active, true);
+  b.morse.send("morse:mod", { action: "remove", id: mods[0].id });
+  assert.equal(b.heard.at(-1)[1].mods.length, 0);
+
+  b.clear();
+  b.morse.send("morse:close");
+  assert.equal(b.heard[0][0], "morse:hide");
+  b.tick(900);
+  assert.equal(b.heard.at(-1)[0], "morse:mods");
+  assert.ok(b.heard.some(([ch]) => ch === "morse:open"), "Close hides it, then it opens again");
+
+  for (const ch of ["morse:settings", "settings:set", "morse:size", "morse:drag", "morse:interactive"]) b.morse.send(ch, {});
+  return b.morse.invoke("anything").then(() => assert.fail("invoke answers nothing"), (e) => assert.match(e.message, /demo/));
 });
 
-test("with reduced motion a scene shows its last step and stays", () => {
-  const { root, kids: [last, counted], clock } = fakeScene("100,100,100", [{ "data-at": "2" }, { "data-count-at": "2", "data-from": "1", "data-to": "9" }]);
-  const scene = createScene(root, { ...clock, reduced: true });
-  scene.play();
-  assert.equal(scene.step, 2);
-  assert.ok(last.classes.has("on"));
-  assert.equal(counted.textContent, "9");
-  assert.equal(clock.pending(), 0);
-  // A scene without steps does nothing.
-  const empty = fakeScene("", []);
-  createScene(empty.root, empty.clock).play();
-  assert.equal(empty.clock.pending(), 0);
+test("demo.js doesn't pull the page to a demo: the overlay's focus only moves once someone uses it", () => {
+  const idle = runBridge(DEMOS[0], { focused: false });
+  new idle.HTMLElement().focus();
+  assert.equal(idle.focusCalls.length, 0);
+  const used = runBridge(DEMOS[0], { focused: true });
+  new used.HTMLElement().focus({ focusVisible: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(used.focusCalls)), [{ focusVisible: true, preventScroll: true }]);
 });
 
-test("the scenes only write text, pause off screen and in a hidden tab, and keep their size", async () => {
-  const js = await fs.readFile(path.join(out, "assets", "scenes.js"), "utf8");
-  assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
+test("demo.js only writes through the overlay's bridge and its composer, and keeps nothing", async () => {
+  const js = await fs.readFile(path.join(out, "assets", "demo.js"), "utf8");
+  assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|fetch\(|XMLHttpRequest|localStorage|sessionStorage|document\.cookie|postMessage/);
   assert.match(js, /IntersectionObserver/);
-  assert.match(js, /visibilitychange/);
   assert.match(js, /prefers-reduced-motion/);
   const css = await fs.readFile(path.join(out, "assets", "site.css"), "utf8");
-  assert.match(css, /\.scene \{[^}]*height: \d+px/, "a scene has a fixed height, so the page doesn't move as it plays");
-  assert.match(css, /prefers-reduced-motion: reduce/);
+  assert.match(css, /\.scene \{[^}]*height: \d+px/, "a demo has a fixed height, so the page doesn't move as the overlay changes");
+  assert.match(css, /\.demo-frame \{[^}]*background: transparent/);
+});
+
+// The logos of the systems Morse runs on.
+
+test("the macOS, Windows and Linux logos come from one sprite, next to the words that name them", async () => {
+  const sprite = await fs.readFile(path.join(out, "assets", "img", "os.svg"), "utf8");
+  for (const name of OS_ICONS) assert.match(sprite, new RegExp(`<symbol id="${name}" viewBox="[\\d .]+"><path fill="currentColor" d="[MmLlHhVvCcSsQqTtAaZz0-9 .,\\-e]+"/></symbol>`), name);
+  assert.doesNotMatch(sprite.replace(/<!--[\s\S]*?-->/g, ""), /<script|on\w+=|href=|<use|<image|<foreignObject/i, "only drawings, nothing that runs or loads");
+  assert.throws(() => osIcon("beos"));
+  assert.match(osIcon("windows", 13), /^<svg class="os-icon os-windows" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false"><use href="\/assets\/img\/os\.svg#windows"\/><\/svg>$/);
+  for (const p of PAGES) {
+    const glyphs = [...html[p].matchAll(/<svg class="os-icon os-(\w+)"[^>]*data-os-glyph="(\w+)"([^>]*)>/g)];
+    assert.deepEqual(glyphs.map(g => [g[1], g[2], /hidden/.test(g[3])]), [["apple", "mac", false], ["windows", "windows", true], ["linux", "linux", true]], `${p}: the Download button has all three, Apple's showing until site.js picks`);
+  }
+  assert.match(home(), /data-os="unix" aria-pressed="true"><svg class="os-icon os-apple"[^>]*>.*?<\/svg><svg class="os-icon os-linux"[^>]*>.*?<\/svg>Mac and Linux<\/button>/);
+  assert.match(home(), /data-os="windows" aria-pressed="false"><svg class="os-icon os-windows"[^>]*>.*?<\/svg>Windows<\/button>/);
+  assert.match(html["download/index.html"], /<ul class="systems" aria-label="Morse runs on">\s*<li><svg class="os-icon os-apple"[\s\S]*?macOS<\/li>\s*<li><svg class="os-icon os-windows"[\s\S]*?Windows<\/li>\s*<li><svg class="os-icon os-linux"[\s\S]*?Linux<\/li>/);
+  const js = await fs.readFile(path.join(out, "assets", "site.js"), "utf8");
+  assert.match(js, /toggleAttribute\("hidden", g\.dataset\.osGlyph !== os\)/);
 });

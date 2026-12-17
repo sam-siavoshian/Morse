@@ -44,6 +44,15 @@ version number with the date when you cut a release.
   iMessage bubbles in English, a cheat window for Undertale, a terminal that
   asks your phone before a force push, and Spotify lyrics translated as the
   song plays. The long idea list, the FAQ and the feature sections are gone.
+- **You can use the demos.** Each one is now the overlay from the Morse app
+  itself, not a picture of it. It types its request and builds when you
+  scroll to it, and then it's yours: press Keep, Change, Undo or Stop, pick
+  a model, open the features list and turn a feature off, or type your own
+  request (the demo tells you it can only build what it shows).
+- **Mac, Windows and Linux logos.** The Download button shows the logo of
+  the computer you're on, the install box shows them on its Mac and Linux
+  and Windows buttons, and the download page lists the three systems Morse
+  runs on.
 - **The Morse bar shows each app's real icon** as it types ideas for
   Ghostty, Spotify, Slack, Chrome, Figma and more.
 - **The glass top bar is back**: Demos, Pricing and Download, floating over

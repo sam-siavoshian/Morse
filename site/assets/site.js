@@ -1,10 +1,13 @@
 // The top bar (site/layout.js): it darkens once the page scrolls under it,
-// and the Download button drops Apple's logo on Windows and Linux.
+// and the Download button shows the logo of this computer: Apple's, Windows'
+// or Tux. On a phone or tablet that isn't an iPhone or iPad it shows none.
 (() => {
   const nav = document.querySelector(".nav");
   if (!nav) return;
   const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "";
-  if (!/mac|iphone|ipad/i.test(platform)) for (const g of nav.querySelectorAll("[data-os-glyph]")) g.remove();
+  const agent = navigator.userAgent || "";
+  const os = /android/i.test(agent) ? "" : /mac|iphone|ipad/i.test(platform) ? "mac" : /win/i.test(platform) ? "windows" : /linux|x11|cros/i.test(platform) ? "linux" : "";
+  for (const g of nav.querySelectorAll("[data-os-glyph]")) g.toggleAttribute("hidden", g.dataset.osGlyph !== os);
   // Over the sky the bar is clear glass; on a plain page it starts dark.
   const plain = !document.querySelector(".hero");
   const onScroll = () => nav.classList.toggle("scrolled", plain || window.scrollY > 8);

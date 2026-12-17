@@ -176,7 +176,13 @@ kbd {
   box-shadow: 0 2px 0 rgba(0,0,0,.25); transition: opacity .15s;
 }
 .nav-download:hover { opacity: .9; }
-.os-glyph { flex: none; margin-top: -2px; }
+.os-icon { flex: none; }
+.nav-download .os-icon { margin-top: -2px; }
+.os-icon[hidden] { display: none; }
+.install-os button { display: inline-flex; align-items: center; gap: 6px; }
+.install-os .os-linux { margin-left: -2px; }
+.systems { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 0; padding: 0; }
+.systems li { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); font-size: 15px; font-weight: 500; }
 
 /* hero: the sky, the line, the install command, then the Morse bar typing. */
 .hero { position: relative; padding: 168px 0 120px; overflow: hidden; }
@@ -219,7 +225,7 @@ kbd {
 .demo-icon { width: 112px; height: 112px; filter: drop-shadow(0 18px 30px rgba(20,30,60,.18)); }
 .demo-caption { font: 600 clamp(30px, 3.6vw, 46px)/1.08 var(--display); letter-spacing: -0.03em; text-wrap: balance; }
 .scene {
-  position: relative; display: flex; align-items: flex-end; height: 500px; padding: 40px; overflow: hidden;
+  position: relative; height: 540px; padding: 24px 32px 28px; overflow: hidden;
   border-radius: 32px; border: 1px solid var(--line);
   background:
     radial-gradient(120% 90% at 85% 0%, color-mix(in srgb, var(--tint) 22%, transparent), transparent 60%),
@@ -231,58 +237,10 @@ kbd {
 .scene-undertale { --tint: #ff2a2a; }
 .scene-ghostty { --tint: #3d5afe; }
 .scene-spotify { --tint: #1ed760; }
-.scene.is-resetting .ob { opacity: 0; transition: opacity .4s ease; }
-
-/* the overlay in a demo: the hero bar's look, plus its Building and Try it
-   states, as in docs/screenshots/v2/overlay-*.png */
-.ob { width: 100%; text-align: left; transition: opacity .3s ease; }
-.ob .ideas-bar-head { padding-bottom: 12px; }
-.ob-status { display: none; align-items: center; gap: 7px; font-size: 14px; color: var(--text-3); }
-.ob-status.on { display: inline-flex; }
-.ob-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--focus); }
-.ob-try::before { background: var(--ok); }
-.ob-panel { display: none; }
-.ob-panel.on { display: block; animation: ob-in .35s ease both; }
-@keyframes ob-in { from { opacity: 0; transform: translateY(6px); } }
-.ob .ob-box { height: auto; min-height: 64px; padding-top: 12px; padding-bottom: 12px; }
-.ob .ideas-text { font-size: 17px; color: var(--text); max-height: none; }
-.ob-typed:not(:empty) + .ob-hint { display: none; }
-.ob-hint { color: var(--text-3); }
-.ob-box:has(.ob-typed:not(:empty)) .ideas-send { background: var(--primary); color: var(--primary-text); }
-.ob-making { display: flex; align-items: center; gap: 10px; margin: 2px 4px 10px; font-size: 16px; font-weight: 500; }
-.ob-dots { display: grid; grid-template-columns: repeat(2, 5px); gap: 3px; }
-.ob-dots i { width: 5px; height: 5px; border-radius: 1px; background: var(--focus); animation: ob-dot 1.2s ease-in-out infinite; }
-.ob-dots i:nth-child(2) { animation-delay: .15s; } .ob-dots i:nth-child(3) { animation-delay: .45s; } .ob-dots i:nth-child(4) { animation-delay: .3s; }
-@keyframes ob-dot { 50% { opacity: .25; } }
-.ob-clock { margin-left: auto; font-size: 13px; color: var(--text-3); font-variant-numeric: tabular-nums; }
-.ob-stop { display: inline-flex; align-items: center; min-height: 30px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--line-strong); font-size: 14px; }
-.ob-quote { margin: 0 4px 12px; font-size: 14px; color: var(--text-2); }
-.ob-steps { list-style: none; margin: 0 4px 4px; padding: 0; display: grid; gap: 8px; }
-.ob-steps li { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--text-3); }
-.ob-mark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--line-strong); }
-.ob-mark svg { width: 12px; height: 12px; stroke-width: 3; opacity: 0; }
-.ob-steps li.on { color: var(--text-2); }
-.ob-steps li.on .ob-mark { border-color: transparent; background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
-.ob-steps li.on .ob-mark svg { opacity: 1; }
-.ob-steps li:first-child:not(.on), .ob-steps li.on + li:not(.on) { color: var(--text); font-weight: 500; }
-.ob-steps li:first-child:not(.on) .ob-mark, .ob-steps li.on + li:not(.on) .ob-mark { border-color: var(--focus); background: var(--focus); box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus) 20%, transparent); }
-.ob-title { margin: 0 4px 14px; font-size: 15px; color: var(--text-2); }
-.ob-title b { font-size: 17px; font-weight: 600; color: var(--text); margin-right: 6px; }
-.ob-parts { list-style: none; margin: 0 4px 16px; padding: 0; display: grid; gap: 12px; }
-.ob-parts li { display: flex; gap: 12px; align-items: flex-start; }
-.ob-parts li > span:last-child { display: grid; gap: 1px; }
-.ob-parts b { font-size: 15px; font-weight: 500; }
-.ob-parts li > span:last-child > span { font-size: 14px; color: var(--text-3); }
-.ob-part-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: color-mix(in srgb, var(--focus) 10%, transparent); color: var(--focus); flex: none; }
-.ob-part-icon svg { width: 16px; height: 16px; }
-.ob-part-icon:has(.app-icon) { background: none; }
-.ob-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 4px 2px; }
-.ob-actions > span { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 14px; border-radius: 11px; font-size: 15px; font-weight: 500; }
-.ob-actions svg { width: 16px; height: 16px; }
-.ob-keep { background: var(--primary); color: var(--primary-text); }
-.ob-keep kbd { font: 500 12px/1 var(--font); padding: 3px 6px; border-radius: 6px; background: color-mix(in srgb, var(--primary-text) 18%, transparent); }
-.ob-change { border: 1px solid var(--line-strong); }
-.ob-undo { color: var(--text-2); }
+/* The Morse overlay itself, in a see-through frame (site/assets/demo.js):
+   it sits at the frame's foot, as it does over an app, with room above it for
+   its model menu. */
+.demo-frame { display: block; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: light dark; }
 
 .cta { padding: 120px 0 136px; text-align: center; }
 .cta h2 { font-size: clamp(32px, 4.4vw, 52px); letter-spacing: -0.03em; margin-bottom: 40px; }
@@ -392,11 +350,7 @@ kbd {
   .demo { gap: 24px; margin-bottom: 96px; }
   .demo-copy { gap: 16px; }
   .demo-icon { width: 72px; height: 72px; }
-  .scene { height: 560px; padding: 14px; border-radius: 22px; }
-  .ob .ideas-text { font-size: 16px; }
-  .ob-parts li > span:last-child > span, .ob-quote { font-size: 13px; }
-  .ob-actions > span { padding: 0 11px; font-size: 14px; }
-  .ob-actions { gap: 6px; }
+  .scene { height: 560px; padding: 8px; border-radius: 22px; }
   .plans-wrap { margin-top: 48px; }
   .hero-price { padding-bottom: 72px; }
   .plan { padding: 20px; border-radius: 22px; }
@@ -418,5 +372,4 @@ kbd {
   .install-agents i { animation: none; }
   .install-agents .agent-claude { opacity: 1; }
   .ideas-bar.is-live .ideas-caret { animation: none; display: none; }
-  .ob-dots i, .ob-panel.on { animation: none; }
 }
