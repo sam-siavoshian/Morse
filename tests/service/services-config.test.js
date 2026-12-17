@@ -63,3 +63,20 @@ test("the package carries it: stage writes it from the release's variables, the 
   const daemon = readFileSync(path.join(ROOT, "src", "service", "index.js"), "utf8");
   assert.match(daemon, /applyServices\(\{ log: logger \}\)/, "the daemon reads it, however it was started");
 });
+
+// The release builds on Windows too, where an absolute path is "D:\...": Node's
+// import() reads that as a URL with the scheme "d:" and refuses it (v2.0.5's
+// first Windows build). Build scripts import files by file:// URL.
+test("build scripts import files by file:// URL, never by a bare path", async () => {
+  const fs = await import("node:fs/promises");
+  const dir = new URL("../../app/scripts/", import.meta.url);
+  for (const name of await fs.readdir(dir)) {
+    if (!/\.(mjs|js|cjs)$/.test(name)) continue;
+    const text = await fs.readFile(new URL(name, dir), "utf8");
+    for (const m of text.matchAll(/\bimport\((.*)$/gm)) {
+      const arg = m[1].trim();
+      if (/^["'`]/.test(arg)) continue; // a package or a relative specifier
+      assert.match(arg, /pathToFileURL\(|new URL\(/, `${name}: import(${arg}) needs a file:// URL`);
+    }
+  }
+});

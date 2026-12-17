@@ -105,7 +105,11 @@ jobs:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
-        run: npm run dist
+        # electron-builder takes a set-but-empty CSC_LINK as a certificate path
+        # (it resolves to the app folder: "not a file"), so an empty one is unset.
+        run: |
+          for v in CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; do [ -n "${!v}" ] || unset "$v"; done
+          npm run dist
       - uses: actions/upload-artifact@v4
         with:
           name: morse-${{ needs.check.outputs.version }}-${{ runner.os }}

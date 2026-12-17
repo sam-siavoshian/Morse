@@ -12,13 +12,13 @@
 On a Mac or Linux, paste this in Terminal:
 
 ```
-curl -fsSL https://getmorse.vercel.app/install.sh | sh
+curl -fsSL https://trymorse.xyz/install.sh | sh
 ```
 
 On Windows, paste this in PowerShell:
 
 ```
-irm https://getmorse.vercel.app/install.ps1 | iex
+irm https://trymorse.xyz/install.ps1 | iex
 ```
 
 It downloads the newest Morse for your computer, checks it, installs it and

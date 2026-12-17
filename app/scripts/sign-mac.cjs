@@ -49,6 +49,14 @@ function identities(listing) {
   return [...new Set([...String(listing).matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"/gm)].map((m) => m[1]))];
 }
 
+// A signing keychain this script made: <tmp>/morse-sign-XXXXXX/morse-sign.keychain-db.
+const LEFTOVER = /[\\/]morse-sign-[^\\/]+[\\/]morse-sign\.keychain-db$/;
+
+// The keychain paths `security list-keychains` prints, one quoted path a line.
+function keychainsIn(listing) {
+  return String(listing).split("\n").map((l) => l.trim()).filter((l) => l.length > 1 && l.startsWith('"') && l.endsWith('"')).map((l) => l.slice(1, -1));
+}
+
 // The signer electron-builder uses, so the result matches what a Developer ID
 // build gets apart from the certificate.
 function osxSign() {
@@ -76,6 +84,11 @@ async function signWithOwnCertificate(app, { p12, password, run = execFileSync, 
     security(["import", p12File, "-k", keychain, "-P", password, "-T", "/usr/bin/codesign"], "import MORSE_MAC_SIGN_P12 (is MORSE_MAC_SIGN_PASSWORD right?)");
     // Lets codesign use the key without asking (there's no one to ask on CI).
     security(["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", keychainPassword, keychain], "let codesign use the key");
+    // codesign looks only in the keychains on the search list, even with
+    // --keychain on some macOS versions (GitHub's Mac runners: "no identity
+    // found"). Put this one first for the build; it comes off the list below.
+    const listed = keychainsIn(security(["list-keychains", "-d", "user"], "read the keychain search list"));
+    security(["list-keychains", "-d", "user", "-s", keychain, ...listed.filter((k) => k !== keychain)], "add the signing keychain to the search list");
     const ids = identities(security(["find-identity", "-p", "codesigning", keychain], "read the signing identity"));
     if (ids.length !== 1) throw new Error(`MORSE_MAC_SIGN_P12 must hold exactly one code signing identity, it has ${ids.length}`);
     log(`signing ${path.basename(app)} with Morse's certificate ${ids[0]}`);
@@ -91,8 +104,17 @@ async function signWithOwnCertificate(app, { p12, password, run = execFileSync, 
     });
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], { stdio: ["ignore", "ignore", "pipe"] });
   } finally {
+    // delete-keychain also takes it off the search list.
     try { run("/usr/bin/security", ["delete-keychain", keychain], { stdio: "ignore" }); } catch {}
     fs.rmSync(dir, { recursive: true, force: true });
+    // Then the list as it is now, not as it was: another program may have
+    // changed it meanwhile. Only this keychain comes off, and any signing
+    // keychain a stopped build left behind (its folder is gone).
+    try {
+      const now = keychainsIn(run("/usr/bin/security", ["list-keychains", "-d", "user"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+      const keep = now.filter((k) => k !== keychain && !(LEFTOVER.test(k) && !fs.existsSync(k)));
+      if (keep.length !== now.length) run("/usr/bin/security", ["list-keychains", "-d", "user", "-s", ...keep], { stdio: "ignore" });
+    } catch (e) { log(`couldn't take the signing keychain off the keychain search list: ${e.message}`); }
   }
 }
 
@@ -110,4 +132,4 @@ async function afterPack(context, env = process.env) {
   });
 }
 
-module.exports = { afterPack, skipReason, p12Bytes, identities, signWithOwnCertificate, ENTITLEMENTS };
+module.exports = { afterPack, skipReason, p12Bytes, identities, keychainsIn, signWithOwnCertificate, ENTITLEMENTS };

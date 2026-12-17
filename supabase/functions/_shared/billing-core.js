@@ -113,7 +113,7 @@ export function checkoutUrls(base) {
   const root = String(base || DEFAULT_RETURN_URL).replace(/\/+$/, "");
   return { success: `${root}/paid`, cancel: `${root}/` };
 }
-export const DEFAULT_RETURN_URL = "https://getmorse.vercel.app";
+export const DEFAULT_RETURN_URL = "https://trymorse.xyz";
 
 /** Subscription states that mean the person already has a plan. */
 export const LIVE_SUBSCRIPTION = ["active", "trialing", "past_due", "unpaid"];

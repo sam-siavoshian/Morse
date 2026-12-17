@@ -18,7 +18,7 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = path.join(APP, "..");
@@ -26,7 +26,7 @@ const STAGE = path.join(APP, "dist", "stage");
 
 const appPkg = JSON.parse(readFileSync(path.join(APP, "package.json"), "utf8"));
 const rootPkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
-const { VERSION } = await import(path.join(ROOT, "src", "service", "version.js"));
+const { VERSION } = await import(pathToFileURL(path.join(ROOT, "src", "service", "version.js")).href);
 if (appPkg.version !== VERSION) {
   console.error(`stage: app/package.json is ${appPkg.version} but src/service/version.js is ${VERSION}. Set both to the release's version.`);
   process.exit(1);
@@ -51,7 +51,7 @@ cpSync(path.join(ROOT, "design", "tokens.css"), path.join(STAGE, "design", "toke
 // universal (Apple silicon and Intel), where the service looks for it. macOS
 // only: elsewhere hearing an app isn't available yet.
 if (process.platform === "darwin") {
-  const { buildApp } = await import(path.join(ROOT, "src", "audio", "tap.js"));
+  const { buildApp } = await import(pathToFileURL(path.join(ROOT, "src", "audio", "tap.js")).href);
   await buildApp(path.join(STAGE, "native", "morse-audio-tap", "build"), { archs: ["arm64", "x86_64"] });
   console.log("stage: native/morse-audio-tap (universal)");
 }
@@ -61,7 +61,7 @@ if (process.platform === "darwin") {
 // MORSE_SUPABASE_ANON_KEY and MORSE_CLOUD_URL; checked the same way the
 // service checks it, so a bad value fails the build instead of shipping.
 {
-  const { serviceUrl, anonKey } = await import(path.join(ROOT, "src", "shared", "services.js"));
+  const { serviceUrl, anonKey } = await import(pathToFileURL(path.join(ROOT, "src", "shared", "services.js")).href);
   const e = process.env;
   const want = { supabaseUrl: [e.MORSE_SUPABASE_URL, serviceUrl], supabaseAnonKey: [e.MORSE_SUPABASE_ANON_KEY, anonKey], cloudUrl: [e.MORSE_CLOUD_URL, serviceUrl] };
   const out = {};

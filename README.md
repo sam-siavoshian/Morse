@@ -4,7 +4,7 @@
 
 ### Add the features your apps are missing.
 
-**[Website](https://getmorse.vercel.app/) · [Docs](docs/README.md) · [For developers](docs/dev/README.md)**
+**[Website](https://trymorse.xyz/) · [Docs](docs/README.md) · [For developers](docs/dev/README.md)**
 
 </div>
 
@@ -35,17 +35,17 @@ It works on apps on Mac, Windows and Linux, not only web-based ones.
 1. Install Morse. On a Mac or Linux, in Terminal:
 
    ```
-   curl -fsSL https://getmorse.vercel.app/install.sh | sh
+   curl -fsSL https://trymorse.xyz/install.sh | sh
    ```
 
    On Windows, in PowerShell:
 
    ```
-   irm https://getmorse.vercel.app/install.ps1 | iex
+   irm https://trymorse.xyz/install.ps1 | iex
    ```
 
    It checks the download, installs Morse and opens it. Morse stays in your
-   menu bar or tray, and updates itself. [What the command does](https://getmorse.vercel.app/download).
+   menu bar or tray, and updates itself. [What the command does](https://trymorse.xyz/download).
 2. Sign in: Settings, **Account**, your email, then the code Morse sends. A
    new account starts with 250 free credits.
 3. Press **⌥Space** (macOS) or **Ctrl+Shift+Space** (Windows, Linux) over any

@@ -1,4 +1,4 @@
-// Renders the link preview picture, site/assets/og-image.png (1200x630),
+// Renders the link preview picture, site/assets/og-image.jpg (1200x630),
 // from the sky and a real screenshot of the Morse bar. The result is
 // committed; run this again only when the picture should change.
 //
@@ -45,7 +45,7 @@ const dir = mkdtempSync(path.join(os.tmpdir(), "morse-og-"));
 writeFileSync(path.join(dir, "og.html"), html);
 await page.goto(pathToFileURL(path.join(dir, "og.html")).href, { waitUntil: "load" });
 await page.evaluate(() => document.fonts.ready);
-await page.screenshot({ path: path.join(assets, "og-image.png") });
+await page.screenshot({ path: path.join(assets, "og-image.jpg"), type: "jpeg", quality: 86 });
 await browser.close();
 rmSync(dir, { recursive: true, force: true });
-console.log("wrote site/assets/og-image.png");
+console.log("wrote site/assets/og-image.jpg");

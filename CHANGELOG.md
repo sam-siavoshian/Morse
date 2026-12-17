@@ -13,6 +13,12 @@ version number with the date when you cut a release.
 
 ### Getting Morse
 
+- **A better-looking install.** The install command shows Morse's name in
+  big letters, a live download bar, a tick for each step, and the shortcut to
+  press when it's done. In a log or with NO_COLOR set, it prints plain lines.
+  If the connection drops during the download, it says so plainly.
+- **The Windows download builds again.** The release stopped on Windows
+  before making the installer.
 - **Install with one command.** On a Mac or Linux, `curl -fsSL
   https://getmorse.vercel.app/install.sh | sh` in Terminal; on Windows, `irm
   https://getmorse.vercel.app/install.ps1 | iex` in PowerShell. It downloads
@@ -20,6 +26,10 @@ version number with the date when you cut a release.
   without an admin password and without macOS or Windows asking for
   permission to open it. "Or with your agent" on the site copies a request
   you can paste into Claude Code, Codex or Cursor.
+- **The install command works while a new version is still building.** If
+  the newest release doesn't have your computer's file yet, the command
+  installs the newest one that does, instead of failing. When there's none
+  yet, it says so, rather than telling you to check your connection.
 - **Macs update themselves too.** Morse now installs its own updates on a
   Mac, the way it already did on Windows and Linux: it downloads the new
   version in the background, checks it, and swaps it in when you quit or
@@ -31,16 +41,32 @@ version number with the date when you cut a release.
 
 ### The website
 
-- **Bolder home page.** "Move faster than the team that builds your apps",
-  with the install command up top and a "Go further" section of real
-  requests: rip out the AI buttons, hide the For you tab, turn paste back on,
-  skip "Are you sure?", build in synced lyrics. Plus where Morse stops.
-- **82 ideas on the home page.** The Morse bar types them the way it does in
-  the app, moving from app to app (Ghostty, Spotify, Slack, Chrome, Figma and
-  more), with the full list below by kind of app. It's the same list Morse
-  suggests in the app.
-- **Prices are final.** The pricing page reads them from the same place
-  Morse charges from, and says the 250 free credits come with a new account.
+- **New address: trymorse.xyz.** The site, the install command and the
+  pages Stripe sends you back to after paying all use it.
+- **A home page with room to breathe.** The line, the install command and
+  the Morse bar, then five demos. Each one is the Morse overlay going through
+  its real steps (the request, Building, Try it with Keep, Change and Undo)
+  next to the app's real icon: a Zoom call that hears you in Japanese,
+  iMessage bubbles in English, a cheat window for Undertale, a terminal that
+  asks your phone before a force push, and Spotify lyrics translated as the
+  song plays. The long idea list, the FAQ and the feature sections are gone.
+- **The demos are the real overlay.** Each one is the overlay from the Morse
+  app itself, not a picture of it. It types its request and builds when you
+  scroll to it. Keep, Change and Undo answer the way they do in Morse, then
+  the demo plays again; the rest of the overlay is there to see, not to use.
+- **Mac, Windows and Linux logos.** The Download button shows the logo of
+  the computer you're on, the install box shows them on its Mac and Linux
+  and Windows buttons, and the download page lists the three systems Morse
+  runs on.
+- **The Morse bar shows each app's real icon** as it types ideas for
+  Ghostty, Spotify, Slack, Chrome, Figma and more.
+- **The glass top bar is back**: Demos, Pricing and Download, floating over
+  the sky and darkening as you scroll.
+- **A new pricing page.** Free, Starter and Pro side by side under the same
+  sky as the home page, in white cards like the Morse bar. Pro is marked as
+  the best value (it comes with 300 extra credits). A switch shows
+  every plan in dollars or in credits. Prices are read from the same place
+  Morse charges from, and the 250 free credits come with a new account.
 - **After paying**, the site says the payment went through and that your
   credits arrive in Morse in a moment.
 
@@ -221,6 +247,9 @@ version number with the date when you cut a release.
 
 ### Accounts and credits
 
+- **Accounts live on Morse's own servers.** Signing in, your credits and
+  payments run at api.trymorse.xyz, on Morse's own AWS account, with daily
+  backups. The sign-in email comes from no-reply@trymorse.xyz.
 - **A downloaded Morse finds its account and server.** Each release carries
   where Morse's account service and server are, so signing in and Morse's
   models work without setting anything up.
@@ -294,6 +323,17 @@ version number with the date when you cut a release.
 
 ### The app
 
+- **Opening Morse opens Morse.** Open it from the Dock, the Start menu, the
+  app list or the install command, and it shows the apps you have open: type
+  a name or press one to start. Before, it only sat in the menu bar or the
+  tray until you pressed the shortcut.
+- **Switch apps without opening Morse again.** Press the app's name at the
+  top of Morse to pick another one. It works between requests, not while
+  Morse is in the middle of one.
+- **Updates restart cleanly on Linux.** After Restart to update, the new
+  Morse waits for the old one to close instead of quitting, so Morse is open
+  again afterwards. Morse also stays out of sight when it starts with your
+  computer or comes back from an update.
 - **Morse updates itself.** The app checks for a new version now and then,
   downloads it in the background, and installs it when you quit or choose
   **Restart to update** in Settings. It never restarts while Morse is working

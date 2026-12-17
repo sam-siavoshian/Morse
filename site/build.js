@@ -9,9 +9,10 @@
 //   /privacy     privacy       rendered from docs/legal/privacy.md
 //   /paid        paid          where people land after paying (not indexed)
 //
-// Also writes 404.html, sitemap.xml and robots.txt, copies site/assets, and
-// puts the install scripts (site/install.sh, site/install.ps1) at the root,
-// where the install commands fetch them.
+// Also writes 404.html, sitemap.xml and robots.txt, copies site/assets, puts
+// the install scripts (site/install.sh, site/install.ps1) at the root, where
+// the install commands fetch them, and writes the demos' frames (/demo/<id>.html,
+// not indexed) with the Morse overlay from app/ui.
 // No dependencies: plain Node.
 
 import { promises as fs } from "node:fs";
@@ -20,10 +21,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SITE } from "./config.js";
 import { page } from "./layout.js";
-import { home, pricing, download, paid, legal } from "./pages.js";
+import { home, pricing, download, paid, legal, DEMOS, demoFrame } from "./pages.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const INSTALL_SCRIPTS = ["install.sh", "install.ps1"];
+export const OVERLAY_FILES = ["overlay.js", "overlay.css"];
 const root = path.resolve(here, "..");
 
 const LEGAL = [
@@ -38,11 +40,20 @@ export async function build({ out = path.join(root, "dist", "pages") } = {}) {
 
   for (const f of INSTALL_SCRIPTS) await fs.copyFile(path.join(here, f), path.join(out, f));
 
+  // The demos run the Morse app's own overlay: its built script and stylesheet
+  // (app/renderer, built into app/ui), copied as they are.
+  await fs.mkdir(path.join(out, "assets", "overlay"), { recursive: true });
+  for (const f of OVERLAY_FILES) await fs.copyFile(path.join(root, "app", "ui", f), path.join(out, "assets", "overlay", f));
+
   const css = await fs.readFile(path.join(here, "assets", "site.css"));
-  // Every script the pages load, so a change to any of them busts the cache.
+  // Every file the pages and the demo frames load, so a change to any of them busts the cache.
   const hash = createHash("sha256").update(css);
-  for (const f of ["site.js", "ideas.js"]) hash.update(await fs.readFile(path.join(here, "assets", f)));
+  for (const f of ["site.js", "ideas.js", "demo.js", "demo.css"]) hash.update(await fs.readFile(path.join(here, "assets", f)));
+  for (const f of OVERLAY_FILES) hash.update(await fs.readFile(path.join(root, "app", "ui", f)));
   const version = hash.digest("hex").slice(0, 10);
+
+  await fs.mkdir(path.join(out, "demo"), { recursive: true });
+  for (const d of DEMOS) await fs.writeFile(path.join(out, "demo", `${d.id}.html`), demoFrame(d, version));
 
   const pages = [home(), pricing(), download(), paid()];
   for (const l of LEGAL) {

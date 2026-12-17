@@ -1,0 +1,4 @@
+/* The Morse overlay in a demo frame (site/pages.js demoFrame): the frame is
+   see-through, so the overlay sits on the demo's tinted panel the way it sits
+   over an app. */
+html, body { background: transparent !important; }

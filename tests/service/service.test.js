@@ -25,7 +25,7 @@ test("status over the socket", async (t) => {
   const { client, stop } = await startTestService();
   t.after(stop);
   const s = await client.call("status");
-  assert.equal(s.version, "2.0.6");
+  assert.equal(s.version, "2.0.7");
   assert.ok(s.hotkey);
   assert.equal(s.sessions, 0);
 });
@@ -60,7 +60,7 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   const closed = new Promise((r) => raw.once("close", r));
   raw.write("x".repeat(9 * 1024 * 1024));
   await closed;
-  assert.equal((await client.call("status")).version, "2.0.6");
+  assert.equal((await client.call("status")).version, "2.0.7");
 });
 
 test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
@@ -572,7 +572,7 @@ test("a second daemon on the same socket refuses to start; the first keeps servi
   const { createService } = await import("../../src/service/service.js");
   const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
   await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
-  assert.equal((await s.client.call("status")).version, "2.0.6");
+  assert.equal((await s.client.call("status")).version, "2.0.7");
   assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
 });
 
@@ -847,4 +847,17 @@ test("watcher: a pass matches mods to apps once per pass, not once per process",
   assert.equal(comp.targets._calls.list, 1, "nothing changed, so the apps were not listed again");
   // Each app is checked against each mod a bounded number of times, whatever the number of processes.
   assert.ok(calls <= 3 * A * N, `${calls} mod-to-app checks for ${A} apps and ${N} mods (at most ${3 * A * N})`);
+});
+
+test("targets.windowed: the apps the overlay offers to switch to; every app where the platform can't tell", async (t) => {
+  const comp = fakeComposition();
+  const a = fakeTarget({ pid: 100, exe: "/opt/a/a" });
+  const b = fakeTarget({ pid: 200, exe: "/opt/b/b" });
+  comp.targets.list = async () => [a, b];
+  comp.targets.windowed = async () => [b];
+  const { client, stop } = await startTestService({ composition: comp });
+  t.after(stop);
+  assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [200]);
+  delete comp.targets.windowed;
+  assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [100, 200], "no windowed(): the whole list");
 });

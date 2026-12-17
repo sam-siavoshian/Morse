@@ -6,6 +6,7 @@
 // this file only composes it.
 
 import {
+  AutocompleteEmpty, Command, CommandInput, CommandItem, CommandList, ShortcutHint,
   Alert, AlertAction, AlertDescription, AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
   Badge, Button, ComposerPrompt, ComposerSurface, Card, Chip, EmptyState, Field, IconButton, Input,
   ListGroup, ListRow, Menu, StatusNote, MenuItem, MenuPopup, MenuTrigger, NoticeBar, ProblemCard, Radar, SectionHeader,
@@ -71,7 +72,7 @@ export function Overlay() {
         radius="panel"
         key={opened}
         role="dialog"
-        aria-label={`Morse in ${appName(s)}`}
+        aria-label={s.screen === "pick" ? "Morse: choose an app" : `Morse in ${appName(s)}`}
         data-screen={s.screen}
         padding="none"
         className="motion-enter w-full"
@@ -89,6 +90,7 @@ type Dispatch = React.Dispatch<Parameters<typeof reduce>[1]>;
 
 function Body({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   switch (s.screen) {
+    case "pick": return <Pick s={s} dispatch={dispatch} />;
     case "bar": return <Bar s={s} dispatch={dispatch} />;
     case "working": return <Working s={s} />;
     case "question": return <Question s={s} dispatch={dispatch} />;
@@ -118,8 +120,7 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const drag = useDragWindow();
   return (
     <header className="flex h-12 cursor-grab touch-none items-center gap-2 pr-2 pl-4 select-none active:cursor-grabbing" {...drag}>
-      <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={s.target.icon} /></span>
-      <h1 className="min-w-0 truncate text-body font-header tracking-header text-foreground">{s.target.name || "This app"}</h1>
+      <AppName s={s} dispatch={dispatch} />
       {status[s.screen] ?? null}
       <div className="ml-auto flex items-center gap-1">
         {canShowMods && s.screen !== "mods" ? (
@@ -136,6 +137,86 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       </div>
     </header>
   );
+}
+
+/**
+ * Which app Morse works on, at the head of the overlay. Between runs it is a
+ * button: press it to pick another app (no need to open Morse again in it).
+ */
+function AppName({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+  const heading = "min-w-0 truncate text-body font-header tracking-header text-foreground";
+  if (s.screen === "pick") return <h1 className={heading}>Choose an app</h1>;
+  const name = s.target.name || "This app";
+  const icon = <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={s.target.icon} /></span>;
+  const canSwitch = s.screen === "bar" || s.screen === "error" || s.screen === "mods";
+  if (!canSwitch) return <>{icon}<h1 className={heading}>{name}</h1></>;
+  return (
+    <h1 className="-ml-2 min-w-0">
+      <Button variant="ghost" size="sm" className="max-w-full" aria-label={`${name}. Choose another app`} onClick={() => dispatch({ type: "pick" })}>
+        {icon}
+        <span className={heading}>{name}</span>
+        <ChevronDownIcon className="size-3.5 opacity-70" />
+      </Button>
+    </h1>
+  );
+}
+
+/** An app the overlay offers: the shell lists those with a window on screen. */
+interface AppChoice { pid: number; name: string; icon?: string }
+
+/**
+ * Pick the app to work on: type to narrow the list, arrows and Enter, or a
+ * press. Opened when Morse itself is opened (there is no app in front then),
+ * and from the app's name in the header.
+ */
+function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+  const [apps, setApps] = useState<AppChoice[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    morse.invoke("morse:apps").then(
+      (r) => { if (live) setApps(Array.isArray(r?.apps) ? r.apps : []); },
+      () => { if (live) { setFailed(true); setApps([]); } },
+    );
+    return () => { live = false; };
+  }, []);
+  const hotkey = s.settings.effectiveHotkey ? String(s.settings.effectiveHotkey).toLowerCase() : "";
+  return <Settle>{[
+    apps === null
+      ? <StatusNote key="wait" tone="working" className="px-1">Finding your open apps…</StatusNote>
+      : failed
+        ? <StatusNote key="failed" className="px-1">Morse couldn't list your open apps. Open the app you want, then press the shortcut in it.</StatusNote>
+        : (
+          <Command
+            key="list"
+            items={apps}
+            itemToStringValue={(a: unknown) => (a as AppChoice).name}
+          >
+            <CommandInput placeholder="Find an app" aria-label="Find an app" />
+            <CommandList className="max-h-64 overflow-y-auto">
+              {(item: unknown) => {
+                const a = item as AppChoice;
+                return (
+                  <CommandItem key={a.pid} value={a} onClick={() => morse.send("morse:switch", { pid: a.pid })}>
+                    <span className="flex items-center gap-2"><AppIcon icon={a.icon} />{a.name}</span>
+                  </CommandItem>
+                );
+              }}
+            </CommandList>
+            <AutocompleteEmpty>No open app by that name.</AutocompleteEmpty>
+          </Command>
+        ),
+    hotkey ? (
+      <p key="hint" className="flex items-center gap-1.5 px-1 text-caption text-muted-foreground">
+        Or press <ShortcutHint keys={hotkey} /> in any app.
+      </p>
+    ) : null,
+    s.target.name ? (
+      <Button key="back" variant="ghost" size="sm" className="self-start" onClick={() => dispatch({ type: "back" })}>
+        <ArrowLeftIcon /> Back to {s.target.name}
+      </Button>
+    ) : null,
+  ]}</Settle>;
 }
 
 /**
@@ -174,6 +255,7 @@ function useDragWindow() {
 /** What a screen reader hears as the overlay changes. */
 function Announce({ s }: { s: State }) {
   const words: Record<string, string> = {
+    pick: "Choose the app to change.",
     bar: s.offline ? "Morse is starting." : `Add a feature to ${appName(s)}.`,
     working: "Building.",
     question: "Morse has a question.",

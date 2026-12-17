@@ -174,15 +174,29 @@ export function spawnDaemon() {
 // for it made every press of the shortcut as slow as the network.
 //   → { settings, open }  (throws when settings.get or session.open fails; a
 //                          session that opened anyway is closed again)
-export async function openSession({ call, quiet, lastCredits = null, onCredits = () => {} }) {
+// pid: open on that app (picked in the overlay); without it, on the app in front.
+export async function openSession({ call, quiet, lastCredits = null, onCredits = () => {}, pid = null }) {
   quiet("credits.get").then((credits) => { if (credits) onCredits(credits); }, () => {});
-  const [settings, catalog, open] = await Promise.allSettled([call("settings.get"), quiet("models.list"), call("session.open", {})]);
+  const [settings, catalog, open] = await Promise.allSettled([call("settings.get"), quiet("models.list"), call("session.open", Number.isInteger(pid) && pid > 0 ? { pid } : {})]);
   if (settings.status === "rejected" || open.status === "rejected") {
     if (open.status === "fulfilled" && open.value?.sessionId) quiet("session.close", { sessionId: open.value.sessionId });
     throw Object.assign(settings.status === "rejected" ? settings.reason : open.reason, { settings: settings.value || {} });
   }
   const cat = catalog.status === "fulfilled" ? catalog.value : null;
   return { settings: { ...settings.value, ...(cat ? { catalog: cat } : {}), ...(lastCredits ? { credits: lastCredits } : {}) }, open: open.value };
+}
+
+// Whether this start of Morse should stay out of sight: it started with the
+// computer (--login on Windows, the login item on macOS), or it's coming back
+// from "Restart to update" (the mark, written a moment before). In the first
+// minutes after the computer starts it's taken as a login too: a login entry
+// made by an older Morse has no --login. Opened by the person (the dock,
+// Start, the install script), the overlay comes up.
+export const RESTART_MARK_MS = 5 * 60_000;
+export const JUST_BOOTED_S = 180;
+export function quietLaunch({ argv = [], openedAtLogin = false, restartMarkAt = null, uptimeS = Infinity, now = Date.now() } = {}) {
+  if (argv.includes("--login") || openedAtLogin || uptimeS < JUST_BOOTED_S) return true;
+  return Number.isFinite(restartMarkAt) && now - restartMarkAt >= 0 && now - restartMarkAt < RESTART_MARK_MS;
 }
 
 // fn, run at most once at a time: calls that come in while it runs make it

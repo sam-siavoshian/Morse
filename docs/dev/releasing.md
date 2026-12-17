@@ -134,8 +134,8 @@ download the installers.
 ### The install commands
 
 ```
-curl -fsSL https://getmorse.vercel.app/install.sh | sh       # Mac and Linux
-irm https://getmorse.vercel.app/install.ps1 | iex            # Windows, in PowerShell
+curl -fsSL https://trymorse.xyz/install.sh | sh       # Mac and Linux
+irm https://trymorse.xyz/install.ps1 | iex            # Windows, in PowerShell
 ```
 
 The scripts are `site/install.sh` and `site/install.ps1`; the site's build
@@ -154,9 +154,9 @@ The three service variables are required; the signing secrets are optional (Sett
 
 | Kind | Name | What |
 |---|---|---|
-| Variable | `MORSE_SUPABASE_URL` | The account service (sign in, credits, plans): `https://<ref>.supabase.co`. Built into every package. Required. |
-| Variable | `MORSE_SUPABASE_ANON_KEY` | That project's anon (publishable) key. Public by design: row-level security decides what each person may read. Required. |
-| Variable | `MORSE_CLOUD_URL` | Morse's server for Morse's models (`cloud/`, its Function URL). Required. |
+| Variable | `MORSE_SUPABASE_URL` | The account service (sign in, credits, plans): Morse's backend on AWS, `PublicUrl` of the `morse-backend` stack ([infra/aws](../../infra/aws/README.md)). Built into every package. Required. |
+| Variable | `MORSE_SUPABASE_ANON_KEY` | Its anon key, in Parameter Store at `/morse/backend/secret/anon-key`. Public by design: row-level security decides what each person may read. Required. |
+| Variable | `MORSE_CLOUD_URL` | Morse's server for Morse's models (`cloud/`, the `morse-cloud` stack's `MorseCloudUrl`; `infra/aws/deploy.sh cloud`). Required. |
 | Secret | `MORSE_MAC_SIGN_P12` | Morse's own Mac certificate, a `.p12`, base64 (see Signing). |
 | Secret | `MORSE_MAC_SIGN_PASSWORD` | Its password. |
 | Secret | `MAC_CSC_LINK` | The Developer ID Application certificate, a `.p12` exported from Keychain, base64. |

@@ -113,6 +113,9 @@ const OVERLAY = [
   ["overlay-undone", "After Undo: the app is as it was", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); await click(o.win, "Undo"); o.win.webContents.send("session.event", ev({ type: "reverted" })); await sleep(500); }],
   ["overlay-mods", "Features in this app: on or off, share, remove", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); }],
   ["overlay-mods-remove", "Removing a mod asks first", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); await click(o.win, "More for Board archive"); await sleep(300); await click(o.win, "Remove", "[role=menuitem]"); }],
+  ["overlay-pick", "Morse opened from the dock or Start: choose the app to change", async (o) => { await open(o, { target: {}, sessionId: null, pick: true }); await sleep(400); }],
+  ["overlay-pick-search", "Type to find the app; Enter works on it", async (o) => { await open(o, { target: {}, sessionId: null, pick: true }); await sleep(400); await type(o.win, "s"); }],
+  ["overlay-switch", "Another app without opening Morse again: the app's name at the top", async (o) => { await open(o); await click(o.win, "Excalidraw. Choose another app"); await sleep(400); }],
   ["overlay-mods-empty", "No features in this app yet", async (o) => { await open(o, { mods: [] }); await click(o.win, "Features in Excalidraw"); }],
   ["overlay-add-credits", "Credits are low: the label at the composer's foot becomes Add credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 4.2, spent: 95.8 } } }); }],
   ["overlay-sign-in-for-credits", "Signed out of accounts that are set up: no balance, a way to sign in for the free credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); }],
@@ -174,6 +177,13 @@ const SAVED_KEYS = [
 ];
 let keysNow = { protection: "keychain", keys: SAVED_KEYS, providers: KEY_PROVIDERS };
 ipcMain.handle("keys:list", () => keysNow);
+// The open apps, as main.js lists them for the overlay (each with its own icon when it has one).
+const OPEN_APPS = () => [
+  { pid: 501, name: "Excalidraw", icon: TARGET.icon }, { pid: 502, name: "Figma" }, { pid: 503, name: "Slack" },
+  { pid: 504, name: "Spotify" }, { pid: 505, name: "Notes" }, { pid: 506, name: "Visual Studio Code" },
+];
+ipcMain.handle("morse:apps", () => ({ apps: OPEN_APPS() }));
+ipcMain.on("morse:switch", (_e, p) => sent.push(["morse:switch", p]));
 ipcMain.handle("keys:set", (_e, p) => { sent.push(["keys:set", { name: p?.name }]); return { ok: true, name: p?.name }; });
 ipcMain.handle("keys:remove", (_e, p) => { sent.push(["keys:remove", p]); return { ok: true, revoked: [] }; });
 // The Account page, as main.js answers it: each action is { ok }, and the state follows on account:state.
