@@ -11,6 +11,10 @@ version number with the date when you cut a release.
 
 ### Getting Morse
 
+- **A better-looking install.** The install command shows Morse's name in
+  big letters, a live download bar, a tick for each step, and the shortcut to
+  press when it's done. In a log or with NO_COLOR set, it prints plain lines.
+  If the connection drops during the download, it says so plainly.
 - **The Windows download builds again.** The release stopped on Windows
   before making the installer.
 - **Install with one command.** On a Mac or Linux, `curl -fsSL
@@ -308,6 +312,17 @@ version number with the date when you cut a release.
 
 ### The app
 
+- **Opening Morse opens Morse.** Open it from the Dock, the Start menu, the
+  app list or the install command, and it shows the apps you have open: type
+  a name or press one to start. Before, it only sat in the menu bar or the
+  tray until you pressed the shortcut.
+- **Switch apps without opening Morse again.** Press the app's name at the
+  top of Morse to pick another one. It works between requests, not while
+  Morse is in the middle of one.
+- **Updates restart cleanly on Linux.** After Restart to update, the new
+  Morse waits for the old one to close instead of quitting, so Morse is open
+  again afterwards. Morse also stays out of sight when it starts with your
+  computer or comes back from an update.
 - **Morse updates itself.** The app checks for a new version now and then,
   downloads it in the background, and installs it when you quit or choose
   **Restart to update** in Settings. It never restarts while Morse is working

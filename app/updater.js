@@ -16,7 +16,7 @@
 // The view sent to the Morse window (update:state):
 //   { version, state, next, percent, restartPending }
 //   state: "off" (this build has no update feed: a development run, or a
-//   package built without MORSE_UPDATE_URL) | "idle" (not checked yet, or the
+//   Linux copy that isn't the AppImage) | "idle" (not checked yet, or the
 //   last check failed) | "checking" | "downloading" | "up-to-date" | "ready"
 
 export const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;

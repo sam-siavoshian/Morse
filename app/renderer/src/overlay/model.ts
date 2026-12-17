@@ -74,7 +74,8 @@ export interface Preview { title: string; summary?: string; parts: ModPart[] }
 /** code: "out_of_credits" when the run stopped for want of credits (the card then offers to add some). */
 export interface Failure { message: string; hint?: string; details?: string; code?: "out_of_credits" }
 
-export type Screen = "closed" | "bar" | "working" | "question" | "permission" | "preview" | "error" | "mods";
+/** "pick": which app Morse works on (opened from the dock, the Start menu or a second launch, or from the app's name in the header). */
+export type Screen = "closed" | "pick" | "bar" | "working" | "question" | "permission" | "preview" | "error" | "mods";
 
 export interface State {
   screen: Screen;
@@ -115,7 +116,8 @@ export const initial: State = {
 export type AgentEvent = { type: string; [k: string]: any };
 
 export type Action =
-  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null }
+  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean }
+  | { type: "pick" }
   | { type: "event"; event: AgentEvent; now?: number }
   | { type: "submit"; text: string; now?: number }
   | { type: "answered" }
@@ -171,7 +173,7 @@ export function reduce(s: State, a: Action): State {
     case "open":
       return {
         ...initial,
-        screen: "bar",
+        screen: a.pick ? "pick" : "bar",
         offline: !a.sessionId,
         target: a.target || {},
         caps: a.capabilities || {},
@@ -185,6 +187,9 @@ export function reduce(s: State, a: Action): State {
       return { ...s, screen: "bar", changing: s.preview };
     case "back":
       return { ...s, screen: "bar" };
+    case "pick":
+      // Another app: only between runs (a run, a question or a live change belongs to this app).
+      return s.screen === "bar" || s.screen === "error" || s.screen === "mods" ? { ...s, screen: "pick" } : s;
     case "dismiss-notice":
       return { ...s, notice: null };
     case "retry":

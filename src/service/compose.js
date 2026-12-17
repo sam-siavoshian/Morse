@@ -54,6 +54,7 @@ export function wrapTargets(m, { worker = null } = {}) {
   const host = m.createHost();
   const direct = {
     list: () => m.list(),
+    windowed: () => (m.windowed ? m.windowed() : m.list()),
     fromPid: (pid) => m.fromPid(pid),
     frontmost: () => m.frontmost(),
     processes: () => host.process.listProcesses(),
@@ -63,6 +64,7 @@ export function wrapTargets(m, { worker = null } = {}) {
     frontmost: async () => must(await call("frontmost")),
     fromPid: async (pid) => must(await call("fromPid", pid)),
     list: async () => call("list"),
+    windowed: async () => call("windowed"),
     processes: async () => call("processes"),
     // Whether a process still runs (one of another user still counts as running).
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } },

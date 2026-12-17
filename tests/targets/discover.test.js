@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { fromPid, frontmost, list, find } from "../../src/targets/index.js";
+import { fromPid, frontmost, list, find, windowed } from "../../src/targets/index.js";
 import { groupPids, stableId, ownerOf, isSystemProcess } from "../../src/targets/discover.js";
 import { makeHost, elf, linuxElfApp, macElectronBundle, macNotesApp } from "./helpers.js";
 
@@ -166,4 +166,35 @@ test("find by bundle path on macOS when the app isn't running", () => {
   const c = find(TUNES, { host });
   assert.deepEqual([c.kind, c.pid, c.bundle], ["electron", null, TUNES]);
   assert.equal(c.id, "com.example.tunes");
+});
+
+test("windowed: only the apps with a window on screen, by any of their pids; every app when that can't be read", () => {
+  const procs = [
+    { pid: 10, ppid: 1, exe: "/usr/lib/firefox/firefox", cmd: "/usr/lib/firefox/firefox" },
+    { pid: 11, ppid: 10, exe: "/usr/lib/firefox/firefox", cmd: "/usr/lib/firefox/firefox -contentproc" },
+    { pid: 15, ppid: 1, exe: "/opt/widget/widget", cmd: "/opt/widget/widget" },
+  ];
+  const files = { "/usr/lib/firefox/firefox": elf(), ...linuxElfApp() };
+  // wmctrl -lp: id, desktop, pid, host, title. Firefox's window belongs to its child process.
+  const wm = "0x01 0 11 box Mozilla Firefox\n0x02 -1 0 box Desktop\n";
+  const names = (run) => windowed({ host: makeHost({ files, procs, run }) }).map((a) => a.name);
+  assert.deepEqual(names((f) => (f === "wmctrl" ? wm : null)), ["firefox"], "the widget has no window");
+  // Only apps with a window are read and classified: a cold list of every program takes seconds.
+  const host = makeHost({ files, procs, run: (f) => (f === "wmctrl" ? wm : null) });
+  const read = [];
+  for (const fn of ["read", "readRange", "stat"]) { const real = host[fn]; host[fn] = (p, ...rest) => { read.push(String(p)); return real(p, ...rest); }; }
+  windowed({ host });
+  assert.ok(read.some((p) => p.includes("firefox")));
+  assert.ok(!read.some((p) => p.includes("/opt/widget")), `the widget was read: ${read.filter((p) => p.includes("widget"))}`);
+  // No wmctrl: xdotool, one window at a time.
+  assert.deepEqual(names((f, a) => (f === "xdotool" ? (a[0] === "search" ? "77\n" : a[1] === "77" ? "15\n" : null) : null)), ["widget"]);
+  assert.deepEqual(names(() => null), ["firefox", "widget"], "nothing to ask: every app");
+});
+
+test("visiblePids reads each OS's own answer", () => {
+  const ask = (platform, out) => makeHost({ platform, run: () => out }).process.visiblePids();
+  assert.deepEqual([...ask("darwin", "412, 98, 7731\n")], [412, 98, 7731], "System Events: a comma list");
+  assert.deepEqual([...ask("win32", "1200\r\n88\r\n")], [1200, 88], "PowerShell: one per line");
+  assert.equal(ask("darwin", ""), null, "no answer: unknown, not none");
+  assert.equal(ask("darwin", "execution error: not allowed"), null);
 });

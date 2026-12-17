@@ -149,14 +149,41 @@ export function find(nameOrPath, { host = defaultHost() } = {}) {
 // fromPid for one particular instance). Chromium helpers, OS services and
 // Morse's own process are not listed as apps of their own.
 export function list({ host = defaultHost() } = {}) {
+  return listApps(host, host.process.listProcesses({ owners: true }).filter(p => p.pid !== process.pid), null);
+}
+
+// The apps a person can switch Morse to: list() narrowed to apps with a window
+// on screen. Only those apps are classified (a cold list() reads every running
+// program, seconds on a busy machine). When the system can't say which have a
+// window, every app.
+export function windowed({ host = defaultHost() } = {}) {
   const procs = host.process.listProcesses({ owners: true }).filter(p => p.pid !== process.pid);
+  const visible = host.process.visiblePids?.() || null;
+  if (!visible) return listApps(host, procs, null);
+  const keys = new Set();
+  for (const p of procs) {
+    if (!visible.has(p.pid)) continue;
+    const exe = exeOf(host, p.pid, p);
+    if (exe) keys.add(appKey(host, exe));
+  }
+  const apps = listApps(host, procs, keys);
+  // A window can belong to a child process (Firefox's content process): the app holds it.
+  return apps.filter((a) => (a.pids?.length ? a.pids : [a.pid]).some((pid) => visible.has(pid)));
+}
+
+// One app per executable, or per .app bundle on macOS.
+const appKey = (host, exe) => (host.platform === "darwin" && bundleOf(exe)) || exe;
+
+// wanted: the app keys to list (null: all).
+function listApps(host, procs, wanted) {
   const seen = new Set();
   const out = [];
   for (const p of procs) {
     if (isHelperProcess(p)) continue;
     const exe = exeOf(host, p.pid, p);
     if (!exe || isSystemProcess(exe, host.platform, p)) continue;
-    const key = (host.platform === "darwin" && bundleOf(exe)) || exe;
+    const key = appKey(host, exe);
+    if (wanted && !wanted.has(key)) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     let cls;

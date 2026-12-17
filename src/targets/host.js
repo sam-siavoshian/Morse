@@ -169,6 +169,28 @@ function realProc(platform, run, env) {
       if (!(pid > 0)) pid = Number(/_NET_WM_PID\D+(\d+)/.exec(run("xprop", ["-id", id, "_NET_WM_PID"]) || "")?.[1]);
       return pid > 0 ? { pid, window: x11Window(run, id) } : null;
     },
+    // The pids that show a window of their own: the apps a person can see and
+    // switch to, not daemons and command-line tools. A Set, or null when it
+    // can't be read here (then every app counts).
+    visiblePids() {
+      const pids = (out) => {
+        const s = new Set(String(out || "").split(/[\s,]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0));
+        return s.size ? s : null;
+      };
+      if (platform === "darwin") {
+        return pids(run("osascript", ["-e", 'tell application "System Events" to get unix id of every process whose background only is false']));
+      }
+      if (platform === "win32") {
+        return pids(run("powershell", psArgs("Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.Id }"), { timeout: 10000 }));
+      }
+      if (noX()) return null;
+      // wmctrl lists every window with its pid in one call; xdotool needs one
+      // call per window, so at most 200.
+      const wm = run("wmctrl", ["-lp"]);
+      if (wm) return pids(wm.split("\n").map((l) => l.trim().split(/\s+/)[2]).join(" "));
+      const ids = (run("xdotool", ["search", "--onlyvisible", "--name", "."]) || "").split(/\s+/).filter(Boolean).slice(0, 200);
+      return pids(ids.map((id) => run("xdotool", ["getwindowpid", id]) || "").join(" "));
+    },
     // The first visible window of a pid: { title, bounds, display } or null.
     // macOS and Windows return null here: reading another app's window there
     // needs Accessibility / UI Automation, which the desktop shell owns.

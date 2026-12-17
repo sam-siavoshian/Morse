@@ -45,6 +45,8 @@
 // window.morse.invoke("keys:set", { name, value, provider? }) → { ok, name }   (a value goes in and never comes back)
 // window.morse.invoke("keys:remove", { name }) → { ok, revoked:[feature title] }
 // keys:changed (from the shell, no payload): the saved keys changed; list them again.
+// window.morse.invoke("morse:apps") → { apps:[{ pid, name, icon }] }: the open apps the overlay can switch to.
+// morse:switch { pid }: open the overlay on that app instead (between runs only).
 const { contextBridge, ipcRenderer } = require("electron");
 
 const FROM_MAIN = new Set([
@@ -55,9 +57,9 @@ const TO_MAIN = new Set([
   "morse:submit", "morse:cancel", "morse:answer", "morse:keep", "morse:undo",
   "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size", "morse:drag",
   "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set", "account:action",
-  "update:restart", "update:check", "keys:list", "keys:set", "keys:remove",
+  "update:restart", "update:check", "keys:list", "keys:set", "keys:remove", "morse:apps", "morse:switch",
 ]);
-const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove"]);
+const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "morse:apps"]);
 
 contextBridge.exposeInMainWorld("morse", {
   platform: process.platform,

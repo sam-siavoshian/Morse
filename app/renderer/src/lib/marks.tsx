@@ -36,7 +36,9 @@ export function brandFor(text: string | undefined | null): BrandName | null {
 
 /** The app Morse is over: its own icon when the shell sent one, else a plain window. */
 export function AppIcon({ icon, size = "mark" }: { icon?: string | undefined; size?: "mark" | "glyph" | "tile" }) {
-  return icon ? <LogoTile src={icon} variant={size} /> : <AppWindowIcon aria-hidden />;
+  // No icon of its own: a plain window, the size the mark would be.
+  const fallback = size === "mark" ? "size-4" : size === "glyph" ? "size-3" : undefined;
+  return icon ? <LogoTile src={icon} variant={size} /> : <AppWindowIcon aria-hidden className={fallback} />;
 }
 
 export interface IconOption<T extends string> { value: T; label: string; icon: ReactNode }

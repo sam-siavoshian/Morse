@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
-import { overlayBoundsFor, acceleratorFor, draggedBounds, shortcutAction, openSession, coalesce } from "../../app/shell.js";
+import { overlayBoundsFor, acceleratorFor, draggedBounds, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S } from "../../app/shell.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 
@@ -88,7 +88,7 @@ test("main.js only listens on channels the preload lets pages send, and only sen
   const { sets } = await loadPreload();
   const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
   const parts = await fs.readFile(path.join(APP, "parts.js"), "utf8");
-  const listened = [...main.matchAll(/(?:onOverlay|onSettings|onSettingsHandle|onUi|ipcMain\.on|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
+  const listened = [...main.matchAll(/(?:onOverlay|onOverlayHandle|onSettings|onSettingsHandle|onUi|ipcMain\.on|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
   const sentOut = [...(main + parts).matchAll(/(?:webContents|sender)\.send\("([^"]+)"/g)].map((m) => m[1]);
   assert.ok(sentOut.includes("morse:parts") && sentOut.includes("parts:result"), "the parts windows get their parts and click results");
   assert.ok(listened.length >= 10 && sentOut.length >= 5);
@@ -193,6 +193,30 @@ test("openSession: a failure says why, keeps the settings, and closes a session 
     (e) => e === noApp && e.settings.hotkey === "x");
   await assert.rejects(openSession({ call: async (m) => { if (m === "settings.get") throw new Error("service down"); return { sessionId: "s9" }; }, quiet }), /service down/);
   assert.deepEqual(closed, ["s9"], "the session that opened without its settings is closed again");
+});
+
+test("openSession: a picked app is opened by its pid; anything else opens the app in front", async () => {
+  const opened = [];
+  const call = async (m, p) => { if (m === "session.open") opened.push(p); return m === "settings.get" ? {} : { sessionId: "s1" }; };
+  const quiet = async () => null;
+  await openSession({ call, quiet, pid: 4242 });
+  await openSession({ call, quiet });
+  for (const pid of [0, -3, 1.5, "4242", NaN, null, { pid: 1 }]) await openSession({ call, quiet, pid });
+  assert.deepEqual(opened, [{ pid: 4242 }, {}, {}, {}, {}, {}, {}, {}, {}]);
+});
+
+test("quietLaunch: Morse opened by the person shows the overlay; at login or back from an update it stays out of sight", () => {
+  const now = 1_000_000_000;
+  assert.equal(quietLaunch({ argv: ["/Applications/Morse.app/Contents/MacOS/Morse"], now }), false, "opened from the dock, Start or the install script");
+  assert.equal(quietLaunch({ argv: ["Morse.exe", "--login"], now }), true, "Windows login item");
+  assert.equal(quietLaunch({ argv: [], openedAtLogin: true, now }), true, "macOS login item");
+  assert.equal(quietLaunch({ restartMarkAt: now - 3_000, now }), true, "Restart to update, a moment ago");
+  assert.equal(quietLaunch({ restartMarkAt: now - RESTART_MARK_MS, now }), false, "a stale mark (the update failed, opened by hand later)");
+  assert.equal(quietLaunch({ restartMarkAt: now + 60_000, now }), false, "a mark from the future (clock moved) doesn't count");
+  assert.equal(quietLaunch({ restartMarkAt: NaN, now }), false, "an unreadable mark");
+  assert.equal(quietLaunch({ uptimeS: 40, now }), true, "just after the computer started: a login entry from an older Morse");
+  assert.equal(quietLaunch({ uptimeS: JUST_BOOTED_S + 1, now }), false);
+  assert.equal(quietLaunch(), false);
 });
 
 test("coalesce: one run at a time; calls meanwhile make one more run, not one each", async () => {

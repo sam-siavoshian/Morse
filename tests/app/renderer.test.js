@@ -392,6 +392,74 @@ test("overlay: working, a question, a permission, the live change, an error, and
   });
 });
 
+test("the overlay's model: choosing an app, only between runs", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  const picking = reduce(initial, { type: "open", target: {}, sessionId: null, settings: {}, pick: true });
+  assert.equal(picking.screen, "pick", "Morse opened by itself: the list of apps first");
+  let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1", settings: {} });
+  assert.equal(reduce(s, { type: "pick" }).screen, "pick", "from the bar");
+  assert.equal(reduce(reduce(s, { type: "pick" }), { type: "back" }).screen, "bar", "and back");
+  s = reduce(s, { type: "submit", text: "Add synced lyrics", now: 0 });
+  assert.equal(reduce(s, { type: "pick" }).screen, "working", "not while Morse works on this app");
+});
+
+test("overlay: opened by itself, it lists the open apps; type, then Enter, works on that one", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await o.p.evaluate(() => {
+      window.__answers = { "morse:apps": () => ({ apps: [
+        { pid: 101, name: "Spotify" }, { pid: 202, name: "Slack" }, { pid: 303, name: "Notes" },
+      ] }) };
+    });
+    await o.emit("morse:open", { target: {}, capabilities: {}, settings: { effectiveHotkey: "Ctrl+Shift+Space" }, sessionId: null, pick: true });
+    const dialog = o.p.getByRole("dialog", { name: "Morse: choose an app" });
+    await dialog.waitFor();
+    await o.p.getByRole("option", { name: "Notes" }).waitFor();
+    const find = o.p.getByRole("combobox", { name: "Find an app" });
+    assert.ok(await find.evaluate((el) => el === document.activeElement), "the search has the focus");
+    assert.match(await o.text(), /Or press/, "the shortcut is shown for next time");
+    assert.doesNotMatch(await o.text(), JARGON);
+    await o.p.keyboard.type("sl");
+    await o.p.getByRole("option", { name: "Spotify" }).waitFor({ state: "detached" });
+    assert.equal(await o.p.getByRole("option").count(), 1, "only Slack is left");
+    await o.p.keyboard.press("Enter");
+    assert.deepEqual(await o.last("morse:switch"), { pid: 202 });
+    // Esc still closes it.
+    await o.p.keyboard.press("Escape");
+    assert.ok((await o.sent()).some(([c]) => c === "morse:close"));
+  });
+});
+
+test("overlay: the app's name in the header switches to another app, between runs only", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await o.p.evaluate(() => { window.__answers = { "morse:apps": () => ({ apps: [{ pid: 7, name: "Figma" }] }) }; });
+    await open(o);
+    await o.emit("morse:mods", { mods: [] });
+    await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
+    await o.p.getByRole("option", { name: "Figma" }).click();
+    assert.deepEqual(await o.last("morse:switch"), { pid: 7 });
+    // Back without choosing.
+    await open(o);
+    await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
+    await o.p.getByRole("button", { name: "Back to Spotify" }).click();
+    await o.p.getByRole("textbox", { name: "What do you want in Spotify?" }).waitFor();
+    // While Morse works, the name is only a name.
+    await o.p.keyboard.type("Add synced lyrics");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "status", state: "working" });
+    assert.equal(await o.p.getByRole("button", { name: /Choose another app/ }).count(), 0);
+    assert.equal(await o.p.getByRole("heading", { name: "Spotify" }).count(), 1);
+  });
+});
+
+test("overlay: when the open apps can't be listed, it says what to do instead", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await o.p.evaluate(() => { window.__answers = { "morse:apps": () => Promise.reject(new Error("blocked")) }; });
+    await o.emit("morse:open", { target: {}, capabilities: {}, settings: {}, sessionId: null, pick: true });
+    await o.p.getByText(/couldn't list your open apps/).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /Back to/ }).count(), 0, "no app to go back to");
+  });
+});
+
 test("overlay: offline, and this app's mods", async (t) => {
   await withPage(t, "overlay", async (o) => {
     await open(o, { sessionId: null });

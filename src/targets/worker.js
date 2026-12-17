@@ -14,6 +14,7 @@ import * as targets from "./index.js";
 const host = targets.createHost();
 const ops = {
   list: () => targets.list(),
+  windowed: () => targets.windowed(),
   fromPid: (pid) => targets.fromPid(pid),
   frontmost: () => targets.frontmost(),
   processes: () => host.process.listProcesses(),

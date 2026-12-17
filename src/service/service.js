@@ -120,6 +120,8 @@ export async function createService({
 
     "targets.frontmost": () => comp.targets.frontmost(),
     "targets.list": () => comp.targets.list(),
+    // The apps the overlay offers to switch to (each with a window on screen).
+    "targets.windowed": async () => (comp.targets.windowed ? comp.targets.windowed() : comp.targets.list()),
 
     "session.open": (p) => sessions.open({ pid: p.pid }),
     "session.request": (p) => session(p).request(p),

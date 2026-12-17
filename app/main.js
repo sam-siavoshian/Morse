@@ -15,11 +15,12 @@
 // the rest. Both follow the "Share usage and crash reports" setting.
 
 import { app, BrowserWindow, Tray, Menu, Notification, nativeImage, globalShortcut, ipcMain, clipboard, session as electronSession, screen, protocol, shell } from "electron";
+import os from "node:os";
 import path from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, draggedBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce } from "./shell.js";
+import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, draggedBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, quietLaunch } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createAppIcon } from "./app-icon.js";
 import { createClient, ping } from "../src/service/client.js";
@@ -32,11 +33,21 @@ import { createMacUpdater } from "./mac-updater.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(HERE, "preload.cjs");
+// Written just before "Restart to update", read (and removed) at the next start: see quietLaunch.
+const restartMark = () => path.join(app.getPath("userData"), "restart-quiet");
 const MAC = process.platform === "darwin";
 const log = (...a) => { if (process.env.MORSE_DEBUG || !app.isPackaged) console.log("[morse]", ...a); };
 
 if (process.env.MORSE_HOME) app.setPath("userData", path.join(process.env.MORSE_HOME, "desktop-profile"));
-if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+// Linux updates (electron-updater's AppImageUpdater): installing on quit runs
+// the new AppImage once with APPIMAGE_EXIT_AFTER_INSTALL, only to finish the
+// install, so there is nothing to start. "Restart to update" starts it with
+// APPIMAGE_SILENT_INSTALL before this copy has quit: it waits for the lock
+// (once ready, below) instead of giving up and leaving no Morse open.
+if (process.env.APPIMAGE_EXIT_AFTER_INSTALL === "true") process.exit(0);
+const UPDATING = process.platform === "linux" && process.env.APPIMAGE_SILENT_INSTALL === "true";
+let haveLock = app.requestSingleInstanceLock(UPDATING ? { updating: true } : undefined);
+if (!haveLock && !UPDATING) { app.quit(); process.exit(0); }
 app.setName("Morse");
 registerScheme({ protocol });
 
@@ -44,6 +55,7 @@ let overlay = null, tray = null, settingsWin = null, client = null, ownService =
 let current = null;          // { sessionId, target } of the open overlay session
 let lastCredits = null;      // the last credits balance the service gave, shown at once when the overlay opens
 let hotkey = "", hotkeyOk = true, quitting = false, quitStarted = false, quitDone = false;
+let started = false;         // startup is done: from here, opening Morse again shows the overlay
 let telemetry = noopTelemetry();
 
 // Crash reports. The monitor sees an uncaught exception without changing what
@@ -65,7 +77,10 @@ app.on("render-process-gone", (_e, _contents, details) => {
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-app.on("second-instance", () => toggleOverlay());
+// Opening Morse again (the Start menu, the dock, the AppImage) while it runs:
+// the overlay comes up to pick an app, or comes forward if it's open.
+app.on("second-instance", (_e, _argv, _cwd, data) => { if (!data?.updating) showMorse(); });
+app.on("activate", () => showMorse()); // macOS: the dock icon, or opening Morse.app again
 app.on("window-all-closed", () => {}); // the tray keeps Morse running
 
 // Nothing but Morse's own pages, ever.
@@ -182,7 +197,34 @@ async function sendMods() {
   overlay?.webContents.send("morse:mods", { mods: mine });
 }
 
-async function openOverlay() {
+// Morse itself was opened (not the shortcut over an app): there is no app in
+// front to work on (Morse is, or the Finder, the Start menu or the desktop),
+// so the overlay opens on the list of open apps. If it's open, it comes forward.
+async function showMorse() {
+  // Before startup is done, the start itself decides (quietLaunch); macOS sends
+  // "activate" on a first launch too, a login one included.
+  if (quitting || !started) return;
+  const visible = !!(overlay && !overlay.isDestroyed() && overlay.isVisible());
+  if (visible) { overlay.showInactive(); overlay.focus(); return; }
+  return openPicker();
+}
+
+async function openPicker() {
+  log("overlay", "choose an app");
+  const win = ensureOverlay();
+  if (current) await closeSession();
+  win.setBounds(overlayBoundsFor({ screen }, null).bounds);
+  setClickThrough(win, true);
+  if (!win.isVisible()) win.showInactive();
+  win.focus();
+  const settings = (await quiet("settings.get")) || {};
+  win.webContents.send("morse:open", { target: {}, capabilities: {}, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: null, pick: true });
+}
+
+// Morse's own processes (the shell, its pages, its helpers): never an app to change.
+const ownPids = () => new Set([process.pid, ...app.getAppMetrics().map((m) => m.pid)]);
+
+async function openOverlay({ pid = null } = {}) {
   const t0 = performance.now();
   const win = ensureOverlay();
   if (current) await closeSession();
@@ -200,7 +242,7 @@ async function openOverlay() {
     // up the bar.
     let opened = null;
     const got = await openSession({
-      call, quiet, lastCredits,
+      call, quiet, lastCredits, pid,
       onCredits: (credits) => {
         lastCredits = credits;
         if (opened && current?.sessionId === opened) win.webContents.send("morse:credits", { credits });
@@ -208,6 +250,11 @@ async function openOverlay() {
     });
     settings = got.settings;
     const open = got.open;
+    // The shortcut pressed in Morse's own window: nothing to change there, so pick an app.
+    if (!pid && ownPids().has(open.target?.pid)) {
+      quiet("session.close", { sessionId: open.sessionId });
+      return openPicker();
+    }
     open.target = { ...open.target, icon: await appIcon(open.target) };
     current = { sessionId: open.sessionId, target: open.target, state: "idle" };
     win.setBounds(overlayBoundsFor({ screen }, open.target.window?.bounds ? open.target.window : null).bounds);
@@ -259,6 +306,27 @@ function wireIpc() {
   const onUi = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromSettings(e) || fromOverlay(e)) fn(e, p || {}); });
   const onSettingsHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromSettings(e)) throw new Error("blocked"); return fn(e, p); });
   const sid = () => current?.sessionId;
+  const onOverlayHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromOverlay(e)) throw new Error("blocked"); return fn(p || {}); });
+
+  // The open apps the overlay can switch to (each with a window on screen), Morse itself left out.
+  onOverlayHandle("morse:apps", async () => {
+    const own = ownPids();
+    const listed = (await quiet("targets.windowed")) || [];
+    const apps = listed.filter((a) => !(a.pids?.length ? a.pids : [a.pid]).some((p) => own.has(p))).slice(0, 60);
+    return {
+      apps: await Promise.all(apps.map(async (a) => ({
+        pid: a.pid,
+        name: String(a.name || "").slice(0, 120),
+        icon: await Promise.resolve().then(() => appIcon(a)).catch(() => undefined),
+      }))),
+    };
+  });
+  // Work on another app: between runs only (a run, a question or a live change belongs to its app).
+  onOverlay("morse:switch", ({ pid }) => {
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    if (current && BUSY.has(current.state)) return;
+    openOverlay({ pid });
+  });
 
   onOverlay("morse:submit", ({ text }) => { const t = str(text); if (t?.trim() && sid()) { current.state = "working"; quiet("session.request", { sessionId: sid(), text: t }); } });
   onOverlay("morse:cancel", () => { if (sid()) quiet("session.cancel", { sessionId: sid() }); });
@@ -404,7 +472,8 @@ async function syncHotkey() {
 function applyLoginItem(settings) {
   // macOS and Windows; on Linux `morse install-login-item` writes the entry.
   if (settings && typeof settings.startAtLogin === "boolean" && (MAC || process.platform === "win32") && app.isPackaged) {
-    app.setLoginItemSettings({ openAtLogin: settings.startAtLogin });
+    // --login: started with the computer, so the overlay stays out of sight (Windows; macOS says so itself).
+    app.setLoginItemSettings({ openAtLogin: settings.startAtLogin, args: ["--login"] });
   }
 }
 
@@ -488,8 +557,9 @@ async function refreshSettings(next) {
 }
 
 // ---- updates -----------------------------------------------------------------
-// electron-updater against the feed this package was built with
-// (MORSE_UPDATE_URL at build time: docs/dev/releasing.md). MORSE_UPDATE_URL at
+// electron-updater against the feed this package was built with: Morse's
+// GitHub releases, unless MORSE_UPDATE_URL named another at build time
+// (docs/dev/releasing.md). MORSE_UPDATE_URL at
 // run time points it somewhere else, for trying a feed. Off in development
 // and in a Linux package other than the AppImage.
 async function startUpdater() {
@@ -536,6 +606,8 @@ async function prepareInstall({ restart }) {
     if (r !== "stopped") { quitting = wasQuitting; return false; }
   }
   if (restart) {
+    // Back from the update, Morse starts quietly (quietLaunch): the person didn't open it.
+    try { writeFileSync(restartMark(), String(Date.now())); } catch {}
     quitStarted = quitDone = true;
     await telemetry.shutdown(2000).catch(() => {});
     try { globalShortcut.unregisterAll(); } catch {}
@@ -579,6 +651,8 @@ async function quit() {
 }
 
 app.whenReady().then(async () => {
+  for (let i = 0; !haveLock && i < 50; i++) { await sleep(200); haveLock = app.requestSingleInstanceLock({ updating: true }); }
+  if (!haveLock) { app.quit(); return; }
   // The switch is read from the settings file, so a report never goes out
   // before Morse knows whether the person shares them.
   const prefs = await createSettings().load().catch(() => ({}));
@@ -598,7 +672,17 @@ app.whenReady().then(async () => {
   await refreshTray();
   await syncHotkey();
   await startUpdater();
+  // Refresh the login entry Morse made, so one made by an older Morse gets --login too.
+  if (prefs.startAtLogin === true) applyLoginItem(prefs);
   log("ready");
+  // Opened by the person (not at login, not after an update): show the overlay to pick an app.
+  let restartMarkAt = null;
+  try { restartMarkAt = Number(readFileSync(restartMark(), "utf8")); rmSync(restartMark(), { force: true }); } catch {}
+  const openedAtLogin = MAC && app.getLoginItemSettings().wasOpenedAtLogin === true;
+  started = true;
+  const stayHidden = quietLaunch({ argv: process.argv, openedAtLogin, restartMarkAt, uptimeS: os.uptime() });
+  log("start", stayHidden ? "quietly (login or update)" : "opened by the person");
+  if (!stayHidden) showMorse();
 });
 
 // Every way out (the tray's Quit, the OS logging out) goes through quit(), so
