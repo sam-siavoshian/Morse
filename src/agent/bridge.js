@@ -325,7 +325,7 @@ function nativeCodeHandlers(deps, { need, required }) {
       // Blank lines can push the part that matters out of sight on the card.
       // Plain printable ASCII, tabs and newlines only: every character draws exactly what it
       // is, so nothing on the card can look blank, look like another character, or reorder.
-      if (!PLAIN_TEXT.test(command)) throw new ToolError("That command has characters other than plain ASCII letters, digits, punctuation, spaces, tabs and newlines, which the person might not see as they are. Write it in plain characters (for a file with other characters in its name, use a pattern like *sum*).");
+      if (!PLAIN_TEXT.test(command)) throw new ToolError("That command has characters other than plain ASCII letters, digits, punctuation, spaces, tabs and newlines, which the person might not see as they are. Write it in plain characters (for a file with other characters in its name, match it with a pattern).");
       if (/^\s*\n|\n\s*$|\n\s*\n\s*\n/.test(command)) throw new ToolError("That command has blank lines at its start or end, or several in a row. Write it without them.");
       const cwd = args.cwd ? commandDir(deps, args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : os.homedir());
       const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));

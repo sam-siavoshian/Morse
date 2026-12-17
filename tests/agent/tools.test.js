@@ -447,7 +447,7 @@ test("host_run: the command doesn't get Morse's keys; the model can't set loader
     for (const bad of ["echo café", "echo 你好", "echo 'a → b'", "ls /\u0430pp"]) {
       await assert.rejects(h.host_run({ command: bad }), /plain ASCII|invisible or control/, bad);
     }
-    for (const ok of ["echo 'plain text' | tr a-z A-Z", "echo *sum*", "printf '%s\\t%s\\n' a b"]) {
+    for (const ok of ["echo 'plain text' | tr a-z A-Z", "echo a-b_c.d", "printf '%s\\t%s\\n' a b"]) {
       assert.equal((await h.host_run({ command: ok })).exitCode, 0, ok);
     }
     assert.equal((await h.host_run({ command: "echo a\n\necho b" })).exitCode, 0, "one blank line between commands is fine");
