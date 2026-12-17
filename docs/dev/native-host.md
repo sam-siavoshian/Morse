@@ -48,9 +48,8 @@ Morse (Rust, app/host/)                 the binary the person runs
   - Morse's own settings: `MORSE_HOME`, `MORSE_DEBUG`, `MORSE_TELEMETRY`,
     `DO_NOT_TRACK`, `MORSE_DECOMPILE_MAX_MB`, `MORSE_TRANSCRIBE_PROVIDER`,
     `MORSE_OPENAI_API_KEY`, `MORSE_OPENAI_BASE_URL`,
-    `MORSE_OPENAI_TRANSCRIBE_MODEL`, `MORSE_WHISPER_MODEL`,
-    `MORSE_BACKEND_IMAGE`. A development build passes every other `MORSE_*`
-    too (`MORSE_UPDATE_URL`, `MORSE_FAKE`, `MORSE_CLOUD_URL`, `MORSE_PYTHON`,
+    `MORSE_OPENAI_TRANSCRIBE_MODEL`, `MORSE_WHISPER_MODEL`. A development
+    build passes every other `MORSE_*` too (`MORSE_BACKEND_IMAGE`, `MORSE_UPDATE_URL`, `MORSE_FAKE`, `MORSE_CLOUD_URL`, `MORSE_PYTHON`,
     `MORSE_WHISPER_BIN`, `MORSE_NODE`, `MORSE_DATA_DIR`...) and
     `SUPABASE_URL` / `SUPABASE_ANON_KEY`; a release build none of them: they
     point Morse at other servers or programs, or exist for tests.

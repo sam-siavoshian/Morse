@@ -439,6 +439,23 @@ pub mod mac {
         }
     }
 
+    /// The launcher's parent must be the pinned Node: Morse's shell, service or
+    /// backend asking for another Node. Without this, any program of this user
+    /// could run `open -a Morse --args --morse-node-launch -- -e <code>`: macOS
+    /// starts that as Morse, so the code would run with Morse's permissions.
+    /// Started that way (by launchd) or by any other program, the parent isn't
+    /// the pinned Node and the launch is refused. A program that starts the
+    /// pinned Node itself gains nothing: that Node, and anything it launches,
+    /// counts as that program's for macOS's permissions, not Morse's. A parent
+    /// that exits makes launchd (pid 1) the parent, which is refused too.
+    pub fn check_parent(requirement: &str) -> Result<(), String> {
+        let ppid = unsafe { libc::getppid() };
+        if ppid <= 1 {
+            return Err("nothing of Morse's started it".into());
+        }
+        verify(ppid, requirement).map_err(|e| format!("the program that started it isn't Morse's Node.js: {e}"))
+    }
+
     /// `<host> --morse-node-launch [--disclaim] -- <args>`.
     pub fn launch(l: Launch) -> i32 {
         let t = match target(&crate::paths::data_dir()) {
@@ -448,6 +465,13 @@ pub mod mac {
                 return 127;
             }
         };
+        // Only Morse's own Node may use the launcher (see `check_parent`).
+        if let Some(req) = t.requirement.as_deref() {
+            if let Err(why) = check_parent(req) {
+                eprintln!("Morse didn't start Node.js: the launcher only runs for Morse itself ({why}).");
+                return 126;
+            }
+        }
         // From here a signal waits for the child (the child starts with none blocked).
         let set = forwarded_set();
         unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, null_mut()) };
@@ -583,6 +607,14 @@ mod tests {
                 assert!(!marker.exists(), "it never ran");
             }
             let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn only_the_pinned_node_may_use_the_launcher() {
+            // This test's parent is cargo, not the Node.js Foundation's node.
+            let node = "anchor apple generic and certificate leaf[subject.OU] = \"HX7739G8FX\"";
+            let r = check_parent(node);
+            assert!(r.as_ref().is_err_and(|e| e.contains("isn't Morse's Node.js")), "{r:?}");
         }
 
         #[test]
