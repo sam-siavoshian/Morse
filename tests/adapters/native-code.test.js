@@ -60,7 +60,7 @@ function check(r) {
 }
 
 test("native code path on a stripped program: quick index → resolve → call / observe / replace → revert", async t => {
-  if (!(await loadFrida())) return t.skip("frida not installed");
+  if (!(await loadFrida({ install: false }))) return t.skip("frida not installed");
   if (!haveCC()) return t.skip("no C compiler");
   if (process.platform === "win32") return t.skip("the test program is built with cc and strip, as on Linux and macOS");
   const { dir, exe } = await build();
@@ -73,7 +73,7 @@ test("native code path on a stripped program: quick index → resolve → call /
 });
 
 test("native code path with REA's decompiler: pseudocode of the function, then the same changes", async t => {
-  if (!(await loadFrida())) return t.skip("frida not installed");
+  if (!(await loadFrida({ install: false }))) return t.skip("frida not installed");
   if (!haveCC()) return t.skip("no C compiler");
   if (!localReaScript()) return t.skip("rea-agents is not installed");
   const rea = await ensureRea({ timeoutMs: 60000 });

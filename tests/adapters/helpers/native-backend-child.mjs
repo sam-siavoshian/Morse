@@ -57,7 +57,7 @@ function waitTap(session, taps, pred, ms = 8000) {
 }
 
 try {
-  if (!(await loadFrida())) done({ skip: "frida missing" });
+  if (!(await loadFrida({ install: false }))) done({ skip: "frida missing" });
 
   // 1. real backend, process mode.
   let ep;

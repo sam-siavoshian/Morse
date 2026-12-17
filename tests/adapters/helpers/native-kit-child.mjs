@@ -19,7 +19,7 @@ const safe = async (fn) => { try { return await fn(); } catch (e) { return { err
 
 let session;
 try {
-  if (!(await loadFrida())) done({ skip: "frida missing" });
+  if (!(await loadFrida({ install: false }))) done({ skip: "frida missing" });
   const target = { id: "evloop", name: "evloop", pid: 1, exe, platform: "linux", kind: "native", owner: { isCurrentUser: true } };
   try { session = await native.attach(target, { spawn: { program: exe } }); }
   catch (e) { done({ skip: "no frida session: " + e.message }); }

@@ -277,14 +277,21 @@ test("macOS: the helper builds as a signed 'Morse Audio.app' and answers --check
 
 test("release builds carry what hearing an app needs: the audio-input entitlement and the usage words", async () => {
   const { readFileSync } = await import("node:fs");
-  const ents = readFileSync(new URL("../../app/build/entitlements.mac.plist", import.meta.url), "utf8");
-  assert.match(ents, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/, "the hardened runtime blocks audio capture without it");
   const { createRequire } = await import("node:module");
-  const cfg = createRequire(import.meta.url)("../../app/electron-builder.config.cjs");
+  const { fileURLToPath } = await import("node:url");
   const { USAGE } = await import("../../src/audio/tap.js");
-  assert.equal(cfg.mac.extendInfo.NSAudioCaptureUsageDescription, USAGE, "Morse's Info.plist and the helper say the same words");
-  assert.equal(cfg.mac.entitlements, "build/entitlements.mac.plist");
-  assert.equal(cfg.mac.entitlementsInherit, "build/entitlements.mac.plist", "helpers get the same entitlements");
+  // The helper, signed on its own in development (tap.js).
+  const own = readFileSync(new URL("../../app/build/entitlements.mac.plist", import.meta.url), "utf8");
+  assert.match(own, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/, "the hardened runtime blocks audio capture without it");
+  // The release: sign-mac.cjs signs Morse.app and every helper inside it with the host's entitlements.
+  const sign = createRequire(import.meta.url)("../../app/scripts/sign-mac.cjs");
+  assert.equal(sign.ENTITLEMENTS, fileURLToPath(new URL("../../app/host/entitlements.plist", import.meta.url)), "helpers get the same entitlements");
+  assert.match(readFileSync(sign.ENTITLEMENTS, "utf8"), /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/);
+  const conf = JSON.parse(readFileSync(new URL("../../app/host/tauri.conf.json", import.meta.url), "utf8"));
+  assert.equal(conf.bundle.macOS.entitlements, "entitlements.plist");
+  assert.equal(conf.bundle.macOS.infoPlist, "Info.plist");
+  const info = readFileSync(new URL("../../app/host/Info.plist", import.meta.url), "utf8");
+  assert.equal(/<key>NSAudioCaptureUsageDescription<\/key>\s*<string>([^<]*)<\/string>/.exec(info)?.[1], USAGE, "Morse's Info.plist and the helper say the same words");
 });
 
 test("availability checks macOS CoreAudio, Linux PipeWire, and explains where hearing an app isn't done yet", async () => {

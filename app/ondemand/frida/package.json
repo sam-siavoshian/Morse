@@ -1,0 +1,8 @@
+{
+  "name": "morse-frida",
+  "private": true,
+  "description": "The Frida Morse downloads when the native adapter first needs it. Made by app/scripts/frida-pins.mjs.",
+  "dependencies": {
+    "frida": "17.32.1"
+  }
+}

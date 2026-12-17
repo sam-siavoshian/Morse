@@ -24,7 +24,7 @@ function haveCC() { try { execFileSync("cc", ["--version"], { stdio: "ignore" })
 test("native kit: helpers, hits and errors, the main thread, and a crash reported plainly", async (t) => {
   if (process.platform !== "linux") return t.skip("linux only");
   if (!haveCC()) return t.skip("no C compiler");
-  if (!(await loadFrida())) return t.skip("frida not installed");
+  if (!(await loadFrida({ install: false }))) return t.skip("frida not installed");
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-evloop-"));
   const exe = path.join(dir, "evloop");
   execFileSync("cc", ["-O2", "-rdynamic", "-o", exe, SRC]);

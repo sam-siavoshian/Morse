@@ -14,7 +14,7 @@ import { buildDossier } from "../../src/rea/dossier.js";
 import { createHost, classify } from "../../src/targets/index.js";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
-const skip = !localReaScript() && "rea-agents (optional dependency) is not installed";
+const skip = !localReaScript() && "rea-agents (a devDependency: bun install) is not installed";
 
 let client, schema;
 const calls = [];

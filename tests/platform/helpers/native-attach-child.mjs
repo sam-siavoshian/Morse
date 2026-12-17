@@ -23,7 +23,7 @@ const totalFor3 = async (from) => {
 };
 
 try {
-  if (!(await loadFrida())) done({ skip: "frida not installed" });
+  if (!(await loadFrida({ install: false }))) done({ skip: "frida not installed" });
   const target = fromPid(pid);
   if (target.error) done({ error: target.error });
   const probe = await native.probe(target);

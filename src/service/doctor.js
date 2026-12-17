@@ -11,6 +11,8 @@ import { paths } from "../shared/paths.js";
 import { defaultHotkey } from "./settings.js";
 import { linuxReadiness } from "../adapters/ui/ax.js";
 import { analysisRows } from "../rea/provision.js";
+import { fridaStatus } from "../adapters/native/frida.js";
+import { npmScript } from "../shared/npm.js";
 
 const which = (bin, env = process.env) =>
   new Promise((resolve) => {
@@ -54,18 +56,18 @@ export async function doctor({ comp = null, settings = null, env = process.env, 
     }
     catch (e) { row("rea", false, e?.message || "not ready"); }
   } else {
-    const npx = await which("npx", env);
-    row("rea", npx ? null : false, npx ? "will be downloaded the first time it's needed" : "can't be downloaded: npx is missing. Reinstall Node.js 22.13 or newer.");
+    const npx = npmScript("npx") || (platform !== "win32" && await which("npx", env));
+    row("rea", npx ? null : false, npx ? "will be downloaded the first time it's needed" : "can't be downloaded: npx is missing. Reinstall Morse.");
   }
 
-  // Native instrumentation (Frida) — the native adapter uses the `frida` Node
-  // module (an optional dependency), not the `frida` CLI, so probe the module.
-  let frida = false, fridaDetail = "not installed. Only needed for apps that aren't built like web pages. To add it: npm install frida, in the Morse folder.";
-  // Resolve, don't load: loading frida would keep its native core resident in
-  // the daemon for nothing.
-  try { import.meta.resolve("frida"); frida = true; fridaDetail = "installed"; }
-  catch { /* optional dependency absent */ }
-  row("frida", frida ? true : null, fridaDetail);
+  // Native instrumentation (Frida): the `frida` Node module, which Morse
+  // downloads the first time it's needed (src/adapters/native/frida.js).
+  // Looked for, never loaded: loading it would keep its native core resident
+  // in the daemon for nothing.
+  const frida = fridaStatus({ home });
+  if (frida === "bundled" || frida === "installed") row("frida", true, "installed");
+  else if (frida === "downloadable") row("frida", null, "downloaded the first time Morse needs it (about 50 MB). Only needed for apps that aren't built like web pages.");
+  else row("frida", null, frida.unavailable);
 
   // Backend (Docker, else a plain Node child)
   const docker = await which("docker", env);
