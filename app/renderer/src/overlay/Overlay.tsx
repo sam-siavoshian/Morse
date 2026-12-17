@@ -16,13 +16,14 @@ import {
 import {
   ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, CircleDashedIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ServerIcon, SettingsIcon,
-  ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon,
+  ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
+import { SignInForm, type SignInAct } from "../lib/SignInForm";
 import { ideasFor, placeholderAt } from "./ideas";
 import { chosenModel, initial, lowOnCredits, reduce, type Mod, type ModelInfo, type ModPart, type Permission, type State } from "./model";
 
@@ -72,7 +73,7 @@ export function Overlay() {
         radius="panel"
         key={opened}
         role="dialog"
-        aria-label={s.screen === "pick" ? "Morse: choose an app" : `Morse in ${appName(s)}`}
+        aria-label={s.screen === "pick" ? "Morse: choose an app" : s.screen === "signin" ? "Morse: sign in" : `Morse in ${appName(s)}`}
         data-screen={s.screen}
         padding="none"
         className="motion-enter w-full"
@@ -91,6 +92,7 @@ type Dispatch = React.Dispatch<Parameters<typeof reduce>[1]>;
 function Body({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   switch (s.screen) {
     case "pick": return <Pick s={s} dispatch={dispatch} />;
+    case "signin": return <SignInHere s={s} dispatch={dispatch} />;
     case "bar": return <Bar s={s} dispatch={dispatch} />;
     case "working": return <Working s={s} />;
     case "question": return <Question s={s} dispatch={dispatch} />;
@@ -146,6 +148,7 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 function AppName({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const heading = "min-w-0 truncate text-body font-header tracking-header text-foreground";
   if (s.screen === "pick") return <h1 className={heading}>Choose an app</h1>;
+  if (s.screen === "signin") return <h1 className={heading}>Sign in to Morse</h1>;
   const name = s.target.name || "This app";
   const icon = <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={s.target.icon} /></span>;
   const canSwitch = s.screen === "bar" || s.screen === "error" || s.screen === "mods";
@@ -220,6 +223,24 @@ function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 }
 
 /**
+ * Sign in without leaving the app: the email, then the code. Opened from the
+ * credits line ("Sign in for free credits") and from a run that needed an
+ * account. Once in, back to the bar; the balance follows (morse:credits).
+ */
+function SignInHere({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+  const act: SignInAct = async (payload) => {
+    try { return (await morse.invoke("account:action", payload)) || {}; }
+    catch { return { error: "Can’t reach Morse right now. Try again in a moment." }; }
+  };
+  return <Settle>{[
+    <SignInForm key="form" act={act} size="default" hint="New accounts start with free credits." onSignedIn={() => dispatch({ type: "back" })} />,
+    <Button key="back" variant="ghost" size="sm" className="self-start" onClick={() => dispatch({ type: "back" })}>
+      <ArrowLeftIcon /> Back to {appName(s)}
+    </Button>,
+  ]}</Settle>;
+}
+
+/**
  * Press on the header (not on a button) and drag to move the overlay. The page
  * only says start, move and end; the shell moves the window from the OS
  * cursor. A move is sent once a frame at most.
@@ -256,6 +277,7 @@ function useDragWindow() {
 function Announce({ s }: { s: State }) {
   const words: Record<string, string> = {
     pick: "Choose the app to change.",
+    signin: "Sign in with your email.",
     bar: s.offline ? "Morse is starting." : `Add a feature to ${appName(s)}.`,
     working: "Building.",
     question: "Morse has a question.",
@@ -327,7 +349,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
             <ComposerSurface.ContextStrip className="flex items-center gap-2 pr-3 pb-2 pl-2.5">
               <ModelMenu s={s} dispatch={dispatch} />
               {s.changing ? <Chip variant="soft" tone="sky" icon={<PencilIcon className="size-3" />}>{s.changing.title}</Chip> : null}
-              {s.settings.credits?.needsSignIn ? <SignInForCredits /> : s.settings.credits ? <CreditsLeft balance={s.settings.credits.balance} /> : null}
+              {s.settings.credits?.needsSignIn ? <SignInForCredits dispatch={dispatch} /> : s.settings.credits ? <CreditsLeft balance={s.settings.credits.balance} /> : null}
             </ComposerSurface.ContextStrip>
           ) : null}
         </ComposerSurface.Host>
@@ -360,9 +382,9 @@ function useIdeaPlaceholder(usual: string, app: string | undefined, on: boolean)
 const credits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 2 : 0 }).format(n)} credits`;
 
 /** Signed out of an account Morse can use: no balance to show, the way to sign in (and get the free credits). */
-function SignInForCredits() {
+function SignInForCredits({ dispatch }: { dispatch: Dispatch }) {
   return (
-    <Button variant="ghost" size="xs" className="ml-auto" onClick={() => morse.send("morse:settings", { page: "account" })}>
+    <Button variant="ghost" size="xs" className="ml-auto" onClick={() => dispatch({ type: "signin" })}>
       Sign in for free credits
     </Button>
   );
@@ -643,16 +665,18 @@ function Failed({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const e = s.error;
   if (!e) return null;
   // Out of credits: trying again won't help, adding credits will (the Account page).
+  // Signed out: signing in will, right here.
   const noCredits = e.code === "out_of_credits";
+  const signedOut = e.code === "signed_out";
   return <Settle>{[
     <div key="card" ref={ref}>
       <ProblemCard
-        eyebrow={noCredits ? "Out of credits" : "Didn’t work"}
-        title={noCredits ? "You’re out of credits." : e.message || "Morse couldn’t finish."}
-        ask={noCredits ? "Add credits or choose a plan, then send it again." : e.hint || "Try saying it another way."}
-        actionLabel={noCredits ? "Add credits" : "Try again"}
-        actionIcon={noCredits ? <PlusIcon /> : undefined}
-        onAction={() => (noCredits ? morse.send("morse:settings", { page: "account" }) : dispatch({ type: "retry" }))}
+        eyebrow={noCredits ? "Out of credits" : signedOut ? "Sign in" : "Didn’t work"}
+        title={noCredits ? "You’re out of credits." : signedOut ? "Sign in to use Morse’s models." : e.message || "Morse couldn’t finish."}
+        ask={noCredits ? "Add credits or choose a plan, then send it again." : signedOut ? "It’s free, and new accounts start with credits. Then send it again." : e.hint || "Try saying it another way."}
+        actionLabel={noCredits ? "Add credits" : signedOut ? "Sign in" : "Try again"}
+        actionIcon={noCredits ? <PlusIcon /> : signedOut ? <LogInIcon /> : undefined}
+        onAction={() => (noCredits ? morse.send("morse:settings", { page: "account" }) : signedOut ? dispatch({ type: "signin" }) : dispatch({ type: "retry" }))}
         {...(e.details ? { details: e.details } : {})}
       />
     </div>,

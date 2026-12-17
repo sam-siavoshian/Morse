@@ -143,6 +143,7 @@ function onNotification(method, params) {
     syncHotkey(); applyLoginItem(params); refreshSettings(params);
   } else if (method === "account.changed") {
     sendAccount(params);
+    sendOverlayCredits();
   } else if (method === "keys.changed") {
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("keys:changed");
   } else if (method === "ui.overlay") {
@@ -305,6 +306,7 @@ function wireIpc() {
   // The overlay picks the model too (its model menu); the parts windows never set anything.
   const onUi = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromSettings(e) || fromOverlay(e)) fn(e, p || {}); });
   const onSettingsHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromSettings(e)) throw new Error("blocked"); return fn(e, p); });
+  const onUiHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromSettings(e) && !fromOverlay(e)) throw new Error("blocked"); return fn(e, p); });
   const sid = () => current?.sessionId;
   const onOverlayHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromOverlay(e)) throw new Error("blocked"); return fn(p || {}); });
 
@@ -423,8 +425,12 @@ function wireIpc() {
     if (!name) throw new Error("Which key?");
     return call("keys.remove", { name });
   });
-  onSettingsHandle("account:action", async (e, p = {}) => {
+  // The Morse window does everything here; the overlay only signs in (its
+  // sign-in screen), never pays or signs out.
+  const SIGN_IN = new Set(["sendCode", "verify", "status"]);
+  onUiHandle("account:action", async (e, p = {}) => {
     const { action } = p || {};
+    if (!fromSettings(e) && !SIGN_IN.has(action)) return { error: "unsupported" };
     try {
       let r;
       if (action === "sendCode") r = await client.call("account.sendCode", { email: str(p.email, 320) || "" });
@@ -542,6 +548,14 @@ function openSettings(page) {
   settingsWin.on("closed", () => (settingsWin = null));
 }
 // The account's state and what's for sale, for the Morse window's Account page.
+// Signed in or out: the overlay's credits line follows (a balance, or the way to sign in).
+async function sendOverlayCredits() {
+  if (!overlay || overlay.isDestroyed() || !current) return;
+  const credits = await quiet("credits.get");
+  if (!credits || !overlay || overlay.isDestroyed()) return;
+  lastCredits = credits;
+  overlay.webContents.send("morse:credits", { credits });
+}
 async function sendAccount(status) {
   if (!settingsWin || settingsWin.isDestroyed()) return;
   const [account, offers] = await Promise.all([status ? status : quiet("account.status"), quiet("billing.plans")]);

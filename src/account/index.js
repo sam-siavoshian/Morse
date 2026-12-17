@@ -67,7 +67,14 @@ export function accountMethods({ account, credits, broadcast = () => {}, log = (
 
   async function openable(fn, body) {
     if (!(await account.signedIn())) throw new RpcError("Sign in to your Morse account first.", RPC.app, { code: "signed_out" });
-    const res = await account.invoke(fn, body);
+    let res;
+    try { res = await account.invoke(fn, body); }
+    catch (e) {
+      // 503: payments aren't switched on yet on Morse's server. Its message
+      // names server settings; the person gets plain words.
+      if (e?.status === 503) throw new RpcError("Buying credits isn’t open yet. Your free credits work now.", RPC.app, { code: "not_on_sale" });
+      throw e;
+    }
     const url = safeUrl(res?.url);
     if (!url) throw new RpcError(res?.error || "Stripe didn’t return a page to open.", RPC.app);
     return { url };

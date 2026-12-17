@@ -321,6 +321,16 @@ version number with the date when you cut a release.
 
 ### The app
 
+- **Sign in when you first open Morse.** The first screen asks for your
+  email and sends a 6-digit code. Type or paste it and you're in, with free
+  credits for Morse's models. "Not now" skips it. The Account page uses the
+  same two steps, and "Send a new code" comes back after a minute.
+- **Sign in without leaving the app you're in.** "Sign in for free credits"
+  under the request box, or a request that needs an account, now opens the
+  sign-in right in Morse instead of the Morse window. Once you're in, your
+  balance shows and you can send the request again.
+- **Plain words while buying is closed.** Until payments open, "Buy credits"
+  says so and that your free credits work now.
 - **Opening Morse opens Morse.** Open it from the Dock, the Start menu, the
   app list or the install command, and it shows the apps you have open: type
   a name or press one to start. Before, it only sat in the menu bar or the

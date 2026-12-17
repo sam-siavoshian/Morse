@@ -19,6 +19,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
+import { SignInForm } from "../lib/SignInForm";
 import { hotkeyKeys } from "../lib/keys";
 import { Brand, IconSelect, brandFor, type IconOption } from "../lib/marks";
 import {
@@ -95,7 +96,41 @@ const Icon = ({ children }: { children: ReactNode }) => <span className="flex te
 
 // ---------------------------------------------------------------- first run
 
+/**
+ * First run, in two steps: sign in (when this copy of Morse has accounts and
+ * no one is signed in yet; skippable), then how Morse works. If the account
+ * can't be read in a few seconds, the sign-in step is left out: it is on the
+ * Account page too.
+ */
 function Welcome({ settings, save }: { settings: Settings; save: Save }) {
+  const [step, setStep] = useState<"wait" | "account" | "ready">("wait");
+  useEffect(() => {
+    const off = morse.on("account:state", (p) => {
+      const v = readAccount(p);
+      if (v) setStep((s) => (s === "wait" ? (v.account.configured && !v.account.signedIn ? "account" : "ready") : s));
+    });
+    act({ action: "status" });
+    const t = setTimeout(() => setStep((s) => (s === "wait" ? "ready" : s)), BACKEND_WAIT_MS);
+    return () => { off(); clearTimeout(t); };
+  }, []);
+  if (step === "wait") return <div className="h-dvh bg-background"><LoadingState variant="rows" count={3} label="Loading" /></div>;
+  if (step === "account") return <WelcomeSignIn onDone={() => setStep("ready")} />;
+  return <WelcomeReady settings={settings} save={save} />;
+}
+
+function WelcomeSignIn({ onDone }: { onDone: () => void }) {
+  return (
+    <ScrollArea className="h-dvh bg-background">
+      <WorkspacePageContainer className="animate-settle">
+        <SectionHeader level="page" inset={false} title="Sign in to Morse" description="Your email is all it takes. New accounts start with free credits for Morse’s models." />
+        <SignInForm act={act} onSignedIn={onDone} />
+        <Button variant="ghost" className="self-start" onClick={onDone}>Not now</Button>
+      </WorkspacePageContainer>
+    </ScrollArea>
+  );
+}
+
+function WelcomeReady({ settings, save }: { settings: Settings; save: Save }) {
   const keys = hotkeyKeys(settings.effectiveHotkey);
   const done = useRef<HTMLButtonElement>(null);
   useEffect(() => { done.current?.focus({ preventScroll: true }); }, []);
@@ -503,70 +538,10 @@ function AccountPage() {
 }
 
 function SignIn() {
-  const [email, setEmail] = useState("");
-  const [code, setCode] = useState("");
-  const [sentTo, setSentTo] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const codeField = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (sentTo) codeField.current?.focus(); }, [sentTo]);
-
-  const send = async () => {
-    if (!email.trim() || busy) return;
-    setBusy(true); setError("");
-    const r = await act({ action: "sendCode", email: email.trim() });
-    setBusy(false);
-    if (r.error) setError(r.error);
-    else { setSentTo(r.email || email.trim()); setCode(""); }
-  };
-  const verify = async () => {
-    if (!sentTo || !code.trim() || busy) return;
-    setBusy(true); setError("");
-    const r = await act({ action: "verify", email: sentTo, code: code.trim() });
-    setBusy(false);
-    if (r.error) setError(r.error);
-  };
-  const enter = (fn: () => void) => (e: { key: string; preventDefault(): void }) => { if (e.key === "Enter") { e.preventDefault(); fn(); } };
-
   return (
     <>
-      <ListGroup aria-label="Sign in">
-        {sentTo ? (
-          <>
-            <ListRow
-              media={<Icon><MailIcon /></Icon>}
-              title={sentTo}
-              description="Code sent. Check your email."
-              control={<Button variant="ghost" size="sm" onClick={() => { setSentTo(null); setError(""); }}>Change email</Button>}
-            />
-            <ListRow
-              media={<Icon><KeyRoundIcon /></Icon>}
-              title="Code"
-              control={
-                <div className="flex items-center gap-2">
-                  <Input ref={codeField} size="sm" font="mono" inputMode="numeric" autoComplete="one-time-code" aria-label="Code" placeholder="123456"
-                    value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={enter(verify)} className="w-28" />
-                  <Button variant="primary" size="sm" loading={busy} disabled={!code.trim()} onClick={verify}>Sign in</Button>
-                </div>
-              }
-            />
-          </>
-        ) : (
-          <ListRow
-            media={<Icon><MailIcon /></Icon>}
-            title="Sign in"
-            description="New accounts start with free credits. Buy more any time, on every computer."
-            control={
-              <div className="flex items-center gap-2">
-                <Input size="sm" type="email" autoComplete="email" aria-label="Email" placeholder="you@example.com"
-                  value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={enter(send)} className="w-52" />
-                <Button variant="primary" size="sm" loading={busy} disabled={!email.trim()} onClick={send}>Send code</Button>
-              </div>
-            }
-          />
-        )}
-      </ListGroup>
-      {error ? <StatusLine text={error} tone="error" /> : null}
+      <SectionHeader inset={false} title="Sign in" description="New accounts start with free credits. Buy more any time, on every computer." />
+      <SignInForm act={act} size="default" />
     </>
   );
 }

@@ -88,7 +88,7 @@ test("main.js only listens on channels the preload lets pages send, and only sen
   const { sets } = await loadPreload();
   const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
   const parts = await fs.readFile(path.join(APP, "parts.js"), "utf8");
-  const listened = [...main.matchAll(/(?:onOverlay|onOverlayHandle|onSettings|onSettingsHandle|onUi|ipcMain\.on|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
+  const listened = [...main.matchAll(/(?:onOverlay|onOverlayHandle|onSettings|onSettingsHandle|onUi|onUiHandle|ipcMain\.on|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
   const sentOut = [...(main + parts).matchAll(/(?:webContents|sender)\.send\("([^"]+)"/g)].map((m) => m[1]);
   assert.ok(sentOut.includes("morse:parts") && sentOut.includes("parts:result"), "the parts windows get their parts and click results");
   assert.ok(listened.length >= 10 && sentOut.length >= 5);
@@ -118,7 +118,7 @@ test("every IPC listener in main.js checks which of Morse's windows sent it", as
   const main = await fs.readFile(path.join(APP, "main.js"), "utf8");
   // Raw ipcMain listeners are allowed only for the parts windows, each checking its sender.
   for (const m of main.matchAll(/ipcMain\.(?:on|handle)\("([^"]+)",\s*([^\n]*)/g)) {
-    if (/=> \{ if \((fromOverlay|fromSettings)\(e\)/.test(m[2]) || /if \(!fromSettings\(e\)\)/.test(m[2])) continue; // the helpers themselves
+    if (/=> \{ if \((fromOverlay|fromSettings)\(e\)/.test(m[2]) || /if \(!fromSettings\(e\)(?: && !fromOverlay\(e\))?\)/.test(m[2])) continue; // the helpers themselves
     assert.match(m[1], /^parts:/, `${m[1]} is wired straight to ipcMain; use onOverlay or onSettings so other windows can't send it`);
     if (m[1] !== "parts:ready") assert.match(m[2], /isPartsWindow\(e\.sender\)/, m[1]);
   }

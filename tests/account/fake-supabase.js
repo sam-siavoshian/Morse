@@ -80,6 +80,7 @@ export function fakeSupabase({ now = () => Date.now(), ttl = 3600 } = {}) {
     }
     if (u.pathname === "/functions/v1/create-checkout") {
       if (!["plan", "pack"].includes(body.kind)) return reply(400, { error: "Unknown plan or pack." });
+      if (fake.notOnSale) return reply(503, { error: "1,000 credits isn't on sale yet (STRIPE_PRICE_PACK_1000 isn't set)." });
       return reply(200, { url: `https://checkout.stripe.com/c/pay/cs_test_${body.key}` });
     }
     if (u.pathname === "/functions/v1/billing-portal") return reply(200, { url: fake.portalUrl || "https://billing.stripe.com/p/session/test_1" });
@@ -87,7 +88,7 @@ export function fakeSupabase({ now = () => Date.now(), ttl = 3600 } = {}) {
   }
 
   const fake = {
-    fetch, calls, users, ledger, subs, access, refresh, offline: false, lastCode: null, portalUrl: null,
+    fetch, calls, users, ledger, subs, access, refresh, offline: false, lastCode: null, portalUrl: null, notOnSale: false,
     balance: (email) => balance(users.get(email).id),
     expireAll: () => { for (const v of access.values()) v.exp = 0; },
     revokeRefresh: () => refresh.clear(),

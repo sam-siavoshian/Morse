@@ -720,9 +720,10 @@ class Session {
         if (!this.turn) return;
         this.runFailed(ev);
         this.endTurn({ type: "error", message: oneLine(ev.message || "The agent hit an error", 300),
-          // A code the overlay acts on (out of credits: a way to add some); no other code is passed on.
-          ...(ev.code === "out_of_credits" && { code: "out_of_credits" }),
-          ...(ev.hint ? { hint: oneLine(ev.hint) } : /Sign in to your Morse account/i.test(ev.message || "") && { hint: "Open Settings, Account, to sign in." }) });
+          // A code the overlay acts on (out of credits: a way to add some; signed out: a way to
+          // sign in); no other code is passed on.
+          ...((ev.code === "out_of_credits" || ev.code === "signed_out") && { code: ev.code }),
+          ...(ev.hint ? { hint: oneLine(ev.hint) } : /Sign in to your Morse account/i.test(ev.message || "") && { hint: "Sign in to your Morse account, then send it again.", code: "signed_out" }) });
         return;
       default:
         return;                                       // preview/saved come from this session's own deps; ready/exit are plumbing

@@ -222,6 +222,10 @@ test("the account and billing methods: status, send code, verify, checkout, port
   assert.match((await m["billing.checkout"]({ kind: "plan", key: "pro" })).url, /cs_test_pro/);
   await assert.rejects(m["billing.checkout"]({ kind: "plan", key: "gold" }), (e) => e.code === RPC.invalidParams);
   await assert.rejects(m["billing.checkout"]({ kind: "bonus", key: "pro" }), (e) => e.code === RPC.invalidParams);
+  // Payments not switched on yet on the server: plain words, no server setting names.
+  ctx.fake.notOnSale = true;
+  await assert.rejects(m["billing.checkout"]({ kind: "pack", key: "pack-1000" }), (e) => /isn’t open yet/.test(e.message) && !/STRIPE/.test(e.message));
+  ctx.fake.notOnSale = false;
   assert.match((await m["billing.portal"]()).url, /^https:\/\/billing\.stripe\.com\//);
   ctx.fake.portalUrl = "http://evil.example/";
   await assert.rejects(m["billing.portal"](), /didn’t return a page/);
