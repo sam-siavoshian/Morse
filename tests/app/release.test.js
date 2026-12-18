@@ -387,7 +387,8 @@ test("the workflow: the build holds no secret, each signing secret reaches only 
   // job takes both apps (it writes the one latest-mac.yml naming both zips).
   assert.match(j.build, /- \{ os: macos-latest, arch: arm64 \}\n\s+- \{ os: macos-latest, arch: x64 \}/);
   assert.match(j.build, /MORSE_BUILD_ARCH: \$\{\{ matrix\.arch \}\}\n\s+run: bun run release build\n/);
-  assert.match(j.mac, /pattern: app-\$\{\{ needs\.check\.outputs\.version \}\}-macOS-\*\n\s+path: app\/dist\/release\n\s+merge-multiple: true/);
+  for (const arch of ["arm64", "x64"]) assert.match(j.mac, new RegExp(`name: app-\\$\\{\\{ needs\\.check\\.outputs\\.version \\}\\}-macOS-${arch}\\n\\s+path: app/dist/release\\n`), arch);
+  assert.doesNotMatch(j.mac, /^\s+pattern:/m, "the signer takes the Mac apps by exact name, never a pattern");
   // Signing machines run no build: no cargo, no Rust. Only the update signer
   // installs anything: app/'s lock (the Tauri CLI), with bun, once, no scripts,
   // through an empty cache of its own. The others don't even have bun.
