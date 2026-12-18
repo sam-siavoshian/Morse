@@ -157,12 +157,27 @@ deploy_backend() {
 
   say "stack (a first run takes ~15 minutes: CloudFront)"
   local existed=0; stack_exists morse-backend && existed=1
+  # The box keeps the image it runs. Left to the latest Amazon Linux image,
+  # a new release makes CloudFormation replace the box, and the new one can't
+  # take the database's disk while the old one holds it: the update fails and
+  # rolls back. So the image is pinned in /morse/backend/config/ami: the
+  # running box's own on an update, the latest only for a first install.
+  # (Security fixes reach the box through dnf; a new image is a planned move.)
+  local ami ami_param=/morse/backend/config/ami
+  if [ "$existed" = 1 ]; then
+    ami=$(aws ec2 describe-instances --instance-ids "$(output morse-backend InstanceId)" --query 'Reservations[0].Instances[0].ImageId' --output text)
+  else
+    ami=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64 --query Parameter.Value --output text)
+  fi
+  case "$ami" in ami-*) ;; *) echo "couldn't tell which image the box runs (got: $ami)" >&2; exit 1;; esac
+  aws ssm put-parameter --name "$ami_param" --type String --data-type aws:ec2:image --overwrite --value "$ami" >/dev/null
+  echo "image: $ami (pinned)"
   local cert; cert=$(api_certificate)
   local pl; pl=$(aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing \
     --query 'PrefixLists[0].PrefixListId' --output text)
   aws cloudformation deploy --stack-name morse-backend --template-file "$HERE/backend.yaml" --capabilities CAPABILITY_IAM \
     --no-fail-on-empty-changeset --parameter-overrides BucketName="$bucket" CloudFrontPrefixList="$pl" SiteUrl="$SITE_URL" MailFrom="$MAIL_FROM" \
-    ApiDomain="$API_DOMAIN" CertificateArn="$cert"
+    ApiDomain="$API_DOMAIN" CertificateArn="$cert" AmiId="$ami_param"
   local url box cdn; url=$(output morse-backend PublicUrl); box=$(output morse-backend InstanceId); cdn=$(output morse-backend CloudFrontDomain)
   [ "$existed" = 1 ] && run_on_box "$box" "$bucket"
   # Straight to CloudFront, so a DNS record still on its way doesn't fail this.

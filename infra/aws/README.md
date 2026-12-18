@@ -61,6 +61,13 @@ Run them again after any change to `infra/aws/box`, `supabase/functions` or
 `bootstrap.sh`, which applies new migrations (each once, in one transaction)
 and restarts only what changed.
 
+The box keeps the image it runs (`/morse/backend/config/ami`, set by
+`deploy.sh` from the running box). A newer Amazon Linux image would make
+CloudFormation replace the box, and the new box can't take the database's
+disk while the old one holds it: the update fails and rolls back. Security
+fixes reach the box through `dnf`; moving to a new image is a planned box
+replacement, not part of a deploy.
+
 `deploy.sh` makes the secrets once and keeps them in Parameter Store under
 `/morse/backend/secret/` (SecureString): the database password, the JWT
 secret, the anon and service keys, and the SES SMTP sign-in. It never prints
