@@ -678,23 +678,37 @@ class Session {
       ...(r?.action && typeof r.action === "object" && routeAdapter(r.to) === "os" ? [{ ...r.action, kind: "os" }] : []),
     ]);
     await this.askForParts([...parts, ...routed]);
+    // A system-wide feature runs whenever Morse does, outside any app: the person
+    // says yes first, before anything attaches.
+    if (scope === "system" && !this._alsoAllowed.has("system")) {
+      if (this._refused.has("also:system")) throw new RpcError("The person chose not to let this feature run outside the app.", RPC.permission);
+      if (!(await this.askPermission({ kind: "also", system: true, app: oneLine(this.target?.name || "this app", 50) }))) {
+        this._refused.add("also:system");
+        throw new RpcError(`The person chose not to let this feature run outside ${oneLine(this.target?.name || "the app", 50)}. Build it for this app alone.`, RPC.permission);
+      }
+      this._alsoAllowed.add("system");
+    }
     const sessions = await this.sessionsFor(parts.filter((p) => !(p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string"))));
     const sessionsByTarget = {};
     const extraLeases = [];
 
     if (Array.isArray(targets) && targets.length > 8) throw new RpcError("A feature can work in at most 8 apps.", RPC.invalidParams);
+    const approvedTargets = [];
     if (Array.isArray(targets) && targets.length && typeof this.comp.targets?.list === "function") {
       try {
         const running = await this.comp.targets.list().catch(() => []);
         for (const spec of targets) {
           const key = spec?.key;
-          if (!key) continue;
+          // Every other app is one the person sees on a card now: it must be named and running.
+          if (!key || typeof key !== "string") throw new RpcError("Each app in `targets` needs a `key`.", RPC.invalidParams);
           const matched = (running || []).find((t) =>
             (spec.pid && t.pid === spec.pid) ||
             (spec.id && t.id === spec.id) ||
             (spec.name && String(t.name || "").toLowerCase() === String(spec.name).toLowerCase())
           );
-          if (!matched) continue;
+          if (!matched) throw new RpcError(`${oneLine(String(spec.name || spec.id || key), 50)} isn't running. Ask the person to open it first.`, RPC.invalidParams);
+          // Saved as the app the person saw on the card, not what the agent wrote.
+          approvedTargets.push({ key, ...(matched.id ? { id: matched.id } : {}), ...(matched.name ? { name: matched.name } : {}) });
           // Another app than the one the person picked: they say yes to it first,
           // once per app for this session. The agent's words alone never attach to
           // (or inject code into) another running program.
@@ -734,7 +748,7 @@ class Session {
       title: titleFrom(request),
       parts,
       ...(scope ? { scope } : {}),
-      ...(Array.isArray(targets) ? { targets } : {}),
+      ...(approvedTargets.length ? { targets: approvedTargets } : {}),
       ...(Array.isArray(routes) ? { routes } : {}),
     });
     // Exploratory hooks were for finding the change; the preview is the change.

@@ -12,6 +12,21 @@ version number with the date when you cut a release.
   after it's out. Releases build faster too: the two Mac versions (Apple
   chips and Intel) build at the same time instead of one after the other.
 
+## 2.0.10 (2026-12-18)
+
+- **Windows scripts ask first too.** On Windows, a feature could run a
+  PowerShell script without the card Morse shows first. Now every script
+  asks, and the card shows the exact script that runs, nothing left out.
+- **A feature that works across apps asks first.** Before a feature acts on a
+  second app, or on the whole computer, Morse shows you which ones and waits
+  for your OK. Only the apps you saw on the card are saved with it.
+- **Morse never looks inside itself.** Morse's tools that read an app's code
+  can't be pointed at Morse's own window, service or server, which hold your
+  keys and sign-ins.
+- **Steadier.** Reading a file stops at 64 MB, a text pattern that could
+  freeze Morse is refused, and the server no longer restarts on every request
+  when it runs without Docker.
+
 ## 2.0.9 (2026-12-18)
 
 - Morse now includes a 60fps GPU pixel-capture and OCR/UI reconstruction engine (for SIP apps, Canvas/WebGL apps, iframes, and 3D games), real HTTPS TLS MITM with reversible OS proxy support (keeping banking/payment/auth hosts untouched), official .NET 6-9 (`DOTNET_STARTUP_HOOKS`) managed instrumentation, ban-safe compositor mode for 3D games plus an offline Vulkan layer, real SHM audio in the macOS virtual mic and Windows WASAPI Process Loopback, real TTY and open-terminal (`tmux`/`kitty`/`iTerm2`) hooks, true multi-app `targets` orchestration, and auto-synthesized update-safe signatures.

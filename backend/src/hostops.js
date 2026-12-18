@@ -86,8 +86,14 @@ export async function runProgram(program, args, { cwd, timeoutMs, env = process.
 }
 
 /** fs.read / fs.write / fs.list on target, already checked with realInside. */
+export const MAX_READ = 64 << 20;
 export async function fileOp(op, target, a = {}) {
   if (op === "fs.read") {
+    // A regular file of a sane size: never a FIFO or device that blocks, never a
+    // file so big it takes the process down.
+    const st = await fs.stat(target);
+    if (!st.isFile()) throw new Error(`${target} isn't a regular file`);
+    if (st.size > MAX_READ) throw new Error(`${target} is larger than ${MAX_READ >> 20} MB`);
     const buf = await fs.readFile(target);
     return a.encoding === "base64" ? buf.toString("base64") : buf.toString("utf8");
   }

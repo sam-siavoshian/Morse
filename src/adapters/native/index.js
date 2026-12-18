@@ -24,6 +24,8 @@
 // detach:  reverts every hook and leaves the process running, as found.
 
 import { EventEmitter } from "node:events";
+import path from "node:path";
+import { realpathSync } from "node:fs";
 import { NativeFridaSession, loadFrida, fridaMissingMessage } from "./session.js";
 import { fridaStatus } from "./frida.js";
 import { validateNativePart } from "./schema.js";
@@ -36,10 +38,45 @@ const fridaTarget = t => (t && t.kind === "signature" ? { ...t, pattern: toFrida
 
 export const name = "native";
 
+// In the built app every Morse process runs Morse's own executable or one
+// inside its install, and none of them is a target: they hold the keys and the
+// backend's token. In the Electron build that's the app itself. With the native
+// host it's the host (MORSE_HOST_EXE, the host's own path) and the Node.js
+// Morse downloaded (this process's own executable), which runs the window, the
+// service and the Morse Backend in process mode. MORSE_HOST_PID is set only
+// when the host started this service; in development (plain node) nothing is
+// excluded.
+const fromApp = () => !!process.versions.electron || !!process.env.MORSE_HOST_PID;
+function isMorseItself(exe, execPath = process.execPath, packaged = fromApp(), hostExe = process.env.MORSE_HOST_EXE || process.env.MORSE_NODE_LAUNCHER || "") {
+  if (!packaged || !exe) return false;
+  const norm = (p) => { try { return realpathSync(p); } catch { return path.resolve(p); } };
+  const it = norm(exe);
+  for (const p of [execPath, hostExe].filter(Boolean)) {
+    const own = norm(p);
+    if (it === own) return true;
+    // A Mac app is its whole bundle (helpers live inside it); elsewhere, the folder it's in.
+    const app = path.dirname(path.dirname(path.dirname(own)));
+    const home = /\.app$/i.test(app) ? app : path.dirname(own);
+    if (it.startsWith(home + path.sep)) return true;
+  }
+  return false;
+}
+export { isMorseItself as _isMorseItselfForTests };
+
+// Never one of Morse's own processes (this service, the host, or anything
+// running Morse's executables): they hold the keys, the backend's token and
+// the grants. probe() says so; attach() refuses, since some callers attach
+// without probing first (a mod's extra targets).
+const ITSELF = "Morse doesn't look inside itself";
+function isMorse(target) {
+  const pid = target?.pid != null ? Number(target.pid) : null;
+  const hostPid = Number(process.env.MORSE_HOST_PID) || null;
+  return pid === process.pid || (hostPid != null && pid === hostPid) || isMorseItself(target?.exe);
+}
+
 export async function probe(target) {
   if (!target || typeof target !== "object") return { ok: false, reason: "no target" };
-  // Never Morse's own service: it holds the keys, the backend's token and the grants.
-  if (target.pid != null && Number(target.pid) === process.pid) return { ok: false, reason: "Morse doesn't look inside itself" };
+  if (isMorse(target)) return { ok: false, reason: ITSELF };
   // Not downloaded yet: attach() downloads it, so a probe never starts a 50 MB download.
   const status = fridaStatus();
   if (status.unavailable) return { ok: false, reason: status.unavailable };
@@ -53,6 +90,8 @@ export async function probe(target) {
 // A spawned process is Morse's own child, and detach() ends it.
 // opts.progress(line): told when Frida has to be downloaded first.
 export async function attach(target, opts = {}) {
+  // Spawning starts a new program under Frida; attaching joins one already running.
+  if (!opts.spawn && isMorse(target)) throw new Error(ITSELF);
   const fsess = new NativeFridaSession(target, { ...(opts.fetchImpl && { fetchImpl: opts.fetchImpl }), fridaOpts: { ...(opts.progress && { progress: opts.progress }), ...opts.frida } });
   const emitter = new EventEmitter();
   for (const ev of ["mod", "tap", "output", "error", "ui"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });

@@ -163,3 +163,26 @@ test("local AI: only the person's AI server or the feature's own running helper;
     await assert.rejects(() => callLocalAi("chat", { endpoint: "https://api.openai.com/v1", prompt: "x" }, { env: {} }), /loopback/);
   } finally { server.close(); }
 });
+
+test("host ops: fs.read takes regular files only, of a sane size", async () => {
+  const { fileOp, MAX_READ } = await import("../../backend/src/hostops.js");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-fileop-"));
+  try {
+    await assert.rejects(() => fileOp("fs.read", dir), /isn't a regular file/);
+    const big = path.join(dir, "big.bin");
+    const fh = await fs.open(big, "w");
+    await fh.truncate(MAX_READ + 1); await fh.close();
+    await assert.rejects(() => fileOp("fs.read", big), /larger than/);
+    await fs.writeFile(path.join(dir, "ok.txt"), "ok");
+    assert.equal(await fileOp("fs.read", path.join(dir, "ok.txt")), "ok");
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("daemons: a helper that can't start isn't counted as running", async () => {
+  const { EventEmitter } = await import("node:events");
+  let child;
+  const mgr = new DaemonManager({ env: { PATH: "/bin" }, spawnImpl: () => (child = Object.assign(new EventEmitter(), { pid: undefined, killed: false, exitCode: null, kill() {} })) });
+  await mgr.ensure("feat", { name: "d", command: "x", program: "/nope/x" });
+  child.emit("error", new Error("ENOENT"));
+  assert.equal(mgr.status("feat", "d").running, false);
+});

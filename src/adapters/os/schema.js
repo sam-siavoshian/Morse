@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveScript } from "./scripting.js";
 import os from "node:os";
 // Schema & validation for outside OS surface parts (`kind: "os"`).
 //
@@ -31,8 +32,17 @@ export function validateOsPart(part) {
     if (typeof a.script !== "string" && typeof a.command !== "string") bad("scripting os part needs args.script or args.command");
   }
   // The person reads a script on a card before it runs: nothing hidden, not endless.
-  for (const [k, v] of [["script", a.script], ["command", a.command], ["undo script", part.undo?.args?.script], ["undo command", part.undo?.args?.command]]) {
-    if (typeof v === "string" && (v.length > MAX_SCRIPT || HIDDEN.test(v))) bad(`os ${k} must be at most ${MAX_SCRIPT} characters, with no hidden or control characters`);
+  for (const [where, args, verb] of [["", a, part.verb], ["undo ", part.undo?.args || {}, part.undo?.verb]]) {
+    for (const k of ["script", "command"]) {
+      const v = args[k];
+      if (v != null && (typeof v !== "string" || !v.trim() || v.length > MAX_SCRIPT || HIDDEN.test(v))) bad(`os ${where}${k} must be text of at most ${MAX_SCRIPT} characters, with no hidden or control characters`);
+    }
+    // What else the card shows (a file, an app): short, nothing hidden.
+    for (const k of ["path", "app", "progId", "language"]) {
+      const v = args[k];
+      if (v != null && (typeof v !== "string" || v.length > 512 || HIDDEN.test(v) || /[\n\t]/.test(v))) bad(`os ${where}${k} must be one short line with no hidden characters`);
+    }
+    if ((verb === "dictionary" || verb === "read-dictionary") && (args.script != null || args.command != null)) bad(`os ${where}dictionary reads only: no script or command`);
   }
   if (part.surface === "ui-action" && a.position && a.position.relative === false) bad("ui-action positions are inside the app's window (relative), never anywhere on screen");
   return { ok: errors.length === 0, errors };
@@ -56,12 +66,9 @@ export function osAsks(part, target = null, platform = target?.platform || proce
   const asks = [];
   const one = (surface, verb, args = {}) => {
     if (surface === "scripting") {
-      if (verb === "dictionary" || verb === "read-dictionary") return;
-      const app = args.app || target?.name || target?.bundleId || "";
-      const lang = String(args.language || "applescript").toLowerCase();
-      const script = typeof args.script === "string" ? args.script : (typeof args.command === "string" ? args.command : "");
-      const how = platform === "win32" ? "PowerShell" : (lang === "jxa" || lang === "javascript") ? "JavaScript for Automation" : "AppleScript";
-      asks.push({ action: "run", command: script, cwd: `${how}${typeof args.script !== "string" && app ? `, inside ${app}` : ""}` });
+      // Exactly the text runScripting runs, wrapper included.
+      const r = resolveScript(target, verb, args, platform);
+      if (r) asks.push({ action: "run", command: r.text, cwd: r.how });
     } else if (surface === "document") {
       const raw = String(args.path || "");
       const p = path.resolve(raw === "~" ? os.homedir() : /^~[\\/]/.test(raw) ? path.join(os.homedir(), raw.slice(2)) : raw);

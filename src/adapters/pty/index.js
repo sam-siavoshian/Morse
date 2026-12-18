@@ -29,6 +29,14 @@ const SAFE_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR(_FO
 const SAFE_ENV_VALUE = /^(?!\/)(?!.*\.\.)[\w.@:+,=\/-]{0,256}$/;
 export const PTY_LIMITS = { command: 200, args: 64, arg: 1000, input: 2000, inputLines: 30, env: 8, match: 200, scan: 16 * 1024 };
 
+// Patterns that can take exponential time on terminal output (which others can
+// shape, an ssh session's for one): a repeated group holding a repeat, a
+// backreference, a lookaround. Matching runs on Morse's service thread.
+export function riskyRegex(src) {
+  const s = String(src);
+  return /\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)\s*(?:[+*?]|\{\d)/.test(s) || /\\[1-9]|\\k</.test(s) || /\(\?<?[=!]/.test(s);
+}
+
 export function validatePtyPart(part) {
   const errors = [];
   if (!part || typeof part !== "object") return { ok: false, errors: ["pty part must be an object"] };
@@ -58,6 +66,7 @@ export function validatePtyPart(part) {
   if (part.match != null) {
     if (typeof part.match !== "string" || part.match.length > PTY_LIMITS.match) errors.push(`pty.match must be a regex pattern string of at most ${PTY_LIMITS.match} characters`);
     else if (part.flags != null && (typeof part.flags !== "string" || !/^[gimsuy]{0,6}$/.test(part.flags))) errors.push("pty.flags must be regex flags (g, i, m, s, u, y)");
+    else if (riskyRegex(part.match)) errors.push("pty.match can't nest repeats (like (a+)+), use backreferences or lookarounds: those can freeze Morse on long output");
     else { try { new RegExp(part.match, part.flags || "g"); } catch { errors.push("pty.match isn't a valid regex"); } }
   }
   if (part.replace != null && (typeof part.replace !== "string" || part.replace.length > 1000)) {
