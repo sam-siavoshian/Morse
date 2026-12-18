@@ -921,3 +921,13 @@ test("a terminal command inside a mod's routes is asked about before the preview
   assert.deepEqual(yes.permission, { kind: "host", action: "run", command: "curl x" }, "the card comes from the route: routes reach the preview");
   await s.c.waitFor("preview", { from: mark });
 });
+
+test("a script through the os surface: the person reads the whole script first, and a no stops it", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "applescript id" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission, { kind: "host", action: "run", command: 'do shell script "id"', cwd: "AppleScript" });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  await s.c.waitFor("done");
+  assert.equal(s.c.byType("permission").length, 1);
+});

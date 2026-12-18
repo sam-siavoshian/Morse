@@ -10,7 +10,8 @@ import { stripState } from "./safe-start.js";
 import { migrateMod, isV1 } from "./migrate.js";
 
 export const ENVELOPE = "morse.mod";
-const OUTSIDE_KINDS = new Set(["pty", "system", "network", "video", "gpu"]);
+const OUTSIDE_KINDS = new Set(["os", "pty", "system", "network", "video", "gpu"]);
+const routeDest = (to) => { const p = String(to || "").split(":"); return p.length >= 3 ? p[1] : p[0]; };
 export const EXPORT_EXT = ".morse.json";
 
 // A JSON string ready to write to <title>.morse.json.
@@ -46,7 +47,10 @@ export function importMod(input, { reId = true } = {}) {
   // Parts that act outside the app (run commands, type into terminals, watch
   // the clipboard, the screen or the network) are asked about when Morse builds
   // them, which an imported file skips: those are built here, never imported.
-  const outside = (mod.parts || []).filter((p) => OUTSIDE_KINDS.has(p?.kind)).map((p) => p.kind);
+  const outside = [
+    ...(mod.parts || []).filter((p) => OUTSIDE_KINDS.has(p?.kind)).map((p) => p.kind),
+    ...(Array.isArray(mod.routes) ? mod.routes : []).filter((r) => (r?.part || r?.action) && OUTSIDE_KINDS.has(routeDest(r.to))).map((r) => routeDest(r.to)),
+  ];
   if (outside.length || mod.scope === "system" || mod.targets != null) {
     return { ok: false, error: `this shared feature ${outside.length ? `uses ${[...new Set(outside)].join(", ")} parts` : "works outside one app"}, which can't be imported. Ask Morse to build it instead, so you see what it does first.` };
   }

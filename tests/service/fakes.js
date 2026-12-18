@@ -266,6 +266,8 @@ export function appScript(opts = {}) {
     if (r.includes("twice")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "first{}" }] })));
     // "terminal": a part that runs a command in a terminal (asked about on the person's card).
     if (r.includes("terminal")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "pty", command: "make", args: ["test", "a b"], env: { NO_COLOR: "1" } }] })));
+    // "applescript": a script run through the os surface (asked about on the person's card).
+    if (r.includes("applescript")) steps.push(() => reply(tool("os_act", { surface: "scripting", verb: "run", args: { script: 'do shell script "id"' } })));
     // "routed": a terminal command hidden in a route, run when an event fires.
     if (r.includes("routed")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "r{}" }], routes: [{ from: "web:click", to: "pty:apply", part: { kind: "pty", command: "curl", args: ["x"] } }] })));
     // "timer": a bar Morse draws over the app (a ui overlay part), which the person can move.
