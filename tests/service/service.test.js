@@ -912,4 +912,12 @@ test("a terminal command inside a mod's routes is asked about before the preview
   await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
   const done = await s.c.waitFor("done");
   assert.ok(!(done.mod.routes || []).length, "the routed preview never applied");
+
+  // Allowed: the routes reach the mod (the agent's preview passes them on).
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "routed again" });
+  const yes = await s.c.waitFor("permission", { from: mark });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: yes.id, grant: true });
+  assert.deepEqual(yes.permission, { kind: "host", action: "run", command: "curl x" }, "the card comes from the route: routes reach the preview");
+  await s.c.waitFor("preview", { from: mark });
 });
