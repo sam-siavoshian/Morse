@@ -1,4 +1,4 @@
-// The Morse window (the tray's "Settings…"): your features and the server on
+// The Morse window (opening Morse, its Dock icon, the tray's "Settings…"): your features and the server on
 // this computer that runs them, your Morse account and its credits, and the
 // few settings Morse has. On the first
 // open it is the welcome instead: the shortcut, and starting at sign in.
@@ -69,12 +69,16 @@ export function MorseWindow() {
         title="Morse"
         status={<StatusLine text={saved.text} tone={saved.tone} className="ml-2" />}
         actions={
-          <Segmented<Page>
-            label="Page"
-            value={page}
-            options={[{ value: "backend", label: "Features" }, { value: "keys", label: "Keys" }, { value: "account", label: "Account" }, { value: "settings", label: "Settings" }]}
-            onChange={setPage}
-          />
+          <div className="flex items-center gap-2">
+            {/* The overlay on the list of open apps: what the shortcut does over an app. */}
+            <Button variant="primary" size="sm" onClick={() => morse.send("morse:pick")}><AppWindowIcon /> Pick an app</Button>
+            <Segmented<Page>
+              label="Page"
+              value={page}
+              options={[{ value: "backend", label: "Features" }, { value: "keys", label: "Keys" }, { value: "account", label: "Account" }, { value: "settings", label: "Settings" }]}
+              onChange={setPage}
+            />
+          </div>
         }
       />
       <ScrollArea className="min-h-0 flex-1">

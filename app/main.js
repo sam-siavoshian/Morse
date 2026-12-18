@@ -62,11 +62,11 @@ process.on("unhandledRejection", (e) => {
 app.on("handler-error", (e) => telemetry.exception(e, { crash_kind: "uncaught_exception", process_type: "main" }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Opening Morse again (the Start menu, the dock, the AppImage) while it runs:
-// the overlay comes up to pick an app, or comes forward if it's open.
+// Opening Morse again (the Dock, Applications, the Start menu, the AppImage)
+// while it runs: the Morse window comes forward, like any app's.
 // The host keeps one Morse running and tells this one.
 app.on("second-instance", () => showMorse());
-app.on("activate", () => showMorse()); // macOS: the dock icon, or opening Morse.app again
+app.on("activate", () => showMorse()); // macOS: the Dock icon, or opening Morse.app again
 // Nothing but Morse's own pages, ever: a window loads only those (host/electron.js
 // pageFor), and the host refuses navigation, new windows and permission prompts.
 
@@ -179,17 +179,14 @@ async function sendMods() {
   overlay?.webContents.send("morse:mods", { mods: mine });
 }
 
-// Morse itself was opened (not the shortcut over an app): there is no app in
-// front to work on (Morse is, or the Finder, the Start menu or the desktop),
-// so the overlay opens on the list of open apps. If it's open, it comes forward.
-async function showMorse() {
+// Morse itself was opened (the Dock, Applications, the Start menu; not the
+// shortcut over an app): the Morse window, as any app opens its own. Its
+// "Pick an app" button (morse:pick) and the shortcut bring up the overlay.
+function showMorse() {
   // Before startup is done, the start itself decides (quietLaunch); macOS sends
   // "activate" on a first launch too, a login one included.
   if (quitting || !started) return;
-  if (overlay && !overlay.isDestroyed()) await overlay.syncState().catch((e) => log("overlay", e?.message || e));
-  const visible = !!(overlay && !overlay.isDestroyed() && overlay.isVisible());
-  if (visible) { overlay.showInactive(); overlay.focus(); return; }
-  return openPicker();
+  openSettings();
 }
 
 async function openPicker() {
@@ -401,6 +398,8 @@ function wireIpc() {
   // Updates: the Morse window's row (Restart to update, Check now).
   onSettings("update:restart", () => { updater?.restart(); });
   onSettings("update:check", () => { updater?.check(); });
+  // The Morse window's "Pick an app": the overlay, on the list of open apps.
+  onSettings("morse:pick", () => { openPicker().catch((err) => log("overlay", err?.message || err)); });
   // The Morse account, from the Morse window: each action is one service call;
   // a Stripe page it returns opens in the browser. The answer is { ok, ... } or { error }.
   // The Keys page. Only the Morse window reaches these; a value goes to the

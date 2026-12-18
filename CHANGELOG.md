@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse is in the Dock.** On a Mac, Morse now has a Dock icon and shows in
+  Cmd-Tab like any app. Clicking it, or opening Morse from Applications, opens
+  the Morse window, where **Pick an app** brings up the overlay to change an
+  app. The shortcut still opens Morse over the app you're in. Because Morse is
+  in the Dock, macOS no longer lets its overlay come up over apps in full
+  screen.
+
 ## 2.0.10 (2026-12-18)
 
 - **Windows scripts ask first too.** On Windows, a feature could run a

@@ -146,8 +146,9 @@ pub fn style(w: &WebviewWindow, top: Top, all_workspaces: bool) {
             Top::No => NORMAL_LEVEL,
         });
         if all_workspaces {
-            // As Electron's visibleOnFullScreen. Over another app's fullscreen
-            // Space only works because Morse is an accessory app (init).
+            // As Electron's visibleOnFullScreen: on every Space. macOS puts a
+            // window over another app's fullscreen Space only for an app with
+            // no Dock icon, and Morse is in the Dock (init), so there it isn't.
             nw.setCollectionBehavior(
                 NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary,
             );
@@ -517,8 +518,8 @@ pub fn fatal(app: &AppHandle, title: &str, msg: &str) {
         let a = NSAlert::new(mtm);
         a.setMessageText(&NSString::from_str(&t));
         a.setInformativeText(&NSString::from_str(&m));
-        // Morse has no Dock icon: a panel that hid when another app came
-        // forward would leave Morse waiting where no one can see it.
+        // A panel that hid when another app came forward would leave Morse
+        // waiting where no one can see it.
         a.window().setHidesOnDeactivate(false);
         #[allow(deprecated)]
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
@@ -573,10 +574,11 @@ extern "C-unwind" fn should_terminate(_this: &AnyObject, _cmd: Sel, _sender: *mu
 /// Once, on the main thread, when the app has launched.
 pub fn init(_app: &AppHandle) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    // No Dock icon, as the Electron build ended up once its overlay was made
-    // visibleOnFullScreen. It has to be set before any window exists: switched
-    // later, windows already made stay off other apps' fullscreen Spaces.
-    NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // In the Dock and Cmd-Tab, like any app: clicking it opens the Morse
+    // window (the shell's "activate"). The cost: macOS shows a window over
+    // another app's fullscreen Space only for an app with no Dock icon
+    // (Accessory), so the overlay doesn't come up over fullscreen apps.
+    NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Regular);
     notes_setup(mtm);
     let nsapp = NSApplication::sharedApplication(mtm);
     let Some(delegate) = nsapp.delegate() else {

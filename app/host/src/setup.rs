@@ -69,7 +69,7 @@ pub fn ensure_node(app: &AppHandle, data: PathBuf, then: impl Fn(PathBuf) + Send
         .build()
         .map_err(|e| e.to_string())?;
     crate::platform::keep_window(&win);
-    // Morse has no Dock icon (an accessory app on a Mac): bring it forward.
+    // Opened at startup, before anything else of Morse's: bring it forward.
     crate::platform::focus(&win);
     attempt();
     Ok(())
