@@ -70,7 +70,7 @@ You are responsible for what happens under your account.
 Parts of the service rely on other companies:
 
 - **OpenAI** runs Morse's models.
-- **Stripe** processes payments.
+- **Stripe** processes payments, and **Link**, Stripe's reseller service, sells you plans and packs.
 - **Supabase** runs accounts and sign-in.
 - **Websites and online services a feature connects to.** A feature may connect to sites it lists, or to an online service you set up, such as a speech-to-text service. Those are under their own terms.
 
@@ -106,6 +106,7 @@ New accounts get 250 free credits. Free and promotional credits have no cash val
 ### Payments
 
 - Stripe processes payments. Morse doesn't see or store your full card number.
+- Purchases are sold through Link, Stripe's reseller service. Your receipt and card statement show Link, and Link works out and collects the tax and can help with payment questions.
 - You authorise Morse, through Stripe, to charge your payment method for plans you choose, including renewals, and for packs you buy.
 - Prices don't include taxes unless they say so. You pay any sales tax, VAT, GST or similar tax that applies, and it may be added at checkout.
 - **Failed payments.** If a payment fails, Morse or Stripe may retry it and ask you to update your payment method. If it still fails, Morse may pause or end your plan. Credits you already paid for stay yours.

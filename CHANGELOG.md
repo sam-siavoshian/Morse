@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Buying plans and credits works.** Plans and credit packs are sold through
+  Link, Stripe's reseller service, which works out and collects sales tax and
+  VAT where you live. You can pay in your own currency. Before this, the
+  payment page didn't open.
+
 ## 2.0.10 (2026-12-18)
 
 - **Windows scripts ask first too.** On Windows, a feature could run a
