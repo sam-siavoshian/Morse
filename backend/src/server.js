@@ -25,7 +25,7 @@ import crypto from "node:crypto";
 import { transcribeStatus } from "./transcribe.js";
 import { RESERVED_SEGMENT } from "./manifest.js";
 
-export const VERSION = "2.1.2";
+export const VERSION = "2.1.3";
 const MGMT_BODY_CAP = 32 * 1024 * 1024;
 const KEYS_BODY_CAP = 1024 * 1024;
 const MAX_WAIT_MS = 30_000;
@@ -67,6 +67,8 @@ export async function createServer(config) {
     });
   });
 
+  const wsSockets = new Set();
+
   // Native RFC 6455 WebSocket endpoint at `/f/<id>/_morse/ws` for low-latency
   // bidirectional push & RPC without external dependencies.
   server.on("upgrade", (req, socket) => {
@@ -96,6 +98,8 @@ export async function createServer(config) {
       "Connection: Upgrade\r\n" +
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
     );
+    wsSockets.add(socket);
+    socket.once("close", () => wsSockets.delete(socket));
     const sendWs = (obj) => {
       if (socket.destroyed) return;
       try { socket.write(encodeWsText(JSON.stringify(obj))); } catch {}
@@ -283,6 +287,8 @@ export async function createServer(config) {
     const jobs = scheduler.stop();
     await registry.stopAll();
     await jobs;
+    for (const s of wsSockets) { try { s.destroy(); } catch {} }
+    wsSockets.clear();
     server.closeAllConnections?.();
     await new Promise((r) => server.close(() => r()));
     db.close();

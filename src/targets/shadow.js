@@ -113,11 +113,17 @@ export async function prepareShadowClone(target, {
   const src = target.bundle || target.exe;
   const hash = createHash("sha256").update(`${src}:${target.version || ""}`).digest("hex").slice(0, 12);
   const baseName = path.basename(src);
-  const cloneRoot = path.join(cacheDir, `${hash}`);
+  // A fresh folder of its own (mkdtemp, 0700) inside a 0700 folder that must be
+  // ours: on a shared /tmp another user could otherwise create the folder first
+  // and swap the copy before it starts.
+  await fs.mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  const st = await fs.lstat(cacheDir);
+  if (!st.isDirectory() || (typeof process.getuid === "function" && st.uid !== process.getuid())) {
+    return { ok: false, reason: `${cacheDir} isn't a folder of this user's`, warnings: elig.warnings };
+  }
+  if (process.platform !== "win32") await fs.chmod(cacheDir, 0o700).catch(() => {});
+  const cloneRoot = await fs.mkdtemp(path.join(cacheDir, `${hash}-`));
   const dst = path.join(cloneRoot, baseName);
-
-  await fs.mkdir(cloneRoot, { recursive: true });
-  await fs.rm(dst, { recursive: true, force: true }).catch(() => {});
 
   if (platform === "darwin") {
     // APFS copy-on-write clone; falls back to regular recursive copy on HFS+/tmpfs.

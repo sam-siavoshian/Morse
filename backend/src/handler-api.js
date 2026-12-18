@@ -129,6 +129,16 @@ export function buildCtx({ id, limits, call, emitLog, signal, db }) {
       recv: (socketId, opts = {}) => parsed(call("ws.recv", { id: String(socketId), timeoutMs: opts.timeoutMs })),
       close: (socketId) => call("ws.close", { id: String(socketId) }),
     },
+    daemon: {
+      ensure: (name) => call("daemon.ensure", { name: String(name) }),
+      status: (name) => call("daemon.status", { name: String(name) }),
+      stop: (name) => call("daemon.stop", { name: String(name) }),
+    },
+    ai: {
+      models: () => call("ai.models", {}),
+      chat: (opts = {}) => call("ai.chat", opts),
+      embed: (opts = {}) => call("ai.embed", opts),
+    },
   };
 }
 

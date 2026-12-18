@@ -33,6 +33,7 @@ import net from "node:net";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { startHostBroker } from "./host-broker.js";
 import { paths } from "../shared/paths.js";
 import { vault, featureSecrets, featureGrants, grants } from "../keys/index.js";
 import BACKEND_PKG from "../../backend/package.json" with { type: "json" };
@@ -265,22 +266,32 @@ async function startDocker(tok, s) {
   const port = await freePort();
   const name = containerName();
   const instance = crypto.randomBytes(16).toString("hex");
-  const env = serverEnv(tok, s, instance);
+  // The host broker does host_exec and fs_local for the container, checking
+  // the person's grants itself (src/backend/host-broker.js).
+  const broker = await startHostBroker({ grants: featureGrants, featuresDir: paths.backendFeatures, morseHome: paths.home })
+    .catch(() => null); // without it, host_exec and fs_local answer with an error; the rest works
+  const env = {
+    ...serverEnv(tok, s, instance),
+    ...(broker ? { MORSE_HOST_BROKER_URL: broker.dockerUrl, MORSE_HOST_BROKER_TOKEN: broker.token } : {}),
+  };
   await execP("docker", ["rm", "-f", name]).catch(() => {});
-  await execP("docker", [
-    "run", "-d", "--name", name,
-    ...containerUser({ rootless: await dockerRootless() }),
-    "--read-only", "--tmpfs", "/tmp:rw,size=512m",
-    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-    "--memory", "2g", "--pids-limit", "256",
-    "-p", `127.0.0.1:${port}:8787`,
-    "-v", `${paths.backendFeatures}:/data/features`,
-    "-v", `${dataDir()}:/data/state`,
-    ...Object.keys(env).flatMap((k) => ["-e", k]), // values come from this env, not argv
-    "--label", "morse.backend=1",
-    tag,
-  ], { env: { ...process.env, ...env } });
-  return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: name, pid: null, instance };
+  try {
+    await execP("docker", [
+      "run", "-d", "--name", name,
+      ...containerUser({ rootless: await dockerRootless() }),
+      "--read-only", "--tmpfs", "/tmp:rw,size=512m",
+      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+      "--memory", "2g", "--pids-limit", "256",
+      "--add-host", "host.docker.internal:host-gateway",
+      "-p", `127.0.0.1:${port}:8787`,
+      "-v", `${paths.backendFeatures}:/data/features`,
+      "-v", `${dataDir()}:/data/state`,
+      ...Object.keys(env).flatMap((k) => ["-e", k]), // values come from this env, not argv
+      "--label", "morse.backend=1",
+      tag,
+    ], { env: { ...process.env, ...env } });
+  } catch (e) { await broker?.close().catch(() => {}); throw e; }
+  return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: name, pid: null, instance, _broker: broker };
 }
 
 // ---- child process ------------------------------------------------------------
@@ -328,7 +339,8 @@ async function doEnsure(opts) {
   // A server from an earlier run is reused only once it proves it is ours (before it gets the token),
   // and only when it runs this Morse's server code.
   if (saved && (await proven(saved))) {
-    if (current(await health(saved), saved)) { state = saved; await keysOnce(state); return publicState(); }
+    // A container from an earlier run lost its host broker with that run: it is started again.
+    if (saved.mode !== "docker" && current(await health(saved), saved)) { state = saved; await keysOnce(state); return publicState(); }
     state = saved;
     await stop().catch(() => {});
     await waitGone(saved);
@@ -364,6 +376,7 @@ export async function status() {
 export async function stop() {
   const s = state || (await readState());
   if (!s) return { stopped: false };
+  if (typeof s._broker?.close === "function") await s._broker.close().catch(() => {});
   if (s.mode === "docker") await execP("docker", ["rm", "-f", s.container]).catch(() => {});
   else if (s._child) await killAndWait(s._child);
   else if (s.pid) {
@@ -583,7 +596,7 @@ async function freePort() {
   });
 }
 async function writeState(s) {
-  const { _child, ...persist } = s;
+  const { _child, _broker, ...persist } = s; // live handles; the broker's token stays in memory
   await fs.mkdir(paths.backend, { recursive: true });
   await fs.writeFile(stateFile(), JSON.stringify(persist), { mode: 0o600 });
   await fs.chmod(stateFile(), 0o600).catch(() => {}); // it holds the token, even if an older file was looser

@@ -1,0 +1,97 @@
+name: Native OS Helpers Matrix
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "native/**"
+      - ".github/workflows/native-helpers.yml"
+  pull_request:
+    paths:
+      - "native/**"
+      - ".github/workflows/native-helpers.yml"
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build macOS native substrate helpers
+        run: |
+          mkdir -p native/morse-system/build native/morse-video/build native/morse-vk-layer/build native/morse-vmic-mac/build/MorseVirtualMic.driver/Contents/MacOS
+          xcrun swiftc -O native/morse-system/mac.swift -o native/morse-system/build/morse-system
+          xcrun swiftc -O native/morse-video/mac.swift -o native/morse-video/build/morse-video
+          xcrun clang -O2 -shared -fPIC native/morse-vk-layer/layer.c -o native/morse-vk-layer/build/libmorse_vk_layer.dylib
+          xcrun clang -O2 -bundle -framework CoreAudio -framework CoreFoundation native/morse-vmic-mac/MorseVirtualMic.c -o native/morse-vmic-mac/build/MorseVirtualMic.driver/Contents/MacOS/MorseVirtualMic
+          cp native/morse-vmic-mac/Info.plist native/morse-vmic-mac/build/MorseVirtualMic.driver/Contents/Info.plist
+          dotnet build native/morse-clr/MorseClrAgent.csproj -c Release
+          ./native/morse-system/build/morse-system --windows | head -n 1
+          ./native/morse-video/build/morse-video --check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morse-native-macos
+          path: |
+            native/morse-system/build/morse-system
+            native/morse-video/build/morse-video
+            native/morse-vk-layer/build/libmorse_vk_layer.dylib
+            native/morse-vmic-mac/build/MorseVirtualMic.driver
+            native/morse-clr/bin/Release/net8.0/MorseClrAgent.dll
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build Windows native substrate helpers
+        shell: cmd
+        run: |
+          mkdir native\morse-system\build native\morse-video\build native\morse-media-win\build native\morse-vk-layer\build
+          cl /O2 /EHsc native\morse-system\win.cpp /Fe:native\morse-system\build\morse-system.exe user32.lib
+          cl /O2 /EHsc native\morse-video\win.cpp /Fe:native\morse-video\build\morse-video.exe user32.lib gdi32.lib d3d11.lib dxgi.lib ole32.lib
+          cl /O2 /EHsc /std:c++20 native\morse-media-win\main.cpp /Fe:native\morse-media-win\build\morse-media-win.exe ole32.lib winmm.lib mmdevapi.lib
+          cl /O2 /LD native\morse-vk-layer\layer.c /Fe:native\morse-vk-layer\build\morse_vk_layer.dll
+          dotnet build native\morse-clr\MorseClrAgent.csproj -c Release
+          native\morse-video\build\morse-video.exe --check
+          native\morse-media-win\build\morse-media-win.exe --check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morse-native-windows
+          path: |
+            native/morse-system/build/morse-system.exe
+            native/morse-video/build/morse-video.exe
+            native/morse-media-win/build/morse-media-win.exe
+            native/morse-vk-layer/build/morse_vk_layer.dll
+            native/morse-clr/bin/Release/net8.0/MorseClrAgent.dll
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build Linux native substrate helpers
+        run: |
+          mkdir -p native/morse-system/build native/morse-video/build native/morse-media-linux/build native/morse-vk-layer/build
+          gcc -O2 native/morse-system/linux.c -o native/morse-system/build/morse-system
+          gcc -O2 native/morse-video/linux.c -lrt -o native/morse-video/build/morse-video
+          gcc -O2 native/morse-media-linux/main.c -o native/morse-media-linux/build/morse-media-linux
+          gcc -O2 -shared -fPIC native/morse-vk-layer/layer.c -o native/morse-vk-layer/build/libmorse_vk_layer.so
+          dotnet build native/morse-clr/MorseClrAgent.csproj -c Release
+          ./native/morse-video/build/morse-video --check
+          ./native/morse-media-linux/build/morse-media-linux --check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morse-native-linux
+          path: |
+            native/morse-system/build/morse-system
+            native/morse-video/build/morse-video
+            native/morse-media-linux/build/morse-media-linux
+            native/morse-vk-layer/build/libmorse_vk_layer.so
+            native/morse-clr/bin/Release/net8.0/MorseClrAgent.dll

@@ -115,7 +115,7 @@ function installKit() {
       cleanup(fn) { if (typeof fn === "function") track(id, fn); },
       // The Morse Backend, through the adapter (the token stays in Node). Only
       // features a mod declared (a backend part) are reachable.
-      backend(featureId) { return backendApi(featureId); },
+      backend(featureId) { return backendApi(featureId, id); },
       // Hearing the app, for a feature the person allowed to (capability
       // app_audio): say where playback is and Morse sends what it hears to the
       // feature's "audio" route. start({ track, positionMs }), mark({ track,
@@ -180,7 +180,7 @@ function installKit() {
     if (typeof W.__morseBackendCall !== "function") return Promise.reject(new Error("The Morse Backend isn't connected to this page."));
     return W.__morseBackendCall(featureId, path || "", init || {});
   };
-  const backendApi = featureId => ({
+  const backendApi = (featureId, partId) => ({
     call: (path, init) => call(featureId, path, init),
     get: path => call(featureId, path, { method: "GET" }),
     // post(path, value): a JSON value is sent as JSON; a string or bytes
@@ -188,6 +188,12 @@ function installKit() {
     post: (path, body) => {
       const raw = typeof body === "string" || body instanceof W.ArrayBuffer || W.ArrayBuffer.isView(body) || (W.Blob && body instanceof W.Blob);
       return call(featureId, path, raw ? { method: "POST", body } : { method: "POST", body: body != null ? JSON.stringify(body) : undefined, headers: { "content-type": "application/json" } });
+    },
+    ws: (path = "/_morse/ws") => {
+      if (typeof W.__morseBackendWs !== "function") throw new Error("Streaming WebSocket bridge isn't connected to this page.");
+      const sock = W.__morseBackendWs(featureId, path);
+      if (partId) track(partId, () => sock.close());
+      return sock;
     },
   });
 

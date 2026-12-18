@@ -272,8 +272,8 @@ export function wrapMods(m, { store = m.createStore(), log = () => {} } = {}) {
       if (!r.ok) throw bad(r.error);
       return store.save(r.mod);
     },
-    async apply(mod, sessions, backend) {
-      const tx = await m.applyMod(mod, sessions, { backend });
+    async apply(mod, sessions, backend, { sessionsByTarget = null } = {}) {
+      const tx = await m.applyMod(mod, sessions, { backend, ...(sessionsByTarget && { sessionsByTarget }) });
       if (!tx.ok) throw new RpcError(tx.error || "Couldn't apply the change", RPC.app);
       return tx;
     },

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleExecutable</key><string>MorseVirtualMic</string>
+  <key>CFBundleIdentifier</key><string>dev.morse.virtual-mic</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>Morse Virtual Mic</string>
+  <key>CFBundlePackageType</key><string>BNDL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFPlugInFactories</key>
+  <dict>
+    <key>4E7D5E8B-1F2E-4A9C-8B4D-2C5E8F1A9B3D</key><string>MorseVirtualMicFactory</string>
+  </dict>
+  <key>CFPlugInTypes</key>
+  <dict>
+    <key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+    <array><string>4E7D5E8B-1F2E-4A9C-8B4D-2C5E8F1A9B3D</string></array>
+  </dict>
+</dict>
+</plist>

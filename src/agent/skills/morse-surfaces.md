@@ -117,28 +117,58 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
 `morse.ui.act(step)`, `morse.ui.tree()`, `morse.os.act(part)`,
 `morse.audio(part)`, and `morse.emit(name, data)`.
 
-## 6. Multi-app mods, network rules, and backend capabilities
+## 6. Multi-app mods, OS substrates, and backend capabilities
 
 - **Multi-app & system mods**: set `targets: [{ key, id, name }, ...]` on a mod
   (with `part.target` referencing each key), or `scope: "system"` for OS-wide
   mods, and wire events between parts with `routes: [{ from, to, key }]`.
-- **Network rules**: `kind: "web"` parts accept `network: [{ urlPattern, status?, headers?, body?, block? }]`
-  on Chromium (CDP Fetch) and Firefox (WebDriver BiDi).
-- **Morse Backend local capabilities**: declare in `feature.json` `permissions.capabilities`:
-  - `"realtime"`: live two-way WebSocket at `/f/<id>/_morse/ws` and outbound `ctx.ws`
-  - `"host_exec"`: run declared local commands via `ctx.exec(name, args, { cwd? })`. List each
-    by its bare name in `permissions.commands` (`["ffmpeg"]`, never `"*"` or a path); Morse
-    finds it on PATH. It runs in the feature's folder, or a `cwd` inside `permissions.paths`.
-  - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy.
-    Install scripts don't run, so use packages that work without a build step. List each
-    dependency by registry version (`"zod": "^3.23.0"`): no git, URL, file or `npm:` alias
-    dependencies, no lockfile, no overrides. Installing needs npm 12.1 or newer on the
-    computer (older npm runs git dependencies' scripts); otherwise ship `node_modules`.
-  - The person sees every site, command, folder and package on the feature's card before
-    it deploys, and the backend refuses anything they didn't allow. Folders are written
-    plainly (`/Users/me/Movies`, no `..` or trailing `/`). A mod's preview can't
-    add more: deploy the feature with `backend_deploy_feature` first.
-  - `"fs_local"`: read and write inside declared folders (`permissions.paths`) via `ctx.localFs`
+- **Network rules**:
+  - `kind: "web"` parts accept `network: [{ urlPattern, status?, headers?, body?, block? }]`
+    on Chromium (CDP Fetch) and Firefox (WebDriver BiDi).
+  - `kind: "network"` runs Morse's local HTTP/HTTPS proxy with per-machine CA,
+    built-in safety pass-through for banking/payment/auth hosts, and HTML
+    CSS/JS injection (for Safari and native web views with no browser extensions).
+- **System & terminal substrates**:
+  - `kind: "system"`: OS-wide hotkeys (`action: "hotkey"`), clipboard watch
+    (`action: "clipboard"`), window move/resize/tile (`action: "window"`), and
+    input events (`action: "input"`).
+  - `kind: "pty"`: terminal stream rewrite and regex triggers on any shell or
+    TUI without modifying the terminal emulator.
+  - Reading the clipboard (`system_inspect` with `what: "clipboard"`) or another
+    app's window (`vision_inspect` with `windowId`) shows the person a card first.
+- **Video, virtual camera, and GPU**:
+  - `kind: "video"`: live window/display capture (`mode: "capture"`) or virtual
+    camera output (`mode: "vcam"`).
+  - `kind: "gpu"`: graphics frame hooks (Vulkan implicit layer, Metal
+    `CAMetalLayer`, DXGI `Present`); automatically steps back to OS compositor
+    overlays on kernel anti-cheat titles.
+- **Streaming backend & local AI**:
+  - In a `web` part, `morse.backend(id).ws(path)` opens a live two-way socket
+    proxied through Morse without exposing tokens to the page.
+  - In `feature.json` `permissions.capabilities`:
+    - `"realtime"`: live two-way WebSocket at `/f/<id>/_morse/ws` and outbound `ctx.ws`
+    - `"host_exec"`: run declared local commands via `ctx.exec(name, args, { cwd? })`. List each
+      by its bare name in `permissions.commands` (`["ffmpeg"]`, never `"*"` or a path); Morse
+      finds it on PATH. It runs in the feature's folder, or a `cwd` inside `permissions.paths`.
+      It gets a plain environment: no keys, tokens or Morse settings.
+    - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy.
+      Install scripts don't run, so use packages that work without a build step. List each
+      dependency by registry version (`"zod": "^3.23.0"`): no git, URL, file or `npm:` alias
+      dependencies, no lockfile, no overrides. Installing needs npm 12.1 or newer on the
+      computer (older npm runs git dependencies' scripts); otherwise ship `node_modules`.
+    - `"fs_local"`: read and write inside declared folders (`permissions.paths`) via `ctx.localFs`
+    - `"daemon"`: keep declared local helpers warm via `ctx.daemon.ensure(name)`. Each entry
+      of `daemons` (at most 8) names a bare `command` the person allows like any `host_exec`
+      command, its `args`, and an optional loopback `healthUrl`.
+    - `"local_ai"`: read `~/.morse/models` (`ctx.ai.models()`) and call the local AI server
+      (`ctx.ai.chat`, `ctx.ai.embed`): the one in `MORSE_LOCAL_AI_URL`, Ollama's port by
+      default, or `endpoint` set to one of the feature's own running daemons' address.
+  - The person sees every site, command (daemons included), folder and package on the
+    feature's card before it deploys, and the backend refuses anything they didn't allow.
+    Folders are written plainly (`/Users/me/Movies`, no `..` or trailing `/`). A mod's
+    preview can't add more: deploy the feature with `backend_deploy_feature` first.
+  - A mod that also changes another running app (`targets` on `mod_preview`) asks the
+    person about each other app first.
 
 ## 7. Host commands and files (`host_run`, `host_read`, `host_write`)
 

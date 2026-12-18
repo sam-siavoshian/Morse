@@ -52,23 +52,26 @@ const PART = {
     "audio: { kind:'audio', where?:'auto'|'inside'|'outside', device?:'playback'|'mic', filter:{ gain?, mute?, muteRanges?, eq?, pitch?, route? } }. " +
     "backend: { kind:'backend', feature:'<id>', dir?:'<folder in your workspace>' }.",
   properties: {
-    kind: { type: "string", enum: ["web", "native", "ui", "backend", "os", "audio"] },
-    via: str("web: 'cdp' (Chromium DevTools, default) or 'webview' (WKWebView/WebView2/WebKitGTK script API after native attach).", { enum: ["cdp", "webview"] }),
+    kind: { type: "string", enum: ["web", "native", "ui", "backend", "os", "audio", "system", "network", "video", "gpu", "pty"] },
+    targetKey: str("Optional target key referencing an entry in mod `targets` for multi-app mods."),
+    via: str("web: 'cdp' (Chromium DevTools, default), 'bidi' (Firefox WebDriver BiDi), or 'webview' (WKWebView/WebView2/WebKitGTK script API after native attach).", { enum: ["cdp", "bidi", "webview"] }),
     engine: str("web (via:'webview'): webview engine.", { enum: ["auto", "webview2", "wkwebview", "webkit2gtk"] }),
     css: str("web: CSS added to the page."),
     deep: { type: "boolean", description: "web: also apply the CSS inside every shadow root (web components, e.g. a browser's own settings and new-tab pages)." },
+    network: { type: "array", items: { type: "object", additionalProperties: true }, description: "web: declarative network interception rules [{ urlPattern, status?, headers?, body?, block? }]." },
     where: {
       anyOf: [
         {
           type: "object",
           description: "web: which pages get the part. Omit for the page the person is looking at. page: one page id from web_pages. " +
             "url: a URL pattern or list of them, * matching anything (e.g. 'chrome://settings*', 'https://mail.example.com/*'); every matching page gets it, " +
-            "including pages opened or navigated to later. window: every page in that window id, now and later. all: every page of the program.",
+            "including pages opened or navigated to later. window: every page in that window id, now and later. all: every page of the program. targetTypes: optional worker/iframe target types.",
           properties: {
             page: str("A page id from web_pages."),
             url: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }], description: "URL pattern(s); * matches anything." },
             window: int("A window id from web_pages."),
             all: { type: "boolean", description: "Every page of the program." },
+            targetTypes: { type: "array", items: { type: "string" }, description: "Optional non-page CDP targets: 'service_worker', 'worker', 'shared_worker', 'iframe', 'background_page'." },
           },
           additionalProperties: false,
         },
@@ -358,7 +361,12 @@ export const TOOL_DEFS = [
       "call), all or nothing. A new preview replaces the previous one. Returns a handle for mod_revert. This is the " +
       "only way to make a change the person can keep. With native parts it also returns `native`: each hook's hits " +
       "and errors, or a warning that the app stopped (your code crashed it).",
-    inputSchema: obj({ parts: { type: "array", minItems: 1, items: PART, description: "The mod's parts." } }, ["parts"]),
+    inputSchema: obj({
+      parts: { type: "array", minItems: 1, items: PART, description: "The mod's parts." },
+      scope: str("Optional mod scope: 'app' (default) or 'system' (OS-wide triggers and overlays).", { enum: ["app", "system"] }),
+      targets: { type: "array", items: { type: "object", additionalProperties: true }, description: "Optional list of target descriptors for multi-app mods." },
+      routes: { type: "array", items: { type: "object", additionalProperties: true }, description: "Optional cross-part event routes [{ from, to, key? }]." },
+    }, ["parts"]),
   },
   {
     name: "mod_revert",
@@ -543,6 +551,61 @@ const HOST_AND_OS_TOOLS = [
       args: { type: "object", description: "Arguments for the verb.", additionalProperties: true },
       undo: { type: "object", description: "Optional undo { verb, args? } run on revert.", additionalProperties: true },
     }, ["surface", "verb"]),
+  },
+  {
+    name: "vision_inspect",
+    label: "Reading pixels on screen",
+    description:
+      "Read raw GPU pixels and reconstruct visible text boxes and clickable coordinates (OCR + optional AX fusion) " +
+      "for SIP apps, Canvas/WebGL/WASM apps, iframes, and 3D games without touching the DOM.",
+    inputSchema: obj({
+      imagePath: str("Optional path to a captured PNG/JPEG frame."),
+      windowId: int("Optional OS window ID to OCR directly."),
+    }),
+  },
+  {
+    name: "system_inspect",
+    label: "Inspecting desktop windows and clipboard",
+    description: "Inspect desktop windows (`what:'windows'`), clipboard contents (`what:'clipboard'`), or active system triggers.",
+    inputSchema: obj({ what: str("What to inspect.", { enum: ["status", "windows", "clipboard"] }) }),
+  },
+  {
+    name: "network_inspect",
+    label: "Inspecting local network proxy",
+    description: "Inspect the local Morse proxy URL, MITM status, and active interception rules.",
+    inputSchema: obj({}),
+  },
+  {
+    name: "pty_inspect",
+    label: "Reading terminal scrollback",
+    description: "Read scrollback from a Morse PTY or an already-open terminal session (`mode: 'tmux' | 'kitty' | 'iterm2'`).",
+    inputSchema: obj({
+      mode: str("Open terminal mode (omit for Morse-managed PTY scrollback).", { enum: ["tmux", "kitty", "iterm2"] }),
+      pane: str("Optional tmux pane or kitty match filter."),
+      lines: int("Number of scrollback lines (default 120)."),
+    }),
+  },
+  {
+    name: "native_scan_value",
+    label: "Scanning process memory",
+    description: "Find or differentially narrow a live value (i32/u32/f32/f64/utf8) in a stripped process's memory.",
+    inputSchema: obj({
+      valueType: str("Value type (default 'i32').", { enum: ["i32", "u32", "f32", "f64", "utf8"] }),
+      value: { description: "Value to scan for (number or string)." },
+      scanId: str("Scan id from an earlier call to refine matches differentially."),
+      mode: str("Comparison mode (default 'exact').", { enum: ["exact", "changed", "unchanged", "increased", "decreased"] }),
+      limit: int("Max matches to return (default 100)."),
+    }),
+  },
+  {
+    name: "native_synthesize_sig",
+    label: "Building an update-safe signature",
+    description: "Synthesize an update-resilient wildcard AOB signature from raw machine code hex bytes (arm64 or x64).",
+    inputSchema: obj({
+      hex: str("Space-separated or plain hex bytes from native_inspect what=read."),
+      arch: str("Target CPU architecture ('arm64' or 'x64').", { enum: ["arm64", "x64"] }),
+      maxBytes: int("Max bytes to include (default 24)."),
+    }, ["hex"]),
   },
   {
     name: "host_run",

@@ -14,6 +14,8 @@ import { MAX_IMAGE_BASE64_CHARS, normalisePlan } from "./tools.js";
 import { codeFor } from "../rea/code.js";
 import { paths } from "../shared/paths.js";
 import { sensitiveRoots as sharedSensitiveRoots, isSensitive } from "../../backend/src/sensitive.js";
+import { perceiveImage, perceiveWindow } from "../vision/index.js";
+import { synthesizeSignature } from "../adapters/native/sigscan.js";
 
 export class ToolError extends Error {}
 
@@ -157,7 +159,12 @@ export function createToolHandlers(deps) {
     async mod_preview(args = {}) {
       if (!Array.isArray(args.parts) || !args.parts.length) throw new ToolError("mod_preview needs a non-empty `parts` array.");
       const parts = args.parts.map((p) => (p?.kind === "backend" ? backendPart(deps.workspace, p) : p));
-      const preview = () => need(deps.mods, "Mods").preview(parts);
+      const meta = {
+        ...(args.scope ? { scope: args.scope } : {}),
+        ...(Array.isArray(args.targets) ? { targets: args.targets } : {}),
+        ...(Array.isArray(args.routes) ? { routes: args.routes } : {}),
+      };
+      const preview = () => need(deps.mods, "Mods").preview(parts, meta);
       const res = parts.some((p) => p?.kind === "native") ? await crashAware(deps, preview) : await preview();
       // An overlay is drawn by Morse, not the app: the app's accessibility tree
       // never holds it, so ui_tree can't confirm it. Say how to see it instead.
@@ -308,6 +315,69 @@ function nativeCodeHandlers(deps, { need, required }) {
       });
     },
 
+    async vision_inspect(args = {}) {
+      // A picture outside the workspace is a file like any other: the person's OK
+      // first, and never keys or Morse's own folder.
+      if (args.imagePath) return perceiveImage(await hostFile(deps, args.imagePath, "read"));
+      if (args.windowId != null) {
+        // Another app's window can show anything (a password manager, mail):
+        // the person sees which window and says yes first.
+        const id = Number(args.windowId);
+        if (!Number.isInteger(id) || id < 0) throw new ToolError("`windowId` must be a window number.");
+        const win = (await deps.sessions?.system?.inspect?.({ what: "windows" }).catch(() => null))?.windows?.find?.((w) => String(w.id) === String(id));
+        const name = win ? `${oneLineName(win.owner)}${win.title ? `: ${oneLineName(win.title)}` : ""}` : `Window ${id}`;
+        await approve(deps, `window\0${id}`, { action: "window", path: name });
+        return perceiveWindow(id);
+      }
+      const ui = deps.sessions?.ui;
+      if (ui && typeof ui.screenshot === "function") {
+        const shot = await ui.screenshot();
+        if (shot?.base64) {
+          // A folder of its own (mkdtemp, 0700): a name others can't guess or link ahead of time.
+          const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-vision-"));
+          const tmp = path.join(dir, "frame.png");
+          try {
+            await fs.writeFile(tmp, Buffer.from(shot.base64, "base64"), { mode: 0o600, flag: "wx" });
+            return await perceiveImage(tmp);
+          } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+        }
+      }
+      throw new ToolError("vision_inspect needs `imagePath`, `windowId`, or an attached ui screenshot session.");
+    },
+
+    async system_inspect(args = {}) {
+      const system = need(deps.sessions?.system, "The system adapter");
+      // What was copied can be a password: asked each time.
+      if (args.what === "clipboard") await approve(deps, null, { action: "clipboard", path: "What you copied" });
+      return system.inspect(args);
+    },
+
+    async network_inspect(args = {}) {
+      return need(deps.sessions?.network, "The network adapter").inspect(args);
+    },
+
+    async pty_inspect(args = {}) {
+      const pty = need(deps.sessions?.pty, "The pty adapter");
+      // An open terminal can show anything (keys, a password prompt's
+      // neighbours, private work): the person says yes first, each time.
+      if (["tmux", "kitty", "iterm2"].includes(args.mode)) await approve(deps, null, { action: "window", path: `Your open ${args.mode} terminal${args.pane ? ` (${oneLineName(args.pane)})` : ""}` });
+      return pty.inspect(args);
+    },
+
+    async native_scan_value(args = {}) {
+      return native().inspect({ what: "scan-value", ...args });
+    },
+
+    async native_synthesize_sig(args = {}) {
+      required(args, "hex");
+      const clean = String(args.hex).replace(/[^0-9a-fA-F]/g, "");
+      if (clean.length < 2 || clean.length % 2 !== 0) throw new ToolError("`hex` must contain an even number of hex digits.");
+      const bytes = new Uint8Array(clean.length / 2);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      const arch = args.arch || deps.target?.arch || (process.arch === "arm64" ? "arm64" : "x64");
+      return synthesizeSignature(bytes, { arch, maxBytes: args.maxBytes || 24 });
+    },
+
     // Host shell and file tools: commands and files outside the session
     // workspace. Each command, and each file outside the workspace, is shown
     // to the person on the overlay's card first (approveHost), and runs only
@@ -450,6 +520,9 @@ async function hostFile(deps, p, action) {
   await approve(deps, `${action}\0${real}`, { action, path: real });
   return real;
 }
+
+// A window's app or title, short and on one line, for the card.
+const oneLineName = (s) => String(s || "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim().slice(0, 120);
 
 // The person's OK, once per exact command or file for this session.
 const approvals = new WeakMap();

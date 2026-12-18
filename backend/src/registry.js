@@ -4,7 +4,7 @@
 // Deploy swaps a feature in place (staged, rolled back if the new version does
 // not load); remove unloads it and deletes its code and data.
 
-import { promises as fs, constants as fsc } from "node:fs";
+import { promises as fs } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import net from "node:net";
@@ -15,7 +15,8 @@ import { Supervisor, dropSpares } from "./supervisor.js";
 import { validateManifest, ID_RE } from "./manifest.js";
 import { transcribe as runTranscribe } from "./transcribe.js";
 import { makeRedactor } from "./redact.js";
-import { isSensitive, sensitiveRoots } from "./sensitive.js";
+import { realInside, whichOnPath, runProgram, fileOp } from "./hostops.js";
+import { DaemonManager, listCachedModels, callLocalAi } from "./daemons.js";
 
 const execFileAsync = promisify(execFile);
 const GRANTS_WAIT_MS = 15_000;
@@ -102,50 +103,6 @@ function npmEnv(env = process.env) {
     !/^npm_config_/i.test(k) && !/^(NODE_OPTIONS|NODE_AUTH_TOKEN)$/i.test(k) && !/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|COOKIE|SESSION|AUTH/i.test(k)));
 }
 
-// Where a path really leads: the deepest part that exists, links followed, and
-// the rest on top. A dangling link at the end is refused (writing would follow it).
-async function realPath(p) {
-  let probe = path.resolve(p), rest = "";
-  for (;;) {
-    try { return path.join(await fs.realpath(probe), rest); }
-    catch {
-      try { await fs.lstat(probe); return null; } catch {}
-      const up = path.dirname(probe);
-      if (up === probe) return path.resolve(p);
-      rest = rest ? path.join(path.basename(probe), rest) : path.basename(probe);
-      probe = up;
-    }
-  }
-}
-/** p, really resolved, when it is inside one of roots (also really resolved); else null. */
-export async function realInside(p, roots, extraSensitive = []) {
-  const target = await realPath(p);
-  if (!target) return null;
-  // Keys, sign-ins and Morse's own folder: never, whatever folder was allowed.
-  const sensitive = [...sensitiveRoots(), ...extraSensitive];
-  if (isSensitive(target, sensitive) || isSensitive(path.resolve(p), sensitive)) return null;
-  for (const r of roots) {
-    const root = await realPath(r);
-    if (root && (target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep))) return target;
-  }
-  return null;
-}
-/** The program a bare name runs, from PATH (and PATHEXT on Windows); null when it isn't there. */
-export async function whichOnPath(name, env = process.env) {
-  const dirs = String(env.PATH || env.Path || "").split(path.delimiter).filter((d) => d && path.isAbsolute(d));
-  // Windows: programs only (.exe, .com). A .cmd or .bat needs cmd.exe to run,
-  // which would read its arguments as commands.
-  const exts = process.platform === "win32" ? [".exe", ".com"] : [""];
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(name)) return null;
-  for (const d of dirs) {
-    for (const e of exts) {
-      const f = path.join(d, name + e);
-      try { const st = await fs.stat(f); if (st.isFile()) { await fs.access(f, process.platform === "win32" ? fsc.F_OK : fsc.X_OK); return f; } } catch {}
-    }
-  }
-  return null;
-}
-
 const MAX_FETCH_BYTES = 64 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const BLOCKED_REQ_HEADERS = new Set(["host", "content-length", "connection", "transfer-encoding", "proxy-authorization"]);
@@ -169,6 +126,7 @@ export class Registry {
     this.locks = new Map(); // id -> tail of that feature's deploy/remove chain
     this.sockets = new Map(); // featureId -> Map<wsId, { ws, queue, waiters }>
     this.wsSeq = 0;
+    this.daemons = new DaemonManager({ env: this.env, log: this.log });
   }
 
   // Deploys and removes of one feature run one after another.
@@ -223,6 +181,7 @@ export class Registry {
     for (const h of manifest.permissions.hosts || []) if (!(g.hosts || []).includes(String(h).toLowerCase())) out.push(`connect to ${h}`);
     if (caps.includes("host_exec")) for (const c of manifest.permissions.commands || []) if (!g.commands.includes(c)) out.push(`run ${c}`);
     if (caps.includes("host_exec") || caps.includes("fs_local")) for (const p of manifest.permissions.paths || []) if (!g.paths.includes(p)) out.push(`use ${p}`);
+    if (caps.includes("daemon")) for (const d of manifest.daemons || []) if (!g.commands.includes(d.command) && !out.includes(`run ${d.command}`)) out.push(`run ${d.command}`);
     if (caps.includes("packages") && !g.packages) out.push("install npm packages");
     return out;
   }
@@ -401,6 +360,7 @@ export class Registry {
     const s = this.features.get(id);
     if (!s) return false;
     this.#closeSocketsFor(id);
+    this.daemons.stopForFeature(id);
     await s.stop();
     this.features.delete(id);
     await fs.rm(path.join(this.featuresDir, id), { recursive: true, force: true });
@@ -411,6 +371,7 @@ export class Registry {
 
   async stopAll() {
     for (const id of [...this.sockets.keys()]) this.#closeSocketsFor(id);
+    this.daemons.stopAll();
     await Promise.all([...this.features.values()].map((s) => s.stop()), dropSpares());
   }
 
@@ -475,11 +436,55 @@ export class Registry {
       case "ws.send":
       case "ws.recv":
       case "ws.close": return this.#wsOp(manifest, op, a);
+      case "daemon.ensure":
+      case "daemon.status":
+      case "daemon.stop": return this.#daemonOp(manifest, op, a);
+      case "ai.models":
+      case "ai.chat":
+      case "ai.embed": return this.#localAiOp(manifest, op, a);
       default: throw new Error(`unknown host op ${op}`);
     }
   }
 
-  // ctx.exec: run a declared local command via execFile (no shell interpolation).
+  // ctx.daemon: a helper the feature keeps running (a local model server). Its
+  // command is one the person allowed, like any ctx.exec command.
+  async #daemonOp(manifest, op, a) {
+    if (!manifest.permissions.capabilities.includes("daemon")) {
+      throw new Error(`feature "${manifest.id}" did not declare the "daemon" capability`);
+    }
+    const name = String(a?.name || "");
+    const spec = (manifest.daemons || []).find((d) => d.name === name);
+    if (!spec) throw new Error(`daemon "${name}" is not declared in feature.json "daemons"`);
+    if (op === "daemon.status") return this.daemons.status(manifest.id, name);
+    if (op === "daemon.stop") return this.daemons.stopOne(manifest.id, name);
+    if (op !== "daemon.ensure") throw new Error(`unknown daemon op ${op}`);
+    await this.#whenGrants();
+    if (!(this.featureGrants[manifest.id]?.commands || []).includes(spec.command)) throw new Error(`the person hasn't allowed this feature to run ${spec.command}`);
+    const program = await whichOnPath(spec.command, this.env);
+    if (!program) throw new Error(`command "${spec.command}" isn't installed on this computer`);
+    return this.daemons.ensure(manifest.id, { ...spec, program, cwd: path.join(this.featuresDir, manifest.id) });
+  }
+
+  // ctx.ai: a local model server on this computer. Only the one the person set
+  // (MORSE_LOCAL_AI_URL, Ollama's port by default) or one the feature's own
+  // helpers answer on: never another local port the feature picks.
+  async #localAiOp(manifest, op, a) {
+    if (!manifest.permissions.capabilities.includes("local_ai")) {
+      throw new Error(`feature "${manifest.id}" did not declare the "local_ai" capability`);
+    }
+    if (op === "ai.models") return listCachedModels(this.env);
+    if (op !== "ai.chat" && op !== "ai.embed") throw new Error(`unknown ai op ${op}`);
+    // A helper's port counts only while this feature's helper is running.
+    const own = (manifest.daemons || []).filter((d) => d.healthUrl && this.daemons.status(manifest.id, d.name).running).map((d) => new URL(d.healthUrl).origin);
+    return callLocalAi(op === "ai.chat" ? "chat" : "embed", a || {}, { env: this.env, allowedOrigins: own });
+  }
+
+  // In Docker mode the backend's container can't see this computer's programs
+  // or folders: the host broker does the work there, after checking the
+  // person's grants again on its own side.
+  #broker() { return !!(this.env.MORSE_HOST_BROKER_URL && this.env.MORSE_HOST_BROKER_TOKEN); }
+
+  // ctx.exec: run a declared local command via execFile (or the host broker in Docker mode).
   async #exec(manifest, { command, args = [], opts = {} }) {
     if (!manifest.permissions.capabilities.includes("host_exec")) {
       throw new Error(`feature "${manifest.id}" did not declare the "host_exec" capability`);
@@ -493,34 +498,25 @@ export class Registry {
     }
     await this.#whenGrants();
     if (!(this.featureGrants[manifest.id]?.commands || []).includes(name)) throw new Error(`the person hasn't allowed this feature to run ${name}`);
-    const program = await whichOnPath(name);
-    if (!program) throw new Error(`command "${name}" isn't installed on this computer`);
-    // It runs in the feature's own folder, or in one of the folders it was allowed.
-    let cwd = path.join(this.featuresDir, manifest.id);
-    if (opts?.cwd) {
-      cwd = await realInside(String(opts.cwd), this.#grantedPaths(manifest), this.#ownDirs());
-      if (!cwd) throw new Error(`cwd "${opts.cwd}" is outside permissions.paths`);
+    const timeoutMs = Math.min(manifest.limits.timeoutMs, Math.max(100, Number(opts?.timeoutMs) || manifest.limits.timeoutMs));
+    const argv = Array.isArray(args) ? args.map(String) : [];
+    let r;
+    if (this.#broker()) {
+      r = await this.#callHostBroker(manifest.id, "exec", { command: name, args: argv, ...(opts?.cwd ? { cwd: String(opts.cwd) } : {}), timeoutMs });
+    } else {
+      const program = await whichOnPath(name, this.env);
+      if (!program) throw new Error(`command "${name}" isn't installed on this computer`);
+      // It runs in the feature's own folder, or in one of the folders it was allowed.
+      let cwd = path.join(this.featuresDir, manifest.id);
+      if (opts?.cwd) {
+        cwd = await realInside(String(opts.cwd), this.#grantedPaths(manifest), this.#ownDirs());
+        if (!cwd) throw new Error(`cwd "${opts.cwd}" is outside permissions.paths`);
+      }
+      r = await runProgram(program, argv, { cwd, timeoutMs, env: this.env });
     }
-    const timeout = Math.min(manifest.limits.timeoutMs, Math.max(100, Number(opts?.timeoutMs) || manifest.limits.timeoutMs));
-    try {
-      const r = await execFileAsync(program, Array.isArray(args) ? args.map(String) : [], {
-        timeout,
-        maxBuffer: 8 << 20,
-        windowsHide: true,
-        cwd,
-      });
-      return { ok: true, code: 0, stdout: this.redact(r.stdout || ""), stderr: this.redact(r.stderr || "") };
-    } catch (e) {
-      return {
-        ok: false,
-        code: typeof e.code === "number" ? e.code : 1,
-        stdout: this.redact(e.stdout || ""),
-        stderr: this.redact(e.stderr || e.message || ""),
-      };
-    }
+    return { ok: !!r?.ok, code: Number.isInteger(r?.code) ? r.code : 1, stdout: this.redact(String(r?.stdout || "")), stderr: this.redact(String(r?.stderr || "")) };
   }
 
-  // ctx.localFs: bounded file access inside manifest.permissions.paths.
   // The backend's own folders: every feature's code and data. Never a feature's fs_local or exec folder.
   #ownDirs() { return [this.featuresDir, this.dataDir].filter(Boolean).map((d) => path.resolve(d)); }
 
@@ -530,31 +526,39 @@ export class Registry {
     return (manifest.permissions.paths || []).filter((p) => g.includes(p));
   }
 
+  // ctx.localFs: bounded file access inside the folders the feature declared and the person allowed.
   async #localFs(manifest, op, a) {
-    await this.#whenGrants();
     if (!manifest.permissions.capabilities.includes("fs_local")) {
       throw new Error(`feature "${manifest.id}" did not declare the "fs_local" capability`);
     }
+    if (op !== "fs.read" && op !== "fs.write" && op !== "fs.list") throw new Error(`unknown fs op ${op}`);
+    await this.#whenGrants();
+    const asked = path.resolve(String(a?.path || ""));
+    const args = { path: asked, ...(a?.encoding === "base64" ? { encoding: "base64" } : {}), ...(op === "fs.write" ? { data: String(a?.data ?? "") } : {}) };
+    if (this.#broker()) return this.#callHostBroker(manifest.id, op, args);
     // Compared where the path really leads, links followed: a link inside an
     // allowed folder can't reach outside it.
-    const asked = path.resolve(String(a?.path || ""));
     const target = await realInside(asked, this.#grantedPaths(manifest), this.#ownDirs());
     if (!target) throw new Error(`path "${asked}" is outside permissions.paths`);
-    if (op === "fs.read") {
-      const buf = await fs.readFile(target);
-      return a.encoding === "base64" ? buf.toString("base64") : buf.toString("utf8");
-    }
-    if (op === "fs.write") {
-      const buf = a.encoding === "base64" ? Buffer.from(String(a.data || ""), "base64") : Buffer.from(String(a.data || ""), "utf8");
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, buf);
-      return true;
-    }
-    if (op === "fs.list") {
-      const entries = await fs.readdir(target, { withFileTypes: true });
-      return JSON.stringify(entries.map((e) => ({ name: e.name, dir: e.isDirectory() })));
-    }
-    throw new Error(`unknown fs op ${op}`);
+    return fileOp(op, target, args);
+  }
+
+  // Asks the host broker to do op for feature id. It reads the person's grants
+  // itself: nothing here says what is allowed.
+  async #callHostBroker(feature, op, args) {
+    const res = await fetch(`${String(this.env.MORSE_HOST_BROKER_URL).replace(/\/+$/, "")}/op`, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        authorization: `Bearer ${this.env.MORSE_HOST_BROKER_TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ op, feature, args }),
+      signal: AbortSignal.timeout(130_000),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: `host broker HTTP ${res.status}` }));
+    if (!res.ok || data.ok === false) throw new Error(data.error || `host broker HTTP ${res.status}`);
+    return data.result;
   }
 
   // ctx.ws: persistent outbound WebSocket scoped to manifest.permissions.hosts.

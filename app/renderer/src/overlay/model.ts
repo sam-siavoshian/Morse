@@ -70,7 +70,7 @@ export interface Permission {
   hear?: { app?: string; words?: string };
   storage?: string | boolean;
   /** Morse wants to run a command, or read or change a file outside its own folder (kind "host"). */
-  action?: "run" | "read" | "write";
+  action?: "run" | "read" | "write" | "clipboard" | "window";
   command?: string;
   cwd?: string;
   path?: string;

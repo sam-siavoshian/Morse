@@ -17,6 +17,7 @@ import {
   ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, CircleDashedIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ServerIcon, SettingsIcon,
   ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
+  ClipboardIcon, AppWindowIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
@@ -563,8 +564,19 @@ const ASK: Record<string, { title: (p: Permission, app: string) => string; why: 
     icon: <SettingsIcon />,
   },
   host: {
-    title: (p) => (p.action === "run" ? "Let Morse run this command?" : p.action === "write" ? "Let Morse change this file?" : "Let Morse read this file?"),
-    why: (p) => (p.action === "run" ? "It runs on this computer as you. Only allow it if it looks right." : p.action === "write" ? "It’s outside Morse’s own folder. Undo won’t put it back." : "It’s outside Morse’s own folder."),
+    title: (p) => ({ run: "Let Morse run this command?", write: "Let Morse change this file?", clipboard: "Let Morse read what you copied?", window: "Let Morse read this window?" } as Record<string, string>)[p.action || ""] || "Let Morse read this file?",
+    why: (p) => ({
+      run: "It runs on this computer as you. Only allow it if it looks right.",
+      write: "It’s outside Morse’s own folder. Undo won’t put it back.",
+      clipboard: "It may hold a password or something private.",
+      window: "Morse reads the words on screen in it, whatever app it is.",
+    } as Record<string, string>)[p.action || ""] || "It’s outside Morse’s own folder.",
+    allow: "Allow",
+    icon: <CheckIcon />,
+  },
+  also: {
+    title: (p) => `Let Morse change ${p.app || "another app"} too?`,
+    why: () => "This feature works in more than one app. Nothing changes until you keep it.",
     allow: "Allow",
     icon: <CheckIcon />,
   },
@@ -653,9 +665,9 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     exact ? (
       // Scrolls inside the card, so a long command can't push its start off the top.
       <div key="exact" ref={exactBox.ref} onScroll={exactBox.onScroll} tabIndex={0} aria-label="All of it: scroll to read" className="max-h-48 overflow-y-auto overscroll-contain">
-      <ListGroup aria-label={p.action === "run" ? "The command" : "The file"}>
+      <ListGroup aria-label={({ run: "The command", clipboard: "What you copied", window: "The window" } as Record<string, string>)[p.action || ""] || "The file"}>
         <ListRow
-          media={<span className="flex text-muted-foreground [&_svg]:size-4">{p.action === "run" ? <SquareTerminalIcon /> : <FileIcon />}</span>}
+          media={<span className="flex text-muted-foreground [&_svg]:size-4">{p.action === "run" ? <SquareTerminalIcon /> : p.action === "clipboard" ? <ClipboardIcon /> : p.action === "window" ? <AppWindowIcon /> : <FileIcon />}</span>}
           title={<code className="font-mono text-xs break-all whitespace-pre-wrap">{exact}</code>}
           description={p.action === "run" && p.cwd ? `In ${p.cwd}` : undefined}
         />

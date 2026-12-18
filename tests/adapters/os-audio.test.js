@@ -59,7 +59,7 @@ test("audio adapter: macOS muted tap+replay, Linux pactl playback & virtual mic,
   });
   const macRes = await macSess.apply({ kind: "audio", where: "outside", filter: { gain: 0.4 } });
   assert.equal(macRes.mode, "darwin-tap-replay");
-  assert.deepEqual(spawned[0].args, ["--pid", "4242", "--mute", "--replay", "--gain", "0.4"]);
+  assert.deepEqual(spawned[0].args, ["--pid", "4242", "--mute", "--replay", "--gain", "0.4", "--control"]);
   assert.equal(await macSess.revert(macRes.handle), true);
   assert.equal(killed, true);
 

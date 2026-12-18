@@ -1,6 +1,6 @@
 {
   "name": "morse-backend",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "private": true,
   "description": "The Morse Backend: a small local server that hosts the supplementary, user-requested features a mod needs. Zero runtime dependencies.",
   "type": "module",

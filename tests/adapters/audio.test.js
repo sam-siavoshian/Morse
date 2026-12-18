@@ -287,8 +287,15 @@ test("release builds carry what hearing an app needs: the audio-input entitlemen
   assert.equal(cfg.mac.entitlementsInherit, "build/entitlements.mac.plist", "helpers get the same entitlements");
 });
 
-test("availability checks macOS CoreAudio, Linux PipeWire, and explains where hearing an app isn't done yet", async () => {
-  assert.deepEqual(await availability({ platform: "win32" }), { ok: false, reason: "Hearing one app works on macOS 14.2+ and Linux PipeWire." });
+test("availability checks macOS CoreAudio, Windows WASAPI, Linux PipeWire, and explains unsupported OSes", async () => {
+  assert.deepEqual(await availability({ platform: "win32", winBin: "/nonexistent/morse-media-win.exe" }), {
+    ok: false,
+    reason: "Hearing one app on Windows needs the compiled morse-media-win WASAPI Process Loopback helper.",
+  });
+  assert.deepEqual(await availability({ platform: "freebsd" }), {
+    ok: false,
+    reason: "Hearing one app works on macOS 14.2+, Windows WASAPI, and Linux PipeWire.",
+  });
   assert.deepEqual(await availability({ platform: "linux", run: async () => ({ stdout: "" }) }), {
     ok: false,
     reason: "Hearing one app on Linux needs PipeWire's pw-record (pipewire-audio-client-libraries).",

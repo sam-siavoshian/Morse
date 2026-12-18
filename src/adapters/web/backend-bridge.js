@@ -37,6 +37,7 @@ const BINDING = "__morseBackendBinding";
 const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 const DROP_HEADERS = new Set(["authorization", "cookie", "host", "proxy-authorization"]);
+const MAX_SOCKETS = 16;
 
 // The page side: turns a call into a binding call and awaits the answer.
 // Installed (top frame) on the current document and every new one. Holds no
@@ -73,6 +74,23 @@ export const PAGE_SHIM = `(() => {
     if (result && result.error) return p.reject(new Error(result.error));
     if (result && result.bodyEncoding === "base64") { result.body = fromB64(result.body); delete result.bodyEncoding; }
     p.resolve(result);
+  } });
+  const wsHandlers = new Map();
+  Object.defineProperty(globalThis, "__morseBackendWsEvent", { configurable: true, enumerable: false, value: (sid, ev, data) => {
+    const h = wsHandlers.get(sid); if (!h) return;
+    if (ev === "close") wsHandlers.delete(sid);
+    for (const fn of (h[ev] || [])) { try { fn(data); } catch {} }
+  } });
+  Object.defineProperty(globalThis, "__morseBackendWs", { configurable: true, enumerable: false, value: (featureId, path) => {
+    const sid = "ws-" + (++seq);
+    const h = { open: [], message: [], error: [], close: [] };
+    wsHandlers.set(sid, h);
+    bind(JSON.stringify({ rid: ++seq, wsOp: "open", sid, featureId: String(featureId), path: String(path || "/_morse/ws") }));
+    return {
+      on(ev, fn) { if (h[ev] && typeof fn === "function") h[ev].push(fn); return () => { if (h[ev]) h[ev] = h[ev].filter(f => f !== fn); }; },
+      send(data) { bind(JSON.stringify({ rid: ++seq, wsOp: "send", sid, data: typeof data === "string" ? data : JSON.stringify(data) })); },
+      close() { wsHandlers.delete(sid); bind(JSON.stringify({ rid: ++seq, wsOp: "close", sid })); },
+    };
   } });
 })();`;
 
@@ -153,11 +171,62 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
     }
   }
 
+  const sockets = new Map(); // sid -> { ws, queue }
+
+  async function emitWs(sid, ev, data, ctxId) {
+    if (disposed) return;
+    await session.send("Runtime.evaluate", {
+      expression: `globalThis.__morseBackendWsEvent && globalThis.__morseBackendWsEvent(${JSON.stringify(sid)}, ${JSON.stringify(ev)}, ${JSON.stringify(data)})`,
+      ...(ctxId != null ? { contextId: ctxId } : {}),
+      returnByValue: true,
+    }).catch(() => {});
+  }
+
+  async function onWsOp(req, executionContextId) {
+    const { wsOp, sid, featureId, path: p, data } = req;
+    if (wsOp === "close") {
+      const entry = sockets.get(sid);
+      sockets.delete(sid);
+      try { entry?.ws?.close(); } catch {}
+      return;
+    }
+    if (wsOp === "send") {
+      const entry = sockets.get(sid);
+      if (!entry) return;
+      const msg = String(data ?? "");
+      if (entry.ws.readyState === 1) entry.ws.send(msg);
+      else if (entry.ws.readyState === 0) entry.queue.push(msg);
+      return;
+    }
+    if (wsOp === "open") {
+      const refused = allow();
+      if (refused) return emitWs(sid, "error", refused, executionContextId);
+      if (!grants.has(featureId)) return emitWs(sid, "error", `This page may not use "${featureId}".`, executionContextId);
+      const ep = await endpointFor(featureId);
+      if (!ep) return emitWs(sid, "error", "No Morse Backend is connected.", executionContextId);
+      let url;
+      try { url = featureUrl(ep.url, featureId, p || "/_morse/ws"); } catch (e) { return emitWs(sid, "error", e.message, executionContextId); }
+      if (sockets.size >= MAX_SOCKETS) return emitWs(sid, "error", `A page can keep at most ${MAX_SOCKETS} backend sockets open.`, executionContextId);
+      // The token goes in a header, never the URL (logs and the backend refuse it there).
+      const ws = new WebSocket(url.replace(/^http/i, "ws"), { headers: { authorization: `Bearer ${ep.token}` } });
+      const entry = { ws, queue: [] };
+      sockets.set(sid, entry);
+      ws.addEventListener("open", () => {
+        while (entry.queue.length && ws.readyState === 1) ws.send(entry.queue.shift());
+        emitWs(sid, "open", true, executionContextId);
+      });
+      ws.addEventListener("message", (ev) => emitWs(sid, "message", String(ev.data ?? ""), executionContextId));
+      ws.addEventListener("error", () => emitWs(sid, "error", "WebSocket error", executionContextId));
+      ws.addEventListener("close", () => { sockets.delete(sid); emitWs(sid, "close", true, executionContextId); });
+    }
+  }
+
   async function onCall({ name, payload, executionContextId }) {
     if (name !== BINDING || disposed) return;
     let req;
     try { req = JSON.parse(payload); } catch { return; }
     if (!req || !Number.isInteger(req.rid)) return;
+    if (req.wsOp) return onWsOp(req, executionContextId);
     const result = await answer(req);
     if (disposed) return;
     await session.send("Runtime.evaluate", {
@@ -193,6 +262,8 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
     // the kit's dispose().
     async dispose() {
       disposed = true;
+      for (const entry of sockets.values()) { try { entry.ws.close(); } catch {} }
+      sockets.clear();
       offBinding?.();
       if (scriptId) await session.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId }).catch(() => {});
       await session.send("Runtime.removeBinding", { name: BINDING }).catch(() => {});

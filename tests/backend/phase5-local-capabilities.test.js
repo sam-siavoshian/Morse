@@ -7,8 +7,9 @@ import { createServer } from "../../backend/src/server.js";
 import { validateManifest } from "../../backend/src/manifest.js";
 import { npmAtLeast } from "../../backend/src/registry.js";
 import { execFileSync } from "node:child_process";
+import { startHostBroker } from "../../src/backend/host-broker.js";
 
-async function startTestBackend() {
+async function startTestBackend({ env } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-p5-backend-"));
   const token = "test-token-phase5";
   const srv = await createServer({
@@ -18,6 +19,7 @@ async function startTestBackend() {
     instance: "test-inst",
     featuresDir: path.join(dir, "features"),
     dataDir: path.join(dir, "data"),
+    ...(env ? { env } : {}),
     log: () => {},
   });
   const addr = await srv.listen();
@@ -471,4 +473,94 @@ test("manifest: at most 32 commands and 32 folders, each shown on the card", () 
   const r = validateManifest({ id: "big", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["host_exec"], commands: many } });
   assert.equal(r.ok, false);
   assert.ok(r.errors.some((e) => /at most 32/.test(e)));
+});
+
+test("exec: a feature's command never sees the backend's token or keys", async () => {
+  process.env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ""}`;
+  const nodeName = path.basename(process.execPath);
+  const b = await startTestBackend({ env: { ...process.env, MORSE_BACKEND_TOKEN: "backend-secret", MORSE_SECRET_OPENAI: "sk-x", OPENAI_API_KEY: "sk-y" } });
+  try {
+    await b.grant({ "env-feat": { commands: [nodeName] } });
+    const d = await b.deploy("env-feat", {
+      "feature.json": JSON.stringify({ id: "env-feat", routes: [{ method: "GET", path: "/env" }], permissions: { capabilities: ["host_exec"], commands: [nodeName] } }),
+      "handler.js": `export default async function (req, res, ctx) {
+        return res.json(await ctx.exec(${JSON.stringify(nodeName)}, ["-e", "console.log(JSON.stringify(Object.keys(process.env).filter(k => /TOKEN|SECRET|KEY/.test(k))))"]));
+      }`,
+    });
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    const r = await (await fetch(`${b.baseUrl}/f/env-feat/env`, { headers: b.headers })).json();
+    assert.deepEqual(JSON.parse(r.stdout), []);
+  } finally { await b.cleanup(); }
+});
+
+test("daemons: a helper's command needs the person's OK, like any command", async () => {
+  process.env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ""}`;
+  const nodeName = path.basename(process.execPath);
+  const b = await startTestBackend();
+  const files = {
+    "feature.json": JSON.stringify({
+      id: "helper-feat", routes: [{ method: "GET", path: "/up" }, { method: "GET", path: "/down" }],
+      permissions: { capabilities: ["daemon"] },
+      daemons: [{ name: "worker", command: nodeName, args: ["-e", "setInterval(() => {}, 1000)"] }],
+    }),
+    "handler.js": `export default async function (req, res, ctx) {
+      try {
+        if (req.path === "/up") return res.json(await ctx.daemon.ensure("worker"));
+        return res.json(await ctx.daemon.stop("worker"));
+      } catch (e) { return res.status(403).json({ error: e.message }); }
+    }`,
+  };
+  try {
+    const refused = await b.deploy("helper-feat", files);
+    assert.notEqual(refused.status, 200);
+    assert.match(JSON.stringify(refused.body), new RegExp(`run ${nodeName}`));
+    await b.grant({ "helper-feat": { commands: [nodeName] } });
+    const d = await b.deploy("helper-feat", files);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    const up = await (await fetch(`${b.baseUrl}/f/helper-feat/up`, { headers: b.headers })).json();
+    assert.equal(up.running, true, JSON.stringify(up));
+    // Taken away: it can't start again.
+    await (await fetch(`${b.baseUrl}/f/helper-feat/down`, { headers: b.headers })).json();
+    await b.grant({});
+    const again = await (await fetch(`${b.baseUrl}/f/helper-feat/up`, { headers: b.headers })).json();
+    assert.match(again.error, /hasn't allowed this feature to run/);
+  } finally { await b.cleanup(); }
+});
+
+test("docker mode: exec and files go through the host broker, which checks the person's grants itself", async () => {
+  process.env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ""}`;
+  const nodeName = path.basename(process.execPath);
+  const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "morse-p5-broker-")));
+  const allowed = path.join(home, "allowed");
+  await fs.mkdir(allowed, { recursive: true });
+  await fs.writeFile(path.join(allowed, "a.txt"), "from-host");
+  let hostGrants = {};
+  const broker = await startHostBroker({ grants: async () => hostGrants, featuresDir: path.join(home, "morse", "backend", "features"), morseHome: path.join(home, "morse") });
+  await fs.mkdir(path.join(home, "morse", "backend", "features", "brk-feat"), { recursive: true });
+  const b = await startTestBackend({ env: { ...process.env, MORSE_HOST_BROKER_URL: broker.url, MORSE_HOST_BROKER_TOKEN: broker.token } });
+  try {
+    await b.grant({ "brk-feat": { commands: [nodeName], paths: [allowed] } });
+    const d = await b.deploy("brk-feat", {
+      "feature.json": JSON.stringify({ id: "brk-feat", routes: [{ method: "GET", path: "/run" }, { method: "GET", path: "/read" }], permissions: { capabilities: ["host_exec", "fs_local"], commands: [nodeName], paths: [allowed] } }),
+      "handler.js": `export default async function (req, res, ctx) {
+        try {
+          if (req.path === "/run") return res.json(await ctx.exec(${JSON.stringify(nodeName)}, ["-e", "console.log('via-broker')"]));
+          return res.json({ text: await ctx.localFs.read(${JSON.stringify(path.join(allowed, "a.txt"))}) });
+        } catch (e) { return res.status(403).json({ error: e.message }); }
+      }`,
+    });
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    // The backend's grants say yes, but the host's don't (yet): the broker refuses.
+    const no = await (await fetch(`${b.baseUrl}/f/brk-feat/run`, { headers: b.headers })).json();
+    assert.match(no.error, /hasn't allowed this feature to run/);
+    hostGrants = { "brk-feat": { commands: [nodeName], paths: [allowed] } };
+    const run = await (await fetch(`${b.baseUrl}/f/brk-feat/run`, { headers: b.headers })).json();
+    assert.equal(run.stdout.trim(), "via-broker");
+    const read = await (await fetch(`${b.baseUrl}/f/brk-feat/read`, { headers: b.headers })).json();
+    assert.equal(read.text, "from-host");
+  } finally {
+    await b.cleanup();
+    await broker.close();
+    await fs.rm(home, { recursive: true, force: true });
+  }
 });

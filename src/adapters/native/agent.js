@@ -287,6 +287,9 @@ function inspect(query) {
     }
     return { module: mod3.name, pattern: query.pattern, hits: out };
   }
+  if (what === "scan-value") {
+    return scanMemoryValue(query);
+  }
   if (what === "objc-classes") {
     if (typeof ObjC === "undefined" || !ObjC.available) return { available: false, reason: OBJC_MISSING, classes: [] };
     var names = Object.keys(ObjC.classes);
@@ -311,6 +314,92 @@ function hexOf(buf) {
   var v = new Uint8Array(buf), s = "";
   for (var i = 0; i < v.length; i++) s += (v[i] < 16 ? "0" : "") + v[i].toString(16);
   return s;
+}
+
+// Differential memory value scanner for stripped processes (Cheat-Engine-style):
+// First call: { what: "scan-value", valueType: "i32"|"f32"|"f64"|"utf8", value: 120 }
+// Next call:  { what: "scan-value", scanId: "vs-1", mode: "changed"|"unchanged"|"increased"|"decreased"|"exact", value?: 140 }
+var __valueScans = new Map();
+var __valueScanSeq = 0;
+
+function __encodeValuePattern(valueType, value) {
+  var t = String(valueType || "i32").toLowerCase();
+  if (t === "utf8" || t === "string") {
+    var s = String(value), bytes = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i) & 0xff;
+      bytes.push((c < 16 ? "0" : "") + c.toString(16));
+    }
+    return bytes.join(" ");
+  }
+  var ab = new ArrayBuffer(8), dv = new DataView(ab), len = 4;
+  if (t === "i32" || t === "int32") { dv.setInt32(0, Number(value) | 0, true); len = 4; }
+  else if (t === "u32" || t === "uint32") { dv.setUint32(0, Number(value) >>> 0, true); len = 4; }
+  else if (t === "f32" || t === "float") { dv.setFloat32(0, Number(value), true); len = 4; }
+  else if (t === "f64" || t === "double") { dv.setFloat64(0, Number(value), true); len = 8; }
+  else throw new Error("unsupported scan-value type: " + valueType);
+  var out = [];
+  for (var k = 0; k < len; k++) {
+    var b = dv.getUint8(k);
+    out.push((b < 16 ? "0" : "") + b.toString(16));
+  }
+  return out.join(" ");
+}
+
+function __readTypedValue(addr, valueType, strLen) {
+  var t = String(valueType || "i32").toLowerCase();
+  if (t === "i32" || t === "int32") return addr.readS32();
+  if (t === "u32" || t === "uint32") return addr.readU32();
+  if (t === "f32" || t === "float") return addr.readFloat();
+  if (t === "f64" || t === "double") return addr.readDouble();
+  if (t === "utf8" || t === "string") return addr.readUtf8String(strLen || 64);
+  return null;
+}
+
+function scanMemoryValue(query) {
+  var cap = Math.min(query.limit || 200, 4096);
+  var mode = String(query.mode || "exact").toLowerCase();
+  var eps = typeof query.epsilon === "number" ? query.epsilon : 0.001;
+  if (query.scanId && __valueScans.has(query.scanId)) {
+    var prev = __valueScans.get(query.scanId);
+    var nextHits = [];
+    for (var i = 0; i < prev.hits.length && nextHits.length < cap; i++) {
+      var h = prev.hits[i];
+      try {
+        var cur = __readTypedValue(ptr(h.address), prev.valueType, prev.strLen);
+        var keep = false;
+        if (mode === "changed") keep = cur !== h.value;
+        else if (mode === "unchanged") keep = cur === h.value;
+        else if (mode === "increased") keep = Number(cur) > Number(h.value);
+        else if (mode === "decreased") keep = Number(cur) < Number(h.value);
+        else if (mode === "exact") {
+          keep = (prev.valueType === "f32" || prev.valueType === "float" || prev.valueType === "f64" || prev.valueType === "double")
+            ? Math.abs(Number(cur) - Number(query.value)) <= eps
+            : cur === query.value;
+        }
+        if (keep) nextHits.push({ address: h.address, value: cur, previous: h.value });
+      } catch (e) {}
+    }
+    prev.hits = nextHits;
+    return { scanId: query.scanId, valueType: prev.valueType, mode: mode, count: nextHits.length, hits: nextHits.slice(0, 100) };
+  }
+  var valueType = String(query.valueType || "i32").toLowerCase();
+  var pat = __encodeValuePattern(valueType, query.value);
+  var ranges = Process.enumerateRanges(query.protection || "rw-");
+  var hits = [];
+  var strLen = valueType === "utf8" || valueType === "string" ? String(query.value).length : 0;
+  for (var r = 0; r < ranges.length && hits.length < cap; r++) {
+    if (ranges[r].size > 64 * 1024 * 1024) continue;
+    try {
+      var found = Memory.scanSync(ranges[r].base, ranges[r].size, pat);
+      for (var j = 0; j < found.length && hits.length < cap; j++) {
+        hits.push({ address: found[j].address.toString(), value: query.value });
+      }
+    } catch (e) {}
+  }
+  var scanId = "vs-" + (++__valueScanSeq);
+  __valueScans.set(scanId, { valueType: valueType, strLen: strLen, hits: hits });
+  return { scanId: scanId, valueType: valueType, mode: "exact", count: hits.length, hits: hits.slice(0, 100) };
 }
 
 // ---- apply / revert -------------------------------------------------------

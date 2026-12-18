@@ -17,7 +17,9 @@ const METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIO
 // host_exec: run declared local binaries (permissions.commands) via ctx.exec.
 // packages: install and import feature-local npm dependencies (package.json).
 // fs_local: read/write files inside declared host directories (permissions.paths).
-const CAPABILITIES = new Set(["transcribe", "app_audio", "realtime", "host_exec", "packages", "fs_local"]);
+// daemon: manage persistent local compute helpers (permissions.daemons / feature.daemons).
+// local_ai: call local loopback AI inference servers (Ollama, llama.cpp, whisper.cpp) & ~/.morse/models.
+const CAPABILITIES = new Set(["transcribe", "app_audio", "realtime", "host_exec", "packages", "fs_local", "daemon", "local_ai"]);
 // Paths under /f/<id>/_morse/ belong to the server (the event feed), not the feature.
 export const RESERVED_SEGMENT = "_morse";
 
@@ -144,6 +146,33 @@ export function validateManifest(raw) {
     else errors.push(`permissions.paths: "${p}" must be an absolute folder path written plainly (no "..", "//" or "/" at the end), at most 512 characters`);
   }
 
+  // daemons: persistent local compute helpers (require capability "daemon").
+  const daemons = [];
+  if (m.daemons != null && !Array.isArray(m.daemons)) errors.push("daemons must be an array");
+  if (Array.isArray(m.daemons) && m.daemons.length > 8) errors.push("daemons: at most 8");
+  for (const [i, d] of (Array.isArray(m.daemons) ? m.daemons.slice(0, 8) : []).entries()) {
+    const dName = typeof d?.name === "string" ? d.name.trim() : "";
+    const dCmd = typeof d?.command === "string" ? d.command.trim() : "";
+    if (!ID_RE.test(dName)) { errors.push(`daemons[${i}].name must match [a-z0-9][a-z0-9_-]{0,63}`); continue; }
+    if (!/^[A-Za-z0-9._+-]{1,64}$/.test(dCmd)) { errors.push(`daemons[${i}].command must be a bare executable name`); continue; }
+    if (!capabilities.includes("daemon")) { errors.push('daemons requires "daemon" in permissions.capabilities'); continue; }
+    if (d?.args != null && (!Array.isArray(d.args) || d.args.length > 64 || d.args.some((x) => typeof x !== "string" || x.length > 1024))) { errors.push(`daemons[${i}].args must be at most 64 strings`); continue; }
+    if (daemons.some((x) => x.name === dName)) { errors.push(`daemons[${i}].name "${dName}" is used twice`); continue; }
+    const healthUrl = d?.healthUrl != null ? String(d.healthUrl).trim() : null;
+    if (healthUrl && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(healthUrl)) {
+      errors.push(`daemons[${i}].healthUrl must be a loopback URL`);
+      continue;
+    }
+    const idleTimeoutMs = d?.idleTimeoutMs != null ? clampInt(d.idleTimeoutMs, 600_000, 1000, 86_400_000) : 600_000;
+    daemons.push({
+      name: dName,
+      command: dCmd,
+      args: Array.isArray(d?.args) ? d.args.map(String) : [],
+      ...(healthUrl ? { healthUrl } : {}),
+      idleTimeoutMs,
+    });
+  }
+
   // audio: the POST route Morse sends what it hears to, with app_audio.
   let audio = null;
   if (m.audio != null || capabilities.includes("app_audio")) {
@@ -168,7 +197,11 @@ export function validateManifest(raw) {
     ...(commands.length ? { commands } : {}),
     ...(paths.length ? { paths } : {}),
   };
-  const manifest = { id, title, description, handler, routes, jobs, schedules, database, permissions: permOut, limits, ...(audio && { audio }) };
+  const manifest = {
+    id, title, description, handler, routes, jobs, schedules, database, permissions: permOut, limits,
+    ...(audio && { audio }),
+    ...(daemons.length ? { daemons } : {}),
+  };
   const summary = [
     hosts.length ? `reach ${hosts.join(", ")}` : null,
     secrets.length ? `use secrets: ${secrets.join(", ")}` : null,
