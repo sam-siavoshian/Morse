@@ -9,6 +9,9 @@ import { validateSystemPart } from "../../src/adapters/system/index.js";
 import { createMod, validateMod } from "../../src/mods/schema.js";
 import { importMod, exportMod } from "../../src/mods/io.js";
 import { createNetworkProxy } from "../../src/adapters/network/proxy.js";
+import { osAsks, validateOsPart } from "../../src/adapters/os/schema.js";
+import os from "node:os";
+import path from "node:path";
 
 test("pty: plain, short commands and input; only display settings in env; a sane regex", () => {
   assert.equal(validatePtyPart({ kind: "pty", command: "make", args: ["test"], env: { NO_COLOR: "1" }, match: "FAIL", flags: "g" }).ok, true);
@@ -120,4 +123,37 @@ test("iTerm2 input goes to osascript as an argument, not inside the script", asy
   assert.equal(calls[0][0], "osascript");
   assert.equal(calls[0][1].at(-1), 'echo "x" \\ $(id)');
   assert.ok(!calls[0][1].slice(0, -1).some((a) => a.includes("$(id)")));
+});
+
+test("os: a script, a file written, a file handed to an app and an undo are each on a card", () => {
+  const target = { name: "Final Cut Pro", platform: "darwin" };
+  assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "run", args: { script: 'do shell script "id"' } }, target), [{ action: "run", command: 'do shell script "id"', cwd: "AppleScript" }]);
+  assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "tell", args: { command: "count documents" } }, target), [{ action: "run", command: "count documents", cwd: "AppleScript, inside Final Cut Pro" }]);
+  assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "dictionary" }, target), [], "reading the dictionary runs nothing");
+  // Any verb with content writes (document.js writes on content, whatever the verb).
+  assert.deepEqual(osAsks({ kind: "os", surface: "document", verb: "patch", args: { path: "~/x.json", content: "{}" } }, target), [{ action: "write", path: path.join(os.homedir(), "x.json") }]);
+  assert.equal(osAsks({ kind: "os", surface: "document", verb: "import", args: { path: "/tmp/a.fcpxml" } }, target)[0].action, "run");
+  const undo = osAsks({ kind: "os", surface: "device", verb: "midi-send", args: {}, undo: { verb: "run", args: { script: "beep" } } }, target);
+  assert.deepEqual(undo, []);
+  const sUndo = osAsks({ kind: "os", surface: "scripting", verb: "dictionary", undo: { verb: "run", args: { script: "beep" } } }, target);
+  assert.deepEqual(sUndo, [{ action: "run", command: "beep", cwd: "AppleScript" }], "revert runs the undo: asked too");
+  assert.deepEqual(osAsks({ kind: "os", surface: "device", verb: "midi-send" }, target), []);
+});
+
+test("os: scripts can't hide text; clicks stay inside the app's window", () => {
+  assert.equal(validateOsPart({ kind: "os", surface: "scripting", verb: "run", args: { script: "beep\u202e" } }).ok, false);
+  assert.equal(validateOsPart({ kind: "os", surface: "scripting", verb: "run", args: { script: "x".repeat(8001) } }).ok, false);
+  assert.equal(validateOsPart({ kind: "os", surface: "ui-action", verb: "click", args: { position: { x: 1, y: 1, relative: false } } }).ok, false);
+  assert.equal(validateOsPart({ kind: "os", surface: "ui-action", verb: "click", args: { position: { x: 1, y: 1 } } }).ok, true);
+});
+
+test("os parts and os routes can't be imported; an os route's action is checked as an os part", () => {
+  const base = { title: "t", request: "r", match: { name: "Notes" }, parts: [{ kind: "web", css: "x{}" }] };
+  const osPart = createMod({ ...base, parts: [{ kind: "os", surface: "scripting", verb: "run", args: { script: "beep" } }] });
+  assert.equal(importMod(JSON.stringify(osPart)).ok, false);
+  const osRoute = createMod({ ...base, routes: [{ from: "web:click", to: "os:act", action: { surface: "scripting", verb: "run", args: { script: "beep" } } }] });
+  assert.equal(validateMod(osRoute).ok, true, JSON.stringify(validateMod(osRoute)));
+  assert.equal(importMod(JSON.stringify(osRoute)).ok, false);
+  const hidden = createMod({ ...base, routes: [{ from: "web:click", to: "os:act", action: { surface: "scripting", verb: "run", args: { script: "beep\u200b" } } }] });
+  assert.equal(validateMod(hidden).ok, false);
 });

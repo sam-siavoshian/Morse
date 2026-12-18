@@ -112,6 +112,11 @@ export function validateMod(mod) {
       }
       // A part a route applies is checked like any part, and is of the kind
       // its destination runs: the card the person saw is for what really runs.
+      // An os destination's `act` runs its action as an os part: checked as one.
+      if (r.action != null && routeAdapter(r.to) === "os") {
+        const v = r.action && typeof r.action === "object" ? validatePart({ ...r.action, kind: "os" }) : { ok: false, errors: ["must be an object"] };
+        if (!v.ok) bad(`mod.routes[${i}].action: ${v.errors.join(", ")}`);
+      }
       if (r.part != null) {
         const dest = routeAdapter(r.to);
         if (!r.part || typeof r.part !== "object" || r.part.kind !== dest) bad(`mod.routes[${i}].part must be a "${dest}" part, like where it goes (${r.to})`);

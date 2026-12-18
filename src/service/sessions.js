@@ -40,6 +40,8 @@ import { isShadowEligible, prepareShadowClone } from "../targets/shadow.js";
 import { synthesizeSignature } from "../adapters/native/sigscan.js";
 import { ptyAsk, ptyWatch } from "../adapters/pty/index.js";
 import { routeAdapter } from "../mods/schema.js";
+import { osAsks } from "../adapters/os/schema.js";
+import { isSensitive, sensitiveRoots } from "../../backend/src/sensitive.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -529,7 +531,8 @@ class Session {
           },
         },
         os: {
-          act: async (spec = {}) => { const s = await osSess(); return track(s, await s.apply({ kind: "os", ...spec })); },
+          // A script, a file written or a file handed to an app: the person's OK first, every time.
+          act: async (spec = {}) => { live(); await this.askForOs({ kind: "os", ...spec }); live(); const s = await osSess(); return track(s, await s.apply({ kind: "os", ...spec })); },
           inspect: async (q = {}) => (await osSess()).inspect(q),
         },
         audio: {
@@ -629,9 +632,22 @@ class Session {
     return out;
   }
 
+  async askForOs(part) {
+    for (const ask of osAsks(part, this.target)) {
+      // Keys, sign-ins and Morse's own folder: never, OK or not.
+      if (ask.path && isSensitive(ask.path, sensitiveRoots({ morse: paths.home }))) {
+        throw new RpcError(`Morse doesn't touch ${ask.path}: it holds keys, sign-ins or Morse's own settings. Find another way.`, RPC.permission);
+      }
+      if (!(await this.askPermission({ kind: "host", ...ask }))) {
+        throw new RpcError(`The person said no to ${ask.action === "write" ? `changing ${oneLine(ask.path, 60)}` : `running ${oneLine(ask.command, 60)}`}. Build it without that, or say plainly what is missing.`, RPC.permission);
+      }
+    }
+  }
+
   async askForParts(parts) {
     const no = (what) => new RpcError(`The person said no to ${what}. Build it without that, or say plainly what is missing.`, RPC.permission);
     for (const p of parts) {
+      if (p?.kind === "os") { await this.askForOs(p); continue; }
       if (p?.kind === "pty") {
         const ask = ptyAsk(p);
         if (ask && !(await this.askPermission({ kind: "host", action: "run", ...ask }))) throw no(`running ${oneLine(ask.command, 60)}`);
@@ -656,7 +672,12 @@ class Session {
     // Parts a route applies later (when an event fires) are asked about now too.
     // Asked as the kind its destination runs, whatever kind it says it is (a
     // mismatch is refused when the mod is checked, after this).
-    await this.askForParts([...parts, ...(Array.isArray(routes) ? routes.filter((r) => r?.part && typeof r.part === "object").map((r) => ({ ...r.part, kind: routeAdapter(r.to) })) : [])]);
+    // A route's `act` on an os destination runs its action as an os part: asked the same way.
+    const routed = (Array.isArray(routes) ? routes : []).flatMap((r) => [
+      ...(r?.part && typeof r.part === "object" ? [{ ...r.part, kind: routeAdapter(r.to) }] : []),
+      ...(r?.action && typeof r.action === "object" && routeAdapter(r.to) === "os" ? [{ ...r.action, kind: "os" }] : []),
+    ]);
+    await this.askForParts([...parts, ...routed]);
     const sessions = await this.sessionsFor(parts.filter((p) => !(p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string"))));
     const sessionsByTarget = {};
     const extraLeases = [];
