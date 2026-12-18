@@ -317,7 +317,7 @@ export function describePermission(p = {}) {
     accessibility: "Morse needs macOS permission to use this app's buttons and menus.",
     automation: "Morse needs permission to control this app.",
     native: "Morse will look inside this app for the first time.",
-    also: `Morse wants to change ${p.app || "another app"} too, for this feature.`,
+    also: p.system ? `This feature wants to run whenever Morse runs, not only in ${p.app || "this app"}.` : `Morse wants to change ${p.app || "another app"} too, for this feature.`,
     hosts: `This feature wants to connect to: ${(p.hosts || []).join(", ")}.`,
     secret: `This feature needs a key: ${p.name || ""}.`,
   };
