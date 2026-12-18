@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **New versions arrive sooner.** A running Morse looks for a new version
+  every 10 minutes instead of every 4 hours, so it has the update ready soon
+  after it's out. Releases build faster too: the two Mac versions (Apple
+  chips and Intel) build at the same time instead of one after the other.
+
 ## 2.0.9 (2026-12-18)
 
 - Morse now includes a 60fps GPU pixel-capture and OCR/UI reconstruction engine (for SIP apps, Canvas/WebGL apps, iframes, and 3D games), real HTTPS TLS MITM with reversible OS proxy support (keeping banking/payment/auth hosts untouched), official .NET 6-9 (`DOTNET_STARTUP_HOOKS`) managed instrumentation, ban-safe compositor mode for 3D games plus an offline Vulkan layer, real SHM audio in the macOS virtual mic and Windows WASAPI Process Loopback, real TTY and open-terminal (`tmux`/`kitty`/`iTerm2`) hooks, true multi-app `targets` orchestration, and auto-synthesized update-safe signatures.

@@ -2,7 +2,9 @@
 // methods: the host's updater through app/host/electron.js (injected, so
 // tests/app/updater.test.js drives it with a fake).
 //
-// - Checks a little after start, then every few hours. A found update
+// - Checks a little after start, then every 10 minutes (a small file from
+//   the release's download host, not GitHub's API: no rate limit to fear),
+//   so a running Morse finds a new version soon after it's out. A found update
 //   downloads in the background.
 // - When it is ready, says so once (onReady: main.js shows one notification),
 //   and installs when Morse quits, or when the person chooses "Restart to
@@ -20,7 +22,7 @@
 //   Linux copy that isn't the AppImage) | "idle" (not checked yet, or the
 //   last check failed) | "checking" | "downloading" | "up-to-date" | "ready"
 
-export const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
+export const CHECK_EVERY_MS = 10 * 60 * 1000;
 export const FIRST_CHECK_MS = 60 * 1000;
 export const BUSY_RETRY_MS = 15 * 1000;
 

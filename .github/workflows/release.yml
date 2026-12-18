@@ -100,12 +100,18 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build (${{ matrix.os }})
+    name: Build (${{ matrix.os }}${{ matrix.arch && format(' {0}', matrix.arch) || '' }})
     needs: check
     strategy:
       fail-fast: true
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-22.04]
+        # Each Mac chip on its own machine, at the same time: the Mac build is
+        # the longest, and the two compiles no longer wait for each other.
+        include:
+          - { os: macos-latest, arch: arm64 }
+          - { os: macos-latest, arch: x64 }
+          - { os: windows-latest, arch: "" }
+          - { os: ubuntu-22.04, arch: "" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     # No secrets in this job: it runs every build dependency's code.
@@ -123,7 +129,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable (branch head, 2026-12-10)
         with:
           toolchain: stable
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || matrix.arch == 'x64' && 'x86_64-apple-darwin' || '' }}
       # No build cache: a release is built from the source and the lock files
       # alone. Each install gets an empty cache of its own: bun trusts a
       # package already in its cache without checking it against the lock.
@@ -147,6 +153,7 @@ jobs:
           MORSE_SUPABASE_URL: ${{ vars.MORSE_SUPABASE_URL }}
           MORSE_SUPABASE_ANON_KEY: ${{ vars.MORSE_SUPABASE_ANON_KEY }}
           MORSE_CLOUD_URL: ${{ vars.MORSE_CLOUD_URL }}
+          MORSE_BUILD_ARCH: ${{ matrix.arch }}
         run: bun run release build
       # The packages as they'd be without signing, so a build-only run has
       # something to try and the size budget is checked on every run.
@@ -162,13 +169,13 @@ jobs:
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: app-${{ needs.check.outputs.version }}-macOS
+          name: app-${{ needs.check.outputs.version }}-macOS-${{ matrix.arch }}
           path: app/dist/release/*.app.tar
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: build-${{ needs.check.outputs.version }}-${{ runner.os }}
+          name: build-${{ needs.check.outputs.version }}-${{ runner.os }}${{ matrix.arch && format('-{0}', matrix.arch) || '' }}
           path: |
             app/dist/release/*.dmg
             app/dist/release/*.zip
@@ -195,8 +202,9 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: app-${{ needs.check.outputs.version }}-macOS
+          pattern: app-${{ needs.check.outputs.version }}-macOS-*
           path: app/dist/release
+          merge-multiple: true
       # Nothing is installed: release.mjs and sign-mac.cjs use Node's own
       # modules, and run only Apple's tools.
       - name: Sign (Morse's certificate or a Developer ID), notarize, then the zip, the dmg and the update archive
