@@ -123,6 +123,7 @@ function onNotification(method, params) {
     syncHotkey(); applyLoginItem(params); refreshSettings(params);
   } else if (method === "account.changed") {
     sendAccount(params);
+    sendOverlayCredits();
   } else if (method === "keys.changed") {
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("keys:changed");
   } else if (method === "ui.overlay") {
@@ -289,6 +290,7 @@ function wireIpc() {
   // The overlay picks the model too (its model menu); the parts windows never set anything.
   const onUi = (channel, fn) => ipcMain.on(channel, (e, p) => { if (fromSettings(e) || fromOverlay(e)) fn(e, p || {}); });
   const onSettingsHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromSettings(e)) throw new Error("blocked"); return fn(e, p); });
+  const onUiHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromSettings(e) && !fromOverlay(e)) throw new Error("blocked"); return fn(e, p); });
   const sid = () => current?.sessionId;
   const onOverlayHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromOverlay(e)) throw new Error("blocked"); return fn(p || {}); });
 
@@ -415,16 +417,29 @@ function wireIpc() {
     if (!name) throw new Error("Which key?");
     return call("keys.remove", { name });
   });
-  onSettingsHandle("account:action", async (e, p = {}) => {
+  // The Morse window does everything here; the overlay only signs in (its
+  // sign-in screen), never pays or signs out.
+  const SIGN_IN = new Set(["sendCode", "verify", "status", "provider", "providerCancel"]);
+  onUiHandle("account:action", async (e, p = {}) => {
     const { action } = p || {};
+    if (!fromSettings(e) && !SIGN_IN.has(action)) return { error: "unsupported" };
     try {
       let r;
       if (action === "sendCode") r = await client.call("account.sendCode", { email: str(p.email, 320) || "" });
       else if (action === "verify") r = await client.call("account.verify", { email: str(p.email, 320) || "", code: str(p.code, 20) || "" });
+      else if (action === "provider") {
+        // Google or GitHub: their page opens in the browser, and this
+        // waits (up to 5 minutes) for the person to finish there.
+        const start = await client.call("account.providerStart", { provider: str(p.provider, 20) || "" });
+        if (!openHttps(start?.url)) throw new Error("Morse couldn’t open your browser.");
+        r = await client.call("account.providerWait", { id: start.id });
+        if (fromSettings(e) && settingsWin && !settingsWin.isDestroyed()) settingsWin.focus(); // back from the browser
+      }
+      else if (action === "providerCancel") r = await client.call("account.providerCancel");
       else if (action === "signOut") r = await client.call("account.signOut");
       else if (action === "checkout") { r = await client.call("billing.checkout", { kind: str(p.kind, 10), key: str(p.key, 60) }); openHttps(r?.url); }
       else if (action === "portal") { r = await client.call("billing.portal"); openHttps(r?.url); }
-      else if (action === "status") r = {};
+      else if (action === "status") r = await client.call("account.status");
       else return { error: "unsupported" };
       sendAccount();
       return { ok: true, ...(r && typeof r === "object" ? r : {}) };
@@ -529,6 +544,14 @@ function openSettings(page) {
   settingsWin.on("closed", () => (settingsWin = null));
 }
 // The account's state and what's for sale, for the Morse window's Account page.
+// Signed in or out: the overlay's credits line follows (a balance, or the way to sign in).
+async function sendOverlayCredits() {
+  if (!overlay || overlay.isDestroyed() || !current) return;
+  const credits = await quiet("credits.get");
+  if (!credits || !overlay || overlay.isDestroyed()) return;
+  lastCredits = credits;
+  overlay.webContents.send("morse:credits", { credits });
+}
 async function sendAccount(status) {
   if (!settingsWin || settingsWin.isDestroyed()) return;
   const [account, offers] = await Promise.all([status ? status : quiet("account.status"), quiet("billing.plans")]);
@@ -536,7 +559,8 @@ async function sendAccount(status) {
 }
 // Stripe's pages open in the person's browser, and only https ones.
 function openHttps(url) {
-  try { if (new URL(url).protocol === "https:") shell.openExternal(url).catch((e) => log("open", e?.message || e)); } catch {}
+  try { if (new URL(url).protocol === "https:") { shell.openExternal(url).catch((e) => log("open", e?.message || e)); return true; } } catch {}
+  return false;
 }
 async function refreshSettings(next) {
   if (!settingsWin || settingsWin.isDestroyed()) return;

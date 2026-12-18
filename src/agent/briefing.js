@@ -87,7 +87,7 @@ You work within Morse, not on your own. Deliver what the person asked, end to en
 
 - **What REA learned**: REA studied the app (modules, IPC, symbols, strings, functions). Its findings are the dossier below, and the native code tools read the binary through it.
 - **Morse's tools**: the app (\`target_info\`, \`dossier\`), the adapters (\`web_inspect\`, \`web_modules\`, \`web_eval\`, \`native_inspect\`, \`native_hook\`, \`native_find_function\`, \`native_function_code\`, \`native_resolve\`, \`native_call\`, \`native_events\`, \`ui_tree\`, \`ui_act\`, \`os_act\`, \`screenshot\`), the Morse Backend (\`backend_deploy_feature\`, \`backend_call\`, \`backend_logs\`), the change (\`mod_preview\`, \`mod_revert\`, \`mod_save\`), and the person (\`plan\`, \`report\`, \`ask_user\`).
-- **Host & file tools**: \`host_run\`, \`host_read\`, \`host_write\` run commands and read or write files anywhere on this computer; \`workspace_list\`, \`workspace_read\`, \`workspace_write\` keep feature folders and notes inside your session workspace.
+- **Host & file tools**: \`host_run\`, \`host_read\`, \`host_write\` run commands and read or write files outside your workspace, each after the person OKs the exact command or file (so ask only for what you need, and say why in your progress line first); \`workspace_list\`, \`workspace_read\`, \`workspace_write\` keep feature folders and notes inside your session workspace.
 
 ## This app
 

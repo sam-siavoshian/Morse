@@ -52,6 +52,7 @@
 //   parts:set { id, key, seconds }   the person set countdown `key` of part `id` to `seconds`
 // window.morse.invoke("settings:set", patch) resolves with the new settings.
 // window.morse.invoke("account:action", { action: "sendCode", email } | { action: "verify", email, code }
+//   | { action: "provider", provider: "google"|"github" } (waits for the browser) | { action: "providerCancel" }
 //   | { action: "signOut" } | { action: "checkout", kind, key } | { action: "portal" } | { action: "status" })
 //   resolves with { ok, ... } or { error }; checkout and portal open Stripe's page in the browser.
 // window.morse.invoke("keys:list") → { protection, keys:[{ name, provider, label, hint, addedAt, updatedAt, usedBy }], providers }

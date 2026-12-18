@@ -134,6 +134,8 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
     input events (`action: "input"`).
   - `kind: "pty"`: terminal stream rewrite and regex triggers on any shell or
     TUI without modifying the terminal emulator.
+  - Reading the clipboard (`system_inspect` with `what: "clipboard"`) or another
+    app's window (`vision_inspect` with `windowId`) shows the person a card first.
 - **Video, virtual camera, and GPU**:
   - `kind: "video"`: live window/display capture (`mode: "capture"`) or virtual
     camera output (`mode: "vcam"`).
@@ -145,14 +147,36 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
     proxied through Morse without exposing tokens to the page.
   - In `feature.json` `permissions.capabilities`:
     - `"realtime"`: live two-way WebSocket at `/f/<id>/_morse/ws` and outbound `ctx.ws`
-    - `"host_exec"`: run declared local commands (`permissions.commands`) via `ctx.exec(cmd, args)`
-    - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy
+    - `"host_exec"`: run declared local commands via `ctx.exec(name, args, { cwd? })`. List each
+      by its bare name in `permissions.commands` (`["ffmpeg"]`, never `"*"` or a path); Morse
+      finds it on PATH. It runs in the feature's folder, or a `cwd` inside `permissions.paths`.
+      It gets a plain environment: no keys, tokens or Morse settings.
+    - `"packages"`: ship a `package.json` to install feature-local npm packages on deploy.
+      Install scripts don't run, so use packages that work without a build step. List each
+      dependency by registry version (`"zod": "^3.23.0"`): no git, URL, file or `npm:` alias
+      dependencies, no lockfile, no overrides. Installing needs npm 12.1 or newer on the
+      computer (older npm runs git dependencies' scripts); otherwise ship `node_modules`.
     - `"fs_local"`: read and write inside declared folders (`permissions.paths`) via `ctx.localFs`
-    - `"daemon"`: keep declared local compute processes warm via `ctx.daemon.ensure(name)`
-    - `"local_ai"`: read `~/.morse/models` (`ctx.ai.models()`) and call local loopback AI servers (`ctx.ai.chat`, `ctx.ai.embed`)
+    - `"daemon"`: keep declared local helpers warm via `ctx.daemon.ensure(name)`. Each entry
+      of `daemons` (at most 8) names a bare `command` the person allows like any `host_exec`
+      command, its `args`, and an optional loopback `healthUrl`.
+    - `"local_ai"`: read `~/.morse/models` (`ctx.ai.models()`) and call the local AI server
+      (`ctx.ai.chat`, `ctx.ai.embed`): the one in `MORSE_LOCAL_AI_URL`, Ollama's port by
+      default, or `endpoint` set to one of the feature's own running daemons' address.
+  - The person sees every site, command (daemons included), folder and package on the
+    feature's card before it deploys, and the backend refuses anything they didn't allow.
+    Folders are written plainly (`/Users/me/Movies`, no `..` or trailing `/`). A mod's
+    preview can't add more: deploy the feature with `backend_deploy_feature` first.
+  - A mod that also changes another running app (`targets` on `mod_preview`) asks the
+    person about each other app first.
 
 ## 7. Host commands and files (`host_run`, `host_read`, `host_write`)
 
 Use `host_run`, `host_read`, and `host_write` to run terminal commands or read
-and write files anywhere on the machine when a task needs them. Keep feature
-folders in the session workspace with `workspace_*` tools.
+and write files outside your workspace when a task needs them. The person sees
+each exact command, and each file outside your workspace, and OKs it first
+(a command every time, a file once per session), so ask for little, keep commands short and
+plain, and say why in your progress line first. A "no" is final for that thing.
+Keys and sign-ins (`~/.ssh`, `~/.aws`, keychains, ...) and Morse's own folder
+are refused even with an OK, and commands don't get Morse's keys or tokens.
+Keep feature folders in the session workspace with `workspace_*` tools.

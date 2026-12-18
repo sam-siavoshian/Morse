@@ -38,6 +38,8 @@ export const name = "native";
 
 export async function probe(target) {
   if (!target || typeof target !== "object") return { ok: false, reason: "no target" };
+  // Never Morse's own service: it holds the keys, the backend's token and the grants.
+  if (target.pid != null && Number(target.pid) === process.pid) return { ok: false, reason: "Morse doesn't look inside itself" };
   // Not downloaded yet: attach() downloads it, so a probe never starts a 50 MB download.
   const status = fridaStatus();
   if (status.unavailable) return { ok: false, reason: status.unavailable };

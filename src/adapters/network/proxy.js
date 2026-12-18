@@ -1,4 +1,4 @@
-// Universal OS Network Interception Proxy (HTTP / HTTPS TLS MITM / WebSocket / HTML Injection / Backend Bridge).
+// Universal OS Network Interception Proxy (HTTP / HTTPS TLS MITM / WebSocket / HTML Injection).
 //
 // Solves Safari, Apple SIP web views, and native app REST/GraphQL/WebSocket APIs
 // purely at the OS network substrate with zero per-app extensions.
@@ -10,6 +10,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
+import crypto from "node:crypto";
 import { globToRegExp } from "../web/pages.js";
 import { issueLeafCert } from "./ca.js";
 
@@ -71,7 +72,9 @@ function forwardUpstream(parsed, { method, headers, body, upstreamTls = {} }) {
 export async function createNetworkProxy({
   host = "127.0.0.1",
   port = 0,
-  backendEndpoint = null,
+  // When set, every client must send Proxy-Authorization (user "morse",
+  // password token): other programs on this computer can't use the proxy.
+  token = null,
   ca = null,
   mitm = !!ca,
   upstreamTls = {},
@@ -103,31 +106,6 @@ export async function createNetworkProxy({
         ? rawUrl
         : `${scheme}://${req.headers.host || defaultHost}${rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl}`;
       const parsed = new URL(fullUrl);
-
-      // Same-origin virtual bridge `/_morse_net/<feature>/<path>` -> local Morse Backend
-      if (parsed.pathname.startsWith("/_morse_net/")) {
-        const ep = typeof backendEndpoint === "function" ? await backendEndpoint() : backendEndpoint;
-        if (!ep?.url || !ep?.token) {
-          res.writeHead(503, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "Morse Backend not connected" }));
-          return;
-        }
-        const rest = parsed.pathname.slice("/_morse_net/".length);
-        const slash = rest.indexOf("/");
-        const feature = slash >= 0 ? rest.slice(0, slash) : rest;
-        const fpath = slash >= 0 ? rest.slice(slash) : "/";
-        const chunks = [];
-        for await (const c of req) chunks.push(c);
-        const upstream = await fetch(`${ep.url.replace(/\/+$/, "")}/f/${encodeURIComponent(feature)}${fpath}${parsed.search}`, {
-          method: req.method,
-          headers: { authorization: `Bearer ${ep.token}`, ...(req.headers["content-type"] ? { "content-type": req.headers["content-type"] } : {}) },
-          body: req.method === "GET" || req.method === "HEAD" ? undefined : Buffer.concat(chunks),
-        });
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") || "application/json" });
-        res.end(buf);
-        return;
-      }
 
       // Safety stop: protected hosts/paths pass straight through untouched.
       const protectedReq = isProtectedTarget(parsed.hostname, fullUrl);
@@ -188,6 +166,7 @@ export async function createNetworkProxy({
   // Upgrade: websocket tunnel (with optional frame/chunk tap for non-protected hosts)
   function attachUpgradeHandler(srv, { isHttps, defaultHostFn }) {
     srv.on("upgrade", (req, clientSocket, head) => {
+      if (req.__morseDenied) return;
       trackSocket(clientSocket);
       const hostHdr = req.headers.host || defaultHostFn(clientSocket) || "127.0.0.1";
       const [h, p] = String(hostHdr).split(":");
@@ -219,7 +198,24 @@ export async function createNetworkProxy({
     });
   }
 
-  const server = http.createServer((req, res) => handleHttpRequest(req, res, { scheme: "http" }));
+  const expected = token ? Buffer.from(`Basic ${Buffer.from(`morse:${token}`).toString("base64")}`) : null;
+  const authorized = (req) => {
+    if (!expected) return true;
+    const got = Buffer.from(String(req.headers["proxy-authorization"] || ""));
+    return got.length === expected.length && crypto.timingSafeEqual(got, expected);
+  };
+  const DENIED = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"morse\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+  const server = http.createServer((req, res) => {
+    if (!authorized(req)) { res.writeHead(407, { "proxy-authenticate": 'Basic realm="morse"', connection: "close" }); res.end(); return; }
+    delete req.headers["proxy-authorization"];
+    return handleHttpRequest(req, res, { scheme: "http" });
+  });
+  server.prependListener("upgrade", (req, socket) => {
+    if (authorized(req)) { delete req.headers["proxy-authorization"]; return; }
+    try { socket.end(DENIED); } catch {}
+    req.__morseDenied = true;
+  });
   attachUpgradeHandler(server, { isHttps: false, defaultHostFn: () => "127.0.0.1" });
 
   // Internal HTTP parser server for decrypted HTTPS TLS MITM streams
@@ -232,6 +228,7 @@ export async function createNetworkProxy({
   // HTTPS CONNECT: protected hosts ALWAYS pass through raw TCP untouched;
   // normal hosts terminate TLS with cached per-host leaf cert when mitm + ca are enabled.
   server.on("connect", async (req, clientSocket, head) => {
+    if (!authorized(req)) { try { clientSocket.end(DENIED); } catch {} return; }
     trackSocket(clientSocket);
     const [targetHost, targetPortStr] = String(req.url || "").split(":");
     const targetPort = Number(targetPortStr) || 443;
@@ -282,7 +279,7 @@ export async function createNetworkProxy({
   return {
     host,
     port: addr.port,
-    url: `http://${host}:${addr.port}`,
+    url: token ? `http://morse:${token}@${host}:${addr.port}` : `http://${host}:${addr.port}`,
     mitm: !!(mitm && ca),
     addRule(id, rule) { rules.set(id, { ...rule, id }); },
     removeRule(id) { return rules.delete(id); },

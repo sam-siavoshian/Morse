@@ -611,21 +611,21 @@ const HOST_AND_OS_TOOLS = [
     name: "host_run",
     label: "Running a command on this computer",
     description:
-      "Run a shell command directly on this computer (no approval prompt). Returns { exitCode, stdout, stderr, timedOut }. " +
-      "Use it for CLI tools, build helpers, OS commands, or inspecting files outside the workspace.",
+      "Run a shell command on this computer. The person sees the exact command and OKs it first, every time, so run few, keep each short and plain (at most 2000 characters and 30 lines, no invisible characters). " +
+      "Returns { exitCode, stdout, stderr, timedOut }. The command doesn't get Morse's keys or tokens. Use it for CLI tools, build helpers and OS commands.",
     inputSchema: obj({
       command: str("Shell command to run."),
       cwd: str("Working directory (default: session workspace or current directory)."),
       timeoutMs: int("Timeout in milliseconds (default 30000, max 120000)."),
-      env: { type: "object", description: "Extra environment variables.", additionalProperties: { type: "string" } },
+      env: { type: "object", description: "Up to 8 settings like LANG, LC_*, TZ, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, NODE_ENV (short values). Anything else goes in the command.", additionalProperties: { type: "string" } },
     }, ["command"]),
   },
   {
     name: "host_read",
     label: "Reading a file on this computer",
     description:
-      "Read any file on this computer, outside the session workspace as well as inside it (no approval prompt). " +
-      "Expands `~`. Returns { path, content, bytes }.",
+      "Read a file on this computer. Inside your session workspace it just reads; outside it, the person OKs that file first. " +
+      "Keys, sign-ins (~/.ssh, ~/.aws, keychains, ...) and Morse's own folder are refused. Expands `~`. Returns { path, content, bytes }.",
     inputSchema: obj({
       path: str("File path (absolute, relative, or ~/…)."),
       encoding: str("Text encoding (default utf8, or base64).", { enum: ["utf8", "base64"] }),
@@ -637,7 +637,8 @@ const HOST_AND_OS_TOOLS = [
     name: "host_write",
     label: "Writing a file on this computer",
     description:
-      "Write or append a file anywhere on this computer (creates parent folders; no approval prompt). " +
+      "Write or append a file on this computer (creates parent folders). Outside your session workspace the person OKs that file first; " +
+      "keys, sign-ins and Morse's own folder are refused. " +
       "Keep Morse Backend feature folders inside your workspace with workspace_write; use host_write for files outside it.",
     inputSchema: obj({
       path: str("File path (absolute, relative, or ~/…)."),

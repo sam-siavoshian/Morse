@@ -274,6 +274,37 @@ test("a feature's sites and secrets: the first deploy asks the person, the same 
   await s.c.waitFor("done", { from: mark });
 });
 
+test("a feature's commands, folders and npm packages are on the person's card; allowed once, a new command asks again", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "convert videos" });
+  const ask = await s.c.waitFor("permission");
+  assert.equal(ask.permission.kind, "feature");
+  assert.deepEqual(ask.permission.commands, ["ffmpeg"]);
+  assert.deepEqual(ask.permission.paths, ["/Users/x/Movies"], "host_exec alone can run there, so the folder is shown");
+  assert.equal(ask.permission.packages, true);
+  assert.deepEqual((await s.client.call("backend.status")).features, [], "nothing deployed before the person answers");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: true });
+  await s.c.waitFor("done");
+  const grants = JSON.parse(await fs.readFile(path.join(process.env.MORSE_HOME, "backend", "granted.json"), "utf8"));
+  assert.deepEqual(grants.convert, { hosts: [], secrets: [], commands: ["ffmpeg"], paths: ["/Users/x/Movies"], packages: true });
+
+  let mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "convert again" });
+  await s.c.waitFor("done", { from: mark });
+  assert.equal(s.c.byType("permission").length, 1, "the same again: not asked");
+
+  mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "convert more" });
+  const again = await s.c.waitFor("permission", { from: mark });
+  assert.deepEqual(again.permission.commands, ["sox"], "only the new command");
+  assert.equal(again.permission.paths, undefined);
+  assert.equal(again.permission.packages, undefined);
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: again.id, grant: false });
+  await s.c.waitFor("done", { from: mark });
+  const after = JSON.parse(await fs.readFile(path.join(process.env.MORSE_HOME, "backend", "granted.json"), "utf8"));
+  assert.deepEqual(after.convert.commands, ["ffmpeg"], "a no allows nothing new");
+});
+
 test("hearing the app: a feature that asks for app_audio is allowed by the person once, for this app only", async (t) => {
   const s = await openSession(t);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "lyrics for songs without any" });
@@ -860,4 +891,14 @@ test("targets.windowed: the apps the overlay offers to switch to; every app wher
   assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [200]);
   delete comp.targets.windowed;
   assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [100, 200], "no windowed(): the whole list");
+});
+
+test("a part that runs a command in a terminal: the person reads the exact command first, and a no stops it", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "terminal tests" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission, { kind: "host", action: "run", command: "make test 'a b'", env: ["NO_COLOR=1"] });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  const done = await s.c.waitFor("done");
+  assert.match(JSON.stringify(done), /said no to running make test/);
 });

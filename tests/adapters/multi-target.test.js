@@ -63,9 +63,11 @@ test("Phase 6: applyMod dispatches multi-app targetKey parts, routes events acro
 
 test("Phase 6: new agent tools (native_synthesize_sig, system_inspect, network_inspect, pty_inspect, native_scan_value) work through bridge", async () => {
   const workspace = tempDir("morse-p6-");
+  const asked = [];
   const h = createToolHandlers({
     workspace,
     target: { name: "TestApp", arch: "arm64" },
+    approveHost: async (p) => { asked.push(p); return true; },
     sessions: {
       system: { inspect: async (q) => ({ windows: [{ id: 1 }], q }) },
       network: { inspect: async () => ({ proxyUrl: "http://127.0.0.1:9999", mitm: true, rules: [] }) },
@@ -85,7 +87,51 @@ test("Phase 6: new agent tools (native_synthesize_sig, system_inspect, network_i
 
   const pty = await h.pty_inspect({ mode: "tmux" });
   assert.equal(pty.mode, "tmux");
+  // Reading an open terminal shows the person a card first.
+  assert.deepEqual(asked, [{ action: "window", path: "Your open tmux terminal" }]);
 
   const scan = await h.native_scan_value({ valueType: "i32", value: 42 });
   assert.equal(scan.scanId, "vs-1");
+});
+
+test("reading what was copied, another app's window, a terminal or a picture outside the workspace asks the person first", async () => {
+  const workspace = tempDir("morse-p6-ask-");
+  const outside = tempDir("morse-p6-outside-");
+  const asked = [];
+  let answer = true;
+  const reads = [];
+  const h = createToolHandlers({
+    workspace,
+    target: { name: "TestApp" },
+    approveHost: async (p) => { asked.push(p); return answer; },
+    sessions: {
+      system: { inspect: async (q) => { reads.push(q.what); return q.what === "windows" ? { windows: [{ id: 7, owner: "1Password", title: "Vault\nall items" }] } : { text: "hunter2" }; } },
+      pty: { inspect: async (q) => ({ mode: q.mode, lines: [] }) },
+    },
+  });
+  // The clipboard: asked every time, and a no stops it before anything is read.
+  answer = false;
+  await assert.rejects(() => h.system_inspect({ what: "clipboard" }), /said no/);
+  assert.ok(!reads.includes("clipboard"), "nothing read after a no");
+  answer = true;
+  assert.equal((await h.system_inspect({ what: "clipboard" })).text, "hunter2");
+  await h.system_inspect({ what: "clipboard" });
+  assert.equal(asked.filter((a) => a.action === "clipboard").length, 3);
+  // Listing windows needs no card.
+  asked.length = 0;
+  await h.system_inspect({ what: "windows" });
+  assert.equal(asked.length, 0);
+  // Another window: the card names its app and title, on one line.
+  answer = false;
+  await assert.rejects(() => h.vision_inspect({ windowId: 7 }), /said no/);
+  assert.deepEqual(asked.at(-1), { action: "window", path: "1Password: Vault all items" });
+  await assert.rejects(() => h.vision_inspect({ windowId: -1 }), /window number/);
+  // A picture outside the workspace is a file read like any other.
+  const pic = (await import("node:path")).join(outside, "shot.png");
+  (await import("node:fs")).writeFileSync(pic, "x");
+  await assert.rejects(() => h.vision_inspect({ imagePath: pic }), /said no/);
+  assert.equal(asked.at(-1).action, "read");
+  // A terminal read without a way to ask: refused.
+  const silent = createToolHandlers({ workspace, target: { name: "T" }, sessions: { pty: { inspect: async () => ({}) } } });
+  await assert.rejects(() => silent.pty_inspect({ mode: "iterm2" }), /person's OK/);
 });

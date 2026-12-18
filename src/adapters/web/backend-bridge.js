@@ -37,6 +37,7 @@ const BINDING = "__morseBackendBinding";
 const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 const DROP_HEADERS = new Set(["authorization", "cookie", "host", "proxy-authorization"]);
+const MAX_SOCKETS = 16;
 
 // The page side: turns a call into a binding call and awaits the answer.
 // Installed (top frame) on the current document and every new one. Holds no
@@ -205,8 +206,9 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
       if (!ep) return emitWs(sid, "error", "No Morse Backend is connected.", executionContextId);
       let url;
       try { url = featureUrl(ep.url, featureId, p || "/_morse/ws"); } catch (e) { return emitWs(sid, "error", e.message, executionContextId); }
-      const wsUrl = url.replace(/^http/i, "ws") + (url.includes("?") ? "&" : "?") + `token=${encodeURIComponent(ep.token)}`;
-      const ws = new WebSocket(wsUrl);
+      if (sockets.size >= MAX_SOCKETS) return emitWs(sid, "error", `A page can keep at most ${MAX_SOCKETS} backend sockets open.`, executionContextId);
+      // The token goes in a header, never the URL (logs and the backend refuse it there).
+      const ws = new WebSocket(url.replace(/^http/i, "ws"), { headers: { authorization: `Bearer ${ep.token}` } });
       const entry = { ws, queue: [] };
       sockets.set(sid, entry);
       ws.addEventListener("open", () => {

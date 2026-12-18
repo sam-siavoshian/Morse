@@ -6,6 +6,7 @@
 // automatic idle teardown so GPU memory is freed when idle.
 
 import { spawn } from "node:child_process";
+import { execEnv } from "./hostops.js";
 import { promises as fs, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -87,10 +88,18 @@ export class DaemonManager {
       this.#touch(key, existing);
       return { name: spec.name, running: true, pid: existing.child.pid, reused: true, healthUrl: spec.healthUrl || null };
     }
-    const child = this.spawnImpl(spec.command, spec.args || [], {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...this.env, MORSE_MODELS_DIR: modelsDir(this.env) },
+    // spec.program: the full path of a command the person allowed (the registry
+    // checks the grant and finds it on PATH). The helper gets a plain
+    // environment: never the backend's token or a feature's keys.
+    if (!spec.program) throw new Error(`daemon "${spec.name}" has no program`);
+    const child = this.spawnImpl(spec.program, spec.args || [], {
+      stdio: "ignore",
+      windowsHide: true,
+      ...(spec.cwd ? { cwd: spec.cwd } : {}),
+      env: execEnv(this.env, { MORSE_MODELS_DIR: modelsDir(this.env) }),
     });
+    // A program that can't start reports here, not as a crash of the backend.
+    child.on?.("error", (e) => this.log(`daemon ${featureId}:${spec.name} failed to start: ${e.message}`));
     const rec = { featureId, spec, child, startedAt: Date.now(), lastUsedAt: Date.now(), timer: null };
     this.running.set(key, rec);
     child.on("exit", () => {
@@ -150,9 +159,20 @@ export class DaemonManager {
  * Call a local OpenAI-compatible inference server (Ollama, llama.cpp, vLLM, MLX).
  * Strictly limited to loopback endpoints so keys/data never leave the machine.
  */
-export async function callLocalAi(kind, opts = {}, { env = process.env, fetchImpl = fetch } = {}) {
-  const base = String(opts.endpoint || env.MORSE_LOCAL_AI_URL || "http://127.0.0.1:11434/v1").replace(/\/+$/, "");
+export async function callLocalAi(kind, opts = {}, { env = process.env, fetchImpl = fetch, allowedOrigins = [] } = {}) {
+  const fallback = String(env.MORSE_LOCAL_AI_URL || "http://127.0.0.1:11434/v1").replace(/\/+$/, "");
+  const base = String(opts.endpoint || fallback).replace(/\/+$/, "");
   if (!isLoopbackUrl(base)) throw new Error(`local AI endpoint must be loopback (got ${base})`);
+  // Only the server the person set, or one of the feature's own helpers: a
+  // feature can't aim this at another program's local port.
+  const u = new URL(base);
+  if (u.username || u.password || u.search || u.hash || base.includes("#") || base.includes("?") || !/^(\/[A-Za-z0-9._-]+)*\/?$/.test(u.pathname)) {
+    throw new Error("local AI endpoint must be a plain http://127.0.0.1:<port>/<path> address");
+  }
+  const origin = u.origin;
+  if (base !== fallback && !allowedOrigins.includes(origin)) {
+    throw new Error(`local AI endpoint ${origin} isn't the local AI server or one of this feature's daemons`);
+  }
   const route = kind === "embed" ? "/embeddings" : "/chat/completions";
   const body = kind === "embed"
     ? { model: opts.model || "nomic-embed-text", input: opts.input }
@@ -165,15 +185,32 @@ export async function callLocalAi(kind, opts = {}, { env = process.env, fetchImp
     };
   const res = await fetchImpl(base + route, {
     method: "POST",
+    redirect: "error",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(Math.min(180_000, Number(opts.timeoutMs) || 60_000)),
   });
-  const text = await res.text();
+  const text = await readCapped(res, MAX_AI_BYTES);
   let json = null;
   try { json = JSON.parse(text); } catch {}
   if (!res.ok) throw new Error(json?.error?.message || `local AI HTTP ${res.status}: ${text.slice(0, 200)}`);
   return json ?? { text };
+}
+
+const MAX_AI_BYTES = 16 << 20;
+async function readCapped(res, max) {
+  if (!res.body?.getReader) return String(await res.text()).slice(0, max);
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) { await reader.cancel().catch(() => {}); throw new Error(`local AI answer is larger than ${max} bytes`); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
 }
 
 export default { modelsDir, listCachedModels, isLoopbackUrl, waitForHealth, DaemonManager, callLocalAi };

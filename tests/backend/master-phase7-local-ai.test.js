@@ -48,7 +48,8 @@ test("Phase 7: DaemonManager spawns, reuses, health-checks, and stops managed lo
   try {
     const spec = {
       name: "echo-worker",
-      command: process.execPath,
+      command: "node",
+      program: process.execPath, // the registry finds an allowed command on PATH and passes its path
       args: ["-e", "setInterval(() => {}, 1000)"],
       idleTimeoutMs: 60_000,
     };
@@ -93,11 +94,11 @@ test("Phase 7: listCachedModels and callLocalAi work against ~/.morse/models and
     assert.equal(cache.models.length, 1);
     assert.equal(cache.models[0].name, "qwen2.5-7b.gguf");
 
+    // The local AI server the person set (MORSE_LOCAL_AI_URL).
     const reply = await callLocalAi("chat", {
-      endpoint: `http://127.0.0.1:${port}/v1`,
       model: "qwen2.5-7b",
       prompt: "hello",
-    });
+    }, { env: { MORSE_LOCAL_AI_URL: `http://127.0.0.1:${port}/v1` } });
     assert.equal(reply.choices[0].message.content, "local:hello");
 
     await assert.rejects(

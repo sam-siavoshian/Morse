@@ -25,7 +25,7 @@ import crypto from "node:crypto";
 import { transcribeStatus } from "./transcribe.js";
 import { RESERVED_SEGMENT } from "./manifest.js";
 
-export const VERSION = "2.1.1";
+export const VERSION = "2.1.3";
 const MGMT_BODY_CAP = 32 * 1024 * 1024;
 const KEYS_BODY_CAP = 1024 * 1024;
 const MAX_WAIT_MS = 30_000;
@@ -73,8 +73,9 @@ export async function createServer(config) {
   // bidirectional push & RPC without external dependencies.
   server.on("upgrade", (req, socket) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
-    const qToken = url.searchParams.get("token");
-    if (!req.headers.authorization && qToken) req.headers.authorization = `Bearer ${qToken}`;
+    // The token comes in the Authorization header only, as on every other
+    // route: never in the URL, where logs, proxies and history would keep it.
+    // Morse's own clients connect from Node, which can send the header.
     const denied = guard(req, config.token);
     const parts = url.pathname.split("/").filter(Boolean);
     if (denied || parts[0] !== "f" || !parts[1] || parts[2] !== RESERVED_SEGMENT || parts[3] !== "ws") {
@@ -163,7 +164,7 @@ export async function createServer(config) {
 
     if (req.method === "GET" && url.pathname === "/health") {
       return sendJson(res, 200, {
-        ok: true, version: VERSION, pid: process.pid, uptimeMs: Date.now() - startedAt,
+        ok: true, version: VERSION, build: process.env.MORSE_BACKEND_BUILD || null, pid: process.pid, uptimeMs: Date.now() - startedAt,
         features: registry.list().map((f) => ({ id: f.id, state: f.state })),
         transcribe: await transcribeStatus(config.transcribeCfg, config.env),
       });
@@ -175,6 +176,8 @@ export async function createServer(config) {
       catch (e) { return sendJson(res, e.status || 400, { ok: false, error: e.status ? e.message : "body must be JSON" }); }
       const n = registry.setKeys(body?.features);
       if (n == null) return sendJson(res, 400, { ok: false, error: "features must be { id: { name: value } }" });
+      // What each feature may run and use here, sent with its keys.
+      if (body?.grants !== undefined && registry.setGrants(body.grants) == null) return sendJson(res, 400, { ok: false, error: "grants must be { id: { commands, paths, packages } }" });
       return sendJson(res, 200, { ok: true, features: n });
     }
 

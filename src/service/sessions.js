@@ -38,6 +38,7 @@ import { keyLabel } from "../keys/providers.js";
 import { audioGrants, appKey } from "../audio/index.js";
 import { isShadowEligible, prepareShadowClone } from "../targets/shadow.js";
 import { synthesizeSignature } from "../adapters/native/sigscan.js";
+import { ptyAsk } from "../adapters/pty/index.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -58,6 +59,16 @@ export async function featureAsks(dir) {
     hosts: list(m.permissions?.hosts, (h) => h.trim().toLowerCase()),
     secrets: list(m.permissions?.secrets, (s) => s.trim().toLowerCase()),
     capabilities: list(m.permissions?.capabilities, (c) => c.trim()),
+    // What it runs and where it reads and writes on this computer: on the card too.
+    // A helper the feature keeps running (capability "daemon") is a command too.
+    commands: list([
+      ...(m.permissions?.capabilities?.includes?.("host_exec") && Array.isArray(m.permissions?.commands) ? m.permissions.commands : []),
+      ...(m.permissions?.capabilities?.includes?.("daemon") && Array.isArray(m.daemons) ? m.daemons.map((d) => d?.command) : []),
+    ], (c) => c.trim()),
+    // A folder is used by fs_local, and is where host_exec may run: shown for either.
+    paths: list(["fs_local", "host_exec"].some((c) => m.permissions?.capabilities?.includes?.(c)) ? m.permissions?.paths : [], (p) => p.trim()),
+    // Its own npm packages, from its package.json (install scripts never run).
+    packages: m.permissions?.capabilities?.includes?.("packages") === true,
   };
 }
 
@@ -227,6 +238,7 @@ class Session {
     this._promptSeq = 0;
     this._turns = 0;
     this._refused = new Set();      // adapters whose permission the person refused
+    this._alsoAllowed = new Set();  // other apps the person let this session's features change ("pid:name")
     this._reopened = new Set();     // adapters the person let Morse reopen the app for
     this._closed = false;
   }
@@ -313,9 +325,9 @@ class Session {
       }
       this.emit({ type: "progress", line: `Preparing writable shadow copy of ${oneLine(this.target.name, 50)}` });
       const clone = await prepareShadowClone(this.target, { unlockFuses: name === "web" || this.target.kind === "electron" });
-      if (clone.ok && clone.exe) {
+      if (clone.ok && clone.shadowExe) {
         this._reopened.add(name);
-        await this.relaunch({ ...(probe.relaunch || {}), exe: clone.exe, bundle: clone.clonePath }, adapter);
+        await this.relaunch({ ...(probe.relaunch || {}), exe: clone.shadowExe, bundle: clone.shadowBundle || undefined }, adapter);
         probe = await adapter.probe(this.target);
       }
     }
@@ -480,6 +492,8 @@ class Session {
       dossier: this.dossier,
       currentDossier: () => this.dossier,  // the pass may finish after the run started
       ask: (q) => { live(); return this.ask(q); },
+      // host_run, and host_read/host_write outside the workspace: the exact command or file, on the card.
+      approveHost: (p) => { live(); return this.askPermission({ kind: "host", ...p }); },
       sessions: {
         web: {
           inspect: async (q) => (await web()).inspect(q || {}),   // { what?, selector?, at?, fields? }: the adapter reads it
@@ -555,24 +569,30 @@ class Session {
           live();
           // Sites and secrets it hasn't been allowed yet: ask the person first.
           const asks = await featureAsks(dir);
+          // Checked before the card: an id the backend won't take mustn't reach the person's grants.
+          if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(asks.id)) throw new RpcError(`feature.json needs an "id" of lowercase letters, digits, "-" or "_" (got ${JSON.stringify(asks.id)}).`, RPC.invalidParams);
           const had = (await grants.all())[asks.id] || {};
           const hosts = asks.hosts.filter((h) => !(had.hosts || []).includes(h));
           const secrets = asks.secrets.filter((s) => !(had.secrets || []).includes(s));
+          const commands = asks.commands.filter((c) => !(had.commands || []).includes(c));
+          const folders = asks.paths.filter((p) => !(had.paths || []).includes(p));
+          const packages = asks.packages && had.packages !== true;
           // Hearing this app (app_audio) is asked once per feature and app.
           const app = this.target?.name || "this app";
           const hear = asks.capabilities.includes("app_audio") && !(await audioGrants.allows(asks.id, appKey(this.target)));
-          if (hosts.length || secrets.length || hear) {
+          if (hosts.length || secrets.length || hear || commands.length || folders.length || packages) {
             // Keys the person already saved are offered as they are; only the others are typed in.
             const saved = await vault().names().catch(() => []);
             const r = await this.askFeature({
               kind: "feature", feature: asks.title || asks.id, hosts, secrets,
+              ...(commands.length && { commands }), ...(folders.length && { paths: folders }), ...(packages && { packages: true }),
               saved: secrets.filter((n) => saved.includes(n)),
               labels: Object.fromEntries(secrets.map((n) => [n, keyLabel(n)])),
               ...(hear && { hear: { app, words: `Hear ${app}'s sound while this feature is on` } }),
             });
             live();
             if (!r.grant) {
-              throw new RpcError(`The person didn't allow ${asks.title || asks.id} to ${[hosts.length && `connect to ${hosts.join(", ")}`, secrets.length && `use ${secrets.join(", ")}`, hear && `hear ${app}`].filter(Boolean).join(" or ")}. Build it without that, or say plainly what is missing.`, RPC.permission);
+              throw new RpcError(`The person didn't allow ${asks.title || asks.id} to ${[hosts.length && `connect to ${hosts.join(", ")}`, secrets.length && `use ${secrets.join(", ")}`, hear && `hear ${app}`, commands.length && `run ${commands.join(", ")}`, folders.length && `use files in ${folders.join(", ")}`, packages && "install its npm packages"].filter(Boolean).join(" or ")}. Build it without that, or say plainly what is missing.`, RPC.permission);
             }
             if (Object.keys(r.secrets).length && typeof this.comp.backend.setSecrets === "function") {
               await this.comp.backend.setSecrets(r.secrets);
@@ -581,7 +601,7 @@ class Session {
             // Allowed only what now has a value: a key with nothing saved is asked for again next time.
             const have = await vault().names().catch(() => []);
             const allowed = secrets.filter((n) => have.includes(n));
-            await grants.add(asks.id, { hosts, secrets: allowed });
+            await grants.add(asks.id, { hosts, secrets: allowed, commands, paths: folders, packages });
             if (hear) await audioGrants.add(asks.id, appKey(this.target));
             await this.comp.backend.refreshKeys?.();
             const missing = secrets.filter((n) => !allowed.includes(n));
@@ -608,39 +628,78 @@ class Session {
     return out;
   }
 
+  async askForParts(parts) {
+    const no = (what) => new RpcError(`The person said no to ${what}. Build it without that, or say plainly what is missing.`, RPC.permission);
+    for (const p of parts) {
+      if (p?.kind === "pty") {
+        const ask = ptyAsk(p);
+        if (ask && !(await this.askPermission({ kind: "host", action: "run", ...ask }))) throw no(`running ${oneLine(ask.command, 60)}`);
+      } else if (p?.kind === "system" && (p.trigger === "clipboard" || p.action === "clipboard.read")) {
+        const path = p.trigger === "clipboard" ? "Everything you copy while this feature is on" : "What you copied";
+        if (!(await this.askPermission({ kind: "host", action: "clipboard", path }))) throw no("reading what was copied");
+      } else if (p?.kind === "video" && (p.mode || (p.device === "camera" ? "vcam" : "capture")) === "capture" && p.windowId != null && String(p.windowId) !== String(this.target?.windowId ?? "")) {
+        if (!(await this.askPermission({ kind: "host", action: "window", path: `Window ${oneLine(String(p.windowId), 20)}` }))) throw no("watching that window");
+      }
+    }
+  }
+
   // Apply parts as THE live preview, replacing any earlier one.
   async applyPreview(parts, { request, gen, scope, targets, routes } = {}) {
     if (!Array.isArray(parts) || !parts.length) throw new RpcError("A preview needs at least one part", RPC.invalidParams);
+    // Parts that act outside the app (run a command, type into a terminal, read
+    // what was copied, watch another window): the person reads each one and
+    // says yes first, every preview. Asked before anything attaches.
+    await this.askForParts(parts);
     const sessions = await this.sessionsFor(parts.filter((p) => !(p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string"))));
     const sessionsByTarget = {};
     const extraLeases = [];
 
+    if (Array.isArray(targets) && targets.length > 8) throw new RpcError("A feature can work in at most 8 apps.", RPC.invalidParams);
     if (Array.isArray(targets) && targets.length && typeof this.comp.targets?.list === "function") {
-      const running = await this.comp.targets.list().catch(() => []);
-      for (const spec of targets) {
-        const key = spec?.key;
-        if (!key) continue;
-        const matched = (running || []).find((t) =>
-          (spec.pid && t.pid === spec.pid) ||
-          (spec.id && t.id === spec.id) ||
-          (spec.name && String(t.name || "").toLowerCase() === String(spec.name).toLowerCase())
-        );
-        if (!matched) continue;
-        const needed = new Set(
-          parts
-            .filter((p) => (p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string" ? p.target : null)) === key)
-            .map((p) => (p && adapterForPart(p)) || ADAPTER_FOR[p?.kind])
-            .filter(Boolean)
-        );
-        sessionsByTarget[key] = {};
-        for (const adName of needed) {
-          const lease = await this.attachments.acquire(matched, adName);
-          extraLeases.push(lease);
-          sessionsByTarget[key][adName] = lease.session;
+      try {
+        const running = await this.comp.targets.list().catch(() => []);
+        for (const spec of targets) {
+          const key = spec?.key;
+          if (!key) continue;
+          const matched = (running || []).find((t) =>
+            (spec.pid && t.pid === spec.pid) ||
+            (spec.id && t.id === spec.id) ||
+            (spec.name && String(t.name || "").toLowerCase() === String(spec.name).toLowerCase())
+          );
+          if (!matched) continue;
+          // Another app than the one the person picked: they say yes to it first,
+          // once per app for this session. The agent's words alone never attach to
+          // (or inject code into) another running program.
+          if (!(this.target?.pid && matched.pid === this.target.pid)) {
+            const who = `${matched.pid || ""}:${String(matched.name || matched.id || "").toLowerCase()}`;
+            if (this._refused.has(`also:${who}`)) throw new RpcError(`The person chose not to let this feature change ${oneLine(matched.name || "that app", 50)}.`, RPC.permission);
+            if (!this._alsoAllowed.has(who)) {
+              if (!(await this.askPermission({ kind: "also", app: oneLine(matched.name || matched.id || "another app", 50) }))) {
+                this._refused.add(`also:${who}`);
+                throw new RpcError(`The person chose not to let this feature change ${oneLine(matched.name || "that app", 50)}. Build it for ${oneLine(this.target?.name || "this app", 50)} alone.`, RPC.permission);
+              }
+              this._alsoAllowed.add(who);
+            }
+          }
+          const needed = new Set(
+            parts
+              .filter((p) => (p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string" ? p.target : null)) === key)
+              .map((p) => (p && adapterForPart(p)) || ADAPTER_FOR[p?.kind])
+              .filter(Boolean)
+          );
+          sessionsByTarget[key] = {};
+          for (const adName of needed) {
+            const lease = await this.attachments.acquire(matched, adName);
+            extraLeases.push(lease);
+            sessionsByTarget[key][adName] = lease.session;
+          }
         }
+      } catch (e) {
+        // A later app said no (or failed to attach): the ones attached already are let go.
+        for (const l of extraLeases) await l.release().catch(() => {});
+        throw e;
       }
     }
-
     const mod = this.comp.mods.create({
       target: this.target,
       request,
@@ -653,10 +712,9 @@ class Session {
     // Exploratory hooks were for finding the change; the preview is the change.
     await this.revertProbes();
     if (this.preview) await this.revertPreview();
-    const applyOpts = Object.keys(sessionsByTarget).length
-      ? { ...this.comp.backend.forMods, sessionsByTarget }
-      : this.comp.backend.forMods;
-    const tx = await this.comp.mods.apply(mod, sessions, applyOpts);
+    let tx;
+    try { tx = await this.comp.mods.apply(mod, sessions, this.comp.backend.forMods, Object.keys(sessionsByTarget).length ? { sessionsByTarget } : {}); }
+    catch (e) { for (const l of extraLeases) await l.release().catch(() => {}); throw e; }
     if (gen !== this.gen || this._closed) {
       await this.comp.mods.revert(tx, sessions).catch(() => {});
       for (const l of extraLeases) await l.release().catch(() => {});
@@ -811,9 +869,10 @@ class Session {
         if (!this.turn) return;
         this.runFailed(ev);
         this.endTurn({ type: "error", message: oneLine(ev.message || "The agent hit an error", 300),
-          // A code the overlay acts on (out of credits: a way to add some); no other code is passed on.
-          ...(ev.code === "out_of_credits" && { code: "out_of_credits" }),
-          ...(ev.hint ? { hint: oneLine(ev.hint) } : /Sign in to your Morse account/i.test(ev.message || "") && { hint: "Open Settings, Account, to sign in." }) });
+          // A code the overlay acts on (out of credits: a way to add some; signed out: a way to
+          // sign in); no other code is passed on.
+          ...((ev.code === "out_of_credits" || ev.code === "signed_out") && { code: ev.code }),
+          ...(ev.hint ? { hint: oneLine(ev.hint) } : /Sign in to your Morse account/i.test(ev.message || "") && { hint: "Sign in to your Morse account, then send it again.", code: "signed_out" }) });
         return;
       default:
         return;                                       // preview/saved come from this session's own deps; ready/exit are plumbing

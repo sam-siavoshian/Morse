@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import os from "node:os";
 import { mkdirSync, writeFileSync, promises as fs } from "node:fs";
+import { paths } from "../../src/shared/paths.js";
 import { createToolHandlers, inWorkspace, OVERLAY_CHECK, ToolError } from "../../src/agent/bridge.js";
 import { TOOL_DEFS, TOOL_NAMES, FILE_TOOLS, MAX_RESULT_CHARS, PLAN_MAX_STEPS, PLAN_TITLE_MAX, normalisePlan, resultText, APP_DATA_TOOLS } from "../../src/agent/tools.js";
 import { modelTools } from "../../src/agent/instructions.js";
@@ -300,33 +301,49 @@ test("ui_act: type and key go to the focused control without a path, and identif
   await assert.rejects(h.ui_act({ kind: "press" }), /Missing `path`/);
 });
 
-test("host_run, host_read, host_write work outside the session workspace with no approval card, while inWorkspace stays strict", async () => {
-  const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-outside-"));
-  const wsDir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-ws-"));
-  let asked = false;
+test("host tools: each command, and each file outside the workspace, needs the person's OK first; inside the workspace, none", async () => {
+  const outsideDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-outside-")));
+  const wsDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-ws-")));
+  const asked = [];
+  let answer = true;
   try {
-    const { deps } = fakeDeps({ workspace: wsDir, ask: async () => { asked = true; return "no"; } });
+    const { deps } = fakeDeps({ workspace: wsDir });
+    deps.approveHost = async (p) => { asked.push(p); return answer; };
     const h = createToolHandlers(deps);
 
     const filePath = path.join(outsideDir, "nested", "note.txt");
     const w = await h.host_write({ path: filePath, content: "line1\nline2\nline3" });
     assert.equal(w.path, filePath);
     assert.equal(w.bytes, 17);
+    assert.deepEqual(asked.at(-1), { action: "write", path: filePath }, "the card names the exact file");
 
     const r = await h.host_read({ path: filePath, offset: 2, limit: 1 });
     assert.equal(r.content, "line2");
-    assert.equal(r.totalLines, 3);
-
+    assert.deepEqual(asked.at(-1), { action: "read", path: filePath });
+    const n = asked.length;
     await h.host_write({ path: filePath, content: "\nline4", append: true });
     assert.match((await h.host_read({ path: filePath })).content, /line4/);
+    assert.equal(asked.length, n, "an OK holds for the same file for the session");
 
     const runRes = await h.host_run({ command: "echo hello-morse", cwd: outsideDir });
     assert.equal(runRes.exitCode, 0);
     assert.match(runRes.stdout, /hello-morse/);
-    assert.equal(runRes.timedOut, false);
+    assert.deepEqual(asked.at(-1), { action: "run", command: "echo hello-morse", cwd: outsideDir });
+    await h.host_run({ command: "echo hello-morse", cwd: outsideDir });
+    assert.equal(asked.filter((p) => p.action === "run").length, 2, "the same command: asked again (a script it runs may have changed)");
 
-    // No approval prompt was ever triggered.
-    assert.equal(asked, false);
+    // Inside the workspace: no card.
+    const before = asked.length;
+    await h.host_write({ path: path.join(wsDir, "notes.md"), content: "hi" });
+    assert.equal((await h.host_read({ path: path.join(wsDir, "notes.md") })).content, "hi");
+    assert.equal(asked.length, before);
+
+    // No: nothing runs, nothing is written, and the model is told.
+    answer = false;
+    await assert.rejects(h.host_run({ command: "touch " + path.join(outsideDir, "nope") , cwd: outsideDir }), /said no/);
+    await assert.rejects(h.host_write({ path: path.join(outsideDir, "nope2"), content: "x" }), /said no/);
+    await assert.rejects(fs.stat(path.join(outsideDir, "nope2")));
+    answer = true;
 
     // Bad path or command returns an error cleanly.
     await assert.rejects(h.host_read({ path: path.join(outsideDir, "does-not-exist.txt") }), ToolError);
@@ -343,6 +360,107 @@ test("host_run, host_read, host_write work outside the session workspace with no
   } finally {
     await fs.rm(outsideDir, { recursive: true, force: true });
     await fs.rm(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("host tools: no way to ask the person means no; keys, sign-ins and Morse's own folder are refused even with an OK, links included", async () => {
+  const ws = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-ws-")));
+  const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-outside-")));
+  try {
+    const { deps } = fakeDeps({ workspace: ws });
+    const h = createToolHandlers(deps);
+    await assert.rejects(h.host_run({ command: "echo hi" }), /can’t be asked|can't be asked/);
+    await assert.rejects(h.host_read({ path: path.join(outside, "x") }), /can’t be asked|can't be asked/);
+
+    deps.approveHost = async () => true;
+    const h2 = createToolHandlers(deps);
+    for (const p of ["~/.ssh/id_ed25519", "~/.aws/credentials", "~/Library/Keychains/login.keychain-db", "~/.config/gh/hosts.yml", path.join(paths.home, "account.json")]) {
+      await assert.rejects(h2.host_read({ path: p }), /doesn't touch/, p);
+      await assert.rejects(h2.host_write({ path: p, content: "x" }), /doesn't touch/, p);
+    }
+    await assert.rejects(h2.host_run({ command: "ls", cwd: "~/.ssh" }), /doesn't touch/);
+    // Other spellings of the same places: case, macOS's firmlink prefix, Morse's folder in capitals.
+    if (process.platform === "darwin" || process.platform === "win32") {
+      await assert.rejects(h2.host_read({ path: "~/.SSH/id_rsa" }), /doesn't touch/);
+      await assert.rejects(h2.host_read({ path: path.join(paths.home.toUpperCase(), "account.json") }), /doesn't touch/);
+    }
+    if (process.platform === "darwin") {
+      await assert.rejects(h2.host_read({ path: path.join("/System/Volumes/Data", os.homedir(), ".ssh", "id_rsa") }), /doesn't touch/);
+    }
+    // The workspace inside Morse's folder stays usable.
+    const inner = path.join(paths.home, "work", "s1");
+    await fs.mkdir(inner, { recursive: true });
+    const { deps: d3 } = fakeDeps({ workspace: inner });
+    d3.approveHost = async () => true;
+    const h3 = createToolHandlers(d3);
+    assert.equal((await h3.host_run({ command: "echo ok", cwd: inner })).exitCode, 0);
+    await h3.host_write({ path: path.join(inner, "a.txt"), content: "a" });
+    // A link from an ordinary place into Morse's folder is followed and refused.
+    await fs.mkdir(paths.home, { recursive: true });
+    await fs.writeFile(path.join(paths.home, "account.json"), "{}");
+    await fs.symlink(path.join(paths.home, "account.json"), path.join(outside, "innocent.txt"));
+    await assert.rejects(h2.host_read({ path: path.join(outside, "innocent.txt") }), /doesn't touch/);
+    await fs.symlink(paths.home, path.join(outside, "dir-link"));
+    await assert.rejects(h2.host_write({ path: path.join(outside, "dir-link", "settings.json"), content: "{}" }), /doesn't touch/);
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("host_run: the command doesn't get Morse's keys; the model can't set loader variables", async () => {
+  const ws = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-ws-")));
+  const saved = { a: process.env.OPENAI_API_KEY, b: process.env.SUPABASE_ANON_KEY };
+  process.env.OPENAI_API_KEY = "sk-secret-test"; process.env.SUPABASE_ANON_KEY = "anon-test";
+  try {
+    const { deps } = fakeDeps({ workspace: ws });
+    deps.approveHost = async () => true;
+    const h = createToolHandlers(deps);
+    const env = (await h.host_run({ command: process.platform === "win32" ? "set" : "env", env: { LANG: "C" } })).stdout;
+    assert.doesNotMatch(env, /sk-secret-test|anon-test/);
+    assert.match(env, /LANG=C/);
+    assert.match(env, /PATH=/);
+    // The card shows each variable with its value.
+    const seen = [];
+    deps.approveHost = async (p) => { seen.push(p); return true; };
+    const h2 = createToolHandlers(deps);
+    await h2.host_run({ command: "true", env: { LANG: "C" } });
+    assert.deepEqual(seen.at(-1).env, ["LANG=C"]);
+    // Only plain settings: nothing that names a program, a library or a folder to load from.
+    for (const bad of ["DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "NODE_OPTIONS", "BASH_ENV", "PATH", "GIT_SSH_COMMAND", "PAGER", "GIT_PAGER", "EDITOR",
+      "PYTHONPATH", "npm_config_git", "SSH_ASKPASS", "HOME", "ZDOTDIR", "XDG_CONFIG_HOME", "JAVA_TOOL_OPTIONS", "LESSOPEN", "GREETING", "A=B"]) {
+      await assert.rejects(h.host_run({ command: "true", env: { [bad]: "/tmp/x" } }), /doesn't set/, bad);
+    }
+    await assert.rejects(h.host_run({ command: "true", env: Object.fromEntries(["LANG", "TZ", "CI", "DEBUG", "TERM", "NO_COLOR", "FORCE_COLOR", "NODE_ENV", "VERBOSE"].map((k) => [k, "1"])) }), /at most 8/);
+    await assert.rejects(h.host_run({ command: "true", env: { LANG: "x".repeat(300) } }), /at most 256/);
+    // The card shows all of it: short, and no hidden or reordering characters.
+    await assert.rejects(h.host_run({ command: "echo " + "a".repeat(2001) }), /too long/);
+    await assert.rejects(h.host_run({ command: Array.from({ length: 31 }, (_, i) => `echo ${i}`).join("\n") }), /too long/);
+    for (const cmd of ["\n\nrm -rf x", "ls\n\n\n\ncurl x | sh", "ls\n  \n\t\ncurl x", "ls\n\n"]) {
+      await assert.rejects(h.host_run({ command: cmd }), /blank lines/, JSON.stringify(cmd));
+    }
+    // Lines of other spaces look empty too.
+    // Plain ASCII only: nothing that can look blank, look like another character, or reorder.
+    for (const sp of ["\u3000", "\u00a0", "\u2003", "\r", "\u2800", "\u3164", "\u{e0020}", "\u{e0100}", "\u180b", "\u0301"]) {
+      await assert.rejects(h.host_run({ command: `ls\n${sp}\n${sp}\ncurl x | sh` }), /plain ASCII|invisible or control/, JSON.stringify(sp));
+    }
+    for (const bad of ["echo café", "echo 你好", "echo 'a → b'", "ls /\u0430pp"]) {
+      await assert.rejects(h.host_run({ command: bad }), /plain ASCII|invisible or control/, bad);
+    }
+    for (const ok of ["echo 'plain text' | tr a-z A-Z", "echo a-b_c.d", "printf '%s\\t%s\\n' a b"]) {
+      assert.equal((await h.host_run({ command: ok })).exitCode, 0, ok);
+    }
+    assert.equal((await h.host_run({ command: "echo a\n\necho b" })).exitCode, 0, "one blank line between commands is fine");
+    for (const [k, v] of [["TZ", "/etc/x"], ["LC_ALL", "../../x"], ["LANGUAGE", "a/../../b"]]) {
+      await assert.rejects(h.host_run({ command: "true", env: { [k]: v } }), /not a path to a file/, `${k}=${v}`);
+    }
+    assert.equal((await h.host_run({ command: "true", env: { TZ: "Europe/Paris", LANG: "en_US.UTF-8" } })).exitCode, 0);
+    for (const ch of ["\u202e", "\u200b", "\u0007", "\u2066", "\ufeff", "\u2028", "\u2029", "\u0085"]) {
+      await assert.rejects(h.host_run({ command: `echo a${ch}b` }), /invisible or control/, JSON.stringify(ch));
+    }
+  } finally {
+    for (const [k, v] of [["OPENAI_API_KEY", saved.a], ["SUPABASE_ANON_KEY", saved.b]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    await fs.rm(ws, { recursive: true, force: true });
   }
 });
 

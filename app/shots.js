@@ -100,6 +100,9 @@ const OVERLAY = [
   ["overlay-question", "Morse asks a question with choices", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
   ["overlay-question-text", "Morse asks a question you answer in words", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q2", question: "What should search look at besides the text on a board?" }]); }],
   ["overlay-permission-feature", "A feature asks for what it needs: saved data, a site, a key", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p1", permission: { kind: "feature", feature: "Board archive", storage: "Up to 500 MB for your boards.", hosts: ["api.openai.com"], secrets: ["OpenAI API key"] } }]); }],
+  ["overlay-permission-command", "Morse asks before it runs a command: the exact command, where, and what it sets", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h1", permission: { kind: "host", action: "run", command: "ffmpeg -i board.mp4 -vf scale=1280:-2 board-small.mp4", cwd: "~/Movies", env: ["NO_COLOR=1"] } }]); }],
+  ["overlay-permission-file", "Morse asks before it changes a file outside its own folder", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h2", permission: { kind: "host", action: "write", path: "~/Documents/boards/index.md" } }]); }],
+  ["overlay-permission-local", "A feature that runs a program and uses a folder says so first", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p3", permission: { kind: "feature", feature: "Video export", commands: ["ffmpeg"], paths: ["~/Movies"], packages: true } }]); }],
   ["overlay-permission-saved-key", "A feature asks for a key you saved: no field for it, only for the one you haven't", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p3", permission: { kind: "feature", feature: "Read aloud", hosts: ["api.elevenlabs.io"], secrets: ["elevenlabs_api_key", "deepl_key"], saved: ["elevenlabs_api_key"], labels: { elevenlabs_api_key: "ElevenLabs key", deepl_key: "DeepL key" } } }]); }],
   ["overlay-permission-reopen", "Morse asks to reopen the app once", async (o) => { await open(o); await events(o, [WORKING[0], { type: "permission", id: "p2", permission: { kind: "relaunch" } }]); }],
   ["overlay-preview", "The new feature to try: Keep, Change, Undo, and its parts", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); }],
@@ -116,11 +119,17 @@ const OVERLAY = [
   ["overlay-mods-empty", "No features in this app yet", async (o) => { await open(o, { mods: [] }); await click(o.win, "Features in Excalidraw"); }],
   ["overlay-add-credits", "Credits are low: the label at the composer's foot becomes Add credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 4.2, spent: 95.8 } } }); }],
   ["overlay-sign-in-for-credits", "Signed out of accounts that are set up: no balance, a way to sign in for the free credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); }],
+  ["overlay-sign-in", "Sign in right in the overlay: from Sign in for free credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); await click(o.win, "Sign in for free credits"); await sleep(400); }],
+  ["overlay-sign-in-code", "Sign in in the overlay: the code was sent", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); await click(o.win, "Sign in for free credits"); await sleep(400); await fill(o.win, "Email", "ada@example.com"); await click(o.win, "Send code"); }],
+  ["overlay-signed-out", "A request that needs an account: Sign in, not Try again", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); await events(o, [WORKING[0], { type: "error", code: "signed_out", message: "Sign in to your Morse account to use Morse's models." }]); }],
   ["overlay-out-of-credits", "The run stopped for want of credits: Add credits, not Try again", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 0 } } }); await events(o, [...WORKING.slice(0, 2), { type: "error", code: "out_of_credits", message: "You're out of credits. Add credits in Morse's settings to keep going." }]); }],
 ];
 
 const WINDOW = [
-  ["window-welcome", "First run: how Morse works, start at login", async (w) => { await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); }],
+  ["window-welcome", "First run, step 1: sign in with your email (or Not now)", async (w) => { accountNow = SIGNED_OUT; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); }],
+  ["window-welcome-google", "First run with Google and GitHub switched on: their buttons first, then email", async (w) => { accountNow = { ...SIGNED_OUT, account: { ...SIGNED_OUT.account, providers: ["google", "github"] } }; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); }],
+  ["window-welcome-code", "First run, step 1: the code was sent; the 6th digit signs in", async (w) => { accountNow = SIGNED_OUT; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); await fill(w, "Email", "ada@example.com"); await click(w, "Send code"); }],
+  ["window-welcome-ready", "First run, step 2: how Morse works, start at login", async (w) => { accountNow = SIGNED_IN; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); }],
   ["window-backend", "Features: the server, running, and every feature it runs", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); }],
   ["window-backend-remove", "Removing a feature asks first", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); await click(w, "More for Scheduled messages"); await sleep(300); await click(w, "Remove", "[role=menuitem]"); }],
   ["window-backend-off", "The server is off: features wait", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: false }, features: FEATURES.slice(0, 2) }); }],
@@ -228,7 +237,15 @@ async function accountPage(w, view) {
 }
 // Type into a field named `name`, as a person would.
 async function fill(win, name, text) {
-  const ok = await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('[aria-label=${JSON.stringify(name)}]'); if (!el) return false; el.focus(); return true; })()`);
+  // By its aria-label, or by the label that names it (a kit Field). A screen
+  // can take a moment to swap in: look for up to 3 seconds.
+  const find = () => win.webContents.executeJavaScript(`(() => {
+    const want = ${JSON.stringify(name)};
+    const label = [...document.querySelectorAll("label")].find((l) => l.textContent.trim() === want);
+    const el = document.querySelector('[aria-label=' + JSON.stringify(want) + ']') || (label?.htmlFor && document.getElementById(label.htmlFor));
+    if (!el) return false; el.focus(); return true; })()`);
+  let ok = await find();
+  for (let i = 0; !ok && i < 15; i++) { await sleep(200); ok = await find(); }
   if (!ok) throw new Error(`no field named "${name}"`);
   await type(win, text);
 }
@@ -242,7 +259,9 @@ async function key(win, keyCode) {
 async function click(win, name, selector = "button,[role=menuitem],[role=radio]") {
   const ok = await win.webContents.executeJavaScript(`(() => {
     const want = ${JSON.stringify(name)};
-    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => (b.getAttribute("aria-label") || b.textContent || "").trim() === want);
+    // A button's words, without its key hint (kbd).
+    const words = (b) => { const c = b.cloneNode(true); c.querySelectorAll("kbd,[data-slot=kbd]").forEach((k) => k.remove()); return c.textContent || ""; };
+    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => (b.getAttribute("aria-label") || words(b)).trim() === want);
     if (!el) return false; el.click(); return true; })()`);
   if (!ok) throw new Error(`no control named "${name}"`);
   await sleep(500);

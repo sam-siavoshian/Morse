@@ -57,6 +57,10 @@ export interface Permission {
   /** A Morse Backend feature asking for what it needs (kind "feature"). */
   feature?: string;
   hosts?: string[];
+  /** A feature's local commands, folders and npm packages (kind "feature"). */
+  commands?: string[];
+  paths?: string[];
+  packages?: boolean;
   secrets?: string[];
   /** The keys it asks for that are saved already (the Morse window's Keys): used without typing them. */
   saved?: string[];
@@ -65,17 +69,29 @@ export interface Permission {
   /** It asks to hear the app's sound while it is on: the words to show ("Hear Spotify's sound while this feature is on"). */
   hear?: { app?: string; words?: string };
   storage?: string | boolean;
+  /** Morse wants to run a command, or read or change a file outside its own folder (kind "host"). */
+  action?: "run" | "read" | "write" | "clipboard" | "window";
+  command?: string;
+  cwd?: string;
+  path?: string;
+  /** The variables it sets for the command, as NAME=value. */
+  env?: string[];
   message?: string;
   name?: string;
   /** relaunch: a change kept from this session reopens the app the same way each time it starts. */
   again?: boolean;
 }
 export interface Preview { title: string; summary?: string; parts: ModPart[] }
-/** code: "out_of_credits" when the run stopped for want of credits (the card then offers to add some). */
-export interface Failure { message: string; hint?: string; details?: string; code?: "out_of_credits" }
+/**
+ * code: "out_of_credits" when the run stopped for want of credits (the card
+ * then offers to add some); "signed_out" when it needs a Morse account (the
+ * card offers to sign in).
+ */
+export interface Failure { message: string; hint?: string; details?: string; code?: "out_of_credits" | "signed_out" }
 
 /** "pick": which app Morse works on (opened from the dock, the Start menu or a second launch, or from the app's name in the header). */
-export type Screen = "closed" | "pick" | "bar" | "working" | "question" | "permission" | "preview" | "error" | "mods";
+/** "signin": sign in to a Morse account, in the overlay (from the bar's "Sign in for free credits", or a run that needs it). */
+export type Screen = "closed" | "pick" | "signin" | "bar" | "working" | "question" | "permission" | "preview" | "error" | "mods";
 
 export interface State {
   screen: Screen;
@@ -118,6 +134,7 @@ export type AgentEvent = { type: string; [k: string]: any };
 export type Action =
   | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean }
   | { type: "pick" }
+  | { type: "signin" }
   | { type: "event"; event: AgentEvent; now?: number }
   | { type: "submit"; text: string; now?: number }
   | { type: "answered" }
@@ -187,6 +204,9 @@ export function reduce(s: State, a: Action): State {
       return { ...s, screen: "bar", changing: s.preview };
     case "back":
       return { ...s, screen: "bar" };
+    case "signin":
+      // Between runs only, like picking another app.
+      return s.screen === "bar" || s.screen === "error" || s.screen === "mods" ? { ...s, screen: "signin" } : s;
     case "pick":
       // Another app: only between runs (a run, a question or a live change belongs to this app).
       return s.screen === "bar" || s.screen === "error" || s.screen === "mods" ? { ...s, screen: "pick" } : s;
@@ -239,7 +259,7 @@ export function reduce(s: State, a: Action): State {
             : { ...s, screen: "bar", changing: null, busy: null, notice: nothingAdded(e.summary) };
         }
         case "error":
-          return { ...s, screen: "error", busy: null, error: { message: String(e.message || ""), hint: e.hint, details: e.details, ...(e.code === "out_of_credits" && { code: "out_of_credits" as const }) } };
+          return { ...s, screen: "error", busy: null, error: { message: String(e.message || ""), hint: e.hint, details: e.details, ...((e.code === "out_of_credits" || e.code === "signed_out") && { code: e.code as Failure["code"] }) } };
         case "cancelled":
           return { ...s, screen: "bar", busy: null, preview: null, changing: null, notice: { text: "Stopped. Nothing changed.", tone: "neutral" } };
         case "reverted":

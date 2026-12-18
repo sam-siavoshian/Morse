@@ -189,3 +189,62 @@ test("keys: a record from before instance ids is never sent the token; a pid tha
     assert.ok(seen.every((a) => a === null), "the token never went to it");
   } finally { other.kill(); fake.close(); }
 });
+
+// A server left running by an older Morse is replaced, not reused: it would
+// run old code without the newer checks.
+test("a running server with older code is replaced, not reused", async () => {
+  const a = await mgr.ensureRunning({ mode: "process" });
+  const health = async (s) => (await fetch(`${s.url}/health`, { headers: { authorization: `Bearer ${s.token}` } })).json();
+  assert.equal((await health(a)).build, mgr.sourceHash(), "the server says which code it runs");
+  const same = await mgr.ensureRunning();
+  assert.equal(same.pid, a.pid, "the same code: reused");
+  const real = mgr.sourceHash();
+  mgr.setSourceHashForTests("newer000code");
+  try {
+    const b = await mgr.ensureRunning();
+    assert.notEqual(b.pid, a.pid, "older code: a new server");
+    assert.equal((await health(b)).build, "newer000code");
+  } finally {
+    mgr.setSourceHashForTests(real);
+    await mgr.stop();
+  }
+});
+
+// The person's OK reaches the real server: a feature's commands go from the
+// grants file to the backend child with the keys, and nothing beyond them deploys.
+test("grants: what the person allowed reaches the real server, and nothing beyond it deploys", async () => {
+  const { grants } = await import("../../src/keys/index.js");
+  await mgr.ensureRunning({ mode: "process" });
+  const feature = (commands) => ({ files: {
+    "feature.json": JSON.stringify({ id: "tool-feat", routes: [{ method: "GET", path: "/" }], permissions: { capabilities: ["host_exec"], commands } }),
+    "handler.js": "export default async function (q, r) { r.json({ ok: true }); }",
+  } });
+  await assert.rejects(mgr.deployFeature(feature(["ffmpeg"])), /hasn't allowed this feature to run ffmpeg/);
+  await grants.add("tool-feat", { commands: ["ffmpeg"] });
+  assert.equal((await mgr.refreshKeys()).sent, true);
+  assert.equal((await mgr.deployFeature(feature(["ffmpeg"]))).ok, true);
+  await assert.rejects(mgr.deployFeature(feature(["ffmpeg", "sh"])), /run sh/);
+  await grants.dropFeature("tool-feat");
+  await mgr.refreshKeys();
+  await assert.rejects(mgr.deployFeature(feature(["ffmpeg"])), /hasn't allowed/);
+});
+
+// Upgrading: a feature already deployed and using its sites keeps them (once),
+// instead of losing its network with nothing asking the person again.
+test("features already deployed before sites were granted keep their sites, once", async () => {
+  const { grants } = await import("../../src/keys/index.js");
+  const { paths } = await import("../../src/shared/paths.js");
+  await mgr.stop();
+  const dir = path.join(paths.backendFeatures, "old-feat");
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "feature.json"), JSON.stringify({ id: "old-feat", routes: [{ method: "GET", path: "/" }], permissions: { hosts: ["api.example.com"] } }));
+  await fs.writeFile(path.join(dir, "handler.js"), "export default async function (q, r) { r.json({ ok: true }); }");
+  await fs.rm(path.join(paths.backend, "hosts-granted-v1"), { force: true });
+  await mgr.ensureRunning({ mode: "process" });
+  assert.deepEqual((await grants.all())["old-feat"]?.hosts, ["api.example.com"], "kept the sites it already used");
+  await fs.access(path.join(paths.backend, "hosts-granted-v1"));
+  // Once: a feature that turns up later isn't given its sites this way.
+  await grants.dropFeature("old-feat");
+  await mgr.refreshKeys();
+  assert.equal((await grants.all())["old-feat"], undefined, "not again");
+});

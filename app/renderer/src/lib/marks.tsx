@@ -10,13 +10,17 @@ import type { ReactNode } from "react";
 import docker from "../assets/brands/docker.svg?inline";
 import openai from "../assets/brands/openai.svg?inline";
 import zai from "../assets/brands/zai.svg?inline";
+import google from "../assets/brands/google.svg?inline";
+import github from "../assets/brands/github.svg?inline";
 
-export type BrandName = "openai" | "docker" | "zai";
+export type BrandName = "openai" | "docker" | "zai" | "google" | "github";
 
 const MARKS: Record<BrandName, { src: string; invertInDark: boolean }> = {
   openai: { src: openai, invertInDark: true },
   docker: { src: docker, invertInDark: false },
   zai: { src: zai, invertInDark: false },
+  google: { src: google, invertInDark: false },
+  github: { src: github, invertInDark: true },
 };
 
 /** A product's own mark, at an icon's size. */

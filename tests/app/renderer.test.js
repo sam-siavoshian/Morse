@@ -92,9 +92,9 @@ test("the placeholder's ideas: the app's own first, typed, held, deleted, round 
   const fixed = () => 0.5;
   const ghostty = ideasFor("Ghostty", fixed);
   assert.ok(ghostty.some((i) => /command fails/.test(i)), "a terminal gets terminal ideas");
-  assert.ok(ghostty.indexOf("Add a dark mode to this app") > ghostty.findIndex((i) => /command/.test(i)), "its own ideas come before the ones for any app");
+  assert.ok(ghostty.indexOf("Give this app an undo history it never had") > ghostty.findIndex((i) => /command/.test(i)), "its own ideas come before the ones for any app");
   assert.ok(ideasFor("Spotify", fixed).some((i) => /lyrics/.test(i)));
-  assert.ok(ideasFor("Brave Browser", fixed).some((i) => /price history/.test(i)));
+  assert.ok(ideasFor("Brave Browser", fixed).some((i) => /Fork a tab/.test(i)), "a browser gets browser ideas");
   const unknown = ideasFor("Some App", fixed);
   assert.ok(unknown.length >= 5 && unknown.every((i) => !/command fails|lyrics|tests/.test(i)), "an app Morse doesn't know gets ideas for any app");
   assert.equal(new Set(ideasFor("Microsoft Teams", fixed)).size, ideasFor("Microsoft Teams", fixed).length, "no idea twice");
@@ -352,6 +352,47 @@ test("overlay: working, a question, a permission, the live change, an error, and
     await o.p.getByLabel("Slack token").fill("xoxb-1");
     await allow.click();
     assert.deepEqual(await o.last("morse:answer"), { id: "p1", grant: true, secrets: { "Slack token": "xoxb-1" } });
+
+    // A command on this computer: shown whole, where it runs and what it sets.
+    await o.event({ type: "permission", id: "h1", permission: { kind: "host", action: "run", command: "brew install ffmpeg && ffmpeg -version", cwd: "/Users/x/Movies", env: ["HOMEBREW_NO_ANALYTICS=1"] } });
+    await o.p.getByText("Let Morse run this command?").waitFor();
+    const cmd = o.p.getByLabel("The command");
+    assert.match(await cmd.innerText(), /brew install ffmpeg && ffmpeg -version/);
+    assert.match(await cmd.innerText(), /In \/Users\/x\/Movies/);
+    assert.match(await cmd.innerText(), /HOMEBREW_NO_ANALYTICS=1/, "each variable with its value");
+    await o.p.getByRole("button", { name: "Not now" }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "h1", grant: false });
+    // Too long to fit: Allow waits until the person has scrolled to the end of it.
+    const long = Array.from({ length: 30 }, (_, i) => `echo step-${i}`).join("\n");
+    await o.event({ type: "permission", id: "h3", permission: { kind: "host", action: "run", command: long, cwd: "/tmp" } });
+    await o.p.getByText("Scroll to the end to read all of it.").waitFor();
+    const allowLong = o.p.getByRole("button", { name: /^Allow/ });
+    assert.ok(await allowLong.isDisabled(), "Allow waits while part of the command is out of sight");
+    await o.p.getByLabel("All of it: scroll to read").evaluate((el) => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); });
+    await o.p.waitForFunction(() => ![...document.querySelectorAll("button")].find((b) => /^Allow/.test(b.textContent || ""))?.disabled);
+    // A second long request replacing the first starts unread again: nothing carries over.
+    await o.event({ type: "permission", id: "h4", permission: { kind: "host", action: "run", command: long.replace(/step/g, "next"), cwd: "/tmp" } });
+    await o.p.getByText("echo next-0").waitFor();
+    assert.ok(await o.p.getByRole("button", { name: /^Allow/ }).isDisabled(), "a new request is read afresh");
+    await o.p.getByLabel("All of it: scroll to read").evaluate((el) => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); });
+    await o.p.waitForFunction(() => ![...document.querySelectorAll("button")].find((b) => /^Allow/.test(b.textContent || ""))?.disabled);
+    await allowLong.click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "h4", grant: true });
+    // A file outside Morse's folder.
+    await o.event({ type: "permission", id: "h2", permission: { kind: "host", action: "write", path: "/Users/x/notes.txt" } });
+    await o.p.getByText("Let Morse change this file?").waitFor();
+    assert.match(await o.p.getByLabel("The file").innerText(), /\/Users\/x\/notes\.txt/);
+    await o.p.getByRole("button", { name: /^Allow/ }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "h2", grant: true });
+    // A feature that runs a program and uses a folder says so on its card.
+    await o.event({ type: "permission", id: "p3", permission: { kind: "feature", feature: "Convert", commands: ["ffmpeg"], paths: ["/Users/x/Movies"], packages: true } });
+    await o.p.getByText("Allow Convert?").waitFor();
+    assert.match(await o.text(), /Run ffmpeg/);
+    assert.match(await o.text(), /Read and change files in \/Users\/x\/Movies/);
+    assert.match(await o.text(), /Download its code packages from npm/);
+    await o.p.getByRole("button", { name: /^Allow/ }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "p3", grant: true });
+
     await o.event({ type: "permission", id: "p2", permission: { kind: "relaunch", again: true } });
     // Seen for real: the agent's parallel tool calls replaced the prompt with
     // the working screen, so the person never saw it. The prompt stays.
@@ -401,6 +442,35 @@ test("the overlay's model: choosing an app, only between runs", async () => {
   assert.equal(reduce(reduce(s, { type: "pick" }), { type: "back" }).screen, "bar", "and back");
   s = reduce(s, { type: "submit", text: "Add synced lyrics", now: 0 });
   assert.equal(reduce(s, { type: "pick" }).screen, "working", "not while Morse works on this app");
+});
+
+test("the overlay's model: signing in, only between runs; a run that needs an account says so", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1", settings: {} });
+  assert.equal(reduce(s, { type: "signin" }).screen, "signin", "from the bar");
+  assert.equal(reduce(reduce(s, { type: "signin" }), { type: "back" }).screen, "bar", "and back");
+  s = reduce(s, { type: "submit", text: "Add synced lyrics", now: 0 });
+  assert.equal(reduce(s, { type: "signin" }).screen, "working", "not while Morse works");
+  s = reduce(s, { type: "event", event: { type: "error", message: "Sign in to your Morse account to use Morse's models.", code: "signed_out" } });
+  assert.equal(s.screen, "error");
+  assert.equal(s.error.code, "signed_out");
+  assert.equal(reduce(s, { type: "signin" }).screen, "signin", "from the card");
+  const other = reduce(s, { type: "event", event: { type: "error", message: "x", code: "made_up" } });
+  assert.equal(other.error?.code, undefined, "no other code gets through");
+});
+
+test("overlay: a run that needs an account offers Sign in, in place", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o);
+    await o.p.getByRole("textbox").first().fill("Add a word count");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "error", message: "Sign in to your Morse account to use Morse's models.", code: "signed_out" });
+    await o.p.getByText("Sign in to use Morse’s models.").waitFor();
+    assert.equal(await o.p.getByRole("button", { name: "Try again" }).count(), 0, "trying again won't help");
+    await o.p.getByRole("button", { name: "Sign in" }).click();
+    await o.p.getByRole("heading", { name: "Sign in to Morse" }).waitFor();
+    await o.p.getByRole("textbox", { name: "Email" }).waitFor();
+  });
 });
 
 test("overlay: opened by itself, it lists the open apps; type, then Enter, works on that one", async (t) => {
@@ -490,6 +560,12 @@ test("the Morse window: first run, the Morse Backend and its features, settings"
   await withPage(t, "settings", async (o) => {
     assert.ok((await o.sent()).some(([c]) => c === "settings:ready"));
     await o.emit("settings:state", { ...SETTINGS, loginSet: false });
+    // First run, signed out of accounts that are set up: sign in first (or not now).
+    await o.p.waitForFunction(() => window.__sent.some(([c, p]) => c === "account:action" && p?.action === "status"));
+    await o.emit("account:state", { account: { configured: true, signedIn: false }, offers: null });
+    await o.p.getByText("Sign in to Morse").waitFor();
+    assert.ok(await o.p.getByRole("button", { name: /^Send code/ }).isDisabled());
+    await o.p.getByRole("button", { name: "Not now" }).click();
     await o.p.getByText("Morse is ready").waitFor();
     await o.p.getByRole("switch", { name: "Start Morse when you sign in" }).click();
     assert.deepEqual(await o.last("settings:set"), { startAtLogin: true });
@@ -726,20 +802,30 @@ test("the Morse window's account: sign in with a code, then credits, packs, plan
     assert.deepEqual(await o.last("account:action"), { action: "status" });
     await o.emit("account:state", { account: { configured: true, signedIn: false, balance: 87.4 }, offers: OFFERS });
     await o.p.getByText("New accounts start with free credits", { exact: false }).waitFor();
+    await o.p.getByRole("heading", { name: "Sign in" }).waitFor();
     // Signed out, this computer's credits can't run Morse's models: no balance that looks spendable.
     assert.equal(await o.p.getByText("Credits on this computer").count(), 0);
     assert.doesNotMatch(await o.text(), /87 credits/);
-    assert.ok(await o.p.getByRole("button", { name: "Send code" }).isDisabled());
+    assert.ok(await o.p.getByRole("button", { name: /^Send code/ }).isDisabled());
     await o.p.getByRole("textbox", { name: "Email" }).fill("ada@example.com");
     await o.p.keyboard.press("Enter");
     assert.deepEqual(await o.last("account:action"), { action: "sendCode", email: "ada@example.com" });
-    await o.p.getByText("Code sent. Check your email.").waitFor();
-    // A wrong code says so, in place.
+    await o.p.getByText("Sent to ada@example.com. Check your email.").waitFor();
+    // The server sends one code a minute: the resend waits, and says how long.
+    assert.ok(await o.p.getByRole("button", { name: /Send a new code in \d+s/ }).isDisabled());
+    // A wrong code says so, in place. The 6th digit signs in by itself (a pasted code needs no
+    // press); anything but digits is dropped.
     await o.p.evaluate(() => { const inv = window.morse.invoke; window.morse.invoke = (c, p) => (p?.action === "verify" ? (window.__sent.push([c, p]), Promise.resolve({ error: "That code didn’t work. Check it, or send a new one." })) : inv(c, p)); });
-    await o.p.getByRole("textbox", { name: "Code" }).fill("123456");
-    await o.p.getByRole("button", { name: "Sign in" }).click();
-    assert.deepEqual(await o.last("account:action"), { action: "verify", email: "ada@example.com", code: "123456" });
+    const verifies = async () => (await o.sent()).filter(([c, p]) => c === "account:action" && p?.action === "verify").length;
+    await o.p.getByRole("textbox", { name: "Code" }).fill("123 45");
+    assert.equal(await verifies(), 0, "5 digits: not yet");
+    await o.p.getByRole("textbox", { name: "Code" }).fill("123 456");
     await o.p.getByText("That code didn’t work.", { exact: false }).waitFor();
+    assert.deepEqual(await o.last("account:action"), { action: "verify", email: "ada@example.com", code: "123456" });
+    assert.equal(await verifies(), 1, "sent once");
+    // Another email: back to the first step.
+    await o.p.getByRole("button", { name: "Use another email" }).click();
+    await o.p.getByRole("textbox", { name: "Email" }).waitFor();
 
     await o.emit("account:state", { account: { configured: true, signedIn: true, email: "ada@example.com", balance: 46 }, offers: OFFERS });
     await o.p.getByText("46 credits left").waitFor();
@@ -774,6 +860,36 @@ test("the Morse window's account: sign in with a code, then credits, packs, plan
     await o.emit("account:state", { account: { configured: true, signedIn: false, balance: 12 }, offers: OFFERS });
     await o.p.getByText("New accounts start with free credits", { exact: false }).waitFor();
     assert.equal(await o.p.getByText("Credits on this computer").count(), 0);
+  });
+});
+
+test("sign in with Google: shown only when the server has it on; waits on the browser, with Cancel", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await o.p.getByRole("radio", { name: "Account" }).click();
+    await o.emit("account:state", { account: { configured: true, signedIn: false, providers: [] }, offers: OFFERS });
+    await o.p.getByRole("textbox", { name: "Email" }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /Continue with/ }).count(), 0, "none on the server: email only");
+
+    // The browser step never ends by itself here: the page waits, and Cancel asks the shell to stop.
+    await o.p.evaluate(() => { window.__answers = { "account:action": (p) => (p.action === "provider" ? new Promise((resolve) => { window.__finish = resolve; }) : {}) }; });
+    await o.emit("account:state", { account: { configured: true, signedIn: false, providers: ["google", "github", "myspace"] }, offers: OFFERS });
+    await o.p.getByRole("button", { name: "Continue with Google" }).waitFor();
+    await o.p.getByRole("button", { name: "Continue with GitHub" }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /myspace/i }).count(), 0, "only providers Morse knows");
+    await o.p.getByRole("button", { name: "Continue with Google" }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "provider", provider: "google" });
+    await o.p.getByText("Finish signing in with Google in your browser.").waitFor();
+    await o.p.getByRole("button", { name: "Cancel" }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "providerCancel" });
+    // The shell answers the wait with the cancel: back to the choices, no error shown.
+    await o.p.evaluate(() => window.__finish({ error: "Sign-in cancelled." }));
+    await o.p.getByRole("button", { name: "Continue with Google" }).waitFor();
+    assert.doesNotMatch(await o.text(), /cancelled/i);
+    // A real failure says so.
+    await o.p.getByRole("button", { name: "Continue with GitHub" }).click();
+    await o.p.evaluate(() => window.__finish({ error: "The sign-in didn’t go through. Try again." }));
+    await o.p.getByText("The sign-in didn’t go through. Try again.").waitFor();
   });
 });
 
@@ -868,7 +984,14 @@ test("overlay: out of credits offers Add credits (the Account page); signed out,
     await signIn.waitFor();
     assert.doesNotMatch(await o.text(), /250 credits/, "no balance that can't be spent");
     await signIn.click();
-    assert.deepEqual(await o.last("morse:settings"), { page: "account" });
+    // Signs in right in the overlay, no trip to the Morse window.
+    await o.p.getByRole("heading", { name: "Sign in to Morse" }).waitFor();
+    await o.p.getByRole("textbox", { name: "Email" }).fill("ada@example.com");
+    await o.p.getByRole("button", { name: /^Send code/ }).click();
+    assert.deepEqual(await o.last("account:action"), { action: "sendCode", email: "ada@example.com" });
+    await o.p.getByRole("textbox", { name: "Code" }).fill("654321");
+    await o.p.getByRole("heading", { name: "Sign in to Morse" }).waitFor({ state: "detached" });
+    assert.deepEqual(await o.last("account:action"), { action: "verify", email: "ada@example.com", code: "654321" });
 
     await o.p.getByRole("textbox").fill("Add a word count");
     await o.p.keyboard.press("Enter");

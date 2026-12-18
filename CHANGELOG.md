@@ -12,6 +12,30 @@ version number with the date when you cut a release.
 - Morse now supports interactive web overlays over any window (with keyboard input and backend access), multi-app and system-wide mods, Firefox and worker/network rules, pure C-ABI WebView and JVM bridges, safe APFS shadow clones for hardened Mac apps, live macOS/Windows/Linux sound EQ/pitch/MIDI helpers, and backend WebSockets, local commands, folders, and packages.
 - Morse now tries every write instead of stopping early on hardened Mac apps, system web views (Tauri, WebView2, WKWebView, WebKitGTK), JVM/Qt/ObjC/Dart/CLR runtimes, playback sound filters, virtual MIDI and microphone devices, Apple Events/COM scripting, document imports, unnamed controls, or host commands and files.
 - Morse tries the request you make. It stops when a tool is missing, the input is wrong, or the page is a password or payment page.
+- **Bigger ideas in the empty box.** The ideas Morse types while it waits,
+  here and on the website, now change what the app itself can do: rewind a
+  page, fork a tab, make a web app work offline, put back the files a command
+  changed. No more things any extension already does.
+- **Morse asks before it runs a command or touches your files.** Before it
+  runs a command on your computer, or reads or changes a file outside its own
+  folder, Morse shows you the exact command or file and waits for your OK.
+  It never reads your keys and sign-ins (like `~/.ssh` and your keychain), even
+  with an OK, and commands don't get Morse's own keys. A feature that runs a
+  program, uses a folder or downloads code packages says so on its card first,
+  and can't do more than you allowed, even if it changes later. Packages come
+  from the npm registry by version only.
+- **Morse asks before it acts outside the app.** Before a feature runs a
+  command in a terminal or types into one, reads what you copied, reads
+  another app's window or changes a second app, Morse shows you exactly what
+  and waits for your OK. A shortcut a feature adds needs Cmd, Ctrl or Alt.
+  A shared feature that does any of this can't be imported: ask Morse to build
+  it, so you see each step first. A feature's helpers and commands get only
+  what you allowed, with none of Morse's keys, also when the server runs in
+  Docker.
+- **Features stay in their box.** A feature's code can no longer reach past
+  Morse's limits through Node's module loader, read the server's settings or
+  other files through `process`, or open other databases from its own. The
+  server's container now runs Node 24 with npm 12.
 
 ### Getting Morse
 
@@ -332,6 +356,19 @@ version number with the date when you cut a release.
 
 ### The app
 
+- **Sign in when you first open Morse.** The first screen asks for your
+  email and sends a 6-digit code. Type or paste it and you're in, with free
+  credits for Morse's models. "Not now" skips it. The Account page uses the
+  same two steps, and "Send a new code" comes back after a minute.
+- **Continue with Google or GitHub.** Next to the email code, once they're
+  switched on: your browser opens, you pick your account there, and Morse
+  signs you in when you're back. Cancel stops waiting.
+- **Sign in without leaving the app you're in.** "Sign in for free credits"
+  under the request box, or a request that needs an account, now opens the
+  sign-in right in Morse instead of the Morse window. Once you're in, your
+  balance shows and you can send the request again.
+- **Plain words while buying is closed.** Until payments open, "Buy credits"
+  says so and that your free credits work now.
 - **Opening Morse opens Morse.** Open it from the Dock, the Start menu, the
   app list or the install command, and it shows the apps you have open: type
   a name or press one to start. Before, it only sat in the menu bar or the

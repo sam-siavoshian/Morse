@@ -39,7 +39,13 @@ export function validateSystemPart(part) {
   }
   if (part.trigger === "hotkey" && (typeof part.accelerator !== "string" || !part.accelerator.trim())) {
     errors.push("hotkey trigger requires non-empty string `accelerator` (e.g. 'Cmd+Shift+K')");
+  } else if (part.trigger === "hotkey") {
+    // A shortcut, never a plain key: a hotkey on "Enter" or "A" alone would
+    // swallow (or watch) ordinary typing in every app.
+    const { modifiers, key } = parseAccelerator(part.accelerator);
+    if (!key || !modifiers.some((m) => m === "meta" || m === "ctrl" || m === "alt")) errors.push("hotkey accelerator needs Cmd, Ctrl or Alt with its key (e.g. 'Cmd+Shift+K')");
   }
+  if (part.keyCode != null || part.modMask != null) errors.push("hotkey takes `accelerator` only, not raw keyCode or modMask");
   return { ok: errors.length === 0, errors };
 }
 
@@ -179,7 +185,15 @@ export async function attach(target = null, opts = {}) {
       return true;
     }
     if (platform === "win32") {
-      await run("powershell", ["-NoProfile", "-Command", `Set-Clipboard -Value ${JSON.stringify(val)}`]);
+      // The text goes in on stdin, read as UTF-8, never inside the script:
+      // PowerShell expands $(...) and backticks in a double-quoted string.
+      const ps = "$r = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false)); Set-Clipboard -Value $r.ReadToEnd()";
+      await new Promise((resolve, reject) => {
+        const p = start("powershell", ["-NoProfile", "-NonInteractive", "-Command", ps], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+        p.on("error", reject);
+        p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`Set-Clipboard exited with ${code}`))));
+        p.stdin.end(val, "utf8");
+      });
       return true;
     }
     await new Promise((resolve, reject) => {
@@ -272,8 +286,7 @@ export async function attach(target = null, opts = {}) {
       if (part.trigger === "hotkey") {
         const parsed = parseAccelerator(part.accelerator);
         const nativeKey = acceleratorToNative(part.accelerator, platform);
-        const keyCode = part.keyCode != null ? part.keyCode : nativeKey.keyCode;
-        const modMask = part.modMask != null ? part.modMask : nativeKey.modMask;
+        const { keyCode, modMask } = nativeKey;
         const w = bin
           ? spawnWatcher(["--hotkey", String(keyCode), String(modMask)], "hotkey")
           : { stop: () => {} };

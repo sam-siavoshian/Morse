@@ -3,6 +3,7 @@
 // anything is loaded. validateManifest never throws; it returns
 // { ok, manifest, errors, permissions } so a caller can show what a feature
 // asks for before it takes effect.
+import path from "node:path";
 
 export const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SECRET_RE = /^[a-z0-9_.-]{1,128}$/; // compared lowercased
@@ -127,26 +128,36 @@ export function validateManifest(raw) {
   for (const c of Array.isArray(perm.capabilities) ? perm.capabilities : []) {
     if (CAPABILITIES.has(c)) capabilities.push(c); else errors.push(`permissions.capabilities: "${c}" is not a known capability`);
   }
+  // At most 32 each: every one is shown to the person on the approval card.
+  if (Array.isArray(perm.commands) && perm.commands.length > 32) errors.push("permissions.commands: at most 32");
+  if (Array.isArray(perm.paths) && perm.paths.length > 32) errors.push("permissions.paths: at most 32");
   for (const cmd of Array.isArray(perm.commands) ? perm.commands : []) {
     const s = typeof cmd === "string" ? cmd.trim() : "";
-    if (s === "*" || /^[A-Za-z0-9._+-]{1,64}$/.test(s)) commands.push(s);
-    else errors.push(`permissions.commands: "${cmd}" must be a bare command name or "*"`);
+    // Named one by one, never "*": the person sees and allows each (the approval card).
+    if (/^[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,63}$/.test(s)) commands.push(s);
+    else errors.push(`permissions.commands: "${cmd}" must be a bare command name, like "ffmpeg"`);
   }
   for (const p of Array.isArray(perm.paths) ? perm.paths : []) {
     const s = typeof p === "string" ? p.trim() : "";
-    if (s && !s.includes("\0") && (s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s))) paths.push(s);
-    else errors.push(`permissions.paths: "${p}" must be an absolute directory path`);
+    // Written as it is (no "..", "//" or trailing "/"), short, and plain: the
+    // person reads it on the card and allows exactly that folder.
+    const resolved = /^[A-Za-z]:[\\/]/.test(s) ? path.win32.resolve(s) : path.posix.resolve(s);
+    if (s && s.length <= 512 && resolved === s && !/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/.test(s)) paths.push(s);
+    else errors.push(`permissions.paths: "${p}" must be an absolute folder path written plainly (no "..", "//" or "/" at the end), at most 512 characters`);
   }
 
   // daemons: persistent local compute helpers (require capability "daemon").
   const daemons = [];
   if (m.daemons != null && !Array.isArray(m.daemons)) errors.push("daemons must be an array");
-  for (const [i, d] of (Array.isArray(m.daemons) ? m.daemons : []).entries()) {
+  if (Array.isArray(m.daemons) && m.daemons.length > 8) errors.push("daemons: at most 8");
+  for (const [i, d] of (Array.isArray(m.daemons) ? m.daemons.slice(0, 8) : []).entries()) {
     const dName = typeof d?.name === "string" ? d.name.trim() : "";
     const dCmd = typeof d?.command === "string" ? d.command.trim() : "";
     if (!ID_RE.test(dName)) { errors.push(`daemons[${i}].name must match [a-z0-9][a-z0-9_-]{0,63}`); continue; }
     if (!/^[A-Za-z0-9._+-]{1,64}$/.test(dCmd)) { errors.push(`daemons[${i}].command must be a bare executable name`); continue; }
     if (!capabilities.includes("daemon")) { errors.push('daemons requires "daemon" in permissions.capabilities'); continue; }
+    if (d?.args != null && (!Array.isArray(d.args) || d.args.length > 64 || d.args.some((x) => typeof x !== "string" || x.length > 1024))) { errors.push(`daemons[${i}].args must be at most 64 strings`); continue; }
+    if (daemons.some((x) => x.name === dName)) { errors.push(`daemons[${i}].name "${dName}" is used twice`); continue; }
     const healthUrl = d?.healthUrl != null ? String(d.healthUrl).trim() : null;
     if (healthUrl && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(healthUrl)) {
       errors.push(`daemons[${i}].healthUrl must be a loopback URL`);

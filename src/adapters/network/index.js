@@ -4,6 +4,7 @@
 //   with strict safety pass-through for protected domains and clean revert.
 
 import { EventEmitter } from "node:events";
+import crypto from "node:crypto";
 import { createNetworkProxy } from "./proxy.js";
 import { ensureLocalCa } from "./ca.js";
 import { enableOsProxy } from "./os-proxy.js";
@@ -31,7 +32,8 @@ export async function attach(target = null, opts = {}) {
   const proxy = await createNetworkProxy({
     host: opts.host || "127.0.0.1",
     port: opts.port || 0,
-    backendEndpoint: opts.backendEndpoint || null,
+    // Only Morse's own clients may use it; the OS proxy setting can't send a password.
+    token: opts.osProxy ? null : (opts.token || crypto.randomBytes(18).toString("hex")),
     ca,
     mitm: opts.mitm ?? !!ca,
     upstreamTls: opts.upstreamTls || {},

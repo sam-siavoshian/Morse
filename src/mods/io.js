@@ -10,6 +10,7 @@ import { stripState } from "./safe-start.js";
 import { migrateMod, isV1 } from "./migrate.js";
 
 export const ENVELOPE = "morse.mod";
+const OUTSIDE_KINDS = new Set(["pty", "system", "network", "video", "gpu"]);
 export const EXPORT_EXT = ".morse.json";
 
 // A JSON string ready to write to <title>.morse.json.
@@ -42,6 +43,13 @@ export function importMod(input, { reId = true } = {}) {
   const v = validateMod(mod);
   if (!v.ok) return { ok: false, error: `invalid mod: ${[...v.errors, ...v.partErrors.map(p => `part ${p.index}: ${p.errors.join(", ")}`)].join("; ")}` };
 
+  // Parts that act outside the app (run commands, type into terminals, watch
+  // the clipboard, the screen or the network) are asked about when Morse builds
+  // them, which an imported file skips: those are built here, never imported.
+  const outside = (mod.parts || []).filter((p) => OUTSIDE_KINDS.has(p?.kind)).map((p) => p.kind);
+  if (outside.length || mod.scope === "system" || mod.targets != null) {
+    return { ok: false, error: `this shared feature ${outside.length ? `uses ${[...new Set(outside)].join(", ")} parts` : "works outside one app"}, which can't be imported. Ask Morse to build it instead, so you see what it does first.` };
+  }
   const clean = stripState(mod);
   if (reId) clean.id = newId();
   // A shared feature is someone else's code that runs inside the app. It
