@@ -54,6 +54,7 @@ export function validatePtyPart(part) {
   }
   if (part.cwd != null && (typeof part.cwd !== "string" || part.cwd.length > 512 || !PLAIN_LINE.test(part.cwd))) errors.push("pty.cwd must be a plain folder path");
   if (part.pane != null && (typeof part.pane !== "string" || part.pane.length > 100 || !PLAIN_LINE.test(part.pane))) errors.push("pty.pane must be a short plain name");
+  if (part.pane != null && part.mode === "iterm2") errors.push("pty.pane isn't supported for iterm2: it uses the iTerm2 window in front");
   if (part.match != null) {
     if (typeof part.match !== "string" || part.match.length > PTY_LIMITS.match) errors.push(`pty.match must be a regex pattern string of at most ${PTY_LIMITS.match} characters`);
     else if (part.flags != null && (typeof part.flags !== "string" || !/^[gimsuy]{0,6}$/.test(part.flags))) errors.push("pty.flags must be regex flags (g, i, m, s, u, y)");
@@ -81,7 +82,7 @@ export function ptyAsk(part) {
   if (!part || typeof part !== "object") return null;
   const quote = (a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`);
   if (["tmux", "kitty", "iterm2"].includes(part.mode)) {
-    return typeof part.input === "string" ? { command: part.input, cwd: `your open ${part.mode} terminal${part.pane ? ` (${part.pane})` : ""}` } : null;
+    return typeof part.input === "string" ? { command: part.input, cwd: terminalWords(part) } : null;
   }
   if (!part.command) return null;
   const line = [part.command, ...(Array.isArray(part.args) ? part.args : [])].map(String).map(quote).join(" ");
@@ -95,7 +96,14 @@ export function ptyAsk(part) {
 /** The open terminal a part reads (tmux, kitty, iTerm2 with a match to watch for), in words for the card; null when it reads none. */
 export function ptyWatch(part) {
   if (!part || typeof part !== "object" || !["tmux", "kitty", "iterm2"].includes(part.mode) || part.match == null) return null;
-  return `Your open ${part.mode} terminal${part.pane ? ` (${part.pane})` : ""}, while this feature is on`;
+  const w = terminalWords(part);
+  return `${w[0].toUpperCase()}${w.slice(1)}, while this feature is on`;
+}
+
+// Which terminal, in words: iTerm2 has no pane choice, so it's the window in front.
+function terminalWords(part) {
+  if (part.mode === "iterm2") return "the iTerm2 window in front";
+  return `your open ${part.mode} terminal${part.pane ? ` (${part.pane})` : ""}`;
 }
 
 /** Apply registered line rewrite rules to a terminal output chunk. */
@@ -170,9 +178,8 @@ export async function sendToOpenTerminal(text, {
     return true;
   }
   if (mode === "iterm2") {
-    const escaped = val.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    const script = `tell application "iTerm2" to tell current session of current window to write text "${escaped}"`;
-    await run("osascript", ["-e", script]);
+    // The text goes in as an argument, never inside the script.
+    await run("osascript", ["-e", "on run argv", "-e", 'tell application "iTerm2" to tell current session of current window to write text (item 1 of argv)', "-e", "end run", "--", val]);
     return true;
   }
   throw new Error(`unsupported open terminal mode: ${mode}`);

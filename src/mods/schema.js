@@ -32,7 +32,7 @@ export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 import { ACTION_KINDS as UI_ACTIONS } from "../adapters/ui/ax.js";
 
 export const MOD_VERSION = 2;
-export const SYSTEM_SCOPE_KINDS = new Set(["system", "pty", "network"]);
+export const SYSTEM_SCOPE_KINDS = new Set(["system", "os", "pty", "network"]);
 export const PART_KINDS = ["web", "native", "ui", "backend", "os", "audio", "system", "pty", "network", "video", "gpu"];
 
 // The runtime "program" capability a web part may declare to let a SAVED
@@ -92,7 +92,7 @@ export function validateMod(mod) {
   if (mod.match != null && typeof mod.match !== "object") bad("mod.match must be an object");
   if (mod.scope != null && mod.scope !== "app" && mod.scope !== "system") bad('mod.scope must be "app" or "system"');
   // A system mod runs with no app, against Morse itself: only parts made for
-  // that (OS hotkeys and clipboard, terminals, the network proxy).
+  // that (OS hotkeys and clipboard, OS surfaces, terminals, the network proxy).
   if (mod.scope === "system" && Array.isArray(mod.parts)) {
     for (const [i, p] of mod.parts.entries()) if (!SYSTEM_SCOPE_KINDS.has(p?.kind)) bad(`mod.parts[${i}]: a system-wide mod can only have ${[...SYSTEM_SCOPE_KINDS].join(", ")} parts`);
   }
@@ -104,9 +104,21 @@ export function validateMod(mod) {
   }
   if (mod.routes != null) {
     if (!Array.isArray(mod.routes)) bad("mod.routes must be an array");
+    else if (mod.routes.length > 32) bad("mod.routes: at most 32");
     else mod.routes.forEach((r, i) => {
       if (!r || typeof r !== "object" || typeof r.from !== "string" || typeof r.to !== "string") {
         bad(`mod.routes[${i}] needs string from and to`);
+        return;
+      }
+      // A part a route applies is checked like any part, and is of the kind
+      // its destination runs: the card the person saw is for what really runs.
+      if (r.part != null) {
+        const dest = routeAdapter(r.to);
+        if (!r.part || typeof r.part !== "object" || r.part.kind !== dest) bad(`mod.routes[${i}].part must be a "${dest}" part, like where it goes (${r.to})`);
+        else {
+          const v = validatePart(r.part);
+          if (!v.ok) bad(`mod.routes[${i}].part: ${v.errors.join(", ")}`);
+        }
       }
     });
   }
@@ -118,6 +130,12 @@ export function validateMod(mod) {
   });
 
   return { ok: errors.length === 0 && partErrors.length === 0, errors, partErrors };
+}
+
+/** The adapter a route's `to` names: "adapter:op" or "targetKey:adapter:op". */
+export function routeAdapter(to) {
+  const p = String(to || "").split(":");
+  return p.length >= 3 ? p[1] : p[0];
 }
 
 // Validate one part by kind, delegating to the adapter validators where they

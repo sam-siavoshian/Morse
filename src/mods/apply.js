@@ -118,7 +118,9 @@ function routeModEvents(tx, mod, sessions, sessionsByTarget = {}) {
         } else if (dstOp === "act" && typeof dst.act === "function" && r.action) {
           Promise.resolve(dst.act(r.action)).catch(() => {});
         } else if (dstOp === "apply" && typeof dst.apply === "function" && r.part) {
-          Promise.resolve(dst.apply(r.part)).catch(() => {});
+          // Only a part of the destination's own kind (validateMod checks it too).
+          const adapter = String(r.to).split(":").length >= 3 ? String(r.to).split(":")[1] : String(r.to).split(":")[0];
+          if (r.part.kind === adapter) Promise.resolve(dst.apply(r.part)).catch(() => {});
         } else if (typeof dst.emit === "function") {
           dst.emit(dstOp || "event", { route: r, payload });
         }

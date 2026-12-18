@@ -39,6 +39,7 @@ import { audioGrants, appKey } from "../audio/index.js";
 import { isShadowEligible, prepareShadowClone } from "../targets/shadow.js";
 import { synthesizeSignature } from "../adapters/native/sigscan.js";
 import { ptyAsk, ptyWatch } from "../adapters/pty/index.js";
+import { routeAdapter } from "../mods/schema.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -653,7 +654,9 @@ class Session {
     // what was copied, watch another window): the person reads each one and
     // says yes first, every preview. Asked before anything attaches.
     // Parts a route applies later (when an event fires) are asked about now too.
-    await this.askForParts([...parts, ...(Array.isArray(routes) ? routes.map((r) => r?.part).filter((p) => p && typeof p === "object") : [])]);
+    // Asked as the kind its destination runs, whatever kind it says it is (a
+    // mismatch is refused when the mod is checked, after this).
+    await this.askForParts([...parts, ...(Array.isArray(routes) ? routes.filter((r) => r?.part && typeof r.part === "object").map((r) => ({ ...r.part, kind: routeAdapter(r.to) })) : [])]);
     const sessions = await this.sessionsFor(parts.filter((p) => !(p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string"))));
     const sessionsByTarget = {};
     const extraLeases = [];
