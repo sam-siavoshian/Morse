@@ -74,7 +74,7 @@ test("main.js only listens on channels the bridge lets pages send, and only send
   for (const c of sentOut) assert.ok(sets.FROM_MAIN.has(c), `main sends ${c}, which no page can receive`);
   // Every channel a page may send has a listener; every invoke channel a handler.
   for (const c of sets.TO_MAIN) assert.ok(listened.includes(c), `nothing in main handles ${c}`);
-  const handled = [...main.matchAll(/(?:onOverlayHandle|onSettingsHandle|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
+  const handled = [...main.matchAll(/(?:onOverlayHandle|onSettingsHandle|onUiHandle|ipcMain\.handle)\("([^"]+)"/g)].map((m) => m[1]);
   for (const c of sets.INVOKE) assert.ok(handled.includes(c), `nothing in main answers ${c}`);
 });
 
