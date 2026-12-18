@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.0.9 (2026-12-18)
+
 - Morse now includes a 60fps GPU pixel-capture and OCR/UI reconstruction engine (for SIP apps, Canvas/WebGL apps, iframes, and 3D games), real HTTPS TLS MITM with reversible OS proxy support (keeping banking/payment/auth hosts untouched), official .NET 6-9 (`DOTNET_STARTUP_HOOKS`) managed instrumentation, ban-safe compositor mode for 3D games plus an offline Vulkan layer, real SHM audio in the macOS virtual mic and Windows WASAPI Process Loopback, real TTY and open-terminal (`tmux`/`kitty`/`iTerm2`) hooks, true multi-app `targets` orchestration, and auto-synthesized update-safe signatures.
 - Morse now runs on seven OS and hardware layers across macOS, Windows, and Linux: system hotkeys/clipboard/window control, terminal streams, local HTTP/HTTPS proxy with safety pass-through, live window capture and virtual camera, anti-cheat-aware graphics frame hooks, 3-OS audio/virtual-mic helpers, stripped-binary signature synthesis and memory scanning, streaming backend sockets, and managed local AI daemons.
 - Morse now supports interactive web overlays over any window (with keyboard input and backend access), multi-app and system-wide mods, Firefox and worker/network rules, pure C-ABI WebView and JVM bridges, safe APFS shadow clones for hardened Mac apps, live macOS/Windows/Linux sound EQ/pitch/MIDI helpers, and backend WebSockets, local commands, folders, and packages.
