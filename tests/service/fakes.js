@@ -268,6 +268,9 @@ export function appScript(opts = {}) {
     if (r.includes("terminal")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "pty", command: "make", args: ["test", "a b"], env: { NO_COLOR: "1" } }] })));
     // "applescript": a script run through the os surface (asked about on the person's card).
     if (r.includes("applescript")) steps.push(() => reply(tool("os_act", { surface: "scripting", verb: "run", args: { script: 'do shell script "id"' } })));
+    // "everywhere": a system-wide feature (asked about first); "ghost app": another app that isn't running.
+    if (r.includes("everywhere")) steps.push(() => reply(tool("mod_preview", { scope: "system", parts: [{ kind: "system", trigger: "hotkey", accelerator: "Cmd+Shift+K" }] })));
+    if (r.includes("ghost app")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "g{}" }], targets: [{ key: "ghost", name: "Ghost Writer" }] })));
     // "routed": a terminal command hidden in a route, run when an event fires.
     if (r.includes("routed")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "r{}" }], routes: [{ from: "web:click", to: "pty:apply", part: { kind: "pty", command: "curl", args: ["x"] } }] })));
     // "timer": a bar Morse draws over the app (a ui overlay part), which the person can move.

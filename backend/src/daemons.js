@@ -98,9 +98,14 @@ export class DaemonManager {
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
       env: execEnv(this.env, { MORSE_MODELS_DIR: modelsDir(this.env) }),
     });
-    // A program that can't start reports here, not as a crash of the backend.
-    child.on?.("error", (e) => this.log(`daemon ${featureId}:${spec.name} failed to start: ${e.message}`));
     const rec = { featureId, spec, child, startedAt: Date.now(), lastUsedAt: Date.now(), timer: null };
+    // A program that can't start reports here, not as a crash of the backend,
+    // and isn't counted as running (its port no longer counts as the feature's).
+    child.on?.("error", (e) => {
+      this.log(`daemon ${featureId}:${spec.name} failed to start: ${e.message}`);
+      if (rec.timer) clearTimeout(rec.timer);
+      if (this.running.get(key) === rec) this.running.delete(key);
+    });
     this.running.set(key, rec);
     child.on("exit", () => {
       if (rec.timer) clearTimeout(rec.timer);

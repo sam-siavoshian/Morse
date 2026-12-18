@@ -25,7 +25,7 @@ test("status over the socket", async (t) => {
   const { client, stop } = await startTestService();
   t.after(stop);
   const s = await client.call("status");
-  assert.equal(s.version, "2.0.9");
+  assert.equal(s.version, "2.0.10");
   assert.ok(s.hotkey);
   assert.equal(s.sessions, 0);
 });
@@ -60,7 +60,7 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   const closed = new Promise((r) => raw.once("close", r));
   raw.write("x".repeat(9 * 1024 * 1024));
   await closed;
-  assert.equal((await client.call("status")).version, "2.0.9");
+  assert.equal((await client.call("status")).version, "2.0.10");
 });
 
 test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
@@ -603,7 +603,7 @@ test("a second daemon on the same socket refuses to start; the first keeps servi
   const { createService } = await import("../../src/service/service.js");
   const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
   await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
-  assert.equal((await s.client.call("status")).version, "2.0.9");
+  assert.equal((await s.client.call("status")).version, "2.0.10");
   assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
 });
 
@@ -930,4 +930,21 @@ test("a script through the os surface: the person reads the whole script first, 
   await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
   await s.c.waitFor("done");
   assert.equal(s.c.byType("permission").length, 1);
+});
+
+test("a feature that runs outside the app asks first; another app must be running to be named", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hotkey everywhere" });
+  const ask = await s.c.waitFor("permission");
+  assert.equal(ask.permission.kind, "also");
+  assert.equal(ask.permission.system, true);
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  const done = await s.c.waitFor("done");
+  assert.notEqual(done.mod?.scope, "system", "the system-wide preview never applied");
+
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "ghost app too" });
+  const done2 = await s.c.waitFor("done", { from: mark });
+  assert.ok(!done2.mod?.targets, "an app that isn't running is never saved as a target");
+  assert.equal(s.c.byType("permission").length, 1, "no card for an app that isn't there");
 });

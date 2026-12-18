@@ -302,8 +302,12 @@ fn not_started(h: &'static Host, e: StartErr) {
 fn spawn(h: &'static Host) -> Result<(), StartErr> {
     let mut env = shell_env(std::env::vars_os(), THIS_OS, cfg!(debug_assertions));
     env.push(("MORSE_HOST_PID".into(), std::process::id().to_string().into()));
+    // Where the host is: the service never inspects Morse's own processes
+    // (src/adapters/native/index.js isMorseItself), and on macOS it starts
+    // Node through the host (the launcher).
+    let exe = std::env::current_exe().map_err(|e| StartErr::Failed(format!("where Morse is: {e}")))?;
+    env.push(("MORSE_HOST_EXE".into(), exe.clone().into_os_string()));
     if cfg!(target_os = "macos") {
-        let exe = std::env::current_exe().map_err(|e| StartErr::Failed(format!("where Morse is: {e}")))?;
         env.push(("MORSE_NODE_LAUNCHER".into(), exe.into_os_string()));
     }
     let (child, mut stdin, stdout, stderr) = start_node(h, &env)?;

@@ -78,6 +78,8 @@ export interface Permission {
   env?: string[];
   message?: string;
   name?: string;
+  /** also: a feature that runs outside the app, whenever Morse runs (scope "system"). */
+  system?: boolean;
   /** relaunch: a change kept from this session reopens the app the same way each time it starts. */
   again?: boolean;
 }

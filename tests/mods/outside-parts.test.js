@@ -128,8 +128,12 @@ test("iTerm2 input goes to osascript as an argument, not inside the script", asy
 test("os: a script, a file written, a file handed to an app and an undo are each on a card", () => {
   const target = { name: "Final Cut Pro", platform: "darwin" };
   assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "run", args: { script: 'do shell script "id"' } }, target), [{ action: "run", command: 'do shell script "id"', cwd: "AppleScript" }]);
-  assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "tell", args: { command: "count documents" } }, target), [{ action: "run", command: "count documents", cwd: "AppleScript, inside Final Cut Pro" }]);
+  // The card shows exactly what runs, the app's tell block included.
+  assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "tell", args: { command: "count documents" } }, target), [{ action: "run", command: 'tell application "Final Cut Pro"\ncount documents\nend tell', cwd: "AppleScript" }]);
   assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "dictionary" }, target), [], "reading the dictionary runs nothing");
+  // Windows has no dictionary: a "dictionary" with a script would run it, so it's refused, never silent.
+  assert.equal(validateOsPart({ kind: "os", surface: "scripting", verb: "dictionary", args: { script: "Remove-Item x" } }).ok, false);
+  assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "run", args: { command: "$app.Quit()", progId: "Excel.Application" } }, { name: "Excel" }, "win32"), [{ action: "run", command: "$app = New-Object -ComObject 'Excel.Application'; $app.Quit()", cwd: "PowerShell" }]);
   // Any verb with content writes (document.js writes on content, whatever the verb).
   assert.deepEqual(osAsks({ kind: "os", surface: "document", verb: "patch", args: { path: "~/x.json", content: "{}" } }, target), [{ action: "write", path: path.join(os.homedir(), "x.json") }]);
   assert.equal(osAsks({ kind: "os", surface: "document", verb: "import", args: { path: "/tmp/a.fcpxml" } }, target)[0].action, "run");
@@ -145,6 +149,8 @@ test("os: scripts can't hide text; clicks stay inside the app's window", () => {
   assert.equal(validateOsPart({ kind: "os", surface: "scripting", verb: "run", args: { script: "x".repeat(8001) } }).ok, false);
   assert.equal(validateOsPart({ kind: "os", surface: "ui-action", verb: "click", args: { position: { x: 1, y: 1, relative: false } } }).ok, false);
   assert.equal(validateOsPart({ kind: "os", surface: "ui-action", verb: "click", args: { position: { x: 1, y: 1 } } }).ok, true);
+  assert.equal(validateOsPart({ kind: "os", surface: "document", verb: "write", args: { path: "/tmp/a\u202etxt.sh", content: "x" } }).ok, false, "a path can't hide text on the card");
+  assert.equal(validateOsPart({ kind: "os", surface: "scripting", verb: "tell", args: { command: "x", app: "Finder\nelse" } }).ok, false);
 });
 
 test("os parts and os routes can't be imported; an os route's action is checked as an os part", () => {
@@ -156,4 +162,54 @@ test("os parts and os routes can't be imported; an os route's action is checked 
   assert.equal(importMod(JSON.stringify(osRoute)).ok, false);
   const hidden = createMod({ ...base, routes: [{ from: "web:click", to: "os:act", action: { surface: "scripting", verb: "run", args: { script: "beep\u200b" } } }] });
   assert.equal(validateMod(hidden).ok, false);
+});
+
+test("pty: patterns that can freeze Morse on long output are refused", async () => {
+  const { riskyRegex } = await import("../../src/adapters/pty/index.js");
+  for (const r of ["(a+)+$", "(x*)*", "(\\w+\\s?)+$", "(a)\\1", "(?=x)y"]) assert.equal(riskyRegex(r), true, r);
+  for (const r of ["FAIL", "error: (\\d+)", "[a-z]+ done", "(foo|bar)+"]) assert.equal(riskyRegex(r), false, r);
+  assert.equal(validatePtyPart({ command: "make", match: "(a+)+$" }).ok, false);
+});
+
+test("native: Morse's own executable and its bundle are never a target (built app only)", async () => {
+  const { _isMorseItselfForTests: own } = await import("../../src/adapters/native/index.js");
+  const exe = "/Applications/Morse.app/Contents/MacOS/Morse";
+  assert.equal(own(exe, exe, true), true);
+  assert.equal(own("/Applications/Morse.app/Contents/Frameworks/Morse Helper.app/Contents/MacOS/Morse Helper", exe, true), true);
+  assert.equal(own("/Applications/Slack.app/Contents/MacOS/Slack", exe, true), false);
+  assert.equal(own(exe, exe, false), false, "in development (plain node) nothing is excluded");
+});
+
+test("the native host: the host's install and the Node.js Morse downloaded are Morse itself", async () => {
+  const { _isMorseItselfForTests: own } = await import("../../src/adapters/native/index.js");
+  // macOS: the host is Morse.app; the window, service and backend run the downloaded Node.
+  const host = "/Applications/Morse.app/Contents/MacOS/morse";
+  const node = "/Users/ada/.morse/runtime/node-v24.24.0-darwin-arm64/bin/node";
+  assert.equal(own(host, node, true, host), true, "the host");
+  assert.equal(own("/Applications/Morse.app/Contents/Resources/app/bin/helper", node, true, host), true, "inside the host's bundle");
+  assert.equal(own(node, node, true, host), true, "the downloaded Node (service, window, backend)");
+  assert.equal(own("/opt/homebrew/bin/node", node, true, host), false, "the person's own Node");
+  assert.equal(own("/Applications/Slack.app/Contents/MacOS/Slack", node, true, host), false);
+  // Windows: the host's folder.
+  if (process.platform === "win32") {
+    const win = "C:\\Users\\ada\\AppData\\Local\\Programs\\Morse\\Morse.exe";
+    assert.equal(own("C:\\Users\\ada\\AppData\\Local\\Programs\\Morse\\resources\\x.exe", node, true, win), true);
+  }
+  // Started by the host: MORSE_HOST_PID makes it count as the built app even on plain Node.
+  const before = { pid: process.env.MORSE_HOST_PID, exe: process.env.MORSE_HOST_EXE };
+  try {
+    process.env.MORSE_HOST_PID = "4242";
+    process.env.MORSE_HOST_EXE = host;
+    assert.equal(own(host), true, "packaged and the host found from the environment");
+    assert.equal(own(process.execPath), true, "this very Node, run by the host");
+    const { probe, attach } = await import("../../src/adapters/native/index.js");
+    assert.match((await probe({ pid: 4242 })).reason, /doesn't look inside itself/, "the host's own pid");
+    // attach() refuses on its own too: a mod's extra targets attach without probing first.
+    await assert.rejects(attach({ pid: 4242 }), /doesn't look inside itself/, "attach to the host");
+    await assert.rejects(attach({ pid: process.pid }), /doesn't look inside itself/, "attach to this service");
+    await assert.rejects(attach({ pid: 1, exe: host }), /doesn't look inside itself/, "attach to anything running the host's executable");
+  } finally {
+    for (const [k, v] of [["MORSE_HOST_PID", before.pid], ["MORSE_HOST_EXE", before.exe]]) { if (v == null) delete process.env[k]; else process.env[k] = v; }
+  }
+  assert.equal(own(host), false, "without the host, plain node excludes nothing");
 });

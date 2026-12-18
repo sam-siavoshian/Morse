@@ -157,12 +157,13 @@ async function settings() {
 }
 
 // What the server needs, by variable name. Values never go on a command line.
-function serverEnv(tok, s, instance) {
+function serverEnv(tok, s, instance, mode) {
   const e = process.env;
   const out = {
     MORSE_BACKEND_TOKEN: tok,
     MORSE_INSTANCE_ID: instance,
-    MORSE_BACKEND_BUILD: process.env.MORSE_BACKEND_IMAGE ? "" : sourceHash(),
+    // A set image is trusted as is (docker only); a process always runs this source.
+    MORSE_BACKEND_BUILD: process.env.MORSE_BACKEND_IMAGE && mode === "docker" ? "" : sourceHash(),
     MORSE_TRANSCRIBE_PROVIDER: e.MORSE_TRANSCRIBE_PROVIDER || s.transcription || "auto",
   };
   const key = e.MORSE_OPENAI_API_KEY || e.OPENAI_API_KEY;
@@ -272,7 +273,7 @@ async function startDocker(tok, s) {
   const broker = await startHostBroker({ grants: featureGrants, featuresDir: paths.backendFeatures, morseHome: paths.home })
     .catch(() => null); // without it, host_exec and fs_local answer with an error; the rest works
   const env = {
-    ...serverEnv(tok, s, instance),
+    ...serverEnv(tok, s, instance, "docker"),
     ...(broker ? { MORSE_HOST_BROKER_URL: broker.dockerUrl, MORSE_HOST_BROKER_TOKEN: broker.token } : {}),
   };
   await execP("docker", ["rm", "-f", name]).catch(() => {});
@@ -305,7 +306,7 @@ async function startProcess(tok, s) {
   const env = {
     ...pick(e, ["PATH", "Path", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "SystemRoot", "LANG", "TZ",
       "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY"]),
-    ...serverEnv(tok, s, instance),
+    ...serverEnv(tok, s, instance, "process"),
     MORSE_BACKEND_HOST: "127.0.0.1",
     MORSE_BACKEND_PORT: "0",
     MORSE_BACKEND_FEATURES: paths.backendFeatures,
