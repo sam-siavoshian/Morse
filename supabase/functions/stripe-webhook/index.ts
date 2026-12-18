@@ -8,7 +8,7 @@
 // 200: done, nothing to do, or kept in billing_review for the owner. 400: not
 // signed by Stripe. 500: try again later (Stripe retries for up to 3 days).
 
-import Stripe from "npm:stripe@17.7.0";
+import Stripe from "npm:stripe@18.5.0";
 import { BillingError, handleEvent, priceIndex } from "../_shared/billing-core.js";
 import { admin, env, json, stripe } from "../_shared/stripe.ts";
 
@@ -35,13 +35,19 @@ function database() {
       const rows = ok(await db.from("credit_ledger").select("amount").eq("grant_ref", grantRef)) as { amount: number }[];
       return rows.reduce((sum, r) => sum + Number(r.amount), 0);
     },
-    // The grant a charge paid for: a plan's invoice, or a pack's Checkout Session
-    // (found by its payment intent). paid: the charge's amount in cents, tax included.
+    // The grant a charge paid for: a plan's invoice, or a pack's Checkout Session,
+    // both found by the charge's payment intent (API 2025-03-31.basil took
+    // charge.invoice away; the invoice is now on its invoice payment).
+    // paid: the charge's amount in cents, tax included.
     async grantForCharge(chargeId: string) {
       const charge = await stripe().charges.retrieve(chargeId);
-      let ref: string | null = typeof charge.invoice === "string" ? charge.invoice : charge.invoice?.id ?? null;
       const pi = typeof charge.payment_intent === "string" ? charge.payment_intent : charge.payment_intent?.id;
-      if (!ref && pi) ref = (await stripe().checkout.sessions.list({ payment_intent: pi, limit: 1 })).data[0]?.id ?? null;
+      let ref: string | null = null;
+      if (pi) {
+        const paid = (await stripe().invoicePayments.list({ payment: { type: "payment_intent", payment_intent: pi }, limit: 1 })).data[0];
+        ref = paid ? (typeof paid.invoice === "string" ? paid.invoice : paid.invoice?.id ?? null) : null;
+        if (!ref) ref = (await stripe().checkout.sessions.list({ payment_intent: pi, limit: 1 })).data[0]?.id ?? null;
+      }
       if (!ref) return null;
       const row = ok(await db.from("credit_ledger").select("user_id, amount").eq("stripe_ref", ref).maybeSingle()) as { user_id: string; amount: number } | null;
       if (!row || !(Number(row.amount) > 0)) return null;

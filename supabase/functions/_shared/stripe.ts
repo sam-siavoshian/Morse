@@ -6,7 +6,7 @@
 // STRIPE_PRICE_* (see plans.js), MORSE_RETURN_URL (optional). SUPABASE_URL,
 // SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY are set by Supabase itself.
 
-import Stripe from "npm:stripe@17.7.0";
+import Stripe from "npm:stripe@18.5.0";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.49.4";
 import { DEFAULT_RETURN_URL } from "./billing-core.js";
 
