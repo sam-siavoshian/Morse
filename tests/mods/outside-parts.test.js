@@ -157,3 +157,19 @@ test("os parts and os routes can't be imported; an os route's action is checked 
   const hidden = createMod({ ...base, routes: [{ from: "web:click", to: "os:act", action: { surface: "scripting", verb: "run", args: { script: "beep\u200b" } } }] });
   assert.equal(validateMod(hidden).ok, false);
 });
+
+test("pty: patterns that can freeze Morse on long output are refused", async () => {
+  const { riskyRegex } = await import("../../src/adapters/pty/index.js");
+  for (const r of ["(a+)+$", "(x*)*", "(\\w+\\s?)+$", "(a)\\1", "(?=x)y"]) assert.equal(riskyRegex(r), true, r);
+  for (const r of ["FAIL", "error: (\\d+)", "[a-z]+ done", "(foo|bar)+"]) assert.equal(riskyRegex(r), false, r);
+  assert.equal(validatePtyPart({ command: "make", match: "(a+)+$" }).ok, false);
+});
+
+test("native: Morse's own executable and its bundle are never a target (built app only)", async () => {
+  const { _isMorseItselfForTests: own } = await import("../../src/adapters/native/index.js");
+  const exe = "/Applications/Morse.app/Contents/MacOS/Morse";
+  assert.equal(own(exe, exe, true), true);
+  assert.equal(own("/Applications/Morse.app/Contents/Frameworks/Morse Helper.app/Contents/MacOS/Morse Helper", exe, true), true);
+  assert.equal(own("/Applications/Slack.app/Contents/MacOS/Slack", exe, true), false);
+  assert.equal(own(exe, exe, false), false, "in development (plain node) nothing is excluded");
+});

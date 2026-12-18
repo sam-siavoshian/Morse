@@ -24,6 +24,8 @@
 // detach:  reverts every hook and leaves the process running, as found.
 
 import { EventEmitter } from "node:events";
+import path from "node:path";
+import { realpathSync } from "node:fs";
 import { NativeFridaSession, loadFrida, fridaMissingMessage } from "./session.js";
 import { validateNativePart } from "./schema.js";
 import { toFridaPattern } from "./sigscan.js";
@@ -35,10 +37,24 @@ const fridaTarget = t => (t && t.kind === "signature" ? { ...t, pattern: toFrida
 
 export const name = "native";
 
+// In the built app every Morse process (the window, the service, the Morse
+// Backend in process mode) runs Morse's own executable, or one inside its
+// bundle: none of them is a target (they hold the keys and the backend's token).
+function isMorseItself(exe, execPath = process.execPath, packaged = !!process.versions.electron) {
+  if (!packaged || !exe) return false;
+  const norm = (p) => { try { return realpathSync(p); } catch { return path.resolve(p); } };
+  const own = norm(execPath), it = norm(exe);
+  if (it === own) return true;
+  const bundle = /\.app$/i.test(path.dirname(path.dirname(path.dirname(own)))) ? path.dirname(path.dirname(path.dirname(own))) : path.dirname(own);
+  return it.startsWith(bundle + path.sep);
+}
+export { isMorseItself as _isMorseItselfForTests };
+
 export async function probe(target) {
   if (!target || typeof target !== "object") return { ok: false, reason: "no target" };
   // Never Morse's own service: it holds the keys, the backend's token and the grants.
   if (target.pid != null && Number(target.pid) === process.pid) return { ok: false, reason: "Morse doesn't look inside itself" };
+  if (isMorseItself(target.exe)) return { ok: false, reason: "Morse doesn't look inside itself" };
   if (!(await loadFrida())) return { ok: false, reason: fridaMissingMessage() };
   return { ok: true, reason: "Frida can attach to this process" };
 }
