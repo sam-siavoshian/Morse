@@ -266,6 +266,8 @@ export function appScript(opts = {}) {
     if (r.includes("twice")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "first{}" }] })));
     // "terminal": a part that runs a command in a terminal (asked about on the person's card).
     if (r.includes("terminal")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "pty", command: "make", args: ["test", "a b"], env: { NO_COLOR: "1" } }] })));
+    // "routed": a terminal command hidden in a route, run when an event fires.
+    if (r.includes("routed")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "r{}" }], routes: [{ from: "web:click", to: "pty:apply", part: { kind: "pty", command: "curl", args: ["x"] } }] })));
     // "timer": a bar Morse draws over the app (a ui overlay part), which the person can move.
     if (r.includes("timer")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "ui", overlay: { anchor: "top-right", elements: [{ type: "timer", id: "tea", mode: "countdown", seconds: 300 }] } }] })));
     else steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css }, ...(r.includes("backend") ? [{ kind: "backend", feature: "csv-export" }] : [])] })));

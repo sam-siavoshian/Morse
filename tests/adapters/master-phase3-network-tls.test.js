@@ -46,7 +46,10 @@ test("Phase 3: network proxy injects CSS/JS into HTML (Safari-compatible) and re
 
     // Send an HTTP proxy request to netSess.proxyPort for origin/page
     const proxied = (reqPath) => new Promise((resolve, reject) => {
-      const r = http.request({ host: "127.0.0.1", port: netSess.proxyPort, path: `http://127.0.0.1:${originPort}${reqPath}`, method: "GET" }, (res) => {
+      // The proxy takes only Morse's own clients: its password is in proxyUrl.
+      const u = new URL(netSess.proxyUrl);
+      const auth = "Basic " + Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`).toString("base64");
+      const r = http.request({ host: "127.0.0.1", port: netSess.proxyPort, path: `http://127.0.0.1:${originPort}${reqPath}`, method: "GET", headers: { "proxy-authorization": auth } }, (res) => {
         const chunks = [];
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));

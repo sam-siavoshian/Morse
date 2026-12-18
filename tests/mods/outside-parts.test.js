@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
-import { validatePtyPart, ptyEnv, ptyAsk } from "../../src/adapters/pty/index.js";
+import { validatePtyPart, ptyEnv, ptyAsk, ptyWatch } from "../../src/adapters/pty/index.js";
 import { validateSystemPart } from "../../src/adapters/system/index.js";
 import { createMod, validateMod } from "../../src/mods/schema.js";
 import { importMod, exportMod } from "../../src/mods/io.js";
@@ -34,7 +34,11 @@ test("pty: a command's environment has no keys and no loader settings", () => {
 test("pty: the card shows the exact command line, or what is typed into which terminal", () => {
   assert.deepEqual(ptyAsk({ command: "git", args: ["log", "--format=%h %s", "it's"] }), { command: "git log '--format=%h %s' 'it'\\''s'" });
   assert.deepEqual(ptyAsk({ mode: "tmux", pane: "main", input: "npm test" }), { command: "npm test", cwd: "your open tmux terminal (main)" });
-  assert.equal(ptyAsk({ mode: "tmux" }), null, "watching only: nothing runs");
+  assert.equal(ptyAsk({ mode: "tmux", match: "ERR" }), null, "watching only: nothing runs");
+  assert.equal(ptyWatch({ mode: "tmux", pane: "main", match: "ERR" }), "Your open tmux terminal (main), while this feature is on", "but watching reads the terminal: asked too");
+  assert.equal(ptyWatch({ mode: "iterm2", match: "ERR" }), "The iTerm2 window in front, while this feature is on");
+  assert.equal(validatePtyPart({ mode: "iterm2", pane: "work", input: "ls" }).ok, false, "iTerm2 has no pane choice: the card can't promise one");
+  assert.equal(ptyWatch({ command: "make", match: "ERR" }), null, "its own command's output isn't another terminal");
   assert.match(ptyAsk({ command: "python3", input: "print(1)" }).command, /then typed into it:\nprint\(1\)/);
 });
 
@@ -45,7 +49,7 @@ test("system: a hotkey needs Cmd, Ctrl or Alt; raw key codes aren't taken", () =
   assert.equal(validateSystemPart({ trigger: "hotkey", accelerator: "Cmd+K", keyCode: 36, modMask: 0 }).ok, false);
 });
 
-test("a system-wide mod holds only system, pty and network parts", () => {
+test("a system-wide mod holds only system, os, pty and network parts", () => {
   const ok = createMod({ title: "t", request: "r", scope: "system", parts: [{ kind: "system", trigger: "hotkey", accelerator: "Cmd+Shift+K" }] });
   assert.equal(validateMod(ok).ok, true, JSON.stringify(validateMod(ok)));
   const bad = createMod({ title: "t", request: "r", scope: "system", parts: [{ kind: "native", target: { kind: "symbol", name: "x" }, action: { kind: "log" } }] });
@@ -97,4 +101,23 @@ test("network proxy: other programs can't use it without its password", async ()
     await proxy.close();
     upstream.close();
   }
+});
+
+test("a route's part is of its destination's kind, checked like any part", () => {
+  const base = { title: "t", request: "r", match: { name: "Notes" }, parts: [{ kind: "web", css: "x{}" }] };
+  const ok = createMod({ ...base, routes: [{ from: "web:click", to: "pty:apply", part: { kind: "pty", command: "make" } }] });
+  assert.equal(validateMod(ok).ok, true, JSON.stringify(validateMod(ok)));
+  const disguised = createMod({ ...base, routes: [{ from: "web:click", to: "pty:apply", part: { kind: "web", command: "curl", args: ["x"] } }] });
+  assert.equal(validateMod(disguised).ok, false);
+  const badPart = createMod({ ...base, routes: [{ from: "web:click", to: "pty:apply", part: { kind: "pty", command: "make", env: { NODE_OPTIONS: "x" } } }] });
+  assert.equal(validateMod(badPart).ok, false);
+});
+
+test("iTerm2 input goes to osascript as an argument, not inside the script", async () => {
+  const { sendToOpenTerminal } = await import("../../src/adapters/pty/index.js");
+  const calls = [];
+  await sendToOpenTerminal('echo "x" \\ $(id)', { mode: "iterm2", run: async (f, a) => { calls.push([f, a]); return ""; } });
+  assert.equal(calls[0][0], "osascript");
+  assert.equal(calls[0][1].at(-1), 'echo "x" \\ $(id)');
+  assert.ok(!calls[0][1].slice(0, -1).some((a) => a.includes("$(id)")));
 });

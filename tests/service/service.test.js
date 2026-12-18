@@ -900,5 +900,16 @@ test("a part that runs a command in a terminal: the person reads the exact comma
   assert.deepEqual(ask.permission, { kind: "host", action: "run", command: "make test 'a b'", env: ["NO_COLOR=1"] });
   await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
   const done = await s.c.waitFor("done");
-  assert.match(JSON.stringify(done), /said no to running make test/);
+  assert.ok(!done.mod.parts.some((p) => p.kind === "pty"), "the terminal part never applied");
+  assert.equal(s.c.byType("permission").length, 1);
+});
+
+test("a terminal command inside a mod's routes is asked about before the preview applies", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "routed click" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission, { kind: "host", action: "run", command: "curl x" });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  const done = await s.c.waitFor("done");
+  assert.ok(!(done.mod.routes || []).length, "the routed preview never applied");
 });

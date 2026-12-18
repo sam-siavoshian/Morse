@@ -38,7 +38,8 @@ import { keyLabel } from "../keys/providers.js";
 import { audioGrants, appKey } from "../audio/index.js";
 import { isShadowEligible, prepareShadowClone } from "../targets/shadow.js";
 import { synthesizeSignature } from "../adapters/native/sigscan.js";
-import { ptyAsk } from "../adapters/pty/index.js";
+import { ptyAsk, ptyWatch } from "../adapters/pty/index.js";
+import { routeAdapter } from "../mods/schema.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -634,6 +635,9 @@ class Session {
       if (p?.kind === "pty") {
         const ask = ptyAsk(p);
         if (ask && !(await this.askPermission({ kind: "host", action: "run", ...ask }))) throw no(`running ${oneLine(ask.command, 60)}`);
+        // Watching an open terminal reads whatever is on it.
+        const watch = ptyWatch(p);
+        if (watch && !(await this.askPermission({ kind: "host", action: "window", path: watch }))) throw no("reading that terminal");
       } else if (p?.kind === "system" && (p.trigger === "clipboard" || p.action === "clipboard.read")) {
         const path = p.trigger === "clipboard" ? "Everything you copy while this feature is on" : "What you copied";
         if (!(await this.askPermission({ kind: "host", action: "clipboard", path }))) throw no("reading what was copied");
@@ -649,7 +653,10 @@ class Session {
     // Parts that act outside the app (run a command, type into a terminal, read
     // what was copied, watch another window): the person reads each one and
     // says yes first, every preview. Asked before anything attaches.
-    await this.askForParts(parts);
+    // Parts a route applies later (when an event fires) are asked about now too.
+    // Asked as the kind its destination runs, whatever kind it says it is (a
+    // mismatch is refused when the mod is checked, after this).
+    await this.askForParts([...parts, ...(Array.isArray(routes) ? routes.filter((r) => r?.part && typeof r.part === "object").map((r) => ({ ...r.part, kind: routeAdapter(r.to) })) : [])]);
     const sessions = await this.sessionsFor(parts.filter((p) => !(p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string"))));
     const sessionsByTarget = {};
     const extraLeases = [];
