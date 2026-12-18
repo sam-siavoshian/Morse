@@ -678,13 +678,8 @@ class Session {
       ...(r?.action && typeof r.action === "object" && routeAdapter(r.to) === "os" ? [{ ...r.action, kind: "os" }] : []),
     ]);
     await this.askForParts([...parts, ...routed]);
-    const sessions = await this.sessionsFor(parts.filter((p) => !(p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string"))));
-    const sessionsByTarget = {};
-    const extraLeases = [];
-
-    if (Array.isArray(targets) && targets.length > 8) throw new RpcError("A feature can work in at most 8 apps.", RPC.invalidParams);
-    const approvedTargets = [];
-    // A system-wide feature runs whenever Morse does, outside any app: the person says yes first.
+    // A system-wide feature runs whenever Morse does, outside any app: the person
+    // says yes first, before anything attaches.
     if (scope === "system" && !this._alsoAllowed.has("system")) {
       if (this._refused.has("also:system")) throw new RpcError("The person chose not to let this feature run outside the app.", RPC.permission);
       if (!(await this.askPermission({ kind: "also", system: true, app: oneLine(this.target?.name || "this app", 50) }))) {
@@ -693,6 +688,12 @@ class Session {
       }
       this._alsoAllowed.add("system");
     }
+    const sessions = await this.sessionsFor(parts.filter((p) => !(p?.targetKey || (p?.kind !== "native" && typeof p?.target === "string"))));
+    const sessionsByTarget = {};
+    const extraLeases = [];
+
+    if (Array.isArray(targets) && targets.length > 8) throw new RpcError("A feature can work in at most 8 apps.", RPC.invalidParams);
+    const approvedTargets = [];
     if (Array.isArray(targets) && targets.length && typeof this.comp.targets?.list === "function") {
       try {
         const running = await this.comp.targets.list().catch(() => []);
