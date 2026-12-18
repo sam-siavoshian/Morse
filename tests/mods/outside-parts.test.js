@@ -128,8 +128,12 @@ test("iTerm2 input goes to osascript as an argument, not inside the script", asy
 test("os: a script, a file written, a file handed to an app and an undo are each on a card", () => {
   const target = { name: "Final Cut Pro", platform: "darwin" };
   assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "run", args: { script: 'do shell script "id"' } }, target), [{ action: "run", command: 'do shell script "id"', cwd: "AppleScript" }]);
-  assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "tell", args: { command: "count documents" } }, target), [{ action: "run", command: "count documents", cwd: "AppleScript, inside Final Cut Pro" }]);
+  // The card shows exactly what runs, the app's tell block included.
+  assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "tell", args: { command: "count documents" } }, target), [{ action: "run", command: 'tell application "Final Cut Pro"\ncount documents\nend tell', cwd: "AppleScript" }]);
   assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "dictionary" }, target), [], "reading the dictionary runs nothing");
+  // Windows has no dictionary: a "dictionary" with a script would run it, so it's refused, never silent.
+  assert.equal(validateOsPart({ kind: "os", surface: "scripting", verb: "dictionary", args: { script: "Remove-Item x" } }).ok, false);
+  assert.deepEqual(osAsks({ kind: "os", surface: "scripting", verb: "run", args: { command: "$app.Quit()", progId: "Excel.Application" } }, { name: "Excel" }, "win32"), [{ action: "run", command: "$app = New-Object -ComObject 'Excel.Application'; $app.Quit()", cwd: "PowerShell" }]);
   // Any verb with content writes (document.js writes on content, whatever the verb).
   assert.deepEqual(osAsks({ kind: "os", surface: "document", verb: "patch", args: { path: "~/x.json", content: "{}" } }, target), [{ action: "write", path: path.join(os.homedir(), "x.json") }]);
   assert.equal(osAsks({ kind: "os", surface: "document", verb: "import", args: { path: "/tmp/a.fcpxml" } }, target)[0].action, "run");
@@ -145,6 +149,8 @@ test("os: scripts can't hide text; clicks stay inside the app's window", () => {
   assert.equal(validateOsPart({ kind: "os", surface: "scripting", verb: "run", args: { script: "x".repeat(8001) } }).ok, false);
   assert.equal(validateOsPart({ kind: "os", surface: "ui-action", verb: "click", args: { position: { x: 1, y: 1, relative: false } } }).ok, false);
   assert.equal(validateOsPart({ kind: "os", surface: "ui-action", verb: "click", args: { position: { x: 1, y: 1 } } }).ok, true);
+  assert.equal(validateOsPart({ kind: "os", surface: "document", verb: "write", args: { path: "/tmp/a\u202etxt.sh", content: "x" } }).ok, false, "a path can't hide text on the card");
+  assert.equal(validateOsPart({ kind: "os", surface: "scripting", verb: "tell", args: { command: "x", app: "Finder\nelse" } }).ok, false);
 });
 
 test("os parts and os routes can't be imported; an os route's action is checked as an os part", () => {

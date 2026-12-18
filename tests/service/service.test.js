@@ -931,3 +931,20 @@ test("a script through the os surface: the person reads the whole script first, 
   await s.c.waitFor("done");
   assert.equal(s.c.byType("permission").length, 1);
 });
+
+test("a feature that runs outside the app asks first; another app must be running to be named", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hotkey everywhere" });
+  const ask = await s.c.waitFor("permission");
+  assert.equal(ask.permission.kind, "also");
+  assert.equal(ask.permission.system, true);
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  const done = await s.c.waitFor("done");
+  assert.notEqual(done.mod?.scope, "system", "the system-wide preview never applied");
+
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "ghost app too" });
+  const done2 = await s.c.waitFor("done", { from: mark });
+  assert.ok(!done2.mod?.targets, "an app that isn't running is never saved as a target");
+  assert.equal(s.c.byType("permission").length, 1, "no card for an app that isn't there");
+});

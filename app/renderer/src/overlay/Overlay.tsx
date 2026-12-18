@@ -575,8 +575,8 @@ const ASK: Record<string, { title: (p: Permission, app: string) => string; why: 
     icon: <CheckIcon />,
   },
   also: {
-    title: (p) => `Let Morse change ${p.app || "another app"} too?`,
-    why: () => "This feature works in more than one app. Nothing changes until you keep it.",
+    title: (p) => (p.system ? "Let this feature run outside the app?" : `Let Morse change ${p.app || "another app"} too?`),
+    why: (p) => (p.system ? `It runs whenever Morse runs, not only in ${p.app || "this app"}. Nothing changes until you keep it.` : "This feature works in more than one app. Nothing changes until you keep it."),
     allow: "Allow",
     icon: <CheckIcon />,
   },
