@@ -12,11 +12,13 @@ import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { npmCommand } from "../shared/npm.js";
+import { launchEnv, nodeCommand } from "../shared/spawn-node.js";
 
 const execFileP = promisify(execFile);
 
-// The pinned major/version line. Prefer the locally installed version; fall
-// back to this when resolving an npx invocation.
+// The version Morse runs. Prefer the locally installed one (a development
+// checkout pins the same version as a devDependency); npx runs exactly this.
 export const REA_PIN = "6.10.1";
 
 // The local rea-agents install ({ script, version }), or null. Resolved from
@@ -36,13 +38,38 @@ export function localReaScript({ cwd = process.cwd(), from = [fileURLToPath(impo
   return null;
 }
 
-// How to run REA with a given subcommand argv. Local install first (run the
-// script with this Node), then `npx -y rea-agents@<pin>`.
-export function reaCommand(subArgs = ["mcp"], { cwd = process.cwd(), env = process.env, local = localReaScript({ cwd }) } = {}) {
+// How to run REA with a given subcommand argv, never through a shell:
+//   1. a local install (a development checkout, where it's a devDependency):
+//      its script, with this Node;
+//   2. the npx beside this Node (the Morse app's own Node.js keeps npm, see
+//      src/shared/npm.js): `node npx-cli.js --yes rea-agents@<pin>`, the
+//      version pinned exactly, its dependencies checked against
+//      rea-agents' own npm-shrinkwrap.json;
+//   3. `npx` on PATH (a Node.js installed without npm beside it). Not on
+//      Windows, where npx is npx.cmd and needs a shell: there it's 2 or nothing.
+// Spawn it with the returned `env`: in 2, REA's own launcher starts with
+// `#!/usr/bin/env node`, and the Morse app's Node isn't on the person's PATH,
+// so its folder goes first on the PATH here.
+// In the app on a Mac, 1 and 2 go through Morse's launcher, disclaimed: REA
+// and what it starts run without Morse's permissions (src/shared/spawn-node.js).
+// `launcher`: where to look for the launcher (process.env / process.platform).
+export function reaCommand(subArgs = ["mcp"], { cwd = process.cwd(), env = process.env, execPath = process.execPath, local = localReaScript({ cwd }), launcher = { env: process.env, platform: process.platform } } = {}) {
   if (local) {
-    return { command: process.execPath, args: [local.script, ...subArgs], env, source: "local", version: local.version };
+    const cmd = nodeCommand([local.script, ...subArgs], { disclaim: true, execPath, ...launcher });
+    return { ...cmd, env: launchEnv(env, launcher), source: "local", version: local.version };
   }
-  return { command: "npx", args: ["-y", `rea-agents@${REA_PIN}`, ...subArgs], env, source: "npx", version: null };
+  const pinned = ["--yes", `rea-agents@${REA_PIN}`, ...subArgs];
+  const npx = npmCommand("npx", pinned, { execPath, ...launcher });
+  if (npx) return { ...npx, env: launchEnv(withNodeOnPath(env, execPath), launcher), source: "npx", version: null };
+  return { command: "npx", args: pinned, env, source: "npx", version: null };
+}
+
+// env with this Node's folder first on PATH (whatever case Windows gave the key).
+export function withNodeOnPath(env, execPath, p = path) {
+  const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
+  const dir = p.dirname(execPath);
+  const rest = (env[key] || "").split(p.delimiter).filter((d) => d && d !== dir);
+  return { ...env, [key]: [dir, ...rest].join(p.delimiter) };
 }
 
 // Environment variables REA reads to find optional analysis engines. Morse
@@ -70,7 +97,7 @@ function onPath(bin) {
 export async function ensureRea({ cwd = process.cwd(), env = process.env, timeoutMs = 60000, cmd = reaCommand(["doctor", "--json"], { cwd, env }) } = {}) {
   let doctor = null, error = null;
   try {
-    const { stdout } = await execFileP(cmd.command, cmd.args, { env, cwd, timeout: timeoutMs, maxBuffer: 16 << 20, windowsHide: true });
+    const { stdout } = await execFileP(cmd.command, cmd.args, { env: cmd.env || env, cwd, timeout: timeoutMs, maxBuffer: 16 << 20, windowsHide: true });
     doctor = parseDoctor(stdout);
   } catch (e) {
     // `rea doctor` exits non-zero when unhealthy but still prints the JSON

@@ -27,7 +27,8 @@
 // server over its token-guarded PUT /keys, after it starts and after every
 // change (refreshKeys): never through the environment, argv or a file.
 
-import { spawn, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
+import { spawnNode } from "../shared/spawn-node.js";
 import { promises as fs, openSync, closeSync, readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -35,7 +36,9 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { startHostBroker } from "./host-broker.js";
 import { paths } from "../shared/paths.js";
-import { vault, featureSecrets } from "../keys/index.js";
+import { vault, featureSecrets, featureGrants, grants } from "../keys/index.js";
+import BACKEND_PKG from "../../backend/package.json" with { type: "json" };
+const BACKEND_VERSION = BACKEND_PKG.version;
 import { KEY_NAME } from "../keys/providers.js";
 
 const BACKEND_DIR = fileURLToPath(new URL("../../backend/", import.meta.url));
@@ -96,13 +99,14 @@ export async function refreshKeys({ revoke = false, server } = {}) {
     if (await healthAuthedOpen(s)) throw new Error("the Morse Backend didn't prove it is Morse's");
     return { sent: false };
   }
+  await grandfatherHosts(s);
   let features = {};
   try { features = await featureSecrets(); keysError = null; }
   catch (e) { keysError = e?.message || String(e); } // a locked vault: features get no keys, and say so when they ask
   try {
     const r = await fetch(`${s.url}/keys`, {
       method: "PUT", headers: { authorization: `Bearer ${s.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ features }), signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({ features, grants: await featureGrants() }), signal: AbortSignal.timeout(5000),
     });
     if (!r.ok) throw new Error(`The Morse Backend didn't take the keys (${r.status}).`);
   } catch (e) {
@@ -112,6 +116,27 @@ export async function refreshKeys({ revoke = false, server } = {}) {
   keysSentTo = serverKey(s);
   return { sent: true, features: Object.keys(features).length, ...(keysError && { error: keysError }) };
 }
+// Once, on the first run that sends sites with the grants: a feature that was
+// already deployed and using its sites keeps them (they were in effect before),
+// rather than losing its network with nothing asking the person again. Later
+// deploys are asked as usual. A marker file makes sure this runs only once.
+async function grandfatherHosts(s) {
+  const marker = path.join(paths.backend, "hosts-granted-v1");
+  if (await fs.stat(marker).then(() => true, () => false)) return;
+  try {
+    const r = await fetch(`${s.url}/features`, { headers: { authorization: `Bearer ${s.token}` }, signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return;
+    const { features = [] } = await r.json();
+    const all = await grants.all();
+    for (const f of Array.isArray(features) ? features : []) {
+      const hosts = Array.isArray(f?.permissions?.hosts) ? f.permissions.hosts.filter((h) => typeof h === "string") : [];
+      if (f?.id && hosts.length && !(all[f.id]?.hosts || []).length) await grants.add(f.id, { hosts });
+    }
+    await fs.mkdir(paths.backend, { recursive: true, mode: 0o700 });
+    await fs.writeFile(marker, new Date().toISOString(), { mode: 0o600 });
+  } catch {} // tried again next time
+}
+
 async function keysOnce(s) {
   if (keysSentTo === serverKey(s)) return;
   await refreshKeys().catch((e) => { keysError = e?.message || String(e); });
@@ -137,6 +162,7 @@ function serverEnv(tok, s, instance) {
   const out = {
     MORSE_BACKEND_TOKEN: tok,
     MORSE_INSTANCE_ID: instance,
+    MORSE_BACKEND_BUILD: process.env.MORSE_BACKEND_IMAGE ? "" : sourceHash(),
     MORSE_TRANSCRIBE_PROVIDER: e.MORSE_TRANSCRIBE_PROVIDER || s.transcription || "auto",
   };
   const key = e.MORSE_OPENAI_API_KEY || e.OPENAI_API_KEY;
@@ -191,6 +217,15 @@ async function dockerRootless() {
 // The image tag follows the server's source, so an upgraded Morse never runs an old image.
 function imageTag() {
   if (process.env.MORSE_BACKEND_IMAGE) return process.env.MORSE_BACKEND_IMAGE;
+  return `morse-backend:${sourceHash()}`;
+}
+
+// A hash of the server's source. The server reports it on /health, and a
+// server from an older Morse (another hash, or none) is restarted rather than
+// reused: it would run old code, without the checks this one has.
+let sourceHashOnce = null;
+export function sourceHash() {
+  if (sourceHashOnce) return sourceHashOnce;
   const h = crypto.createHash("sha256");
   const walk = (dir, rel = "") => {
     for (const e of readdirSync(path.join(dir, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -199,9 +234,25 @@ function imageTag() {
       else { h.update(r); h.update(readFileSync(path.join(dir, r))); }
     }
   };
-  for (const f of ["Dockerfile", "server.js", "package.json"]) { h.update(f); h.update(readFileSync(path.join(BACKEND_DIR, f))); }
-  walk(path.join(BACKEND_DIR, "src"));
-  return `morse-backend:${h.digest("hex").slice(0, 12)}`;
+  try {
+    for (const f of ["Dockerfile", "server.js", "package.json"]) { h.update(f); h.update(readFileSync(path.join(BACKEND_DIR, f))); }
+    walk(path.join(BACKEND_DIR, "src"));
+  } catch {
+    // The source can't be read here: fall back to the server's version, so a
+    // release still never reuses a server from an older one.
+    return (sourceHashOnce = `v${BACKEND_VERSION}`);
+  }
+  return (sourceHashOnce = h.digest("hex").slice(0, 12));
+}
+/** Tests only: pretend the server's source is `h` (a newer Morse), to see an older running server replaced. */
+export function setSourceHashForTests(h) { sourceHashOnce = h; }
+// A set image (MORSE_BACKEND_IMAGE) is trusted as is, for a container only.
+const current = (h, s) => !!h && ((process.env.MORSE_BACKEND_IMAGE && s?.mode === "docker") || h.build === sourceHash());
+// A replaced server is gone (stops answering) before its successor starts, so
+// two never share the features folder and the databases.
+async function waitGone(s, ms = 10_000) {
+  const until = Date.now() + ms;
+  while (Date.now() < until && (await healthAuthedOpen(s))) await new Promise((r) => setTimeout(r, 200));
 }
 
 async function ensureImage(tag) {
@@ -216,26 +267,31 @@ async function startDocker(tok, s) {
   const port = await freePort();
   const name = containerName();
   const instance = crypto.randomBytes(16).toString("hex");
-  const broker = await startHostBroker().catch(() => null);
+  // The host broker does host_exec and fs_local for the container, checking
+  // the person's grants itself (src/backend/host-broker.js).
+  const broker = await startHostBroker({ grants: featureGrants, featuresDir: paths.backendFeatures, morseHome: paths.home })
+    .catch(() => null); // without it, host_exec and fs_local answer with an error; the rest works
   const env = {
     ...serverEnv(tok, s, instance),
     ...(broker ? { MORSE_HOST_BROKER_URL: broker.dockerUrl, MORSE_HOST_BROKER_TOKEN: broker.token } : {}),
   };
   await execP("docker", ["rm", "-f", name]).catch(() => {});
-  await execP("docker", [
-    "run", "-d", "--name", name,
-    ...containerUser({ rootless: await dockerRootless() }),
-    "--read-only", "--tmpfs", "/tmp:rw,size=512m",
-    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-    "--memory", "2g", "--pids-limit", "256",
-    "--add-host", "host.docker.internal:host-gateway",
-    "-p", `127.0.0.1:${port}:8787`,
-    "-v", `${paths.backendFeatures}:/data/features`,
-    "-v", `${dataDir()}:/data/state`,
-    ...Object.keys(env).flatMap((k) => ["-e", k]), // values come from this env, not argv
-    "--label", "morse.backend=1",
-    tag,
-  ], { env: { ...process.env, ...env } });
+  try {
+    await execP("docker", [
+      "run", "-d", "--name", name,
+      ...containerUser({ rootless: await dockerRootless() }),
+      "--read-only", "--tmpfs", "/tmp:rw,size=512m",
+      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+      "--memory", "2g", "--pids-limit", "256",
+      "--add-host", "host.docker.internal:host-gateway",
+      "-p", `127.0.0.1:${port}:8787`,
+      "-v", `${paths.backendFeatures}:/data/features`,
+      "-v", `${dataDir()}:/data/state`,
+      ...Object.keys(env).flatMap((k) => ["-e", k]), // values come from this env, not argv
+      "--label", "morse.backend=1",
+      tag,
+    ], { env: { ...process.env, ...env } });
+  } catch (e) { await broker?.close().catch(() => {}); throw e; }
   return { mode: "docker", url: `http://127.0.0.1:${port}`, port, token: tok, container: name, pid: null, instance, _broker: broker };
 }
 
@@ -254,6 +310,8 @@ async function startProcess(tok, s) {
     MORSE_BACKEND_PORT: "0",
     MORSE_BACKEND_FEATURES: paths.backendFeatures,
     MORSE_BACKEND_DATA: dataDir(),
+    // Morse's own folder, which features never read or write (backend/src/sensitive.js).
+    MORSE_HOME: paths.home,
   };
   if (!env.NODE_USE_ENV_PROXY && (e.HTTPS_PROXY || e.https_proxy)) env.NODE_USE_ENV_PROXY = "1";
   // Logs go to a file, not a pipe: the backend keeps running if the service restarts.
@@ -261,11 +319,12 @@ async function startProcess(tok, s) {
   const logFd = openSync(path.join(paths.logs, "backend.log"), "a", 0o600);
   let child;
   try {
-    child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SERVER_ENTRY], { env, stdio: ["ignore", "pipe", logFd], windowsHide: true });
+    // Through Morse's launcher in the app on a Mac (src/shared/spawn-node.js).
+    child = spawnNode(["--disable-warning=ExperimentalWarning", SERVER_ENTRY], { env, stdio: ["ignore", "pipe", logFd], windowsHide: true });
   } finally { closeSync(logFd); }
   const announce = await readAnnounce(child);
   child.stdout.resume();
-  return { mode: "process", url: `http://127.0.0.1:${announce.port}`, port: announce.port, token: tok, pid: child.pid, instance, _child: child };
+  return { mode: "process", url: `http://127.0.0.1:${announce.port}`, port: announce.port, token: tok, pid: serverPid(announce, child), instance, _child: child };
 }
 
 // ---- lifecycle ----------------------------------------------------------------
@@ -276,10 +335,18 @@ export function ensureRunning(opts = {}) {
 }
 
 async function doEnsure(opts) {
-  if (state && (await health(state))) { await keysOnce(state); return publicState(); }
+  if (state && current(await health(state), state)) { await keysOnce(state); return publicState(); }
+  if (state) { const old = state; await stop().catch(() => {}); await waitGone(old); } // up but running older code: replaced
   const saved = await readState();
-  // A server from an earlier run is reused only once it proves it is ours (before it gets the token).
-  if (saved && (await proven(saved)) && (await health(saved))) { state = saved; await keysOnce(state); return publicState(); }
+  // A server from an earlier run is reused only once it proves it is ours (before it gets the token),
+  // and only when it runs this Morse's server code.
+  if (saved && (await proven(saved))) {
+    // A container from an earlier run lost its host broker with that run: it is started again.
+    if (saved.mode !== "docker" && current(await health(saved), saved)) { state = saved; await keysOnce(state); return publicState(); }
+    state = saved;
+    await stop().catch(() => {});
+    await waitGone(saved);
+  }
 
   const s = await settings();
   let mode = opts.mode || (opts.docker === false ? "process" : null) || { node: "process", docker: "docker", off: "off" }[s.backendMode] || "auto";
@@ -311,9 +378,9 @@ export async function status() {
 export async function stop() {
   const s = state || (await readState());
   if (!s) return { stopped: false };
+  if (typeof s._broker?.close === "function") await s._broker.close().catch(() => {});
   if (s.mode === "docker") await execP("docker", ["rm", "-f", s.container]).catch(() => {});
-  else if (s._child) await killAndWait(s._child);
-  if (s._broker) await s._broker.close().catch(() => {});
+  else if (s._child) await killAndWait(s._child, s.pid);
   else if (s.pid) {
     // A pid from disk may have been reused: signal it only if our backend proves itself as that
     // pid. A record from before instance ids can't prove itself: it is ended only when the pid's
@@ -489,10 +556,20 @@ function readAnnounce(child) {
     child.once("exit", (c) => { clearTimeout(to); reject(new Error(`the Morse Backend exited before announcing (code ${c}); see ${path.join(paths.logs, "backend.log")}`)); });
   });
 }
-function killAndWait(child) {
+// The server's own pid: what it announced (through the launcher, the child we
+// started is the launcher, and the server is its child), else the child's.
+export function serverPid(announce, child) {
+  return Number.isInteger(announce?.pid) && announce.pid > 1 ? announce.pid : child.pid;
+}
+// SIGTERM (the launcher passes it on), then SIGKILL after 10 s: to the server
+// itself too, which a SIGKILL to the launcher wouldn't reach.
+export function killAndWait(child, pid = null, { kill = process.kill.bind(process), graceMs = 10_000 } = {}) {
   if (child.exitCode != null || child.signalCode) return Promise.resolve();
   return new Promise((resolve) => {
-    const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 10_000);
+    const t = setTimeout(() => {
+      if (Number.isInteger(pid) && pid > 1 && pid !== child.pid) { try { kill(pid, "SIGKILL"); } catch {} }
+      try { child.kill("SIGKILL"); } catch {}
+    }, graceMs);
     child.once("exit", () => { clearTimeout(t); resolve(); });
     try { child.kill("SIGTERM"); } catch { resolve(); }
   });
@@ -531,7 +608,7 @@ async function freePort() {
   });
 }
 async function writeState(s) {
-  const { _child, ...persist } = s;
+  const { _child, _broker, ...persist } = s; // live handles; the broker's token stays in memory
   await fs.mkdir(paths.backend, { recursive: true });
   await fs.writeFile(stateFile(), JSON.stringify(persist), { mode: 0o600 });
   await fs.chmod(stateFile(), 0o600).catch(() => {}); // it holds the token, even if an older file was looser

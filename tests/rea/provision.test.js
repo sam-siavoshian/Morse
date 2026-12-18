@@ -6,11 +6,11 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { createRequire } from "node:module";
 
-import { reaCommand, localReaScript, REA_PIN, ensureRea } from "../../src/rea/provision.js";
+import { reaCommand, localReaScript, REA_PIN, ensureRea, withNodeOnPath } from "../../src/rea/provision.js";
 
 const installed = (() => { try { createRequire(import.meta.url).resolve("rea-agents/package.json"); return true; } catch { return false; } })();
 
-test("the local REA is found from Morse's own location, whatever the daemon's cwd", { skip: !installed && "rea-agents (optional dependency) is not installed" }, async () => {
+test("the local REA is found from Morse's own location, whatever the daemon's cwd", { skip: !installed && "rea-agents (a devDependency: bun install) is not installed" }, async () => {
   const elsewhere = await fs.mkdtemp(path.join(os.tmpdir(), "morse-cwd-"));
   try {
     const local = localReaScript({ cwd: elsewhere });
@@ -23,9 +23,41 @@ test("the local REA is found from Morse's own location, whatever the daemon's cw
   } finally { await fs.rm(elsewhere, { recursive: true, force: true }); }
 });
 
-test("without a local install the command is the pinned npx package", () => {
-  const cmd = reaCommand(["doctor", "--json"], { local: null });
-  assert.deepEqual([cmd.command, cmd.args, cmd.source], ["npx", ["-y", `rea-agents@${REA_PIN}`, "doctor", "--json"], "npx"]);
+test("without a local install, REA runs through the npx beside this Node, pinned, without a shell", async () => {
+  // The Morse app's own Node.js keeps npm beside it: <prefix>/bin/node and
+  // <prefix>/lib/node_modules/npm (macOS, Linux), <dir>/node.exe and <dir>/node_modules/npm (Windows).
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-runtime-"));
+  try {
+    for (const [exe, npx] of [["bin/node", "lib/node_modules/npm/bin/npx-cli.js"], ["win/node.exe", "win/node_modules/npm/bin/npx-cli.js"]]) {
+      await fs.mkdir(path.dirname(path.join(dir, npx)), { recursive: true });
+      await fs.writeFile(path.join(dir, npx), "");
+      const execPath = path.join(dir, exe);
+      const cmd = reaCommand(["doctor", "--json"], { local: null, execPath, env: { PATH: "/usr/bin", HOME: "/h" } });
+      assert.equal(cmd.command, execPath, "run with this Node, not a shell or a .cmd");
+      assert.deepEqual(cmd.args, [path.join(dir, npx), "--yes", `rea-agents@${REA_PIN}`, "doctor", "--json"]);
+      assert.equal(cmd.source, "npx");
+      // REA's launcher is `#!/usr/bin/env node`: this Node has to be the `node` on its PATH.
+      assert.deepEqual(cmd.env, { PATH: [path.dirname(execPath), "/usr/bin"].join(path.delimiter), HOME: "/h" });
+    }
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  assert.match(REA_PIN, /^\d+\.\d+\.\d+$/, "an exact version, never a range");
+});
+
+test("withNodeOnPath puts this Node's folder first once, whatever case the PATH key has", () => {
+  assert.deepEqual(withNodeOnPath({ Path: "C:\\Windows;C:\\rt", X: "1" }, "C:\\rt\\node.exe", path.win32), { Path: "C:\\rt;C:\\Windows", X: "1" });
+  assert.deepEqual(withNodeOnPath({ PATH: "/a:/rt/bin::/b" }, "/rt/bin/node", path.posix), { PATH: "/rt/bin:/a:/b" });
+  assert.deepEqual(withNodeOnPath({}, "/rt/bin/node", path.posix), { PATH: "/rt/bin" });
+});
+
+test("a Node without npm beside it falls back to npx on PATH, still pinned", () => {
+  const cmd = reaCommand(["mcp"], { local: null, execPath: path.join(os.tmpdir(), "no-such-node", "bin", "node") });
+  assert.deepEqual([cmd.command, cmd.args, cmd.source], ["npx", ["--yes", `rea-agents@${REA_PIN}`, "mcp"], "npx"]);
+});
+
+test("the pinned REA is the version the repository develops against", async () => {
+  const root = JSON.parse(await fs.readFile(new URL("../../package.json", import.meta.url), "utf8"));
+  assert.equal(root.devDependencies?.["rea-agents"], REA_PIN, "package.json devDependencies pins rea-agents to REA_PIN");
+  assert.equal(root.optionalDependencies?.["rea-agents"], undefined, "rea-agents isn't installed with Morse any more");
 });
 
 // A stand-in for `rea doctor --json`: prints a report shaped like REA 6.10's
@@ -83,7 +115,7 @@ test("ensureRea when doctor can't run: unavailable, with a reason", async () => 
   assert.match(npx.diagnostics[0], /isn't installed locally/);
 });
 
-test("ensureRea against the installed REA", { skip: !installed && "rea-agents (optional dependency) is not installed" }, async () => {
+test("ensureRea against the installed REA", { skip: !installed && "rea-agents (a devDependency: bun install) is not installed" }, async () => {
   const r = await ensureRea({ timeoutMs: 60000 });
   assert.equal(r.available, true, r.diagnostics?.[0]);
   assert.match(r.version, /^\d+\.\d+\.\d+/);

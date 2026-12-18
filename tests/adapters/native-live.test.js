@@ -28,7 +28,7 @@ int main(void){setvbuf(stdout,NULL,_IONBF,0);int t=0;while(1){int q=(t%5)+1;prin
 function haveCC() { try { execFileSync("cc", ["--version"], { stdio: "ignore" }); return true; } catch { return false; } }
 
 test("native adapter: observe → replace → revert on a stripped process", async t => {
-  if (!(await loadFrida())) return t.skip("frida not installed");
+  if (!(await loadFrida({ install: false }))) return t.skip("frida not installed");
   if (!haveCC()) return t.skip("no C compiler");
   // The signature below is compute_total's x86-64 bytes, and the checks read an ELF header.
   if (process.platform !== "linux" || process.arch !== "x64") return t.skip("an x86-64 Linux test program (tests/platform covers attach on macOS)");

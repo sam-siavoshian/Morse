@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Morse",
+  "mainBinaryName": "Morse",
+  "version": "../package.json",
+  "identifier": "app.morse.desktop",
+  "build": {
+    "removeUnusedCommands": true
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "macOSPrivateApi": true,
+    "windows": [],
+    "security": {
+      "capabilities": ["pages", "setup"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "nsis", "appimage"],
+    "publisher": "Morse",
+    "copyright": "Copyright © Morse",
+    "category": "Productivity",
+    "shortDescription": "Add the features your apps are missing.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
+    "macOS": {
+      "minimumSystemVersion": "13.3",
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.plist",
+      "infoPlist": "Info.plist"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": { "installMode": "currentUser", "installerHooks": "windows/hooks.nsh" }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYyREU3M0Q3QkFDRENFNTMKUldSVHpzMjYxM1BlWXViUUNCZ1NJekx6aW1SWUVKVnVhOW9oNVJLa2RMMGZVSDA3eitLL1RBSzcK",
+      "endpoints": ["https://github.com/sam-siavoshian/Morse/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "quiet" }
+    }
+  }
+}

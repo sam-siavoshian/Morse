@@ -17,7 +17,12 @@ export default defineConfig({
   build: {
     outDir: "../ui",
     emptyOutDir: false,
-    target: "chrome130",
+    // The system web view draws these pages: WebView2 (Chromium) on Windows,
+    // WKWebView on macOS 13.3+ (Safari 16.4+), WebKitGTK on Linux. A Chromium
+    // target alone drops the -webkit- prefixes Safari before 18 needs
+    // (backdrop-filter: menus and dialogs lose their blur), and would let
+    // through syntax newer than Safari 16.4 (today's scripts are ES2022 either way).
+    target: ["chrome130", "safari16.4"],
     sourcemap: false,
     cssCodeSplit: false,
     modulePreload: false,

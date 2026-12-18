@@ -15,9 +15,93 @@ import { Supervisor, dropSpares } from "./supervisor.js";
 import { validateManifest, ID_RE } from "./manifest.js";
 import { transcribe as runTranscribe } from "./transcribe.js";
 import { makeRedactor } from "./redact.js";
+import { realInside, whichOnPath, runProgram, fileOp } from "./hostops.js";
 import { DaemonManager, listCachedModels, callLocalAi } from "./daemons.js";
 
 const execFileAsync = promisify(execFile);
+const GRANTS_WAIT_MS = 15_000;
+/** "12.2.3" (or "v12.2.3-pre") at least [12, 1, 0]. */
+export function npmAtLeast(version, min) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version || ""));
+  if (!m) return false;
+  const v = m.slice(1, 4).map(Number);
+  for (let i = 0; i < 3; i++) { if (v[i] !== min[i]) return v[i] > min[i]; }
+  return true;
+}
+
+// A feature's packages come from the npm registry by version, and nothing else:
+// a git, URL, file or alias dependency is fetched by npm with its own install
+// step (older npm runs a git dependency's scripts even with --ignore-scripts)
+// and the person's git and SSH sign-ins. A lockfile could point anywhere too.
+// A version or range as semver writes it ("1.2.3", "^3.23.0", ">=1 <2",
+// "1.x", "1.0.0 - 2.0.0", "1 || 2", "*") or the "latest" tag. Nothing npm
+// could read as a folder (".x", ".."), a tarball ("x.tgz"), a URL, git or an alias.
+const SEMVER_PART = /^(?:\^|~|[<>]=?|=)?v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+function registrySpec(spec) {
+  if (typeof spec !== "string" || spec.length > 128) return false;
+  const s = spec.trim();
+  // npm reads anything ending like an archive as a file to unpack ("1.0.0-a.tgz").
+  // Both ours and npm's own test (npm-package-arg: /[.](?:tgz|tar.gz|tar)$/i, "." there matching anything).
+  if (/\.(?:tgz|tar|tar\.gz|tar\.bz2|tar\.xz|zip)$/i.test(s) || /[.](?:tgz|tar.gz|tar)$/i.test(s) || /[\/:\\]/.test(s) || s.startsWith(".") || s.startsWith("~/")) return false;
+  if (s === "latest" || s === "*" || s === "") return s !== "";
+  return s.split("||").every((alt) => {
+    const parts = alt.trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return false;
+    if (parts.length === 3 && parts[1] === "-") return SEMVER_PART.test(parts[0]) && SEMVER_PART.test(parts[2]);
+    return parts.every((p) => SEMVER_PART.test(p));
+  });
+}
+const DEP_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"];
+const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock"]);
+function packageErrors(files) {
+  const errors = [];
+  for (const rel of Object.keys(files)) {
+    if (LOCKFILES.has(path.posix.basename(String(rel)).toLowerCase())) errors.push(`leave out "${rel}": Morse installs a feature's packages from package.json by version`);
+  }
+  let pkg;
+  try { pkg = JSON.parse(fileText(files["package.json"])); } catch { return [...errors, "package.json is not valid JSON"]; }
+  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return [...errors, "package.json must be an object"];
+  for (const field of DEP_FIELDS) {
+    const deps = pkg[field];
+    if (deps == null) continue;
+    if (typeof deps !== "object" || Array.isArray(deps)) { errors.push(`package.json ${field} must be an object`); continue; }
+    for (const [name, spec] of Object.entries(deps)) {
+      if (!registrySpec(spec)) errors.push(`package.json ${field}.${name}: "${spec}" isn't a version from the npm registry (git, URLs, files and aliases aren't allowed)`);
+    }
+  }
+  for (const field of ["overrides", "resolutions", "workspaces", "bundleDependencies", "bundledDependencies"]) {
+    if (pkg[field] != null) errors.push(`package.json "${field}" isn't supported in a feature`);
+  }
+  return errors;
+}
+
+/** packageErrors on the files as written to the staging folder, plus any package settings or lockfile there under any spelling. */
+async function stagedPackageErrors(staging) {
+  const errors = [];
+  const walk = async (dir, rel = "") => {
+    for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      const low = e.name.toLowerCase();
+      if (e.isSymbolicLink()) { errors.push(`"${r}" is a link`); continue; }
+      if (e.isDirectory()) { if (!(rel === "" && low === "node_modules")) await walk(path.join(dir, e.name), r); continue; }
+      if (PM_CONFIG.has(low)) errors.push(`"${r}" is package-manager settings, which a feature can't bring`);
+      if (rel === "" && LOCKFILES.has(low)) errors.push(`leave out "${r}"`);
+    }
+  };
+  await walk(staging);
+  let text = null;
+  try { text = await fs.readFile(path.join(staging, "package.json"), "utf8"); } catch {}
+  if (text != null) errors.push(...packageErrors({ "package.json": text }));
+  return errors;
+}
+
+// Files that change what a package manager runs or where it downloads from.
+const PM_CONFIG = new Set([".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmrc", ".pnpmfile.cjs", "bunfig.toml"]);
+// The env npm installs with: the service's own, minus npm settings and secrets.
+function npmEnv(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([k]) =>
+    !/^npm_config_/i.test(k) && !/^(NODE_OPTIONS|NODE_AUTH_TOKEN)$/i.test(k) && !/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|COOKIE|SESSION|AUTH/i.test(k)));
+}
 
 const MAX_FETCH_BYTES = 64 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
@@ -31,6 +115,7 @@ export class Registry {
     this.db = db; // ServerDb
     this.secrets = secrets || {};      // MORSE_SECRET_<NAME> from the service's environment (development)
     this.featureKeys = {};             // { featureId: { name: value } }: what the person allowed each feature (PUT /keys)
+    this.featureGrants = {};           // { featureId: { commands, paths, packages } }: what the person allowed it to run and use here (PUT /keys)
     this.transcribeCfg = transcribeCfg || {};
     this.env = env || process.env;
     this.log = log || (() => {});
@@ -57,6 +142,50 @@ export class Registry {
   // The keys the person allowed each feature (src/backend/index.js pushes them
   // after every change). Kept in memory only, never in the environment or on
   // disk. Returns how many features have keys, or null for a bad shape.
+  // What the person allowed each feature to run and use on this computer:
+  // programs (host_exec), folders (fs_local, and where ctx.exec runs) and npm
+  // packages. A deploy that asks for more is refused, and ctx.exec / ctx.localFs
+  // check them again on every call, so no path around the approval card (a mod's
+  // preview, a feature.json changed after the card, a list too long to show)
+  // gets more than the person saw. Returns how many features, or null for a bad shape.
+  setGrants(map) {
+    if (!map || typeof map !== "object" || Array.isArray(map)) return null;
+    const next = {};
+    const strs = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.length <= 4096).slice(0, 256) : []);
+    for (const [id, g] of Object.entries(map)) {
+      // An entry that isn't a feature (an old or hand-edited grants file) is skipped, not fatal for the rest.
+      if (!ID_RE.test(id) || !g || typeof g !== "object" || Array.isArray(g)) continue;
+      next[id] = { hosts: strs(g.hosts).map((h) => h.toLowerCase()), commands: strs(g.commands), paths: strs(g.paths), packages: g.packages === true };
+    }
+    this.featureGrants = next;
+    this.#grantsArrived();
+    return Object.keys(next).length;
+  }
+  // Features start before the manager sends their grants: a call that needs
+  // them waits a little for the first set instead of failing.
+  #grantsArrived = () => {};
+  #grantsReady = new Promise((r) => { this.#grantsArrived = r; });
+  async #whenGrants() {
+    await Promise.race([this.#grantsReady, new Promise((r) => setTimeout(r, GRANTS_WAIT_MS).unref?.())]);
+  }
+  /** The hosts the feature declared that the person also allowed. */
+  #grantedHosts(manifest) {
+    const g = this.featureGrants[manifest.id]?.hosts || [];
+    return new Set((manifest.permissions.hosts || []).filter((h) => g.includes(String(h).toLowerCase())));
+  }
+  /** What manifest asks for beyond what the person allowed, in words; [] when nothing. */
+  ungranted(manifest) {
+    const g = this.featureGrants[manifest.id] || { hosts: [], commands: [], paths: [], packages: false };
+    const caps = manifest.permissions.capabilities || [];
+    const out = [];
+    for (const h of manifest.permissions.hosts || []) if (!(g.hosts || []).includes(String(h).toLowerCase())) out.push(`connect to ${h}`);
+    if (caps.includes("host_exec")) for (const c of manifest.permissions.commands || []) if (!g.commands.includes(c)) out.push(`run ${c}`);
+    if (caps.includes("host_exec") || caps.includes("fs_local")) for (const p of manifest.permissions.paths || []) if (!g.paths.includes(p)) out.push(`use ${p}`);
+    if (caps.includes("daemon")) for (const d of manifest.daemons || []) if (!g.commands.includes(d.command) && !out.includes(`run ${d.command}`)) out.push(`run ${d.command}`);
+    if (caps.includes("packages") && !g.packages) out.push("install npm packages");
+    return out;
+  }
+
   setKeys(map) {
     if (!map || typeof map !== "object" || Array.isArray(map)) return null;
     const next = {};
@@ -112,14 +241,35 @@ export class Registry {
     const errors = [...v.errors];
     if (!ID_RE.test(id)) errors.push(`"${id}" is not a valid feature id`);
     else if (v.manifest.id && v.manifest.id !== id) errors.push(`feature.json id "${v.manifest.id}" does not match the deploy path "${id}"`);
-    for (const rel of Object.keys(files)) if (!safeRel(rel)) errors.push(`file path "${rel}" must be relative and stay inside the feature folder`);
+    // Each file once, by one spelling: "./package.json", "a//b" or a name that
+    // differs only in case would land on the same file as the one checked.
+    const seen = new Map();
+    for (const rel of Object.keys(files)) {
+      const norm = safeRel(rel);
+      if (norm && norm !== rel) { errors.push(`file path "${rel}" must be written plainly, as "${norm}"`); continue; }
+      // Plain ASCII names only: the disk's own idea of "the same name" (case,
+      // Unicode folding and normalisation) then matches this check exactly.
+      if (norm && !/^[A-Za-z0-9._@+/-]+$/.test(norm)) { errors.push(`file path "${rel}" must use only letters, digits and . _ - @ + /`); continue; }
+      const key = norm ? norm.toLowerCase() : null;
+      if (key && seen.has(key)) errors.push(`"${rel}" and "${seen.get(key)}" are the same file`);
+      else if (key) seen.set(key, rel);
+    }
+    for (const rel of Object.keys(files)) {
+      if (!safeRel(rel)) errors.push(`file path "${rel}" must be relative and stay inside the feature folder`);
+      // Package-manager settings can name programs npm runs (git, a shell) or
+      // swap the registry: a bundle never brings its own.
+      else if (PM_CONFIG.has(path.posix.basename(safeRel(rel)).toLowerCase())) errors.push(`"${rel}" is package-manager settings, which a feature can't bring`);
+    }
     if (v.manifest.handler && !(v.manifest.handler in files)) errors.push(`handler file "${v.manifest.handler}" is not in the bundle`);
+    if ("package.json" in files) errors.push(...packageErrors(files));
     return { ok: errors.length === 0, manifest: v.manifest, errors, permissions: v.permissions };
   }
 
   deploy(id, bundle) {
     const v = this.validate(id, bundle);
     if (!v.ok) return Promise.resolve({ ok: false, errors: v.errors, permissions: v.permissions });
+    const more = this.ungranted(v.manifest);
+    if (more.length) return Promise.resolve({ ok: false, errors: [`the person hasn't allowed this feature to ${more.join(", ")}; deploy it with backend_deploy_feature so they're asked`], permissions: v.permissions });
     return this.#locked(id, () => this.#deploy(id, bundle, v));
   }
 
@@ -135,17 +285,41 @@ export class Registry {
         await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.writeFile(dest, fileBytes(content));
       }
+      // What npm will read is what's on disk now: checked again from there.
+      if (v.manifest.permissions.capabilities.includes("packages")) {
+        const onDisk = await stagedPackageErrors(staging);
+        if (onDisk.length) throw new Error(onDisk.join("; "));
+      }
       // If the feature declares the "packages" capability and ships a package.json
       // without pre-bundled node_modules, install its local dependencies into staging.
       if (v.manifest.permissions.capabilities.includes("packages")
           && "package.json" in bundle.files
           && !(await exists(path.join(staging, "node_modules")))) {
         const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
-        await execFileAsync(npmBin, ["install", "--omit=dev", "--no-audit", "--no-fund"], {
+        // --ignore-scripts: a package's install scripts would run as the
+        // person, outside every limit the feature has. Packages that need a
+        // build step aren't supported; ship them built.
+        // npm reads no settings but these: empty user and global files (not
+        // the person's ~/.npmrc, which may hold their tokens), no npm_config_*
+        // from the service's env, and nothing secret-looking in its env.
+        // npm before 12.1 runs a git dependency's scripts (fetched as a tarball, no git
+        // needed) even with --ignore-scripts (pacote's git fetcher): refuse to install with it.
+        const npmVersion = await execFileAsync(npmBin, ["--version"], { env: npmEnv(), timeout: 20_000 }).then((r) => String(r.stdout).trim(), () => "");
+        if (!npmAtLeast(npmVersion, [12, 1, 0])) {
+          throw new Error(`installing a feature's npm packages needs npm 12.1 or newer (this computer has ${npmVersion || "no npm"}); update npm, or ship the feature with its node_modules already in place`);
+        }
+        const empty = [path.join(staging, ".morse-empty-npmrc"), path.join(staging, ".morse-empty-npmrc-global")];
+        for (const f of empty) await fs.writeFile(f, "");
+        // --git: a program that isn't there, so a git dependency anywhere in the
+        // tree (older npm runs its scripts even with --ignore-scripts) fails.
+        const noGit = path.join(staging, ".morse-no-git", "git");
+        await execFileAsync(npmBin, ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", `--userconfig=${empty[0]}`, `--globalconfig=${empty[1]}`, `--git=${noGit}`], {
           cwd: staging,
+          env: npmEnv(),
           timeout: 120_000,
           maxBuffer: 8 << 20,
         });
+        for (const f of empty) await fs.rm(f, { force: true });
       }
     } catch (e) {
       await fs.rm(staging, { recursive: true, force: true });
@@ -272,6 +446,8 @@ export class Registry {
     }
   }
 
+  // ctx.daemon: a helper the feature keeps running (a local model server). Its
+  // command is one the person allowed, like any ctx.exec command.
   async #daemonOp(manifest, op, a) {
     if (!manifest.permissions.capabilities.includes("daemon")) {
       throw new Error(`feature "${manifest.id}" did not declare the "daemon" capability`);
@@ -279,97 +455,106 @@ export class Registry {
     const name = String(a?.name || "");
     const spec = (manifest.daemons || []).find((d) => d.name === name);
     if (!spec) throw new Error(`daemon "${name}" is not declared in feature.json "daemons"`);
-    if (op === "daemon.ensure") return this.daemons.ensure(manifest.id, spec);
     if (op === "daemon.status") return this.daemons.status(manifest.id, name);
     if (op === "daemon.stop") return this.daemons.stopOne(manifest.id, name);
-    throw new Error(`unknown daemon op ${op}`);
+    if (op !== "daemon.ensure") throw new Error(`unknown daemon op ${op}`);
+    await this.#whenGrants();
+    if (!(this.featureGrants[manifest.id]?.commands || []).includes(spec.command)) throw new Error(`the person hasn't allowed this feature to run ${spec.command}`);
+    const program = await whichOnPath(spec.command, this.env);
+    if (!program) throw new Error(`command "${spec.command}" isn't installed on this computer`);
+    return this.daemons.ensure(manifest.id, { ...spec, program, cwd: path.join(this.featuresDir, manifest.id) });
   }
 
+  // ctx.ai: a local model server on this computer. Only the one the person set
+  // (MORSE_LOCAL_AI_URL, Ollama's port by default) or one the feature's own
+  // helpers answer on: never another local port the feature picks.
   async #localAiOp(manifest, op, a) {
     if (!manifest.permissions.capabilities.includes("local_ai")) {
       throw new Error(`feature "${manifest.id}" did not declare the "local_ai" capability`);
     }
     if (op === "ai.models") return listCachedModels(this.env);
-    if (op === "ai.chat") return callLocalAi("chat", a || {}, { env: this.env });
-    if (op === "ai.embed") return callLocalAi("embed", a || {}, { env: this.env });
-    throw new Error(`unknown ai op ${op}`);
+    if (op !== "ai.chat" && op !== "ai.embed") throw new Error(`unknown ai op ${op}`);
+    // A helper's port counts only while this feature's helper is running.
+    const own = (manifest.daemons || []).filter((d) => d.healthUrl && this.daemons.status(manifest.id, d.name).running).map((d) => new URL(d.healthUrl).origin);
+    return callLocalAi(op === "ai.chat" ? "chat" : "embed", a || {}, { env: this.env, allowedOrigins: own });
   }
 
-  // ctx.exec: run a declared local command via execFile (or host broker in Docker mode).
+  // In Docker mode the backend's container can't see this computer's programs
+  // or folders: the host broker does the work there, after checking the
+  // person's grants again on its own side.
+  #broker() { return !!(this.env.MORSE_HOST_BROKER_URL && this.env.MORSE_HOST_BROKER_TOKEN); }
+
+  // ctx.exec: run a declared local command via execFile (or the host broker in Docker mode).
   async #exec(manifest, { command, args = [], opts = {} }) {
     if (!manifest.permissions.capabilities.includes("host_exec")) {
       throw new Error(`feature "${manifest.id}" did not declare the "host_exec" capability`);
     }
+    // A bare name the person allowed, found on PATH here: never a path the
+    // feature picks (an allowed "git" must not mean /tmp/evil/git).
     const allowed = manifest.permissions.commands || [];
-    const base = path.basename(String(command || ""));
-    if (!base || (!allowed.includes("*") && !allowed.includes(base))) {
-      throw new Error(`command "${command}" is not allowed by permissions.commands`);
+    const name = String(command || "");
+    if (!name || /[\\/]/.test(name) || !allowed.includes(name)) {
+      throw new Error(`command "${command}" is not allowed by permissions.commands (give the bare name, like "ffmpeg")`);
     }
-    if (this.env.MORSE_HOST_BROKER_URL && this.env.MORSE_HOST_BROKER_TOKEN) {
-      const r = await this.#callHostBroker("exec", { command, args, opts }, manifest.permissions);
-      return {
-        ...r,
-        stdout: this.redact(r.stdout || ""),
-        stderr: this.redact(r.stderr || ""),
-      };
+    await this.#whenGrants();
+    if (!(this.featureGrants[manifest.id]?.commands || []).includes(name)) throw new Error(`the person hasn't allowed this feature to run ${name}`);
+    const timeoutMs = Math.min(manifest.limits.timeoutMs, Math.max(100, Number(opts?.timeoutMs) || manifest.limits.timeoutMs));
+    const argv = Array.isArray(args) ? args.map(String) : [];
+    let r;
+    if (this.#broker()) {
+      r = await this.#callHostBroker(manifest.id, "exec", { command: name, args: argv, ...(opts?.cwd ? { cwd: String(opts.cwd) } : {}), timeoutMs });
+    } else {
+      const program = await whichOnPath(name, this.env);
+      if (!program) throw new Error(`command "${name}" isn't installed on this computer`);
+      // It runs in the feature's own folder, or in one of the folders it was allowed.
+      let cwd = path.join(this.featuresDir, manifest.id);
+      if (opts?.cwd) {
+        cwd = await realInside(String(opts.cwd), this.#grantedPaths(manifest), this.#ownDirs());
+        if (!cwd) throw new Error(`cwd "${opts.cwd}" is outside permissions.paths`);
+      }
+      r = await runProgram(program, argv, { cwd, timeoutMs, env: this.env });
     }
-    const timeout = Math.min(manifest.limits.timeoutMs, Math.max(100, Number(opts?.timeoutMs) || manifest.limits.timeoutMs));
-    try {
-      const r = await execFileAsync(String(command), Array.isArray(args) ? args.map(String) : [], {
-        timeout,
-        maxBuffer: 8 << 20,
-        windowsHide: true,
-        ...(opts?.cwd ? { cwd: String(opts.cwd) } : {}),
-      });
-      return { ok: true, code: 0, stdout: this.redact(r.stdout || ""), stderr: this.redact(r.stderr || "") };
-    } catch (e) {
-      return {
-        ok: false,
-        code: typeof e.code === "number" ? e.code : 1,
-        stdout: this.redact(e.stdout || ""),
-        stderr: this.redact(e.stderr || e.message || ""),
-      };
-    }
+    return { ok: !!r?.ok, code: Number.isInteger(r?.code) ? r.code : 1, stdout: this.redact(String(r?.stdout || "")), stderr: this.redact(String(r?.stderr || "")) };
   }
 
-  // ctx.localFs: bounded file access inside manifest.permissions.paths (or host broker in Docker mode).
+  // The backend's own folders: every feature's code and data. Never a feature's fs_local or exec folder.
+  #ownDirs() { return [this.featuresDir, this.dataDir].filter(Boolean).map((d) => path.resolve(d)); }
+
+  // The folders the feature declared that the person also allowed.
+  #grantedPaths(manifest) {
+    const g = this.featureGrants[manifest.id]?.paths || [];
+    return (manifest.permissions.paths || []).filter((p) => g.includes(p));
+  }
+
+  // ctx.localFs: bounded file access inside the folders the feature declared and the person allowed.
   async #localFs(manifest, op, a) {
     if (!manifest.permissions.capabilities.includes("fs_local")) {
       throw new Error(`feature "${manifest.id}" did not declare the "fs_local" capability`);
     }
-    const roots = (manifest.permissions.paths || []).map((p) => path.resolve(p));
-    const target = path.resolve(String(a?.path || ""));
-    const inside = roots.some((r) => target === r || target.startsWith(r + path.sep));
-    if (!inside) throw new Error(`path "${target}" is outside permissions.paths`);
-    if (this.env.MORSE_HOST_BROKER_URL && this.env.MORSE_HOST_BROKER_TOKEN) {
-      return this.#callHostBroker(op, a, manifest.permissions);
-    }
-    if (op === "fs.read") {
-      const buf = await fs.readFile(target);
-      return a.encoding === "base64" ? buf.toString("base64") : buf.toString("utf8");
-    }
-    if (op === "fs.write") {
-      const buf = a.encoding === "base64" ? Buffer.from(String(a.data || ""), "base64") : Buffer.from(String(a.data || ""), "utf8");
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, buf);
-      return true;
-    }
-    if (op === "fs.list") {
-      const entries = await fs.readdir(target, { withFileTypes: true });
-      return JSON.stringify(entries.map((e) => ({ name: e.name, dir: e.isDirectory() })));
-    }
-    throw new Error(`unknown fs op ${op}`);
+    if (op !== "fs.read" && op !== "fs.write" && op !== "fs.list") throw new Error(`unknown fs op ${op}`);
+    await this.#whenGrants();
+    const asked = path.resolve(String(a?.path || ""));
+    const args = { path: asked, ...(a?.encoding === "base64" ? { encoding: "base64" } : {}), ...(op === "fs.write" ? { data: String(a?.data ?? "") } : {}) };
+    if (this.#broker()) return this.#callHostBroker(manifest.id, op, args);
+    // Compared where the path really leads, links followed: a link inside an
+    // allowed folder can't reach outside it.
+    const target = await realInside(asked, this.#grantedPaths(manifest), this.#ownDirs());
+    if (!target) throw new Error(`path "${asked}" is outside permissions.paths`);
+    return fileOp(op, target, args);
   }
 
-  async #callHostBroker(op, args, permissions) {
+  // Asks the host broker to do op for feature id. It reads the person's grants
+  // itself: nothing here says what is allowed.
+  async #callHostBroker(feature, op, args) {
     const res = await fetch(`${String(this.env.MORSE_HOST_BROKER_URL).replace(/\/+$/, "")}/op`, {
       method: "POST",
+      redirect: "error",
       headers: {
         authorization: `Bearer ${this.env.MORSE_HOST_BROKER_TOKEN}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ op, args, permissions }),
-      signal: AbortSignal.timeout(120_000),
+      body: JSON.stringify({ op, feature, args }),
+      signal: AbortSignal.timeout(130_000),
     });
     const data = await res.json().catch(() => ({ ok: false, error: `host broker HTTP ${res.status}` }));
     if (!res.ok || data.ok === false) throw new Error(data.error || `host broker HTTP ${res.status}`);
@@ -388,8 +573,9 @@ export class Registry {
       let u;
       try { u = new URL(String(a?.url || "")); } catch { throw new Error(`invalid WebSocket URL: ${a?.url}`); }
       if (u.protocol !== "ws:" && u.protocol !== "wss:") throw new Error(`blocked protocol ${u.protocol}`);
-      const allowed = new Set(manifest.permissions.hosts);
-      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts`);
+      await this.#whenGrants();
+      const allowed = this.#grantedHosts(manifest);
+      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts, or the person hasn't allowed it`);
       await this.#checkAddress(u.hostname.replace(/^\[|\]$/g, ""));
       const WS = globalThis.WebSocket;
       if (!WS) throw new Error("WebSocket client is not available in this Node runtime");
@@ -447,7 +633,8 @@ export class Registry {
 
   // ctx.fetch: only declared hosts, every redirect hop re-checked, bounded.
   async #fetch(manifest, { url, method, headers, body }) {
-    const allowed = new Set(manifest.permissions.hosts);
+    await this.#whenGrants();
+    const allowed = this.#grantedHosts(manifest);
     const outHeaders = {};
     for (const [k, v] of Object.entries(headers && typeof headers === "object" ? headers : {})) if (!BLOCKED_REQ_HEADERS.has(k.toLowerCase())) outHeaders[k] = String(v);
     let u, res, m = String(method || "GET").toUpperCase(), b = body instanceof ArrayBuffer ? Buffer.from(body) : undefined;
@@ -455,7 +642,7 @@ export class Registry {
     for (let hop = 0; ; hop++) {
       try { u = new URL(u ? res.headers.get("location") : url, u); } catch { throw new Error(`invalid URL: ${url}`); }
       if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`blocked protocol ${u.protocol}`);
-      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts`);
+      if (!allowed.has(u.hostname) && !allowed.has(u.host)) throw new Error(`host "${u.host}" is not in this feature's permissions.hosts, or the person hasn't allowed it`);
       await this.#checkAddress(u.hostname.replace(/^\[|\]$/g, ""));
       res = await fetch(u, { method: m, headers: outHeaders, body: b, redirect: "manual", signal });
       if (![301, 302, 303, 307, 308].includes(res.status) || !res.headers.get("location")) break;

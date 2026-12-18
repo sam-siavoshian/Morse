@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Draws Morse's app icon from its mark, the same 4×4 radar the tray shows
-// (main.js markImage), and writes what electron-builder packs:
+// (main.js markImage), and writes the icons the host packs
+// (app/host/tauri.conf.json bundle.icon):
 //
-//   app/build/icon.png    1024 px, every platform (electron-builder makes the .ico from it)
-//   app/build/icon.icns   macOS, from an iconset at every size Apple asks for (needs macOS's iconutil)
+//   app/host/icons/32x32.png, 128x128.png, 128x128@2x.png, icon.png (512 px)
+//   app/host/icons/icon.ico    Windows: 16 to 256 px, each a PNG
+//   app/host/icons/icon.icns   macOS, from an iconset at every size Apple asks for (needs macOS's iconutil)
 //
 //   node app/scripts/icon.mjs
 //
@@ -19,7 +21,11 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BUILD = path.join(HERE, "..", "build");
+const ICONS = path.join(HERE, "..", "host", "icons");
+
+// The PNGs the host packs: file name → size in pixels.
+export const PNGS = { "32x32.png": 32, "128x128.png": 128, "128x128@2x.png": 256, "icon.png": 512 };
+export const ICO_SIZES = [16, 24, 32, 48, 64, 256];
 
 // Which of the 16 cells (row by row) are lit: the tray's mark.
 export const MARK_CELLS = [1, 2, 4, 6, 7, 8, 9, 11, 13, 14];
@@ -99,10 +105,27 @@ export function png(rgba, px) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw, { level: 9 })), chunk("IEND", Buffer.alloc(0))]);
 }
 
+// A Windows .ico holding one PNG per size (Windows Vista and later read PNG entries).
+export function ico(sizes = ICO_SIZES, draw = (px) => png(drawIcon(px), px)) {
+  const images = sizes.map((px) => ({ px, data: draw(px) }));
+  const head = Buffer.alloc(6 + 16 * images.length);
+  head.writeUInt16LE(0, 0); head.writeUInt16LE(1, 2); head.writeUInt16LE(images.length, 4);
+  let offset = head.length;
+  images.forEach(({ px, data }, i) => {
+    const e = 6 + 16 * i;
+    head[e] = px >= 256 ? 0 : px; head[e + 1] = px >= 256 ? 0 : px; // 0 means 256
+    head.writeUInt16LE(1, e + 4); head.writeUInt16LE(32, e + 6);    // planes, bits a pixel
+    head.writeUInt32LE(data.length, e + 8); head.writeUInt32LE(offset, e + 12);
+    offset += data.length;
+  });
+  return Buffer.concat([head, ...images.map((i) => i.data)]);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  mkdirSync(BUILD, { recursive: true });
-  writeFileSync(path.join(BUILD, "icon.png"), png(drawIcon(1024), 1024));
-  console.log("icon: app/build/icon.png");
+  mkdirSync(ICONS, { recursive: true });
+  for (const [file, px] of Object.entries(PNGS)) writeFileSync(path.join(ICONS, file), png(drawIcon(px), px));
+  writeFileSync(path.join(ICONS, "icon.ico"), ico());
+  console.log(`icon: app/host/icons/{${Object.keys(PNGS).join(",")},icon.ico}`);
   if (process.platform === "darwin") {
     const tmp = mkdtempSync(path.join(os.tmpdir(), "morse-icon-"));
     const set = path.join(tmp, "icon.iconset");
@@ -111,8 +134,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       writeFileSync(path.join(set, `icon_${size}x${size}.png`), png(drawIcon(size), size));
       writeFileSync(path.join(set, `icon_${size}x${size}@2x.png`), png(drawIcon(size * 2), size * 2));
     }
-    execFileSync("/usr/bin/iconutil", ["-c", "icns", set, "-o", path.join(BUILD, "icon.icns")]);
+    execFileSync("/usr/bin/iconutil", ["-c", "icns", set, "-o", path.join(ICONS, "icon.icns")]);
     rmSync(tmp, { recursive: true, force: true });
-    console.log("icon: app/build/icon.icns");
-  } else console.log("icon: icon.icns needs macOS (iconutil); electron-builder makes one from icon.png");
+    console.log("icon: app/host/icons/icon.icns");
+  } else console.log("icon: icon.icns needs macOS (iconutil): run this on a Mac to change it");
 }

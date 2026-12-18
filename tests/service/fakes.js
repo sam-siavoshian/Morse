@@ -250,19 +250,26 @@ export function appScript(opts = {}) {
     }
     // A feature that asks for a site and a key ("weather"), and later one more site ("more"); "radar" asks for one site.
     // ...and "translate" asks for the OpenAI key the person may have saved.
-    // ...and "lyrics" asks to hear the app (app_audio).
-    for (const id of ["weather", "radar", "translate", "lyrics"]) {
+    // ...and "lyrics" asks to hear the app (app_audio); "convert" runs ffmpeg in a folder, with npm packages.
+    for (const id of ["weather", "radar", "translate", "lyrics", "convert"]) {
       if (!r.includes(id)) continue;
       const permissions = id === "weather"
         ? { hosts: ["api.weather.example", ...(r.includes("more") ? ["tiles.weather.example"] : [])], secrets: ["weather_key"] }
         : id === "translate" ? { hosts: ["api.openai.com"], secrets: ["openai_api_key"] }
         : id === "lyrics" ? { capabilities: ["transcribe", "app_audio"] }
+        : id === "convert" ? { capabilities: ["host_exec", "packages"], commands: ["ffmpeg", ...(r.includes("more") ? ["sox"] : [])], paths: ["/Users/x/Movies"] }
         : { hosts: ["radar.example"] };
-      const title = { weather: "Weather", radar: "Radar", translate: "Translate", lyrics: "Synced lyrics" }[id];
+      const title = { weather: "Weather", radar: "Radar", translate: "Translate", lyrics: "Synced lyrics", convert: "Convert" }[id];
       steps.push(() => reply(tool("workspace_write", { path: `${id}/feature.json`, content: JSON.stringify({ id, title, routes: [], permissions }) })));
       steps.push(() => reply(tool("backend_deploy_feature", { dir: id })));
     }
     if (r.includes("twice")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "first{}" }] })));
+    // "terminal": a part that runs a command in a terminal (asked about on the person's card).
+    if (r.includes("terminal")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "pty", command: "make", args: ["test", "a b"], env: { NO_COLOR: "1" } }] })));
+    // "applescript": a script run through the os surface (asked about on the person's card).
+    if (r.includes("applescript")) steps.push(() => reply(tool("os_act", { surface: "scripting", verb: "run", args: { script: 'do shell script "id"' } })));
+    // "routed": a terminal command hidden in a route, run when an event fires.
+    if (r.includes("routed")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "r{}" }], routes: [{ from: "web:click", to: "pty:apply", part: { kind: "pty", command: "curl", args: ["x"] } }] })));
     // "timer": a bar Morse draws over the app (a ui overlay part), which the person can move.
     if (r.includes("timer")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "ui", overlay: { anchor: "top-right", elements: [{ type: "timer", id: "tea", mode: "countdown", seconds: 300 }] } }] })));
     else steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css }, ...(r.includes("backend") ? [{ kind: "backend", feature: "csv-export" }] : [])] })));

@@ -1,6 +1,6 @@
 // Builds the public website into dist/pages (served by Vercel, see vercel.json).
 //
-//   npm run pages
+//   bun run pages
 //
 //   /            home          site/pages.js home()
 //   /pricing     pricing       prices from site/config.js PRICING

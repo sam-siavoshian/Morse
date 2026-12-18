@@ -7,8 +7,8 @@ To open it, from the `morse` folder:
 
 ```bash
 cd app
-npm install                   # first time only
-npm start
+bun install                   # first time only
+bun run start
 ```
 
 It starts Morse in the background if it isn't running yet.

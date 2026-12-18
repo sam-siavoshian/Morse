@@ -1,0 +1,16 @@
+/* The first-run window (app/host/setup/): the kit's tokens only. */
+:root { color-scheme: light dark; }
+html, body { margin: 0; height: 100%; background: var(--m-bg); color: var(--m-text); font-family: var(--m-font); }
+main { box-sizing: border-box; height: 100%; padding: 24px; display: flex; flex-direction: column; gap: 12px; justify-content: center; }
+h1 { margin: 0; font-size: var(--m-text-lg); font-weight: 600; letter-spacing: var(--m-tracking); }
+p { margin: 0; font-size: var(--m-text-sm); color: var(--m-text-2); line-height: 1.45; }
+.detail { color: var(--m-text-3); font-size: var(--m-text-xs); min-height: 1.4em; font-variant-numeric: tabular-nums; }
+.bar { height: 6px; border-radius: var(--m-r-sm); background: var(--m-line); overflow: hidden; }
+#fill { height: 100%; width: 0; background: var(--m-primary); transition: width var(--m-fast) var(--m-ease); }
+.bar[data-busy] #fill { width: 35%; animation: busy 1.2s var(--m-ease) infinite alternate; }
+@keyframes busy { from { margin-left: 0; } to { margin-left: 65%; } }
+@media (prefers-reduced-motion: reduce) { #fill { transition: none; } .bar[data-busy] #fill { animation: none; width: 100%; opacity: 0.5; } }
+.failed #fill { background: var(--m-danger); }
+button { align-self: flex-start; font: inherit; font-size: var(--m-text-sm); padding: 6px 14px; border-radius: var(--m-r-md); border: 0; background: var(--m-primary); color: var(--m-primary-text); cursor: pointer; }
+button:hover { background: var(--m-primary-hover); }
+button:focus-visible { outline: 2px solid var(--m-focus); outline-offset: 2px; }

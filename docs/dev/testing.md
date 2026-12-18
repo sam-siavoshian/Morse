@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-npm test
+bun run test
 ```
 
 That runs the whole suite with `node --test`, one folder per `src/` area:
@@ -18,14 +18,14 @@ tests/app/        the desktop shell plumbing
 tests/integration/ end-to-end over the real service
 ```
 
-`npm test` first checks free disk space (`tests/helpers/disk.js`). Browser
+`bun run test` first checks free disk space (`tests/helpers/disk.js`). Browser
 profiles and app copies are big, and a full disk makes Chromium crash in ways
 that look like real failures. So the run stops if the temp folder has less
 than 2 GB free (change it with `MORSE_TEST_MIN_FREE_GB`). Each test has a
 5-minute limit, so a stuck test fails instead of blocking the run.
 
-There is no CI. Run `npm run check` (every source file parses, plus the
-design and type checks in `app/`) and `npm test` at the repo root on your own
+There is no CI. Run `bun run check` (every source file parses, plus the
+design and type checks in `app/`) and `bun run test` at the repo root on your own
 machine before you merge. The macOS and Windows tests run only on those systems: see "macOS and
 Windows" below.
 
@@ -45,7 +45,7 @@ with no display and no optional dependencies. Tests that need something real
 | `targets/real.test.js` | a platform/`/proc` | skips on the wrong platform, or cleanly when `/proc`/`ps` are absent |
 | `platform/macos.test.js`, `platform/windows.test.js` | that OS | "macOS only" / "Windows only"; on the OS, only what it withholds (see "macOS and Windows") |
 
-On a machine with none of these, `npm test` checks the logic of every area
+On a machine with none of these, `bun run test` checks the logic of every area
 and skips the live tests. With Frida, Chromium, REA or Docker, those run for
 real too.
 
@@ -68,7 +68,7 @@ on real conditions rather than sleeping.
 (`OPENAI_API_KEY`): a desktop session, Chromium started as a person starts it,
 the service, the desktop shell and the bar, the Morse Backend. It checks the
 result itself and writes screenshots. It costs a real run on the models, so it
-isn't part of `npm test`. `demo/e2e-native/run.mjs` does the same on a native
+isn't part of `bun run test`. `demo/e2e-native/run.mjs` does the same on a native
 app.
 What it found: [demo/e2e-real/README.md](../../demo/e2e-real/README.md).
 
@@ -111,7 +111,7 @@ openbox &                                              # a window manager: focus
 xcompmgr &                                             # a compositor: real transparency
 ```
 
-Check it with `morse doctor` (or `npm run doctor`): on Linux it lists the
+Check it with `morse doctor` (or `bun run doctor`): on Linux it lists the
 screen, xdotool, app controls (pyatspi), the accessibility bus and whether
 accessibility is on, and screenshots, each with what to install when it is
 missing. It only reads; it never turns accessibility on for you.
@@ -126,9 +126,9 @@ Then, in that shell:
 
 ```bash
 node --test tests/adapters/ui-live.test.js   # Chromium, galculator, mousepad, for real
-(cd app && npm run build:ui)                 # once, if app/ui is out of date
+(cd app && bun run build:ui)                 # once, if app/ui is out of date
 node app/parts-demo.mjs                      # daemon + shell + Chromium: a drawn button opens a tab
-npm test                                     # everything, the live ui tests included
+bun run test                                 # everything, the live ui tests included
 ```
 
 `ui-live.test.js` reads Chromium's toolbar and tab strip, presses New Tab and a
@@ -146,8 +146,8 @@ Mac or a Windows PC (next section).
 ## macOS and Windows
 
 `tests/platform/macos.test.js` and `tests/platform/windows.test.js` run only
-on their own OS (they skip elsewhere, so `npm test` stays the same command
-everywhere). Run `npm test` on a Mac and on a Windows PC to cover them. The
+on their own OS (they skip elsewhere, so `bun run test` stays the same command
+everywhere). Run `bun run test` on a Mac and on a Windows PC to cover them. The
 notes below come from GitHub's runners, where they ran until CI was removed in
 December 2026. What they drive, with apps that ship with the OS:
 

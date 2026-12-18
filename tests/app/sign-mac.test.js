@@ -1,26 +1,71 @@
 // Signing the Mac app with Morse's own certificate (app/scripts/sign-mac.cjs):
-// when it signs, reading the certificate, and a real signature made with a
-// certificate from app/scripts/new-mac-certificate.sh.
+// when it signs, reading the certificate, the code inside the app, and real
+// signatures made with a certificate from app/scripts/new-mac-certificate.sh.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cannotSign, makeApp, makeCertificate, signApp, signMac } from "../helpers/signing.js";
+import { checkZipSigner, signerOf, topApp } from "./fixtures/electron-mac-updater-2.0.7.js";
+import { names } from "../../app/scripts/feeds.mjs";
 
-const { afterPack, skipReason, p12Bytes, identities, keychainsIn, signWithOwnCertificate } = signMac;
+const { signMac: signBuilt, signingIdentity, skipReason, p12Bytes, identities, keychainsIn, isMachO, nestedCode, notarizeArgs, signWithOwnCertificate, ENTITLEMENTS } = signMac;
 const temp = () => mkdtempSync(path.join(os.tmpdir(), "morse-sign-test-"));
 const P12 = { MORSE_MAC_SIGN_P12: Buffer.alloc(200, 1).toString("base64"), MORSE_MAC_SIGN_PASSWORD: "pw" };
 
-test("signs only Mac builds that have Morse's certificate and no Developer ID", () => {
+test("signs Mac builds with Morse's certificate, or a Developer ID when one is set", () => {
   assert.equal(skipReason(P12, "darwin"), null);
+  assert.equal(signingIdentity(P12, "darwin").kind, "morse");
   assert.match(skipReason(P12, "linux"), /not a Mac build/);
   assert.match(skipReason(P12, "win32"), /not a Mac build/);
   assert.match(skipReason({}, "darwin"), /MORSE_MAC_SIGN_P12 isn't set/);
   assert.match(skipReason({ MORSE_MAC_SIGN_P12: "  " }, "darwin"), /MORSE_MAC_SIGN_P12 isn't set/);
-  assert.match(skipReason({ ...P12, CSC_LINK: "dev-id.p12" }, "darwin"), /CSC_LINK is set/);
   assert.throws(() => skipReason({ MORSE_MAC_SIGN_P12: P12.MORSE_MAC_SIGN_P12 }, "darwin"), /MORSE_MAC_SIGN_PASSWORD isn't/);
+  const dev = signingIdentity({ ...P12, CSC_LINK: "dev-id.p12", CSC_KEY_PASSWORD: "k" }, "darwin");
+  assert.deepEqual([dev.kind, dev.p12, dev.password], ["developer-id", "dev-id.p12", "k"]);
+  assert.throws(() => signingIdentity({ CSC_LINK: "dev-id.p12" }, "darwin"), /CSC_KEY_PASSWORD isn't/);
+});
+
+test("the app is signed with the host's entitlements: Apple Events and audio input, no JIT", () => {
+  assert.match(ENTITLEMENTS, /app[\\/]host[\\/]entitlements\.plist$/);
+  const plist = readFileSync(ENTITLEMENTS, "utf8");
+  assert.match(plist, /com\.apple\.security\.automation\.apple-events/);
+  assert.match(plist, /com\.apple\.security\.device\.audio-input/);
+});
+
+test("notarizes only with all three Apple ID settings", () => {
+  assert.equal(notarizeArgs("/t/Morse.zip", { APPLE_ID: "a", APPLE_APP_SPECIFIC_PASSWORD: "b" }), null);
+  assert.deepEqual(notarizeArgs("/t/Morse.zip", { APPLE_ID: "a", APPLE_APP_SPECIFIC_PASSWORD: "b", APPLE_TEAM_ID: "c" }),
+    ["notarytool", "submit", "/t/Morse.zip", "--apple-id", "a", "--password", "b", "--team-id", "c", "--wait"]);
+});
+
+test("finds the code inside an app, innermost first, and not the app's own executable", { skip: process.platform !== "darwin" && "macOS only" }, () => {
+  const dir = temp();
+  try {
+    const app = makeApp(dir, "2.0.8", { host: true });
+    writeFileSync(path.join(app, "Contents", "Resources", "app", "Java.class"), Buffer.from("cafebabe0000003d", "hex"));
+    const found = nestedCode(app).map((p) => path.relative(app, p));
+    assert.deepEqual(found, [
+      "Contents/Resources/native/morse-audio-tap/build/Morse Audio.app/Contents/MacOS/morse-audio-tap",
+      "Contents/Resources/native/morse-audio-tap/build/Morse Audio.app",
+    ]);
+    assert.equal(isMachO(path.join(app, "Contents", "MacOS", "Morse")), true);
+    assert.equal(isMachO(path.join(app, "Contents", "Resources", "app", "Java.class")), false, "a Java class file starts with CAFEBABE too");
+    assert.equal(isMachO(path.join(app, "Contents", "Resources", "app", "main.js")), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a build without a certificate is signed ad-hoc as a whole", { skip: process.platform !== "darwin" && "macOS only" }, async () => {
+  const dir = temp();
+  try {
+    const app = makeApp(dir, "2.0.8", { host: true });
+    assert.equal(await signBuilt(app, {}, { log: () => {} }), "ad-hoc");
+    execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
+    const req = execFileSync("/usr/bin/codesign", ["-d", "-r-", app], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    assert.match(req, /designated => cdhash/, "ad-hoc: the requirement is this one build");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("the certificate comes as base64 (a secret) or a path (by hand)", () => {
@@ -50,14 +95,6 @@ Policy: Code Signing
   assert.deepEqual(identities(listing), ["0F5476CA9956BA30A7C985CC0F733A39E0295870"]);
   assert.deepEqual(identities("     0 identities found\n"), []);
   assert.deepEqual(identities(`  1) ${"A".repeat(40)} "x"\n  2) ${"B".repeat(40)} "y"\n  1) ${"A".repeat(40)} "x"\n`), ["A".repeat(40), "B".repeat(40)]);
-});
-
-test("afterPack leaves other builds alone (signing /nowhere would throw)", async () => {
-  const context = { electronPlatformName: "linux", appOutDir: "/nowhere", packager: { appInfo: { productFilename: "Morse" } } };
-  await afterPack(context, { ...P12 });
-  await afterPack({ ...context, electronPlatformName: "darwin" }, {});
-  await afterPack({ ...context, electronPlatformName: "darwin" }, { ...P12, CSC_LINK: "x" });
-  await assert.rejects(afterPack({ ...context, electronPlatformName: "darwin" }, { ...P12 }), "with the certificate it does sign");
 });
 
 test("a wrong password fails the build, and the error doesn't show the passwords", { skip: cannotSign }, async () => {
@@ -158,5 +195,56 @@ test("signs with the certificate: hardened runtime, Morse's bundle id, pinned to
     const req = execFileSync("/usr/bin/codesign", ["-d", "-r-", app], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     assert.match(req, /^designated => identifier "app\.morse\.desktop" and certificate leaf = H"[0-9a-f]{40}"$/m);
     assert.ok(!execFileSync("/usr/bin/security", ["list-keychains"], { encoding: "utf8" }).includes("morse-sign"), "the build's keychain is gone");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the host's app, code inside code included, is signed and pinned to the certificate", { skip: cannotSign }, async () => {
+  const dir = temp();
+  try {
+    const cert = makeCertificate(dir);
+    const app = makeApp(dir, "2.0.8", { host: true });
+    await signApp(app, cert);
+    execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
+    const helper = path.join(app, "Contents", "Resources", "native", "morse-audio-tap", "build", "Morse Audio.app");
+    const info = spawnSync("/usr/bin/codesign", ["-dvv", helper], { encoding: "utf8" }).stderr;
+    assert.match(info, /Authority=Morse Test Signing/, "the helper inside is signed with the same certificate");
+    assert.match(info, /flags=0x10000\(runtime\)/);
+    const req = execFileSync("/usr/bin/codesign", ["-d", "-r-", app], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    assert.match(req, /^designated => identifier "app\.morse\.desktop" and certificate leaf = H"[0-9a-f]{40}"$/m);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Moving people from the Electron builds (tests/app/migration.test.js): their
+// updater, frozen as they shipped it, checks the host's zip.
+// A zip made the way release.mjs makes it.
+const zip = (app, out) => execFileSync("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, out]);
+
+test("a 2.0.7 Mac installs the host's zip when it's signed with Morse's certificate, and refuses it otherwise", { skip: cannotSign }, async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "morse-migration-"));
+  try {
+    const cert = makeCertificate(path.join(dir, "cert"));
+    const other = makeCertificate(path.join(dir, "other"), "Someone Else");
+    // The running Electron app, signed as the releases were.
+    const old = makeApp(path.join(dir, "old"), "2.0.7");
+    await signApp(old, cert);
+    const requirement = signerOf(old);
+    assert.match(requirement, /^identifier "app\.morse\.desktop" and certificate leaf = H"[0-9a-f]{40}"$/);
+
+    // The host's app (code inside code), signed by sign-mac.cjs with the same certificate.
+    const next = makeApp(path.join(dir, "next"), "2.0.8", { host: true });
+    await signApp(next, cert);
+    const good = path.join(dir, names.macZip("2.0.8", "arm64"));
+    zip(next, good);
+    const unpack = path.join(dir, "unpack");
+    execFileSync("/usr/bin/ditto", ["-x", "-k", good, unpack]);
+    assert.equal(path.basename(topApp(unpack)), "Morse.app", "Morse.app is at the top of the zip");
+    await checkZipSigner(good, requirement, path.join(dir, "work"));
+
+    // The same app signed with another certificate: refused, nothing installed.
+    const forged = makeApp(path.join(dir, "forged"), "2.0.8", { host: true });
+    await signApp(forged, other);
+    const bad = path.join(dir, "forged.zip");
+    zip(forged, bad);
+    await assert.rejects(checkZipSigner(bad, requirement, path.join(dir, "work")), /isn't signed with Morse's certificate/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

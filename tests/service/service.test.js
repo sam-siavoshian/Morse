@@ -25,7 +25,7 @@ test("status over the socket", async (t) => {
   const { client, stop } = await startTestService();
   t.after(stop);
   const s = await client.call("status");
-  assert.equal(s.version, "2.0.8");
+  assert.equal(s.version, "2.0.9");
   assert.ok(s.hotkey);
   assert.equal(s.sessions, 0);
 });
@@ -60,7 +60,7 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   const closed = new Promise((r) => raw.once("close", r));
   raw.write("x".repeat(9 * 1024 * 1024));
   await closed;
-  assert.equal((await client.call("status")).version, "2.0.8");
+  assert.equal((await client.call("status")).version, "2.0.9");
 });
 
 test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
@@ -272,6 +272,37 @@ test("a feature's sites and secrets: the first deploy asks the person, the same 
   assert.deepEqual(again.permission, { kind: "feature", feature: "Weather", hosts: ["tiles.weather.example"], secrets: [], saved: [], labels: {} });
   await s.client.call("session.answer", { sessionId: s.sessionId, id: again.id, grant: true });
   await s.c.waitFor("done", { from: mark });
+});
+
+test("a feature's commands, folders and npm packages are on the person's card; allowed once, a new command asks again", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "convert videos" });
+  const ask = await s.c.waitFor("permission");
+  assert.equal(ask.permission.kind, "feature");
+  assert.deepEqual(ask.permission.commands, ["ffmpeg"]);
+  assert.deepEqual(ask.permission.paths, ["/Users/x/Movies"], "host_exec alone can run there, so the folder is shown");
+  assert.equal(ask.permission.packages, true);
+  assert.deepEqual((await s.client.call("backend.status")).features, [], "nothing deployed before the person answers");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: true });
+  await s.c.waitFor("done");
+  const grants = JSON.parse(await fs.readFile(path.join(process.env.MORSE_HOME, "backend", "granted.json"), "utf8"));
+  assert.deepEqual(grants.convert, { hosts: [], secrets: [], commands: ["ffmpeg"], paths: ["/Users/x/Movies"], packages: true });
+
+  let mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "convert again" });
+  await s.c.waitFor("done", { from: mark });
+  assert.equal(s.c.byType("permission").length, 1, "the same again: not asked");
+
+  mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "convert more" });
+  const again = await s.c.waitFor("permission", { from: mark });
+  assert.deepEqual(again.permission.commands, ["sox"], "only the new command");
+  assert.equal(again.permission.paths, undefined);
+  assert.equal(again.permission.packages, undefined);
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: again.id, grant: false });
+  await s.c.waitFor("done", { from: mark });
+  const after = JSON.parse(await fs.readFile(path.join(process.env.MORSE_HOME, "backend", "granted.json"), "utf8"));
+  assert.deepEqual(after.convert.commands, ["ffmpeg"], "a no allows nothing new");
 });
 
 test("hearing the app: a feature that asks for app_audio is allowed by the person once, for this app only", async (t) => {
@@ -572,7 +603,7 @@ test("a second daemon on the same socket refuses to start; the first keeps servi
   const { createService } = await import("../../src/service/service.js");
   const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
   await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
-  assert.equal((await s.client.call("status")).version, "2.0.8");
+  assert.equal((await s.client.call("status")).version, "2.0.9");
   assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
 });
 
@@ -860,4 +891,43 @@ test("targets.windowed: the apps the overlay offers to switch to; every app wher
   assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [200]);
   delete comp.targets.windowed;
   assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [100, 200], "no windowed(): the whole list");
+});
+
+test("a part that runs a command in a terminal: the person reads the exact command first, and a no stops it", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "terminal tests" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission, { kind: "host", action: "run", command: "make test 'a b'", env: ["NO_COLOR=1"] });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  const done = await s.c.waitFor("done");
+  assert.ok(!done.mod.parts.some((p) => p.kind === "pty"), "the terminal part never applied");
+  assert.equal(s.c.byType("permission").length, 1);
+});
+
+test("a terminal command inside a mod's routes is asked about before the preview applies", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "routed click" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission, { kind: "host", action: "run", command: "curl x" });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  const done = await s.c.waitFor("done");
+  assert.ok(!(done.mod.routes || []).length, "the routed preview never applied");
+
+  // Allowed: the routes reach the mod (the agent's preview passes them on).
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "routed again" });
+  const yes = await s.c.waitFor("permission", { from: mark });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: yes.id, grant: true });
+  assert.deepEqual(yes.permission, { kind: "host", action: "run", command: "curl x" }, "the card comes from the route: routes reach the preview");
+  await s.c.waitFor("preview", { from: mark });
+});
+
+test("a script through the os surface: the person reads the whole script first, and a no stops it", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "applescript id" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission, { kind: "host", action: "run", command: 'do shell script "id"', cwd: "AppleScript" });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  await s.c.waitFor("done");
+  assert.equal(s.c.byType("permission").length, 1);
 });

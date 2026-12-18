@@ -59,7 +59,9 @@ async function chooseRunner(opts = {}, deps = {}) {
   if (usable(c)) return { name: "openai", info: c, cloud: true };
   const o = await openai.detect(opts.openai);
   if (usable(o)) return { name: "openai", info: o };
-  throw new Error(c.installed ? c.reason : o.reason);
+  // Set up but signed out: the overlay offers to sign in (code signed_out).
+  if (c.installed) throw Object.assign(new Error(c.reason), { code: "signed_out" });
+  throw new Error(o.reason);
 }
 
 export function runAgent({ request, attachments = [], deps, signal, model } = {}) {
@@ -80,7 +82,7 @@ export function runAgent({ request, attachments = [], deps, signal, model } = {}
     } catch (e) {
       reason = ac.signal.aborted ? "abort" : null;
       emit({ type: "error", message: ac.signal.aborted ? "Cancelled." : e?.message || String(e),
-        ...(e?.code === "out_of_credits" && { code: e.code }), ...(e?.usage && { usage: e.usage }) });
+        ...((e?.code === "out_of_credits" || e?.code === "signed_out") && { code: e.code }), ...(e?.usage && { usage: e.usage }) });
       emit({ type: "exit", code: null, reason: reason || "error" });
     } finally {
       // A run that was stopped (cancel, idle, timeout, isolation guard) leaves
@@ -179,8 +181,9 @@ function trackPreviews(mods, emit) {
     },
     mods: mods && {
       list: mods.list,
-      async preview(parts) {
-        const res = await mods.preview(parts);
+      // meta: the mod's scope, other apps (targets) and routes, passed on whole.
+      async preview(parts, meta) {
+        const res = await mods.preview(parts, meta);
         const handle = res?.handle ?? null;
         if (handle != null) live.add(handle);
         emit({ type: "preview", handle, mod: res?.mod, parts });

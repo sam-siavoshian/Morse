@@ -1,6 +1,9 @@
 node_modules/
-# bun install works too (it runs the same build), but the lockfile is npm's
-bun.lock
+# bun.lock is the lockfile (bun install). An npm lock beside it would drift
+# from it. app/ondemand/frida keeps its own: the downloaded Node's npm uses it.
+/package-lock.json
+/app/package-lock.json
+/app/renderer/package-lock.json
 bun.lockb
 *.log
 .DS_Store

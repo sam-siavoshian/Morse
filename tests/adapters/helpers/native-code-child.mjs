@@ -21,7 +21,7 @@ const r = { engine };
 
 let session, view;
 try {
-  if (!(await loadFrida())) done({ skip: "frida missing" });
+  if (!(await loadFrida({ install: false }))) done({ skip: "frida missing" });
   view = openCode(exe, { engine });
   const target = { id: "tally", name: "tally", pid: 1, exe, platform: "linux", kind: "native", owner: { isCurrentUser: true } };
   try { session = await native.attach(target, { spawn: { program: exe } }); }

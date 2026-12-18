@@ -29,7 +29,9 @@ export async function startServer({ root = tempDir("morse-be-"), token = crypto.
   const call = (p, init = {}) => fetch(`${base}${p}`, { ...init, headers: { authorization: `Bearer ${token}`, ...(init.headers || {}) } });
   const json = async (p, init) => (await call(p, init)).json();
   const deploy = (id, b) => json(`/features/${id}`, { method: "PUT", body: JSON.stringify(b) });
-  return { app, base, token, call, json, deploy, port: addr.port, root };
+  // What the person allowed each feature (hosts, commands, paths, packages): the manager sends it with the keys.
+  const grant = (grants) => json("/keys", { method: "PUT", body: JSON.stringify({ features: {}, grants }) });
+  return { app, base, token, call, json, deploy, grant, port: addr.port, root };
 }
 
 // A bundle from inline source.

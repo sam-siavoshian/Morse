@@ -16,13 +16,16 @@ import {
 import {
   ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, CircleDashedIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ServerIcon, SettingsIcon,
-  ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon,
+  ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
+  ClipboardIcon, AppWindowIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
+import { useGrowToFit } from "../lib/grow";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
+import { SignInForm, type SignInAct } from "../lib/SignInForm";
 import { ideasFor, placeholderAt } from "./ideas";
 import { chosenModel, initial, lowOnCredits, reduce, type Mod, type ModelInfo, type ModPart, type Permission, type State } from "./model";
 
@@ -72,7 +75,7 @@ export function Overlay() {
         radius="panel"
         key={opened}
         role="dialog"
-        aria-label={s.screen === "pick" ? "Morse: choose an app" : `Morse in ${appName(s)}`}
+        aria-label={s.screen === "pick" ? "Morse: choose an app" : s.screen === "signin" ? "Morse: sign in" : `Morse in ${appName(s)}`}
         data-screen={s.screen}
         padding="none"
         className="motion-enter w-full"
@@ -91,10 +94,12 @@ type Dispatch = React.Dispatch<Parameters<typeof reduce>[1]>;
 function Body({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   switch (s.screen) {
     case "pick": return <Pick s={s} dispatch={dispatch} />;
+    case "signin": return <SignInHere s={s} dispatch={dispatch} />;
     case "bar": return <Bar s={s} dispatch={dispatch} />;
     case "working": return <Working s={s} />;
     case "question": return <Question s={s} dispatch={dispatch} />;
-    case "permission": return <PermissionAsk s={s} dispatch={dispatch} />;
+    // Keyed by the request: each one starts fresh, nothing (like "read to the end") carries over.
+    case "permission": return <PermissionAsk key={s.permission?.id ?? "permission"} s={s} dispatch={dispatch} />;
     case "preview": return <PreviewReady s={s} dispatch={dispatch} />;
     case "error": return <Failed s={s} dispatch={dispatch} />;
     case "mods": return <Mods s={s} dispatch={dispatch} />;
@@ -146,6 +151,7 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 function AppName({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const heading = "min-w-0 truncate text-body font-header tracking-header text-foreground";
   if (s.screen === "pick") return <h1 className={heading}>Choose an app</h1>;
+  if (s.screen === "signin") return <h1 className={heading}>Sign in to Morse</h1>;
   const name = s.target.name || "This app";
   const icon = <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={s.target.icon} /></span>;
   const canSwitch = s.screen === "bar" || s.screen === "error" || s.screen === "mods";
@@ -220,6 +226,34 @@ function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 }
 
 /**
+ * Sign in without leaving the app: the email, then the code. Opened from the
+ * credits line ("Sign in for free credits") and from a run that needed an
+ * account. Once in, back to the bar; the balance follows (morse:credits).
+ */
+function SignInHere({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+  const act: SignInAct = async (payload) => {
+    try { return (await morse.invoke("account:action", payload)) || {}; }
+    catch { return { error: "Can’t reach Morse right now. Try again in a moment." }; }
+  };
+  // The other ways to sign in the server has on (Google, ...), from the account's status.
+  const [providers, setProviders] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    morse.invoke("account:action", { action: "status" }).then(
+      (r) => { if (live && Array.isArray(r?.providers)) setProviders(r.providers.filter((x: unknown) => typeof x === "string")); },
+      () => {},
+    );
+    return () => { live = false; };
+  }, []);
+  return <Settle>{[
+    <SignInForm key="form" act={act} size="default" providers={providers} hint="New accounts start with free credits." onSignedIn={() => dispatch({ type: "back" })} />,
+    <Button key="back" variant="ghost" size="sm" className="self-start" onClick={() => dispatch({ type: "back" })}>
+      <ArrowLeftIcon /> Back to {appName(s)}
+    </Button>,
+  ]}</Settle>;
+}
+
+/**
  * Press on the header (not on a button) and drag to move the overlay. The page
  * only says start, move and end; the shell moves the window from the OS
  * cursor. A move is sent once a frame at most.
@@ -256,6 +290,7 @@ function useDragWindow() {
 function Announce({ s }: { s: State }) {
   const words: Record<string, string> = {
     pick: "Choose the app to change.",
+    signin: "Sign in with your email.",
     bar: s.offline ? "Morse is starting." : `Add a feature to ${appName(s)}.`,
     working: "Building.",
     question: "Morse has a question.",
@@ -280,6 +315,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const usual = s.changing ? "What should change?" : `Add a feature to ${appName(s)}`;
   // While the box is empty, the placeholder types ideas for this app; Tab takes the one shown.
   const shown = useIdeaPlaceholder(usual, s.target.name, !s.changing && !s.offline && !text);
+  useGrowToFit(prompt, text, shown.text);
   const send = () => {
     const t = text.trim();
     if (!t || s.offline) return;
@@ -327,7 +363,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
             <ComposerSurface.ContextStrip className="flex items-center gap-2 pr-3 pb-2 pl-2.5">
               <ModelMenu s={s} dispatch={dispatch} />
               {s.changing ? <Chip variant="soft" tone="sky" icon={<PencilIcon className="size-3" />}>{s.changing.title}</Chip> : null}
-              {s.settings.credits?.needsSignIn ? <SignInForCredits /> : s.settings.credits ? <CreditsLeft balance={s.settings.credits.balance} /> : null}
+              {s.settings.credits?.needsSignIn ? <SignInForCredits dispatch={dispatch} /> : s.settings.credits ? <CreditsLeft balance={s.settings.credits.balance} /> : null}
             </ComposerSurface.ContextStrip>
           ) : null}
         </ComposerSurface.Host>
@@ -360,9 +396,9 @@ function useIdeaPlaceholder(usual: string, app: string | undefined, on: boolean)
 const credits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 2 : 0 }).format(n)} credits`;
 
 /** Signed out of an account Morse can use: no balance to show, the way to sign in (and get the free credits). */
-function SignInForCredits() {
+function SignInForCredits({ dispatch }: { dispatch: Dispatch }) {
   return (
-    <Button variant="ghost" size="xs" className="ml-auto" onClick={() => morse.send("morse:settings", { page: "account" })}>
+    <Button variant="ghost" size="xs" className="ml-auto" onClick={() => dispatch({ type: "signin" })}>
       Sign in for free credits
     </Button>
   );
@@ -529,6 +565,23 @@ const ASK: Record<string, { title: (p: Permission, app: string) => string; why: 
     allow: "Open Settings",
     icon: <SettingsIcon />,
   },
+  host: {
+    title: (p) => ({ run: "Let Morse run this command?", write: "Let Morse change this file?", clipboard: "Let Morse read what you copied?", window: "Let Morse read this window?" } as Record<string, string>)[p.action || ""] || "Let Morse read this file?",
+    why: (p) => ({
+      run: "It runs on this computer as you. Only allow it if it looks right.",
+      write: "It’s outside Morse’s own folder. Undo won’t put it back.",
+      clipboard: "It may hold a password or something private.",
+      window: "Morse reads the words on screen in it, whatever app it is.",
+    } as Record<string, string>)[p.action || ""] || "It’s outside Morse’s own folder.",
+    allow: "Allow",
+    icon: <CheckIcon />,
+  },
+  also: {
+    title: (p) => `Let Morse change ${p.app || "another app"} too?`,
+    why: () => "This feature works in more than one app. Nothing changes until you keep it.",
+    allow: "Allow",
+    icon: <CheckIcon />,
+  },
   native: {
     title: (_p, app) => `Let Morse look inside ${app}?`,
     why: () => "Nothing changes until you keep it.",
@@ -536,6 +589,30 @@ const ASK: Record<string, { title: (p: Permission, app: string) => string; why: 
     icon: <CheckIcon />,
   },
 };
+
+/**
+ * A box on an approval card that may scroll: read is true once nothing in it is
+ * hidden (it fits, or the person scrolled to its end). Allow waits for it, so
+ * nothing the person allows is out of sight.
+ */
+function useReadToEnd() {
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [read, setRead] = useState(false); // not until measured
+  const check = useCallback(() => {
+    if (!el) return;
+    const ended = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+    setRead((was) => was || ended); // once read, scrolling back up doesn't take it away
+  }, [el]);
+  useEffect(() => {
+    if (!el) { setRead(true); return; } // no box on this card: nothing hidden
+    setRead(el.scrollHeight - el.clientHeight <= 2);
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, [el, check]);
+  return { el, ref: setEl, onScroll: check, read };
+}
 
 /** A brand's mark when the name is one, else the plain icon. */
 const markOr = (name: string, icon: ReactNode) => { const b = brandFor(name); return b ? <Brand name={b} /> : icon; };
@@ -545,13 +622,25 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const allowRef = useRef<HTMLButtonElement>(null);
   const firstSecret = useRef<HTMLInputElement>(null);
+  const exactBox = useReadToEnd();
+  const needsBox = useReadToEnd();
+  const unread = !exactBox.read || !needsBox.read;
   useEffect(() => { (firstSecret.current ?? allowRef.current)?.focus(); }, []);
+  // Something to read first: the keyboard starts in it (arrows scroll), and moves to Allow once it's read.
+  useEffect(() => {
+    if (firstSecret.current) return;
+    if (unread) (exactBox.read ? needsBox.el : exactBox.el)?.focus();
+    else if (exactBox.el?.contains(document.activeElement) || needsBox.el?.contains(document.activeElement)) allowRef.current?.focus();
+  }, [unread, exactBox.read, exactBox.el, needsBox.el]);
   if (!p) return null;
   const app = appName(s);
   const ask = ASK[p.kind] ?? { title: () => "Allow this?", why: () => p.message || "", allow: "Allow", icon: <CheckIcon /> };
   const needs: { icon: ReactNode; title: string; detail?: string; secret?: string }[] = [];
   if (p.storage) needs.push({ icon: <DatabaseIcon />, title: "Save data", ...(typeof p.storage === "string" ? { detail: p.storage } : {}) });
   for (const host of p.hosts || []) needs.push({ icon: markOr(host, <GlobeIcon />), title: `Connect to ${host}` });
+  for (const c of p.commands || []) needs.push({ icon: <SquareTerminalIcon />, title: `Run ${c}`, detail: "A program on this computer, as you." });
+  for (const f of p.paths || []) needs.push({ icon: <FolderIcon />, title: `Read and change files in ${f}` });
+  if (p.packages) needs.push({ icon: <PackageIcon />, title: "Download its code packages from npm", detail: "Their install scripts don't run." });
   // Hearing the app is asked in so many words: the person allows it knowingly, or not at all.
   if (p.hear) needs.push({ icon: <Volume2Icon />, title: p.hear.words || `Hear ${p.hear.app || app}'s sound while this feature is on`, detail: "Only this app, only while the feature is on. The sound itself isn't kept." });
   // A key saved in the Morse window's Keys is used as it is: no field, nothing typed.
@@ -564,6 +653,8 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       : { icon: markOr(name, <KeyRoundIcon />), title: `Use your ${label}`, detail: "Stays on this computer.", secret: name });
   }
   const missing = typed.some((n) => !secrets[n]?.trim());
+  // A command or a file: shown whole, as it will run or be touched.
+  const exact = p.kind === "host" ? (p.action === "run" ? p.command : p.path) : undefined;
   const reply = (grant: boolean) => {
     // Only what was typed here goes back: a saved key never passes through the page.
     const sent = Object.fromEntries(typed.map((n) => [n, secrets[n] ?? ""]));
@@ -573,8 +664,24 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const why = ask.why(p, app);
   return <Settle>{[
     <SectionHeader key="h" level="step" inset={false} icon={<ShieldCheckIcon />} title={ask.title(p, app)} {...(why ? { description: why } : {})} />,
+    exact ? (
+      // Scrolls inside the card, so a long command can't push its start off the top.
+      <div key="exact" ref={exactBox.ref} onScroll={exactBox.onScroll} tabIndex={0} aria-label="All of it: scroll to read" className="max-h-48 overflow-y-auto overscroll-contain">
+      <ListGroup aria-label={({ run: "The command", clipboard: "What you copied", window: "The window" } as Record<string, string>)[p.action || ""] || "The file"}>
+        <ListRow
+          media={<span className="flex text-muted-foreground [&_svg]:size-4">{p.action === "run" ? <SquareTerminalIcon /> : p.action === "clipboard" ? <ClipboardIcon /> : p.action === "window" ? <AppWindowIcon /> : <FileIcon />}</span>}
+          title={<code className="font-mono text-xs break-all whitespace-pre-wrap">{exact}</code>}
+          description={p.action === "run" && p.cwd ? `In ${p.cwd}` : undefined}
+        />
+        {p.action === "run" ? (p.env || []).map((v) => (
+          <ListRow key={v} title={<code className="font-mono text-xs break-all whitespace-pre-wrap">{v}</code>} description="Set for this command" />
+        )) : null}
+      </ListGroup>
+      </div>
+    ) : null,
     needs.length ? (
-      <ListGroup key="needs" aria-label="What it needs">
+      <div key="needs" ref={needsBox.ref} onScroll={needsBox.onScroll} tabIndex={-1} className="max-h-64 overflow-y-auto overscroll-contain">
+      <ListGroup aria-label="What it needs">
         {needs.map((n) => (
           <ListRow key={n.title} media={<span className="flex text-muted-foreground [&_svg]:size-4">{n.icon}</span>} title={n.title} description={n.detail}>
             {n.secret ? (
@@ -595,10 +702,12 @@ function PermissionAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
           </ListRow>
         ))}
       </ListGroup>
+      </div>
     ) : null,
     <div key="actions" className="flex flex-wrap items-center gap-2">
-      <Button ref={allowRef} variant="primary" kbd="enter" disabled={missing} onClick={() => reply(true)}>{ask.icon} {ask.allow}</Button>
+      <Button ref={allowRef} variant="primary" kbd="enter" disabled={missing || unread} onClick={() => reply(true)}>{ask.icon} {ask.allow}</Button>
       <Button variant="outline" onClick={() => reply(false)}><XIcon /> Not now</Button>
+      {unread ? <span className="text-xs text-muted-foreground">Scroll to the end to read all of it.</span> : null}
     </div>,
   ]}</Settle>;
 }
@@ -643,16 +752,18 @@ function Failed({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const e = s.error;
   if (!e) return null;
   // Out of credits: trying again won't help, adding credits will (the Account page).
+  // Signed out: signing in will, right here.
   const noCredits = e.code === "out_of_credits";
+  const signedOut = e.code === "signed_out";
   return <Settle>{[
     <div key="card" ref={ref}>
       <ProblemCard
-        eyebrow={noCredits ? "Out of credits" : "Didn’t work"}
-        title={noCredits ? "You’re out of credits." : e.message || "Morse couldn’t finish."}
-        ask={noCredits ? "Add credits or choose a plan, then send it again." : e.hint || "Try saying it another way."}
-        actionLabel={noCredits ? "Add credits" : "Try again"}
-        actionIcon={noCredits ? <PlusIcon /> : undefined}
-        onAction={() => (noCredits ? morse.send("morse:settings", { page: "account" }) : dispatch({ type: "retry" }))}
+        eyebrow={noCredits ? "Out of credits" : signedOut ? "Sign in" : "Didn’t work"}
+        title={noCredits ? "You’re out of credits." : signedOut ? "Sign in to use Morse’s models." : e.message || "Morse couldn’t finish."}
+        ask={noCredits ? "Add credits or choose a plan, then send it again." : signedOut ? "It’s free, and new accounts start with credits. Then send it again." : e.hint || "Try saying it another way."}
+        actionLabel={noCredits ? "Add credits" : signedOut ? "Sign in" : "Try again"}
+        actionIcon={noCredits ? <PlusIcon /> : signedOut ? <LogInIcon /> : undefined}
+        onAction={() => (noCredits ? morse.send("morse:settings", { page: "account" }) : signedOut ? dispatch({ type: "signin" }) : dispatch({ type: "retry" }))}
         {...(e.details ? { details: e.details } : {})}
       />
     </div>,
@@ -770,8 +881,13 @@ function useReportSize(open: boolean) {
 /**
  * The overlay window covers the whole app it was opened over and lets every
  * click through to it, except where Morse draws: over the panel (or a menu or
- * dialog it opened) the window takes the pointer. The shell forwards pointer
- * moves while it ignores them, so this sees where the pointer is.
+ * dialog it opened) the window takes the pointer. While the window lets clicks
+ * through, the host still tells the page where the pointer is: it dispatches
+ * mousemove (and mouseout as the pointer leaves) into the page itself
+ * (docs/dev/native-host.md). Those events aren't trusted, come with no pointer
+ * events, and may not be aimed at the element under the pointer, so this
+ * listens to mouse events and, for an untrusted one, looks up what is under
+ * the pointer itself.
  */
 function useClickThrough() {
   const on = useRef(false);
@@ -781,15 +897,17 @@ function useClickThrough() {
     morse.send("morse:interactive", { on: next });
   }, []);
   useEffect(() => {
-    const move = (e: PointerEvent) => {
-      const el = e.target instanceof Element ? e.target : null;
+    const move = (e: MouseEvent) => {
+      const at = e.isTrusted ? e.target : document.elementFromPoint(e.clientX, e.clientY);
+      const el = at instanceof Element ? at : null;
       const through = !el || el === document.documentElement || el === document.body || el.id === "root" || el.hasAttribute("data-passthrough");
       set(!through);
     };
-    const leave = () => set(false);
-    document.addEventListener("pointermove", move);
-    document.documentElement.addEventListener("pointerleave", leave);
-    return () => { document.removeEventListener("pointermove", move); document.documentElement.removeEventListener("pointerleave", leave); };
+    // Out of the window altogether: nothing is under the pointer.
+    const out = (e: MouseEvent) => { if (!e.relatedTarget) set(false); };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseout", out);
+    return () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseout", out); };
   }, [set]);
 }
 

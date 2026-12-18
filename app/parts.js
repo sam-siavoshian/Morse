@@ -18,7 +18,8 @@
 // from the OS pointer, read here, never from the page. The part follows the
 // pointer, stays inside the app's window, and when it lets go the new spot
 // goes to the service (ui.adjust), which keeps it in the change or the saved
-// feature. A countdown's new length goes the same way (parts:set).
+// feature. A countdown's new length goes the same way (parts:set). The pointer
+// comes from the host, so each step of a drag waits for it, one at a time.
 //
 // The pure half (layoutParts) is tested on its own: tests/app/parts.test.js.
 
@@ -40,7 +41,7 @@ export function toScreenDelta(screen, from, d, platform = process.platform) {
 }
 
 // Window bounds from the OS (X11/Windows: physical pixels; macOS: points) to
-// Electron's DIPs.
+// the DIPs windows are placed in.
 export function toDip(screen, r, platform = process.platform) {
   if (!r) return null;
   if (platform === "win32" && screen?.screenToDipRect) return screen.screenToDipRect(null, r);
@@ -86,30 +87,40 @@ export function shapeFrom(rects, bounds, pad = PARTS_PAD) {
 // The layer itself. electron: { BrowserWindow, screen }; url: the parts page;
 // onClick({ id, key }) -> Promise<{ ok, error? }> (the service's ui.click);
 // onAdjust({ id, offset? , timer? }) -> Promise (the service's ui.adjust);
-// cursor() -> { x, y } the OS pointer in DIPs; every(fn, ms) -> stop.
+// cursor() -> { x, y } or a promise of it: the OS pointer in DIPs; every(fn, ms) -> stop.
 export function createPartsLayer({
-  BrowserWindow, screen, preload, url, onClick, onAdjust = async () => {}, onBridge = async () => ({ ok: false, error: "no bridge" }), platform = process.platform, log = () => {},
+  BrowserWindow, screen, url, onClick, onAdjust = async () => {}, onBridge = async () => ({ ok: false, error: "no bridge" }), platform = process.platform, log = () => {},
   cursor = () => screen.getCursorScreenPoint(), every = (fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); }, now = () => Date.now(),
 }) {
   const shown = new Map();   // overlay id -> payload
   const windows = new Map(); // window key -> { win, ready, parts:Set<id> }
-  let drag = null;           // { id, sender, start, from, offset, moved, stop, until }
+  let drag = null;           // { id, sender, started, from, offset, moved, busy, stop, until }
   const owner = (sender, id) => {
     const w = [...windows.values()].find((x) => !x.win.isDestroyed() && x.win.webContents === sender);
     return w && typeof id === "string" && w.ids.has(id) ? w : null;
   };
 
-  // One step of a drag: the part where the pointer is now, inside the window.
-  function follow() {
-    const d = drag;
-    if (!d) return;
+  // The interval's step: one at a time; a drag past its time, or whose part
+  // went away, stops without saving.
+  function tick(d) {
+    if (drag !== d) return;
     if (now() > d.until || !shown.has(d.id)) return finish(false);
-    const at = cursor();
-    const dip = { x: at.x - d.start.x, y: at.y - d.start.y };
+    if (!d.busy) d.busy = follow(d, cursor()).finally(() => { d.busy = null; });
+    return d.busy;
+  }
+
+  // One step of a drag: the part where the pointer is (`reading`, asked for
+  // when the step began), inside the window.
+  async function follow(d, reading) {
+    let start, at;
+    try { [start, at] = await Promise.all([d.started, reading]); }
+    catch (e) { log("part drag", e?.message || e); return; }
+    if (drag !== d) return;
+    const dip = { x: at.x - start.x, y: at.y - start.y };
     if (!d.moved && Math.hypot(dip.x, dip.y) < DRAG_SLOP) return;
     d.moved = true;
     const { region, bounds } = d.from;
-    const to = shiftRegion(region, bounds, toScreenDelta(screen, d.start, dip, platform));
+    const to = shiftRegion(region, bounds, toScreenDelta(screen, start, dip, platform));
     d.offset = { x: d.base.x + (to.x - region.x), y: d.base.y + (to.y - region.y) };
     const p = { ...d.from, region: to, overlay: { ...d.from.overlay, offset: d.offset } };
     shown.set(d.id, p);
@@ -134,9 +145,7 @@ export function createPartsLayer({
       show: false, frame: false, transparent: true, backgroundColor: "#00000000",
       resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
       skipTaskbar: true, hasShadow: false, focusable: false, acceptFirstMouse: true,
-      webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false, backgroundThrottling: false },
     });
-    win.removeMenu?.();
     win.setAlwaysOnTop(true, platform === "linux" ? "floating" : "screen-saver");
     win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
     win.on("blur", () => { try { win.setFocusable?.(false); } catch {} });
@@ -201,15 +210,26 @@ export function createPartsLayer({
     // The person pressed on a part's surface (start) or let go (end). Only for
     // a part that window draws; where it goes comes from the OS pointer.
     drag(sender, { id, phase } = {}) {
-      if (phase === "end") { if (drag && drag.sender === sender && drag.id === id) { follow(); finish(true); } return; }
+      if (phase === "end") {
+        const d = drag;
+        if (!d || d.sender !== sender || d.id !== id) return;
+        // Where the pointer is now is where it was let go: once any step under way is done.
+        const last = Promise.resolve(cursor());
+        last.catch(() => {}); // a failed read: the part stays where the last step put it
+        Promise.resolve(d.busy).then(() => (drag === d ? follow(d, last) : undefined))
+          .then(() => { if (drag === d) finish(true); }, (e) => { log("part drag", e?.message || e); if (drag === d) finish(false); });
+        return;
+      }
       if (phase !== "start" || !owner(sender, id)) return;
       const from = shown.get(id);
       if (!from?.region || !from.bounds) return;
       finish(true);
       const o = from.overlay?.offset;
       const base = o && Number.isFinite(o.x) && Number.isFinite(o.y) ? { x: o.x, y: o.y } : { x: 0, y: 0 };
-      drag = { id, sender, start: cursor(), from, base, offset: base, moved: false, until: now() + DRAG_MAX_MS, stop: () => {} };
-      drag.stop = every(follow, 16);
+      const d = { id, sender, started: Promise.resolve(cursor()), from, base, offset: base, moved: false, busy: null, until: now() + DRAG_MAX_MS, stop: () => {} };
+      d.started.catch((e) => { log("part drag", e?.message || e); if (drag === d) finish(false); });
+      drag = d;
+      d.stop = every(() => tick(d), 16);
     },
     // A countdown's new length, set by the person on screen.
     async set(sender, { id, key, seconds } = {}) {

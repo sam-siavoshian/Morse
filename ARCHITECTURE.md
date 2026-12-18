@@ -62,7 +62,7 @@ supabase/       accounts, credit ledger, abuse controls and Stripe functions
 cloud/          Morse's server for Morse's models (AWS Lambda)
 backend/        the Morse Backend server itself + Dockerfile
 app/            desktop shell (Electron): tray, global hotkey, overlay window, updater
-site/           the public website (`npm run pages`, deployed by Vercel)
+site/           the public website (`bun run pages`, deployed by Vercel)
 tests/          node --test, one folder per src area
 ```
 
@@ -306,10 +306,11 @@ has its own page; this is the map.
   sign-in and the account id after (`identify`). One setting, `telemetry`,
   turns all of it off. `docs/dev/analytics.md`.
 - **Updates and releases** (`app/updater.js`, `app/daemon.js`,
-  `src/service/version.js`): electron-builder packages, a generic update
-  feed, and an app that never runs against a service of another version.
+  `src/service/version.js`): the native host's packages (Tauri), a signed
+  update feed on GitHub releases, and an app that never runs against a
+  service of another version.
   `docs/dev/releasing.md`.
-- **The website** (`site/`): static pages built by `npm run pages`; the legal
+- **The website** (`site/`): static pages built by `bun run pages`; the legal
   pages render `docs/legal/*.md`.
 - **Security**: who could attack each part and what stops them,
   `docs/dev/security.md`.

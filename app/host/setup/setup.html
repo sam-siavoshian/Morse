@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Morse</title>
+    <link rel="stylesheet" href="/tokens.css" />
+    <link rel="stylesheet" href="/setup.css" />
+    <script src="/setup.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Getting Morse ready</h1>
+      <p id="status" role="status" aria-live="polite">Downloading Node.js, which Morse runs on. This happens once.</p>
+      <div class="bar" role="progressbar" aria-label="Download" aria-valuemin="0" aria-valuemax="100"><div id="fill"></div></div>
+      <p id="detail" class="detail"></p>
+      <button id="retry" type="button" hidden>Try again</button>
+    </main>
+  </body>
+</html>

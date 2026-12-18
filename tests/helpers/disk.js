@@ -1,6 +1,6 @@
 // Free disk for tests. Browser profiles and Electron app copies are big, and
 // a full disk makes Chromium crash ("Target crashed"), which looks like a
-// real failure. npm test runs this first and stops when the temp folder's
+// real failure. bun run test runs this first and stops when the temp folder's
 // disk has less than MORSE_TEST_MIN_FREE_GB (default 2) free; every test file
 // also warns about it (tests/helpers/home.js).
 //   node tests/helpers/disk.js

@@ -93,7 +93,7 @@ export async function buildDossier(target, {
   let own = false;
   if (!client) {
     const cmd = reaCmd || reaCommand(["mcp"], { cwd, env });
-    client = new ReaClient({ command: cmd.command, args: cmd.args, env });
+    client = new ReaClient({ command: cmd.command, args: cmd.args, env: cmd.env || env });
     try { await client.start(); } catch (e) {
       // Not cached: REA may well be there next time.
       return dossierOf(target, { host, limits: [`REA unavailable: ${oneLine(e.message)}`] });

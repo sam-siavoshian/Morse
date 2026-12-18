@@ -12,7 +12,7 @@
 //   morse doctor
 //   morse install-login-item   start Morse at login
 
-import { spawn } from "node:child_process";
+import { spawnNode } from "../shared/spawn-node.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -43,7 +43,8 @@ function flags(argv) {
 async function ensureDaemon() {
   const { up } = await ping();
   if (up) return;
-  const child = spawn(process.execPath, [DAEMON], { detached: true, stdio: "ignore", env: process.env });
+  // Through Morse's launcher when the app started this (src/shared/spawn-node.js).
+  const child = spawnNode([DAEMON], { detached: true, stdio: "ignore", env: process.env });
   child.unref();
   // Wait for the socket to answer.
   for (let i = 0; i < 100; i++) {
@@ -299,13 +300,24 @@ export function describePermission(p = {}) {
     if ((p.hosts || []).length) asks.push(`connect to ${p.hosts.join(", ")}`);
     for (const n of p.secrets || []) asks.push(`use your ${p.labels?.[n] || n}${(p.saved || []).includes(n) ? " (saved)" : ""}`);
     if (p.hear) asks.push((p.hear.words || `hear ${p.hear.app || "the app"}'s sound while it is on`).replace(/^Hear/, "hear"));
+    for (const c of p.commands || []) asks.push(`run ${c} on this computer`);
+    for (const f of p.paths || []) asks.push(`read and change files in ${f}`);
+    if (p.packages) asks.push("download its code packages from npm");
     return `${p.feature || "This feature"} wants to ${asks.length ? asks.join("; ") : "run on the Morse server"}.`;
+  }
+  // A command or a file, shown whole.
+  if (p.kind === "host") {
+    if (p.action === "run") return `Morse wants to run \`${p.command}\`${p.cwd ? ` in ${p.cwd}` : ""}${p.env?.length ? `, setting ${p.env.join(", ")}` : ""}.`;
+    if (p.action === "clipboard") return "Morse wants to read what you copied (the clipboard).";
+    if (p.action === "window") return `Morse wants to read the words in this window: ${p.path}.`;
+    return `Morse wants to ${p.action === "write" ? "change" : "read"} ${p.path}.`;
   }
   const map = {
     relaunch: "Morse needs to reopen this app once to change it.",
     accessibility: "Morse needs macOS permission to use this app's buttons and menus.",
     automation: "Morse needs permission to control this app.",
     native: "Morse will look inside this app for the first time.",
+    also: `Morse wants to change ${p.app || "another app"} too, for this feature.`,
     hosts: `This feature wants to connect to: ${(p.hosts || []).join(", ")}.`,
     secret: `This feature needs a key: ${p.name || ""}.`,
   };

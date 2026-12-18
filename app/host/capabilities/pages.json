@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pages",
+  "description": "Morse's own pages (the bar, the Morse window, the parts windows): the bridge to the shell (morse_ipc; the shell's messages come back on a channel the page gives it) and nothing else. No core or plugin command is reachable from a page, not even listening for events.",
+  "local": true,
+  "windows": ["m-*"],
+  "permissions": ["allow-morse-ipc"]
+}

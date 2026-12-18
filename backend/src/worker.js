@@ -21,6 +21,42 @@ let id, dir, manifest, dbFile, routes;
 let mod = null;
 let db = null;
 
+// A feature's database reaches only its own file: no ATTACH (which would open
+// the server's database or another feature's) and no VACUUM INTO (which writes
+// a copy anywhere). Refused by SQLite's authorizer where Node has one, and by
+// the SQL text everywhere; defensive mode keeps the schema from being forged.
+const OTHER_FILES = /\battach\b|\bdetach\b|\bvacuum\b[\s\S]*\binto\b/i;
+export function guardDb(raw, C = {}) {
+  try { raw.enableDefensive?.(true); } catch {}
+  if (typeof raw.setAuthorizer === "function" && C.SQLITE_ATTACH != null) {
+    raw.setAuthorizer((action) => (action === C.SQLITE_ATTACH || action === C.SQLITE_DETACH ? C.SQLITE_DENY : C.SQLITE_OK));
+  }
+  const check = (sql) => {
+    if (OTHER_FILES.test(String(sql))) throw new Error("A feature's database can't ATTACH, DETACH or VACUUM INTO: it reaches only its own file.");
+  };
+  // A plain, frozen object with no prototype and only these methods: nothing
+  // reaches the DatabaseSync class (its constructor would open any file).
+  const db = Object.create(null);
+  db.exec = (sql) => { check(sql); raw.exec(sql); };
+  db.prepare = (sql) => { check(sql); return statement(raw.prepare(sql)); };
+  db.function = (...args) => { raw.function(...args); };
+  db.aggregate = (...args) => { raw.aggregate(...args); };
+  Object.defineProperty(db, "isTransaction", { get: () => raw.isTransaction, enumerable: true });
+  Object.defineProperty(db, "isOpen", { get: () => raw.isOpen, enumerable: true });
+  return Object.freeze(db);
+}
+
+// A statement, the same way: its own methods only.
+function statement(st) {
+  const out = Object.create(null);
+  for (const k of ["run", "get", "all", "iterate", "columns", "setReadBigInts", "setAllowBareNamedParameters", "setAllowUnknownNamedParameters", "setReturnArrays"]) {
+    if (typeof st[k] === "function") out[k] = (...args) => st[k](...args);
+  }
+  Object.defineProperty(out, "sourceSQL", { get: () => st.sourceSQL, enumerable: true });
+  Object.defineProperty(out, "expandedSQL", { get: () => st.expandedSQL, enumerable: true });
+  return Object.freeze(out);
+}
+
 const pending = new Map(); // cid -> { resolve, reject }
 let cidSeq = 0;
 function call(op, args, transfer = []) {
@@ -87,7 +123,7 @@ async function load() {
     if (missing.length) throw new Error(`handler module does not export: ${[...new Set(missing)].join(", ")}`);
     if (manifest.database) {
       mkdirSync(path.dirname(dbFile), { recursive: true });
-      db = new sqlite.DatabaseSync(dbFile);
+      db = guardDb(new sqlite.DatabaseSync(dbFile), sqlite.constants);
       await migrate();
     }
     emit({ type: "ready" });

@@ -1,36 +1,33 @@
-// Screenshot harness. Runs the real shell pieces (shell.js: the morse-app://
-// scheme, its CSP, the overlay window; preload.cjs: the bridge) with the built
-// renderer in app/ui, drives every state of the overlay and every page of the
-// Morse window through the same IPC channels main.js uses, and writes each in
-// light and dark at deviceScaleFactor 2 into docs/screenshots/v2/.
+// Screenshot harness. Runs the real shell pieces (shell.js: the overlay
+// window; the host: the pages, their CSP and the window.morse bridge,
+// app/host/inject.js) with the built renderer in app/ui, drives every state of
+// the overlay and every page of the Morse window through the same IPC channels
+// main.js uses, and writes each in light and dark into docs/screenshots/v2/.
+// It talks to the host through app/host/electron.js, like main.js, and reads
+// pages with the host's harness-only win.eval, win.capture and win.input.
 //
 // The overlay is captured over a real app window: Excalidraw (excalidraw.com,
-// open source) in an Electron window, so this needs the network. The overlay
+// open source) in a host window, so this needs the network. The overlay
 // window is transparent; its capture keeps the alpha, and the two are layered
-// exactly as the desktop does it.
+// exactly as the desktop does it. Captures are at the display's scale: run it
+// on a 2x display, as the shots in the repository are.
 //
-//   cd app && npm run build:ui
-//   xvfb-run -a -s "-screen 0 3000x2000x24" npx electron shots.js     (add --no-sandbox as root)
-//   MORSE_SHOTS=overlay-preview npx electron shots.js                  (only the names that contain it)
+//   cd app && bun run build:ui
+//   MORSE_SHOTS=1 MORSE_SHELL=app/shots.js <the host's development build>
+//   MORSE_SHOTS_ONLY=overlay-preview ...                (only the names that contain it)
 
-import { app, BrowserWindow, ipcMain, nativeTheme, protocol, session as electronSession } from "electron";
+import { app, BrowserWindow, ipcMain, nativeTheme } from "./host/electron.js";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { registerScheme, serveScheme, createOverlayWindow, overlayBoundsFor, OVERLAY_SIZE, SETTINGS_URL } from "./shell.js";
+import { createOverlayWindow, overlayBoundsFor, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL } from "./shell.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PRELOAD = path.join(HERE, "preload.cjs");
 const OUT = path.join(HERE, "..", "docs", "screenshots", "v2");
 const APP_URL = process.env.MORSE_SHOTS_APP || "https://excalidraw.com/";
 const W = 1200, H = 760;              // the target app's window, in CSS pixels
 const SW = 720, SH = 600;             // the Morse window (main.js opens it at this size)
-const ONLY = process.env.MORSE_SHOTS || "";
-
-app.commandLine.appendSwitch("force-device-scale-factor", "2");
-app.disableHardwareAcceleration();
-registerScheme({ protocol });
-app.on("window-all-closed", () => {}); // windows come and go between shots; the run quits itself
+const ONLY = process.env.MORSE_SHOTS_ONLY || "";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const written = [];
@@ -103,6 +100,13 @@ const OVERLAY = [
   ["overlay-question", "Morse asks a question with choices", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
   ["overlay-question-text", "Morse asks a question you answer in words", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q2", question: "What should search look at besides the text on a board?" }]); }],
   ["overlay-permission-feature", "A feature asks for what it needs: saved data, a site, a key", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p1", permission: { kind: "feature", feature: "Board archive", storage: "Up to 500 MB for your boards.", hosts: ["api.openai.com"], secrets: ["OpenAI API key"] } }]); }],
+  ["overlay-permission-command", "Morse asks before it runs a command: the exact command, where, and what it sets", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h1", permission: { kind: "host", action: "run", command: "ffmpeg -i board.mp4 -vf scale=1280:-2 board-small.mp4", cwd: "~/Movies", env: ["NO_COLOR=1"] } }]); }],
+  ["overlay-permission-file", "Morse asks before it changes a file outside its own folder", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h2", permission: { kind: "host", action: "write", path: "~/Documents/boards/index.md" } }]); }],
+  ["overlay-permission-terminal", "Morse asks before a feature types into your open terminal", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h3", permission: { kind: "host", action: "run", command: "npm test", cwd: "your open iterm2 terminal" } }]); }],
+  ["overlay-permission-clipboard", "Morse asks before it reads what you copied", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h4", permission: { kind: "host", action: "clipboard", path: "What you copied" } }]); }],
+  ["overlay-permission-window", "Morse asks before it reads another app's window", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h5", permission: { kind: "host", action: "window", path: "Mail: Inbox" } }]); }],
+  ["overlay-permission-also", "Morse asks before a feature changes a second app", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "permission", id: "h6", permission: { kind: "also", app: "Notion" } }]); }],
+  ["overlay-permission-local", "A feature that runs a program and uses a folder says so first", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p3", permission: { kind: "feature", feature: "Video export", commands: ["ffmpeg"], paths: ["~/Movies"], packages: true } }]); }],
   ["overlay-permission-saved-key", "A feature asks for a key you saved: no field for it, only for the one you haven't", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p3", permission: { kind: "feature", feature: "Read aloud", hosts: ["api.elevenlabs.io"], secrets: ["elevenlabs_api_key", "deepl_key"], saved: ["elevenlabs_api_key"], labels: { elevenlabs_api_key: "ElevenLabs key", deepl_key: "DeepL key" } } }]); }],
   ["overlay-permission-reopen", "Morse asks to reopen the app once", async (o) => { await open(o); await events(o, [WORKING[0], { type: "permission", id: "p2", permission: { kind: "relaunch" } }]); }],
   ["overlay-preview", "The new feature to try: Keep, Change, Undo, and its parts", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); }],
@@ -119,11 +123,17 @@ const OVERLAY = [
   ["overlay-mods-empty", "No features in this app yet", async (o) => { await open(o, { mods: [] }); await click(o.win, "Features in Excalidraw"); }],
   ["overlay-add-credits", "Credits are low: the label at the composer's foot becomes Add credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 4.2, spent: 95.8 } } }); }],
   ["overlay-sign-in-for-credits", "Signed out of accounts that are set up: no balance, a way to sign in for the free credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); }],
+  ["overlay-sign-in", "Sign in right in the overlay: from Sign in for free credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); await click(o.win, "Sign in for free credits"); await sleep(400); }],
+  ["overlay-sign-in-code", "Sign in in the overlay: the code was sent", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); await click(o.win, "Sign in for free credits"); await sleep(400); await fill(o.win, "Email", "ada@example.com"); await click(o.win, "Send code"); }],
+  ["overlay-signed-out", "A request that needs an account: Sign in, not Try again", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); await events(o, [WORKING[0], { type: "error", code: "signed_out", message: "Sign in to your Morse account to use Morse's models." }]); }],
   ["overlay-out-of-credits", "The run stopped for want of credits: Add credits, not Try again", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 0 } } }); await events(o, [...WORKING.slice(0, 2), { type: "error", code: "out_of_credits", message: "You're out of credits. Add credits in Morse's settings to keep going." }]); }],
 ];
 
 const WINDOW = [
-  ["window-welcome", "First run: how Morse works, start at login", async (w) => { await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); }],
+  ["window-welcome", "First run, step 1: sign in with your email (or Not now)", async (w) => { accountNow = SIGNED_OUT; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); }],
+  ["window-welcome-google", "First run with Google and GitHub switched on: their buttons first, then email", async (w) => { accountNow = { ...SIGNED_OUT, account: { ...SIGNED_OUT.account, providers: ["google", "github"] } }; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); }],
+  ["window-welcome-code", "First run, step 1: the code was sent; the 6th digit signs in", async (w) => { accountNow = SIGNED_OUT; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); await fill(w, "Email", "ada@example.com"); await click(w, "Send code"); }],
+  ["window-welcome-ready", "First run, step 2: how Morse works, start at login", async (w) => { accountNow = SIGNED_IN; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); }],
   ["window-backend", "Features: the server, running, and every feature it runs", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); }],
   ["window-backend-remove", "Removing a feature asks first", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); await click(w, "More for Scheduled messages"); await sleep(300); await click(w, "Remove", "[role=menuitem]"); }],
   ["window-backend-off", "The server is off: features wait", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: false }, features: FEATURES.slice(0, 2) }); }],
@@ -231,22 +241,31 @@ async function accountPage(w, view) {
 }
 // Type into a field named `name`, as a person would.
 async function fill(win, name, text) {
-  const ok = await win.webContents.executeJavaScript(`(() => { const el = document.querySelector('[aria-label=${JSON.stringify(name)}]'); if (!el) return false; el.focus(); return true; })()`);
+  // By its aria-label, or by the label that names it (a kit Field). A screen
+  // can take a moment to swap in: look for up to 3 seconds.
+  const find = () => win.webContents.executeJavaScript(`(() => {
+    const want = ${JSON.stringify(name)};
+    const label = [...document.querySelectorAll("label")].find((l) => l.textContent.trim() === want);
+    const el = document.querySelector('[aria-label=' + JSON.stringify(want) + ']') || (label?.htmlFor && document.getElementById(label.htmlFor));
+    if (!el) return false; el.focus(); return true; })()`);
+  let ok = await find();
+  for (let i = 0; !ok && i < 15; i++) { await sleep(200); ok = await find(); }
   if (!ok) throw new Error(`no field named "${name}"`);
   await type(win, text);
 }
-async function type(win, text) { win.webContents.insertText(text); await sleep(250); }
+async function type(win, text) { await win.webContents.insertText(text); await sleep(250); }
+// The host presses the key and lets it go (keyDown, char, keyUp) in one step.
 async function key(win, keyCode) {
-  win.webContents.sendInputEvent({ type: "keyDown", keyCode });
-  win.webContents.sendInputEvent({ type: "char", keyCode: keyCode === "Return" ? "\r" : keyCode });
-  win.webContents.sendInputEvent({ type: "keyUp", keyCode });
+  await win.webContents.sendInputEvent({ type: "keyDown", keyCode });
   await sleep(250);
 }
 // Press a control by its accessible name, as a person would (the page has no test hooks).
 async function click(win, name, selector = "button,[role=menuitem],[role=radio]") {
   const ok = await win.webContents.executeJavaScript(`(() => {
     const want = ${JSON.stringify(name)};
-    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => (b.getAttribute("aria-label") || b.textContent || "").trim() === want);
+    // A button's words, without its key hint (kbd).
+    const words = (b) => { const c = b.cloneNode(true); c.querySelectorAll("kbd,[data-slot=kbd]").forEach((k) => k.remove()); return c.textContent || ""; };
+    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => (b.getAttribute("aria-label") || words(b)).trim() === want);
     if (!el) return false; el.click(); return true; })()`);
   if (!ok) throw new Error(`no control named "${name}"`);
   await sleep(500);
@@ -261,16 +280,17 @@ async function settle(win) {
 
 // ---------------------------------------------------------------- capture
 
+// A hidden Morse page draws the two captures onto a canvas (its CSP lets it load data: images).
 let compositor = null;
 async function layer(bottom, top, at) {
   if (!compositor) {
-    compositor = new BrowserWindow({ show: false, width: 200, height: 200, webPreferences: { offscreen: true, contextIsolation: true } });
-    await compositor.loadURL("data:text/html,<canvas></canvas>");
+    compositor = new BrowserWindow({ show: false, width: 200, height: 200, frame: false });
+    await compositor.loadURL(PARTS_URL);
   }
   const png = await compositor.webContents.executeJavaScript(`(async () => {
     const load = (src) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; });
     const [a, b] = await Promise.all([load(${JSON.stringify(bottom.toDataURL())}), load(${JSON.stringify(top.toDataURL())})]);
-    const c = document.querySelector("canvas"); c.width = a.width; c.height = a.height;
+    const c = document.createElement("canvas"); c.width = a.width; c.height = a.height;
     const g = c.getContext("2d"); g.drawImage(a, 0, 0); const k = a.width / ${W}; g.drawImage(b, ${JSON.stringify(at)}.x * k, ${JSON.stringify(at)}.y * k, ${JSON.stringify(at)}.width * k, ${JSON.stringify(at)}.height * k);
     return c.toDataURL("image/png"); })()`);
   return Buffer.from(png.split(",")[1], "base64");
@@ -285,17 +305,18 @@ async function save(name, what, buf) {
 
 async function run() {
   await fs.mkdir(OUT, { recursive: true });
-  serveScheme(electronSession.defaultSession);
 
   for (const theme of ["light", "dark"]) {
     nativeTheme.themeSource = theme;
 
-    // The real app the overlay is opened over.
-    const target = new BrowserWindow({ x: 0, y: 0, width: W, height: H, show: true, frame: false, webPreferences: { partition: `persist:target-${theme}` } });
-    await target.webContents.session.clearStorageData();
+    // The real app the overlay is opened over: a blank board in this theme
+    // (set on a first visit; Excalidraw reads it as it starts).
+    const setup = new BrowserWindow({ x: 0, y: 0, width: W, height: H, show: false, frame: false });
+    await setup.loadURL(APP_URL);
+    await setup.webContents.executeJavaScript(`try { localStorage.clear(); localStorage.setItem("excalidraw-theme", ${JSON.stringify(theme)}) } catch {}`);
+    setup.destroy();
+    const target = new BrowserWindow({ x: 0, y: 0, width: W, height: H, show: true, frame: false });
     await target.loadURL(APP_URL);
-    await target.webContents.executeJavaScript(`try { localStorage.setItem("excalidraw-theme", ${JSON.stringify(theme)}) } catch {}`);
-    await target.reload();
     await sleep(4500);
     const backdrop = await target.webContents.capturePage();
     // The app's own icon, as main.js gets it from the app's bundle or executable: here, the page's.
@@ -309,7 +330,7 @@ async function run() {
     if (OVERLAY.some(([n]) => n.includes(ONLY))) {
       for (const [name, what, act] of OVERLAY) {
         if (!name.includes(ONLY)) continue;
-        const win = (overlayWin = createOverlayWindow({ BrowserWindow }, { preload: PRELOAD }));
+        const win = (overlayWin = createOverlayWindow({ BrowserWindow }));
         // Where main.js puts it: a box at the foot of the app's window.
         const work = { x: 0, y: 0, width: W, height: H };
         const screen = { getDisplayMatching: () => ({ workArea: work }), getPrimaryDisplay: () => ({ workArea: work }), getAllDisplays: () => [] };
@@ -328,7 +349,7 @@ async function run() {
 
     for (const [name, what, act] of WINDOW) {
       if (!name.includes(ONLY)) continue;
-      const w = new BrowserWindow({ width: SW, height: SH, useContentSize: true, show: true, frame: false, resizable: false, webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true } });
+      const w = new BrowserWindow({ width: SW, height: SH, show: true, frame: false, resizable: false });
       await w.loadURL(SETTINGS_URL);
       await sleep(300);
       await act(w);

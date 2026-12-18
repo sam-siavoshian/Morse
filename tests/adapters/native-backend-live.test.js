@@ -32,7 +32,7 @@ int main(void){ for(;;){ usleep(120000); } return 0; }`;
 function haveCC() { try { execFileSync("cc", ["--version"], { stdio: "ignore" }); return true; } catch { return false; } }
 
 test("native adapter: injected code reaches the Morse Backend, and revert takes the channel away", async (t) => {
-  if (!(await loadFrida())) return t.skip("frida not installed");
+  if (!(await loadFrida({ install: false }))) return t.skip("frida not installed");
   if (!haveCC()) return t.skip("no C compiler");
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-native-backend-"));

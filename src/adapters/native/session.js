@@ -4,8 +4,9 @@
 // inspect / apply / revert / detach over Frida's rpc. It never patches files
 // or elevates.
 //
-// `frida` is an OPTIONAL dependency, imported on first use. Absent ⇒ a clean
-// diagnostic, never a throw at import time.
+// `frida` isn't shipped with the app: frida.js finds it, or downloads it the
+// first time attach() needs it. Can't be had ⇒ a clean diagnostic, never a
+// throw at import time.
 //
 // Events: "mod" { level, id, message, extra } (a message from a hook),
 //         "tap" { id, data } (an observe/advanced emit()),
@@ -17,14 +18,17 @@
 import { EventEmitter } from "node:events";
 import { AGENT_SOURCE } from "./agent.js";
 import { createNativeBackendBridge } from "./backend-bridge.js";
+import { ensureFrida, fridaStatus, MESSAGES } from "./frida.js";
 
-let fridaPromise = null;
-export function loadFrida() {
-  return (fridaPromise ??= import("frida").then(m => m.default ?? m, () => null));
+// The frida module, or null when it can't be had. Installs it when it's
+// missing unless { install: false }.
+export function loadFrida(opts) {
+  return ensureFrida(opts).catch(() => null);
 }
 
-export function fridaMissingMessage() {
-  return "Native instrumentation needs Frida, which isn't installed. Add it with `npm install frida` (a native addon, downloaded per platform). It is optional; the other adapters don't use it.";
+// Why Frida can't be used here, for the person (docs/WRITING.md).
+export function fridaMissingMessage(status = fridaStatus()) {
+  return status?.unavailable || MESSAGES.failed("it couldn't be loaded");
 }
 
 // Frida's first attach to a running process can time out while it waits for the
@@ -50,9 +54,11 @@ export async function attachWithRetry(device, pid, { retries = ATTACH_RETRIES, d
 }
 
 export class NativeFridaSession extends EventEmitter {
-  constructor(target, { fetchImpl = fetch } = {}) {
+  // fridaOpts: passed to ensureFrida (progress, for the download; tests set where it installs).
+  constructor(target, { fetchImpl = fetch, fridaOpts = {} } = {}) {
     super();
     this.target = target;
+    this.fridaOpts = fridaOpts;
     this.device = null; this.session = null; this.script = null;
     this.spawnedPid = null;
     this.ended = false;
@@ -78,8 +84,9 @@ export class NativeFridaSession extends EventEmitter {
   // attach-to-running (a container's ptrace policy). The spawned process is
   // ours, and detach() ends it.
   async attach({ spawn = null } = {}) {
-    const frida = await loadFrida();
-    if (!frida) return { ok: false, reason: "frida-missing", diagnostics: fridaMissingMessage() };
+    let frida;
+    try { frida = await ensureFrida(this.fridaOpts); }
+    catch (e) { return { ok: false, reason: "frida-missing", diagnostics: e.message }; }
     const pid0 = spawn ? spawn.program : this.target.pid;
     try {
       this.device = await frida.getLocalDevice();

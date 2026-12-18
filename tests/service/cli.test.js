@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { VERSION } from "../../src/service/version.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, "..", "..", "src", "service", "cli.js");
@@ -25,7 +26,7 @@ test("cli: help and version without a daemon", async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "morse-cli-"));
   const env = { MORSE_HOME: home };
   const v = await run(["--version"], env);
-  assert.match(v.out, /morse 2\.0\.8/);
+  assert.equal(v.out.trim(), `morse ${VERSION}`);
   const h = await run(["--help"], env);
   assert.match(h.out, /the universal shortcut/);
   assert.match(h.out, /morse do/);
@@ -74,4 +75,8 @@ test("cli: a feature's permission is said in full, hearing the app included", as
     "Synced lyrics wants to connect to api.openai.com; use your OpenAI key (saved); hear Spotify's sound while this feature is on.",
   );
   assert.equal(describePermission({ kind: "feature", feature: "Notes" }), "Notes wants to run on the Morse server.");
+  assert.equal(describePermission({ kind: "host", action: "run", command: "ffmpeg -version", cwd: "/tmp/w", env: ["A=1"] }), "Morse wants to run `ffmpeg -version` in /tmp/w, setting A=1.");
+  assert.equal(describePermission({ kind: "host", action: "write", path: "/Users/x/a.txt" }), "Morse wants to change /Users/x/a.txt.");
+  assert.equal(describePermission({ kind: "feature", feature: "Convert", commands: ["ffmpeg"], paths: ["/m"], packages: true }),
+    "Convert wants to run ffmpeg on this computer; read and change files in /m; download its code packages from npm.");
 });

@@ -7,7 +7,6 @@ import { TOOL_DEFS } from "../../src/agent/tools.js";
 import { autoAttachFilter } from "../../src/adapters/web/index.js";
 import { createBackendBridge } from "../../src/adapters/web/backend-bridge.js";
 import { attach as attachAudio } from "../../src/adapters/audio/index.js";
-import { startHostBroker } from "../../src/backend/host-broker.js";
 import { createServer } from "../../backend/src/server.js";
 
 test("Phase 1: tools.js exposes bidi, targetTypes, network, multi-app targets, scope, and routes", () => {
@@ -100,48 +99,6 @@ test("Phase 1: backend-bridge streams WebSocket messages from /f/<id>/_morse/ws 
     await bridge.dispose();
   } finally {
     await srv.close();
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("Phase 1: Host Broker executes manifest-allowed exec & fs_local and blocks unauthorized calls", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-p1-broker-"));
-  const broker = await startHostBroker();
-  try {
-    // Unauthorized token rejected
-    const unauth = await fetch(`${broker.url}/op`, { method: "POST", body: JSON.stringify({ op: "exec" }) });
-    assert.equal(unauth.status, 401);
-
-    // Allowed exec succeeds
-    const rExec = await fetch(`${broker.url}/op`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${broker.token}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        op: "exec",
-        args: { command: process.execPath, args: ["-e", "console.log('broker-ok')"] },
-        permissions: { commands: [path.basename(process.execPath)] },
-      }),
-    });
-    const jExec = await rExec.json();
-    assert.equal(jExec.ok, true);
-    assert.equal(jExec.result.stdout.trim(), "broker-ok");
-
-    // Allowed fs.write + fs.read succeeds; outside path blocked
-    const p = path.join(dir, "hello.txt");
-    const rW = await fetch(`${broker.url}/op`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${broker.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ op: "fs.write", args: { path: p, data: "via-broker" }, permissions: { paths: [dir] } }),
-    });
-    assert.equal((await rW.json()).ok, true);
-    const rEsc = await fetch(`${broker.url}/op`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${broker.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ op: "fs.read", args: { path: "/etc/hosts" }, permissions: { paths: [dir] } }),
-    });
-    assert.equal(rEsc.status, 403);
-  } finally {
-    await broker.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

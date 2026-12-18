@@ -122,6 +122,21 @@ test("runAgent: setup failures are events, not throws; with no account and no ke
   }
 });
 
+test("runAgent: Morse's server set up but signed out: the error carries signed_out (the overlay offers to sign in)", async () => {
+  const saved = process.env.OPENAI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  try {
+    const { deps: d } = deps(() => say("no"));
+    const account = { signedIn: async () => false, accessToken: async () => { throw new Error("signed out"); } };
+    const events = await collect(runAgent({ request: "x", deps: { ...d, openaiKey: undefined, detectOpts: {}, cloudUrl: "https://models.example", account } }));
+    assert.equal(events[0].type, "error");
+    assert.equal(events[0].code, "signed_out");
+    assert.match(events[0].message, /Sign in to your Morse account/);
+  } finally {
+    if (saved !== undefined) process.env.OPENAI_API_KEY = saved;
+  }
+});
+
 test("runAgent: the old runner choices are gone: a runner argument changes nothing", async () => {
   const { deps: d } = deps(() => say("Done."));
   const events = await collect(runAgent({ request: "x", deps: { ...d, runner: "codex" }, runner: "claude-code" }));

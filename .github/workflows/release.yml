@@ -1,21 +1,43 @@
 name: Release
 
 # Builds the Morse app for macOS, Windows and Linux and publishes it as the
-# GitHub release v<version>: the packages, the latest*.yml files the app checks
-# for updates, and SHA256SUMS for the install scripts. Apps update from the
-# newest release (app/electron-builder.config.cjs); the install scripts
+# GitHub release v<version>: the packages, latest.json (the host's update
+# feed, with each package's signature), the latest*.yml files the Electron
+# builds (2.0.7 and earlier) read to move to this one, and SHA256SUMS for the
+# install scripts. Apps update from the newest release; the install scripts
 # (site/install.sh, site/install.ps1) download from it.
 # Runs on a version tag (v2.0.1) or by hand, never on a pull request.
 # docs/dev/releasing.md says how to cut a release.
 #
-# Secrets (repository Settings → Secrets and variables → Actions), all optional:
-#              MORSE_MAC_SIGN_P12, MORSE_MAC_SIGN_PASSWORD         Morse's own Mac certificate (self-signed)
+# Who holds what. A build runs other people's code (every crate's build.rs and
+# proc-macro, the Tauri CLI, bun, npm packages), so the build job holds no
+# secret at all. Signing happens after, each on a fresh machine that runs only
+# the signing tools, and only for a run that will publish:
+#   mac       MORSE_MAC_SIGN_*, MAC_CSC_*, APPLE_*   codesign, security, xcrun, ditto, tar, hdiutil
+#   windows   WIN_CSC_*                              PowerShell's certificate import, signtool
+#   sign      TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)   the Tauri CLI pinned in app/bun.lock, nothing else installed
+#   publish   the workflow's token, write access     publish-release.mjs (no dependencies) and gh
+# Each of those four runs in the `release` environment. Keep the signing
+# secrets there, not in the repository's secrets, so no other job can read
+# them, and limit the environment to v* tags with a required reviewer
+# (docs/dev/releasing.md, "GitHub settings").
+#
+# Publishing happens only for a run on the tag v<version> whose commit is
+# the commit this run built (checked in `check`, and again just before
+# publishing). Run by hand on a branch, the workflow builds and stops.
+#
+# Every action is pinned to a commit (its tag in the comment): a tag can be
+# moved, a commit can't.
+#
+# Secrets:
+#   required   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD  signs each update package (the host refuses one without)
+#   optional   MORSE_MAC_SIGN_P12, MORSE_MAC_SIGN_PASSWORD         Morse's own Mac certificate (self-signed)
 #              MAC_CSC_LINK, MAC_CSC_KEY_PASSWORD                  Developer ID Application certificate
 #              APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID  notarization
 #              WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD                  Windows code signing certificate
-# Without the signing secrets the packages are unsigned. They install with the
-# install scripts and update themselves; a downloaded installer asks for
-# permission first.
+# Without the optional signing secrets the packages are unsigned. They install
+# with the install scripts and update themselves; a downloaded installer asks
+# for permission first.
 
 on:
   push:
@@ -23,7 +45,7 @@ on:
   workflow_dispatch:
     inputs:
       upload:
-        description: "Publish as the GitHub release (off: build only, the packages stay on the run)"
+        description: "Publish as the GitHub release (run it on the tag v<version>; off: build only, the packages stay on the run)"
         type: boolean
         default: false
 
@@ -41,25 +63,41 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - id: v
-        name: app/package.json, src/service/version.js and the tag say the same version
+        name: app/package.json, src/service/version.js and the tag say the same version; publish only the tagged commit
         shell: bash
         env:
           MORSE_SUPABASE_URL: ${{ vars.MORSE_SUPABASE_URL }}
           MORSE_SUPABASE_ANON_KEY: ${{ vars.MORSE_SUPABASE_ANON_KEY }}
           MORSE_CLOUD_URL: ${{ vars.MORSE_CLOUD_URL }}
+          UPLOAD: ${{ github.event_name == 'push' || inputs.upload }}
         run: |
           app=$(node -p "require('./app/package.json').version")
           svc=$(node --input-type=module -e "import('./src/service/version.js').then(m => console.log(m.VERSION))")
-          echo "app $app, service $svc, ref $GITHUB_REF_NAME"
+          echo "app $app, service $svc, ref $GITHUB_REF_TYPE $GITHUB_REF_NAME, commit $GITHUB_SHA"
           [ "$app" = "$svc" ] || { echo "::error::app/package.json ($app) and src/service/version.js ($svc) differ"; exit 1; }
           if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$app" ]; then echo "::error::tag $GITHUB_REF_NAME isn't v$app"; exit 1; fi
           # A package that can't sign in or reach Morse's server is no release.
           for v in MORSE_SUPABASE_URL MORSE_CLOUD_URL; do case "${!v}" in https://*) ;; *) echo "::error::set the $v variable to its https:// address"; exit 1;; esac; done
           [ -n "$MORSE_SUPABASE_ANON_KEY" ] || { echo "::error::set the MORSE_SUPABASE_ANON_KEY variable (the project's anon key)"; exit 1; }
+          publish=false
+          if [ "$UPLOAD" = "true" ]; then
+            # Only a run for the tag v<version>, on the very commit the tag names.
+            [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" = "v$app" ] || { echo "::error::publishing needs a run on the tag v$app (this one is on $GITHUB_REF_TYPE $GITHUB_REF_NAME)"; exit 1; }
+            git fetch --no-tags --depth=1 origin "+refs/tags/v$app:refs/tags/v$app"
+            tagged=$(git rev-parse "refs/tags/v$app^{commit}")
+            head=$(git rev-parse HEAD)
+            built=$(git rev-parse "$GITHUB_SHA^{commit}")
+            [ "$tagged" = "$head" ] && [ "$tagged" = "$built" ] || { echo "::error::v$app is $tagged, but this run is for $built (HEAD $head)"; exit 1; }
+            publish=true
+          fi
           echo "version=$app" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.os }})
@@ -67,21 +105,40 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [macos-latest, windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
+    # No secrets in this job: it runs every build dependency's code.
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - name: Install the packaging tools
-        run: npm ci
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable (branch head, 2026-12-10)
+        with:
+          toolchain: stable
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      # No build cache: a release is built from the source and the lock files
+      # alone. Each install gets an empty cache of its own: bun trusts a
+      # package already in its cache without checking it against the lock.
+      - name: Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Install the packaging tools (the Tauri CLI, pinned in app/bun.lock)
         working-directory: app
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
+        run: bun install --frozen-lockfile --ignore-scripts
       # app/ui (the built pages) is committed, so the private design kit isn't needed here.
-      - name: Package
+      - name: Build (stage, check the stage, build the host; nothing signed)
         working-directory: app
         shell: bash
         env:
@@ -90,43 +147,170 @@ jobs:
           MORSE_SUPABASE_URL: ${{ vars.MORSE_SUPABASE_URL }}
           MORSE_SUPABASE_ANON_KEY: ${{ vars.MORSE_SUPABASE_ANON_KEY }}
           MORSE_CLOUD_URL: ${{ vars.MORSE_CLOUD_URL }}
-          GH_TOKEN: ""                       # electron-builder never publishes; scripts/publish-release.mjs does
-          # macOS: Morse's own certificate (app/scripts/sign-mac.cjs), so macOS
-          # keeps people's permissions across updates and updates are pinned to it.
-          MORSE_MAC_SIGN_P12: ${{ runner.os == 'macOS' && secrets.MORSE_MAC_SIGN_P12 || '' }}
-          MORSE_MAC_SIGN_PASSWORD: ${{ runner.os == 'macOS' && secrets.MORSE_MAC_SIGN_PASSWORD || '' }}
-          # Or a Developer ID: signing and notarization. Empty secrets leave the package unsigned.
-          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Windows: signing.
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
-        # electron-builder takes a set-but-empty CSC_LINK as a certificate path
-        # (it resolves to the app folder: "not a file"), so an empty one is unset.
-        run: |
-          for v in CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; do [ -n "${!v}" ] || unset "$v"; done
-          npm run dist
-      - uses: actions/upload-artifact@v4
+        run: bun run release build
+      # The packages as they'd be without signing, so a build-only run has
+      # something to try and the size budget is checked on every run.
+      - name: Package the Mac app (ad-hoc signed)
+        if: runner.os == 'macOS'
+        working-directory: app
+        run: node scripts/release.mjs package-mac
+      - name: Write the Windows feed (unsigned installer)
+        if: runner.os == 'Windows'
+        working-directory: app
+        run: node scripts/release.mjs sign-windows
+      - name: Keep the Mac apps for signing
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: morse-${{ needs.check.outputs.version }}-${{ runner.os }}
+          name: app-${{ needs.check.outputs.version }}-macOS
+          path: app/dist/release/*.app.tar
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-${{ needs.check.outputs.version }}-${{ runner.os }}
           path: |
             app/dist/release/*.dmg
             app/dist/release/*.zip
             app/dist/release/*.exe
             app/dist/release/*.AppImage
-            app/dist/release/*.blockmap
+            app/dist/release/*.app.tar.gz
             app/dist/release/latest*.yml
+          if-no-files-found: error
+          retention-days: 30
+
+  mac:
+    name: Sign and package for macOS
+    needs: [check, build]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: app-${{ needs.check.outputs.version }}-macOS
+          path: app/dist/release
+      # Nothing is installed: release.mjs and sign-mac.cjs use Node's own
+      # modules, and run only Apple's tools.
+      - name: Sign (Morse's certificate or a Developer ID), notarize, then the zip, the dmg and the update archive
+        working-directory: app
+        env:
+          # Morse's own certificate (app/scripts/sign-mac.cjs), so macOS
+          # keeps people's permissions across updates and updates are pinned to it.
+          MORSE_MAC_SIGN_P12: ${{ secrets.MORSE_MAC_SIGN_P12 }}
+          MORSE_MAC_SIGN_PASSWORD: ${{ secrets.MORSE_MAC_SIGN_PASSWORD }}
+          # Or a Developer ID: signing and notarization. Empty secrets leave the app ad-hoc signed.
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node scripts/release.mjs package-mac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: final-${{ needs.check.outputs.version }}-macOS
+          path: |
+            app/dist/release/*.dmg
+            app/dist/release/*.zip
+            app/dist/release/*.app.tar.gz
+            app/dist/release/latest*.yml
+          if-no-files-found: error
+          retention-days: 30
+
+  windows:
+    name: Sign for Windows
+    needs: [check, build]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-${{ needs.check.outputs.version }}-Windows
+          path: app/dist/release
+      - name: Sign the installer (signtool), then write latest.yml
+        working-directory: app
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: node scripts/release.mjs sign-windows
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: final-${{ needs.check.outputs.version }}-Windows
+          path: |
+            app/dist/release/*.exe
+            app/dist/release/latest*.yml
+          if-no-files-found: error
+          retention-days: 30
+
+  sign:
+    name: Sign the update packages
+    needs: [check, build, mac, windows]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: final-${{ needs.check.outputs.version }}-*
+          path: app/dist/release
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-${{ needs.check.outputs.version }}-Linux
+          path: app/dist/release
+      # Bun installs the signer and nothing else: no build runs here.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      # The Tauri CLI only (app/bun.lock holds nothing else), its integrity
+      # checked by bun against the lock, through an empty cache of its own, no
+      # install scripts.
+      - name: Install the signer (the pinned Tauri CLI)
+        working-directory: app
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Sign each update package (.sig, bound to the version)
+        working-directory: app
+        env:
+          # The update packages' signatures (scripts/release.mjs). From the environment only.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/release.mjs sign-updates
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sigs-${{ needs.check.outputs.version }}
+          path: app/dist/release/*.sig
           if-no-files-found: error
           retention-days: 30
 
   publish:
     name: Publish the GitHub release
-    needs: [check, build]
-    if: github.event_name == 'push' || inputs.upload
+    needs: [check, build, mac, windows, sign]
+    if: needs.check.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Add required reviewers to this environment (Settings → Environments) to approve each release by hand.
@@ -134,19 +318,33 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          node-version: 22
-      - uses: actions/download-artifact@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          pattern: morse-${{ needs.check.outputs.version }}-*
+          node-version: 24
+      # Every package and signature: the Mac and Windows ones as signed, Linux's as built.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: final-${{ needs.check.outputs.version }}-*
           path: release
           merge-multiple: true
-      - name: Publish (a draft with every file, then published and marked latest)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-${{ needs.check.outputs.version }}-Linux
+          path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sigs-${{ needs.check.outputs.version }}
+          path: release
+      - name: Publish (the tag still on this commit, each signature checked, latest.json written, a draft with every file, then published and marked latest)
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
+          git fetch --no-tags --depth=1 origin "+refs/tags/v$VERSION:refs/tags/v$VERSION"
+          [ "$(git rev-parse "refs/tags/v$VERSION^{commit}")" = "$(git rev-parse "$GITHUB_SHA^{commit}")" ] || { echo "::error::v$VERSION was moved after this run started"; exit 1; }
           ls -la release
           node app/scripts/publish-release.mjs release
       - name: Check the feed answers with this version
@@ -159,4 +357,7 @@ jobs:
             echo "$f: $got"
             [ "$got" = "$VERSION" ] || { echo "::error::$f says $got, not $VERSION"; exit 1; }
           done
+          got=$(curl -fsSL "${FEED%/}/latest.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.version+" "+Object.keys(j.platforms).sort().join(","))})')
+          echo "latest.json: $got"
+          [ "$got" = "$VERSION darwin-aarch64,darwin-x86_64,linux-x86_64,windows-x86_64" ] || { echo "::error::latest.json says $got"; exit 1; }
           for f in SHA256SUMS; do curl -fsSL "${FEED%/}/$f" >/dev/null || { echo "::error::$f isn't in the release"; exit 1; }; done

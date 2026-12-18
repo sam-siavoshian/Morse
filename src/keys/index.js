@@ -44,10 +44,16 @@ const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") :
 
 export const grants = {
   all: () => serial(readGrants),
-  add: (id, { hosts = [], secrets = [] } = {}) => serial(async () => {
+  add: (id, { hosts = [], secrets = [], commands = [], paths = [], packages = false } = {}) => serial(async () => {
     const all = await readGrants();
     const was = all[id] || {};
-    all[id] = { hosts: [...new Set([...list(was.hosts), ...hosts])], secrets: [...new Set([...list(was.secrets), ...secrets])] };
+    const merge = (a, b) => [...new Set([...list(a), ...b])];
+    all[id] = {
+      hosts: merge(was.hosts, hosts), secrets: merge(was.secrets, secrets),
+      ...((commands.length || list(was.commands).length) && { commands: merge(was.commands, commands) }),
+      ...((paths.length || list(was.paths).length) && { paths: merge(was.paths, paths) }),
+      ...((packages || was.packages === true) && { packages: true }),
+    };
     await writeGrants(all);
   }),
   dropFeature: (id) => serial(async () => {
@@ -76,6 +82,12 @@ export async function usedBy(name) {
 }
 
 /** Each feature's allowed keys that are saved: the only values the Morse Backend gets. */
+/** { featureId: { commands, paths, packages } }: what each feature may run and use here, for the Morse Backend. */
+export async function featureGrants() {
+  const all = await grants.all();
+  return Object.fromEntries(Object.entries(all).map(([id, g]) => [id, { hosts: list(g?.hosts), commands: list(g?.commands), paths: list(g?.paths), packages: g?.packages === true }]));
+}
+
 export async function featureSecrets(v = vault()) {
   const all = await grants.all();
   const out = {};

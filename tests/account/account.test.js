@@ -222,6 +222,10 @@ test("the account and billing methods: status, send code, verify, checkout, port
   assert.match((await m["billing.checkout"]({ kind: "plan", key: "pro" })).url, /cs_test_pro/);
   await assert.rejects(m["billing.checkout"]({ kind: "plan", key: "gold" }), (e) => e.code === RPC.invalidParams);
   await assert.rejects(m["billing.checkout"]({ kind: "bonus", key: "pro" }), (e) => e.code === RPC.invalidParams);
+  // Payments not switched on yet on the server: plain words, no server setting names.
+  ctx.fake.notOnSale = true;
+  await assert.rejects(m["billing.checkout"]({ kind: "pack", key: "pack-1000" }), (e) => /isn’t open yet/.test(e.message) && !/STRIPE/.test(e.message));
+  ctx.fake.notOnSale = false;
   assert.match((await m["billing.portal"]()).url, /^https:\/\/billing\.stripe\.com\//);
   ctx.fake.portalUrl = "http://evil.example/";
   await assert.rejects(m["billing.portal"](), /didn’t return a page/);
@@ -293,4 +297,163 @@ test("the service: account methods over the socket, and runs charged to the acco
   assert.match((await client.call("billing.checkout", { kind: "pack", key: "pack-2600" })).url, /^https:/);
   await client.call("account.signOut");
   assert.equal((await client.call("credits.get")).account, undefined, "signed out: this computer's ledger again");
+});
+
+// ---------------------------------------------------------------- Google, GitHub, Apple (in the browser)
+
+// The browser coming back to Morse's one-time page. The real fetch: the page is a real server on 127.0.0.1.
+const browserBack = (authorizeUrl, query) => {
+  const back = new URL(new URL(authorizeUrl).searchParams.get("redirect_to"));
+  for (const [k, v] of Object.entries(query)) back.searchParams.set(k, v);
+  return globalThis.fetch(back);
+};
+
+test("providers: only the ones the server has on, asked once in a while; none when not set up or offline", async () => {
+  let t = 0;
+  const ctx = setup({ now: () => t });
+  assert.deepEqual(await ctx.account.providers(), []);
+  ctx.fake.providers = ["google", "github"];
+  assert.deepEqual(await ctx.account.providers(), [], "remembered for a while");
+  t += 11 * 60_000;
+  assert.deepEqual(await ctx.account.providers(), ["google", "github"]);
+  ctx.fake.offline = true; t += 11 * 60_000;
+  assert.deepEqual(await ctx.account.providers(), ["google", "github"], "offline: the last list known");
+  const off = createAccount({ url: "", anonKey: "", file: path.join(tempDir(), "a.json") });
+  assert.deepEqual(await off.providers(), []);
+});
+
+test("sign in with Google: PKCE through a one-time page on 127.0.0.1, the session saved", async () => {
+  const ctx = setup();
+  ctx.fake.providers = ["google"];
+  const { url, done } = await ctx.account.startProviderSignIn("google");
+  const q = new URL(url).searchParams;
+  assert.equal(new URL(url).origin + new URL(url).pathname, `${URL_}/auth/v1/authorize`);
+  assert.equal(q.get("provider"), "google");
+  assert.equal(q.get("code_challenge_method"), "s256");
+  assert.match(q.get("code_challenge"), /^[A-Za-z0-9_-]{43}$/);
+  const back = new URL(q.get("redirect_to"));
+  assert.equal(back.hostname, "127.0.0.1", "loopback only");
+  assert.match(back.pathname, /^\/morse-sign-in\/[0-9a-f]{32}$/, "a path no one can guess");
+
+  // Anything but that page, or another method, gets nothing.
+  assert.equal((await globalThis.fetch(new URL("/", back))).status, 404);
+  assert.equal((await globalThis.fetch(new URL("/morse-sign-in/0000", back))).status, 404);
+  assert.equal((await globalThis.fetch(back, { method: "POST" })).status, 404);
+
+  const res = await browserBack(url, { code: ctx.fake.providerCode(url, "ada@gmail.com") });
+  assert.equal(res.status, 200);
+  const page = await res.text();
+  assert.match(page, /You’re signed in to Morse/);
+  assert.doesNotMatch(page, /<script/i, "the page runs nothing");
+  assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
+  const r = await done;
+  assert.equal(r.signedIn, true);
+  assert.equal(r.email, "ada@gmail.com");
+  assert.deepEqual(await ctx.account.status(), { configured: true, signedIn: true, email: "ada@gmail.com", userId: r.userId });
+  const saved = JSON.parse(await fs.readFile(ctx.file, "utf8"));
+  assert.equal(saved.email, "ada@gmail.com");
+  // The page is gone once used.
+  await assert.rejects(globalThis.fetch(back));
+});
+
+test("sign in with a provider: a code without this computer's verifier is refused; errors, cancel and a second start end the wait", async () => {
+  const ctx = setup();
+  ctx.fake.providers = ["google", "github"];
+
+  // A code made for another flow (someone else's challenge): the exchange fails, nobody is signed in.
+  const a = await ctx.account.startProviderSignIn("google");
+  const other = await ctx.account.startProviderSignIn("github"); // replaces the first
+  await assert.rejects(a.done, /started again/);
+  const res = await browserBack(other.url, { code: ctx.fake.providerCode(a.url, "mallory@example.com") });
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /couldn’t sign you in/);
+  await assert.rejects(other.done, (e) => e.code === "provider_failed");
+  assert.equal((await ctx.account.status()).signedIn, false);
+
+  // The provider said no: its words, escaped, on the page and in the error.
+  const b = await ctx.account.startProviderSignIn("google");
+  const page = await (await browserBack(b.url, { error: "access_denied", error_description: "<b>denied</b>" })).text();
+  assert.match(page, /&lt;b&gt;denied&lt;\/b&gt;/);
+  assert.doesNotMatch(page, /<b>denied/);
+  await assert.rejects(b.done, /denied/);
+
+  // Cancel, and too long.
+  const c = await ctx.account.startProviderSignIn("google");
+  ctx.account.cancelProviderSignIn();
+  await assert.rejects(c.done, (e) => e.code === "cancelled");
+  const d = await ctx.account.startProviderSignIn("google", { waitMs: 50 });
+  await assert.rejects(d.done, (e) => e.code === "timeout");
+
+  // Not on, or not a provider at all.
+  const googleOnly = setup();
+  googleOnly.fake.providers = ["google"];
+  await assert.rejects(googleOnly.account.startProviderSignIn("github"), (e) => e.code === "provider_off");
+  await assert.rejects(ctx.account.startProviderSignIn("myspace"), (e) => e.code === "bad_provider");
+});
+
+test("sign in with a provider: one code per flow; a cancel before the exchange ends signs nobody in; once saving, it finishes", async () => {
+  const ctx = setup();
+  ctx.fake.providers = ["google"];
+
+  // A second hit while the first code is being swapped (a retry, a prefetch) gets 409 and changes nothing.
+  let open;
+  ctx.fake.pkceGate = new Promise((r) => { open = r; });
+  const a = await ctx.account.startProviderSignIn("google");
+  const code = ctx.fake.providerCode(a.url, "ada@gmail.com");
+  const first = browserBack(a.url, { code });
+  await new Promise((r) => setTimeout(r, 30));
+  const second = await browserBack(a.url, { code });
+  assert.equal(second.status, 409);
+  open();
+  assert.equal((await first).status, 200);
+  assert.equal((await a.done).signedIn, true, "the first one signs in; the second didn't spoil it");
+  await ctx.account.signOut();
+
+  // Cancelled while the exchange is in flight: not signed in, and the page says so.
+  ctx.fake.pkceGate = new Promise((r) => { open = r; });
+  const b = await ctx.account.startProviderSignIn("google");
+  const pending = browserBack(b.url, { code: ctx.fake.providerCode(b.url, "ada@gmail.com") });
+  await new Promise((r) => setTimeout(r, 30));
+  ctx.account.cancelProviderSignIn();
+  await assert.rejects(b.done, (e) => e.code === "cancelled");
+  open();
+  const page = await pending;
+  assert.equal(page.status, 400);
+  assert.match(await page.text(), /stopped in Morse/);
+  assert.equal((await ctx.account.status()).signedIn, false, "a cancelled sign-in saves nothing");
+  ctx.fake.pkceGate = null;
+
+  // A sign-out right after a provider sign-in (signOut waits for any save in flight): signed out.
+  const c = await ctx.account.startProviderSignIn("google");
+  const landing = browserBack(c.url, { code: ctx.fake.providerCode(c.url, "ada@gmail.com") });
+  await c.done;
+  await ctx.account.signOut();
+  await landing;
+  assert.equal((await ctx.account.status()).signedIn, false);
+});
+
+test("the service's provider methods: start, wait (signed in, account.changed), cancel; the status lists providers when signed out", async () => {
+  const ctx = setup();
+  ctx.fake.providers = ["google"];
+  const local = createCredits({ file: path.join(tempDir(), "c.json"), starter: 0 });
+  const sent = [];
+  const ids = [];
+  const m = accountMethods({ account: ctx.account, credits: accountCredits({ account: ctx.account, local }), broadcast: (k, p) => sent.push([k, p]), telemetry: { identify: (id) => ids.push(id) } });
+  assert.deepEqual((await m["account.status"]()).providers, ["google"]);
+  await assert.rejects(m["account.providerStart"]({ provider: "nope" }), (e) => e.code === RPC.invalidParams);
+  await assert.rejects(m["account.providerWait"]({ id: "x" }), (e) => e.code === RPC.invalidParams);
+
+  const { url, id } = await m["account.providerStart"]({ provider: "google" });
+  const waiting = m["account.providerWait"]({ id });
+  await browserBack(url, { code: ctx.fake.providerCode(url, "ada@gmail.com") });
+  const s = await waiting;
+  assert.equal(s.signedIn, true); assert.equal(s.email, "ada@gmail.com"); assert.equal(s.balance, 100, "a new account's starter credits");
+  assert.deepEqual(s.providers, [], "signed in: nothing to offer");
+  assert.equal(sent.at(-1)[0], "account.changed");
+  assert.ok(ids.at(-1));
+
+  const again = await m["account.providerStart"]({ provider: "google" });
+  const w = m["account.providerWait"]({ id: again.id });
+  await m["account.providerCancel"]();
+  await assert.rejects(w, /cancelled/);
 });

@@ -25,12 +25,21 @@ const ICONS: Record<string, LucideIcon> = {
   bookmark: BookmarkIcon, copy: CopyIcon, download: DownloadIcon, play: PlayIcon, refresh: RefreshCwIcon, open: SquareArrowOutUpRightIcon,
 };
 
+// The shell sends the parts as soon as the page has loaded (app/parts.js, on
+// did-finish-load), which can be before React has drawn and subscribed (sent
+// from the load event itself, Chromium and WebKit both lose it). The last
+// parts sent before then are kept from the page's start and drawn on mount.
+let early: Part[] | null = null;
+const offEarly = morse.on("morse:parts", (p) => { early = validParts(p?.parts); });
+
 export function Parts() {
-  const [parts, setParts] = useState<Part[]>([]);
+  const [parts, setParts] = useState<Part[]>(() => early ?? []);
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
   useEffect(() => {
+    offEarly();
+    if (early) { setParts(early); early = null; }
     const offs = [
       morse.on("morse:parts", (p) => setParts(validParts(p?.parts))),
       morse.on("parts:result", (r) => {
@@ -104,7 +113,12 @@ function readDesignTokens(): string {
   try {
     const cs = getComputedStyle(document.documentElement);
     const names = ["--background", "--foreground", "--card", "--card-foreground", "--muted", "--muted-foreground", "--border", "--primary", "--primary-foreground", "--accent", "--accent-foreground", "--radius", "--font-sans"];
-    return names.map((k) => { const v = cs.getPropertyValue(k).trim(); return v ? `${k}: ${v};` : ""; }).filter(Boolean).join(" ");
+    const tokens = names.map((k) => { const v = cs.getPropertyValue(k).trim(); return v ? `${k}: ${v};` : ""; }).filter(Boolean);
+    // The part's page takes this page's light or dark. Chromium (WebView2's
+    // engine) paints an opaque white ground under a frame whose color scheme
+    // differs from the page's, under the dark theme's light text.
+    if (cs.colorScheme && /^[a-z ]+$/.test(cs.colorScheme)) tokens.push(`color-scheme: ${cs.colorScheme};`);
+    return tokens.join(" ");
   } catch {
     return "";
   }

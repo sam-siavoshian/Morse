@@ -12,6 +12,8 @@ import { execFile } from "node:child_process";
 import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
 import { MAX_IMAGE_BASE64_CHARS, normalisePlan } from "./tools.js";
 import { codeFor } from "../rea/code.js";
+import { paths } from "../shared/paths.js";
+import { sensitiveRoots as sharedSensitiveRoots, isSensitive } from "../../backend/src/sensitive.js";
 import { perceiveImage, perceiveWindow } from "../vision/index.js";
 import { synthesizeSignature } from "../adapters/native/sigscan.js";
 
@@ -22,6 +24,8 @@ const WEB_ACTIONS = new Set(["focus", "navigate", "reload", "move", "window", "d
 // ---- handler table (service side) -------------------------------------------
 // deps, as runAgent passes them (see index.js for the full shape):
 //   target, dossier, workspace (required), emit(event), ask({question, choices})
+//   approveHost({ action: "run"|"read"|"write", command?, cwd?, env?, path? }) → true when the
+//             person OKs it on the overlay's card. Without it, the host tools refuse.
 //   sessions: { web:{inspect, eval, pages?, program?}, native:{inspect, hook}, ui:{tree, act, screenshot} }
 //             web.pages() and web.program(action) are the adapter session's; when the
 //             service passes only inspect, they go through inspect({what:"pages"}) and
@@ -312,22 +316,40 @@ function nativeCodeHandlers(deps, { need, required }) {
     },
 
     async vision_inspect(args = {}) {
-      if (args.imagePath) return perceiveImage(resolveHostPath(args.imagePath));
-      if (args.windowId != null) return perceiveWindow(Number(args.windowId));
+      // A picture outside the workspace is a file like any other: the person's OK
+      // first, and never keys or Morse's own folder.
+      if (args.imagePath) return perceiveImage(await hostFile(deps, args.imagePath, "read"));
+      if (args.windowId != null) {
+        // Another app's window can show anything (a password manager, mail):
+        // the person sees which window and says yes first.
+        const id = Number(args.windowId);
+        if (!Number.isInteger(id) || id < 0) throw new ToolError("`windowId` must be a window number.");
+        const win = (await deps.sessions?.system?.inspect?.({ what: "windows" }).catch(() => null))?.windows?.find?.((w) => String(w.id) === String(id));
+        const name = win ? `${oneLineName(win.owner)}${win.title ? `: ${oneLineName(win.title)}` : ""}` : `Window ${id}`;
+        await approve(deps, `window\0${id}`, { action: "window", path: name });
+        return perceiveWindow(id);
+      }
       const ui = deps.sessions?.ui;
       if (ui && typeof ui.screenshot === "function") {
         const shot = await ui.screenshot();
         if (shot?.base64) {
-          const tmp = path.join(os.tmpdir(), `morse-vision-${process.pid}-${Date.now()}.png`);
-          await fs.writeFile(tmp, Buffer.from(shot.base64, "base64"));
-          try { return await perceiveImage(tmp); } finally { await fs.rm(tmp, { force: true }).catch(() => {}); }
+          // A folder of its own (mkdtemp, 0700): a name others can't guess or link ahead of time.
+          const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-vision-"));
+          const tmp = path.join(dir, "frame.png");
+          try {
+            await fs.writeFile(tmp, Buffer.from(shot.base64, "base64"), { mode: 0o600, flag: "wx" });
+            return await perceiveImage(tmp);
+          } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
         }
       }
       throw new ToolError("vision_inspect needs `imagePath`, `windowId`, or an attached ui screenshot session.");
     },
 
     async system_inspect(args = {}) {
-      return need(deps.sessions?.system, "The system adapter").inspect(args);
+      const system = need(deps.sessions?.system, "The system adapter");
+      // What was copied can be a password: asked each time.
+      if (args.what === "clipboard") await approve(deps, null, { action: "clipboard", path: "What you copied" });
+      return system.inspect(args);
     },
 
     async network_inspect(args = {}) {
@@ -335,7 +357,11 @@ function nativeCodeHandlers(deps, { need, required }) {
     },
 
     async pty_inspect(args = {}) {
-      return need(deps.sessions?.pty, "The pty adapter").inspect(args);
+      const pty = need(deps.sessions?.pty, "The pty adapter");
+      // An open terminal can show anything (keys, a password prompt's
+      // neighbours, private work): the person says yes first, each time.
+      if (["tmux", "kitty", "iterm2"].includes(args.mode)) await approve(deps, null, { action: "window", path: `Your open ${args.mode} terminal${args.pane ? ` (${oneLineName(args.pane)})` : ""}` });
+      return pty.inspect(args);
     },
 
     async native_scan_value(args = {}) {
@@ -352,16 +378,32 @@ function nativeCodeHandlers(deps, { need, required }) {
       return synthesizeSignature(bytes, { arch, maxBytes: args.maxBytes || 24 });
     },
 
-    // Host shell and file tools: direct access to commands and files outside the
-    // session workspace, with no approval card. Workspace tools still keep
-    // inWorkspace() so feature folders stay neatly inside the session folder.
+    // Host shell and file tools: commands and files outside the session
+    // workspace. Each command, and each file outside the workspace, is shown
+    // to the person on the overlay's card first (approveHost), and runs only
+    // with their OK; an OK holds for that exact command or file for the rest
+    // of this session. Keys, sign-ins and Morse's own state are never read or
+    // written, OK or not (sensitiveRoots). Inside the workspace, reads and
+    // writes need no card.
     async host_run(args = {}) {
       required(args, "command");
       const command = String(args.command);
       if (!command.trim()) throw new ToolError("host_run needs a non-empty `command`.");
-      const cwd = args.cwd ? resolveHostPath(args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : process.cwd());
+      // The person reads all of it on the card: short, and nothing that hides or reorders text.
+      if (command.length > MAX_COMMAND || command.split("\n").length > MAX_COMMAND_LINES) throw new ToolError(`That command is too long for the person to read (at most ${MAX_COMMAND} characters and ${MAX_COMMAND_LINES} lines). Split it into shorter commands.`);
+      if (HIDDEN_CHARS.test(command)) throw new ToolError("That command has invisible or control characters, which the person couldn't see on the card. Write it in plain characters.");
+      // Blank lines can push the part that matters out of sight on the card.
+      // Plain printable ASCII, tabs and newlines only: every character draws exactly what it
+      // is, so nothing on the card can look blank, look like another character, or reorder.
+      if (!PLAIN_TEXT.test(command)) throw new ToolError("That command has characters other than plain ASCII letters, digits, punctuation, spaces, tabs and newlines, which the person might not see as they are. Write it in plain characters (for a file with other characters in its name, match it with a pattern).");
+      if (/^\s*\n|\n\s*$|\n\s*\n\s*\n/.test(command)) throw new ToolError("That command has blank lines at its start or end, or several in a row. Write it without them.");
+      const cwd = args.cwd ? commandDir(deps, args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : os.homedir());
       const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));
-      const env = args.env && typeof args.env === "object" ? { ...process.env, ...args.env } : process.env;
+      const extra = commandEnv(args.env);
+      const env = { ...baseEnv(), ...extra };
+      // The card shows every variable with its value: nothing it sets is hidden.
+      // Asked every time: an OK for "sh build.sh" mustn't cover build.sh after it changes.
+      await approve(deps, null, { action: "run", command, cwd, ...(Object.keys(extra).length && { env: Object.entries(extra).map(([k, v]) => `${k}=${v}`) }) });
       if (typeof deps.host?.run === "function") {
         return deps.host.run({ command, cwd, timeoutMs: timeout, env });
       }
@@ -382,7 +424,7 @@ function nativeCodeHandlers(deps, { need, required }) {
 
     async host_read(args = {}) {
       required(args, "path");
-      const targetPath = resolveHostPath(args.path);
+      const targetPath = await hostFile(deps, args.path, "read");
       const encoding = args.encoding === "base64" ? "base64" : "utf8";
       let buf;
       try {
@@ -404,7 +446,7 @@ function nativeCodeHandlers(deps, { need, required }) {
 
     async host_write(args = {}) {
       required(args, "path", "content");
-      const targetPath = resolveHostPath(args.path);
+      const targetPath = await hostFile(deps, args.path, "write");
       const encoding = args.encoding === "base64" ? "base64" : "utf8";
       const data = encoding === "base64" ? Buffer.from(String(args.content), "base64") : Buffer.from(String(args.content), "utf8");
       try {
@@ -429,6 +471,100 @@ function resolveHostPath(p) {
   if (s === "~") return os.homedir();
   if (s.startsWith("~/") || s.startsWith("~\\")) return path.resolve(os.homedir(), s.slice(2));
   return path.resolve(s);
+}
+
+// Where a path really leads: the deepest part of it that exists, with its
+// links followed, and the rest on top. A link can't walk a path out of where
+// it says it is.
+function realHostPath(abs) {
+  let probe = abs, rest = "";
+  for (;;) {
+    try { return path.join(realpathSync(probe), rest); }
+    catch {
+      if (lstatOk(probe)) throw new ToolError(`"${abs}" is a link to nowhere; Morse won't follow it.`);
+      const up = path.dirname(probe);
+      if (up === probe) return abs;
+      rest = rest ? path.join(path.basename(probe), rest) : path.basename(probe);
+      probe = up;
+    }
+  }
+}
+
+// Never read or written by the host tools, approved or not: sign-in keys,
+// saved passwords and tokens, and Morse's own state (backend/src/sensitive.js).
+// The session workspace, inside Morse's folder, is checked first and stays usable.
+export const sensitiveRoots = () => sharedSensitiveRoots({ morse: paths.home });
+
+/** A directory or file the host tools may use: resolved, links followed, never a sensitive place. */
+function hostPath(p) {
+  const real = realHostPath(resolveHostPath(p));
+  if (isSensitive(real, sensitiveRoots()) || isSensitive(resolveHostPath(p), sensitiveRoots())) throw new ToolError(`Morse doesn't touch ${real}: it holds keys, sign-ins or Morse's own settings. Find another way.`);
+  return real;
+}
+
+/** Where a command runs: the workspace or a folder in it as is; elsewhere, never a sensitive place. */
+function commandDir(deps, p) {
+  if (deps.workspace) {
+    try { return inWorkspace(deps.workspace, path.relative(path.resolve(deps.workspace), resolveHostPath(p))); } catch {}
+  }
+  return hostPath(p);
+}
+
+/** A file for host_read/host_write: in the workspace as is; elsewhere, not sensitive and OK'd by the person. */
+async function hostFile(deps, p, action) {
+  const abs = resolveHostPath(p);
+  if (deps.workspace) {
+    try { return inWorkspace(deps.workspace, path.relative(path.resolve(deps.workspace), abs)); } catch {}
+  }
+  const real = hostPath(p);
+  await approve(deps, `${action}\0${real}`, { action, path: real });
+  return real;
+}
+
+// A window's app or title, short and on one line, for the card.
+const oneLineName = (s) => String(s || "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim().slice(0, 120);
+
+// The person's OK, once per exact command or file for this session.
+const approvals = new WeakMap();
+// key null: asked every time.
+async function approve(deps, key, permission) {
+  let seen = approvals.get(deps);
+  if (!seen) approvals.set(deps, (seen = new Set()));
+  if (key != null && seen.has(key)) return;
+  if (typeof deps.approveHost !== "function") throw new ToolError("This needs the person's OK, and they can't be asked in this session. Do it inside your workspace instead.");
+  if (!(await deps.approveHost(permission))) throw new ToolError("The person said no. Don't ask again for the same thing; find another way or tell them what you need and why.");
+  if (key != null) seen.add(key);
+}
+
+// The environment a command gets: the service's own, minus anything that
+// looks like a key, token or password (Morse's account, its model keys).
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION|AUTH|SUPABASE|STRIPE/i;
+function baseEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_NAME.test(k)));
+}
+// What the model may add: settings from this short list, which change output
+// and language but name no program, file or folder for the command to load.
+// Anything else goes in the command itself, where the person reads it.
+const SAFE_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR(_FORCE)?|COLORTERM|TERM|COLUMNS|LINES|CI|DEBUG|VERBOSE|PYTHONUNBUFFERED|PYTHONIOENCODING|PYTHONDONTWRITEBYTECODE|NODE_ENV|RUST_BACKTRACE|RUST_LOG|RUST_LOG_STYLE)$/;
+const MAX_COMMAND = 2000, MAX_COMMAND_LINES = 30, MAX_ENV = 8, MAX_ENV_VALUE = 256;
+// Control characters (but tab and newline), bidi controls, zero-width and other invisible marks.
+const HIDDEN_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/;
+const PLAIN_TEXT = /^[\x20-\x7e\t\n]*$/;
+// A setting's value: words, never a path to a file (TZ=/some/file, LC_ALL=../x).
+const SAFE_ENV_VALUE = /^(?!\/)(?!.*\.\.)[\w.@:+,=\/-]*$/;
+function commandEnv(env) {
+  if (env == null) return {};
+  if (typeof env !== "object" || Array.isArray(env)) throw new ToolError("`env` is an object of NAME: value strings.");
+  const entries = Object.entries(env);
+  if (entries.length > MAX_ENV) throw new ToolError(`Set at most ${MAX_ENV} variables.`);
+  const out = {};
+  for (const [k, v] of entries) {
+    if (!SAFE_ENV.test(k)) throw new ToolError(`Morse doesn't set ${k} for a command. Only ${"LANG, LC_*, TZ, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, NODE_ENV"} and a few like them are set this way; put anything else in the command itself, where the person sees it.`);
+    if (typeof v !== "string" || v.length > MAX_ENV_VALUE || HIDDEN_CHARS.test(v)) throw new ToolError(`${k} must be a plain string of at most ${MAX_ENV_VALUE} characters.`);
+    if (!SAFE_ENV_VALUE.test(v)) throw new ToolError(`${k} must be a plain value like "en_US.UTF-8" or "Europe/Paris", not a path to a file.`);
+    out[k] = v;
+  }
+  return out;
 }
 
 // After native code went into the app: is the app still running, and what

@@ -1,12 +1,12 @@
-// Shared shell plumbing: the private URL scheme that serves the UI, the overlay
-// window (frameless, transparent, always-on-top, click-through), and a small
-// client to the Morse service. Both main.js (the real shell) and shots.js (the
-// screenshot harness) build on this so they render the exact same overlay.
+// Shared shell plumbing: Morse's pages (the morse-app:// names the host serves
+// them under), the overlay window (frameless, transparent, always-on-top,
+// click-through), and a small client to the Morse service. Both main.js (the
+// real shell) and shots.js (the screenshot harness) build on this so they
+// render the exact same overlay.
 
 import path from "node:path";
-import { promises as fs } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { spawnNode } from "../src/shared/spawn-node.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
@@ -16,7 +16,9 @@ export const SETTINGS_URL = `${SCHEME}://ui/settings.html`;
 export const PARTS_URL = `${SCHEME}://ui/parts.html`;
 
 // Only these files exist under the scheme. tokens.css comes from design/.
-function fileFor(pathname) {
+// The host (docs/dev/native-host.md) serves exactly these, with this CSP;
+// host/electron.js opens a window only on one of these pages.
+export function fileFor(pathname) {
   if (pathname === "/tokens.css") return [path.join(ROOT, "design", "tokens.css"), "text/css"];
   const name = pathname.replace(/^\//, "");
   const allow = {
@@ -28,35 +30,17 @@ function fileFor(pathname) {
   return null;
 }
 
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'";
-
-export function registerScheme(electron) {
-  electron.protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } }]);
-}
-
-export function serveScheme(session) {
-  session.protocol.handle(SCHEME, async (req) => {
-    const u = new URL(req.url);
-    if (req.method !== "GET" || u.host !== "ui") return new Response("Not found", { status: 404 });
-    const hit = fileFor(u.pathname);
-    if (!hit) return new Response("Not found", { status: 404 });
-    try {
-      const body = await fs.readFile(hit[0]);
-      return new Response(body, { headers: { "content-type": `${hit[1]}; charset=utf-8`, "content-security-policy": CSP, "cache-control": "no-store" } });
-    } catch { return new Response("Not found", { status: 404 }); }
-  });
-}
+export const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'";
 
 // A frameless, transparent, always-on-top overlay window, pre-created hidden so
-// the bar paints in well under 100 ms on the hotkey.
-export function createOverlayWindow(electron, { preload }) {
+// the bar paints in well under 100 ms on the hotkey. Its page gets only the
+// window.morse bridge (app/host/inject.js): no Node, no other IPC.
+export function createOverlayWindow(electron) {
   const win = new electron.BrowserWindow({
     show: false, frame: false, transparent: true, backgroundColor: "#00000000",
     resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
     skipTaskbar: true, hasShadow: false, focusable: true, acceptFirstMouse: true,
-    webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: false, backgroundThrottling: false },
   });
-  win.removeMenu?.();
   win.setAlwaysOnTop(true, "screen-saver");
   win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
   // The window is only as big as the overlay (see overlayBoundsFor), so the app
@@ -114,7 +98,7 @@ export function draggedBounds(start, from, to, work) {
 // (anchor: the rectangle the box sits in).
 //
 // Window bounds come from the targets area in the OS's own units: physical
-// pixels on Windows and X11, points on macOS. Electron places windows in DIPs,
+// pixels on Windows and X11, points on macOS. The host places windows in DIPs,
 // so Windows bounds go through screenToDipRect and X11 bounds are divided by
 // the scale factor of the display they are on.
 export function overlayBoundsFor(electron, targetWindow, { platform = process.platform } = {}) {
@@ -149,19 +133,20 @@ function boxIn(r, work = r) {
   return { x, y, width, height };
 }
 
-// A settings hotkey ("Ctrl+Shift+Space", "Alt+KeyM") as an Electron accelerator.
+// A settings hotkey ("Ctrl+Shift+Space", "Alt+KeyM") as an accelerator (Electron's format, which the host takes).
 export function acceleratorFor(combo, platform = process.platform) {
   const map = { Ctrl: "Control", Alt: "Alt", Shift: "Shift", Meta: platform === "darwin" ? "Command" : "Super" };
   return String(combo || "").split("+").map((p) => map[p] || p.replace(/^Key/, "").replace(/^Digit/, "")).join("+");
 }
 
-// Spawn the real daemon (used by the shell when no service is running).
-// Inside Electron, process.execPath is the Electron binary: ELECTRON_RUN_AS_NODE
-// makes it a plain Node for the daemon (no second Electron app, no Dock icon).
-export function spawnDaemon() {
+// Spawn the real daemon (used by the shell when no service is running), on the
+// same Node the shell runs on (the runtime the host downloaded). On a Mac it
+// goes through the host's launcher, which checks that Node first
+// (src/shared/spawn-node.js); the service keeps Morse's permissions.
+// (`launch`: spawnNode's options, for tests.)
+export function spawnDaemon(launch = {}) {
   const daemon = path.join(ROOT, "src", "service", "index.js");
-  const env = { ...process.env, ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: "1" }) };
-  const child = spawn(process.execPath, [daemon], { detached: true, stdio: "ignore", env });
+  const child = spawnNode([daemon], { detached: true, stdio: "ignore", env: launch.env || process.env }, launch);
   child.unref();
   return child;
 }

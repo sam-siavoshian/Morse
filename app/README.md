@@ -1,6 +1,7 @@
 # Morse desktop app
 
-The Electron shell (`main.js`, `shell.js`, `preload.cjs`, `parts.js`) and
+The shell (`main.js`, `shell.js`, `parts.js`, run by the native host in
+`host/`, see [docs/dev/native-host.md](../docs/dev/native-host.md)) and
 Morse's three pages: the **overlay** that opens at the foot of whatever app is
 in front, the **Morse window** (the tray's Settings…: your features and the
 server that runs them, Morse's few settings, and the first-run welcome), and
@@ -9,12 +10,14 @@ app's window.
 
 ```
 app/
-  main.js, shell.js, preload.cjs   the main process: windows, the shortcut, the tray, the IPC bridge
+  main.js, shell.js                the shell: windows, the shortcut, the tray, the IPC checks
+  host/                            the native host (Tauri, Rust) and its bridge: electron.js, inject.js
   parts.js                         the parts windows: a feature's buttons and panels over another app
   renderer/                        the pages' source: React 19 + Tailwind 4 + Vite, built from the kit
   ui/                              the built pages (committed): exactly what shell.js serves
-  updater.js, daemon.js            updates: electron-updater, and replacing the service with the app's own version
-  electron-builder.config.cjs      the packages and the update feed; scripts/ stages, releases, uploads
+  updater.js, daemon.js            updates: the host's signed updates, and replacing the service with the app's own version
+  scripts/                         stage, release, sign, publish (docs/dev/releasing.md)
+  ondemand/frida/                  the pinned Frida, installed the first time it's needed
   shots.js                         screenshots of every state into docs/screenshots/v2/
   parts-demo.mjs                   the parts over Chromium, for real, with screenshots (Linux)
 ```
@@ -64,18 +67,19 @@ Tailwind 4). Read its skill before changing a page:
 [sam-siavoshian/sam-designsystem](https://github.com/sam-siavoshian/sam-designsystem).
 No raw `<button>`/`<input>`, no hand-set colours, sizes, radii, shadows or
 durations: a look the kit lacks is a new kit variant, not a class here.
-`npm run check:ui` runs the kit's `sam-design-check` on `renderer/src` with no
+`bun run check:ui` runs the kit's `sam-design-check` on `renderer/src` with no
 baseline, and the type check.
 
 ### How Morse gets the kit
 
 The kit is private and not on npm. `renderer/scripts/fetch-kit.mjs` fetches it
 from GitHub **at one pinned commit** (`KIT_COMMIT`), sparse-checks out
-`packages/design`, and packs it into `renderer/.kit/sam-design-system.tgz`;
-`renderer/package.json` depends on that file, and `renderer/package-lock.json`
-pins its integrity (the pack is byte-for-byte reproducible, so `npm ci` checks
-it). `.kit/` and `node_modules/` are gitignored: nothing of the kit is
-committed here.
+`packages/design`, and packs it into `renderer/.kit/sam-design-system.tgz`
+(`bun pm pack`); `renderer/package.json` depends on that file, and
+`renderer/bun.lock` pins its sha512 (the pack is byte-for-byte reproducible, so
+`fetch-kit.mjs` checks it before anything is installed, and `bun install`
+checks it again when it unpacks it). `.kit/` and `node_modules/` are gitignored: nothing of the
+kit is committed here.
 
 Why this way: a fresh clone builds with one command and gets exactly the kit
 the screenshots were taken with; moving to a newer kit is a one-line change
@@ -84,20 +88,22 @@ own licence and notices, instead of a copy here drifting from it.
 
 - You need read access to the kit's repo (it's private). Without it, point
   `SAM_DESIGN_SYSTEM_DIR` at a checkout you have:
-  `SAM_DESIGN_SYSTEM_DIR=~/sam-designsystem npm run build:ui`.
-- To move to a newer kit: change `KIT_COMMIT` in `renderer/scripts/fetch-kit.mjs`,
-  run `npm --prefix renderer install` (the tarball's integrity changes), then
-  `npm run build:ui` and `npm run shots`, and look at every picture.
+  `SAM_DESIGN_SYSTEM_DIR=~/sam-designsystem bun run build:ui`.
+- To move to a newer kit: change `KIT_COMMIT` in `renderer/scripts/fetch-kit.mjs`
+  and run `bun run build:ui`. It stops, because the new pack isn't the one the
+  lock pins: run `bun update @sam/design-system` in `renderer/` (the tarball's
+  sha512 changes in `bun.lock`), then `bun run build:ui` and `bun run shots`
+  again, and look at every picture.
 
 ## Build and run
 
 From `app/`:
 
 ```bash
-npm install            # Electron (its program downloads the first time it runs, or now: npx install-electron --no)
-npm run build:ui       # fetch the kit, install the renderer's packages, build into ui/
-npm start              # the shell (it starts the Morse service if none is running)
-npm run check:ui       # sam-design-check (no baseline) and the type check
+bun install            # the Tauri CLI (the host is built with it; Rust from rustup)
+bun run build:ui       # fetch the kit, install the renderer's packages, build into ui/
+bun run start          # the shell (it starts the Morse service if none is running)
+bun run check:ui       # sam-design-check (no baseline) and the type check
 ```
 
 `ui/` is committed, so the shell (and `node --test tests/app/*.test.js`) works
@@ -115,13 +121,13 @@ sky).
 ## Screenshots
 
 ```bash
-npm run build:ui
-xvfb-run -a -s "-screen 0 3000x2000x24" npx electron shots.js        # add --no-sandbox as root
-MORSE_SHOTS=overlay-preview xvfb-run -a npx electron shots.js       # only the names containing it
+bun run build:ui
+MORSE_SHOTS=1 MORSE_SHELL=app/shots.js <the host's development build>
+MORSE_SHOTS_ONLY=overlay-preview ...                        # only the names containing it
 ```
 
 `shots.js` uses the real shell pieces (the scheme, its CSP, the overlay window,
-the preload bridge) and drives each state through the same IPC channels
+the `window.morse` bridge in `host/inject.js`) and drives each state through the same IPC channels
 `main.js` uses. The overlay is captured over a real app, Excalidraw
 (excalidraw.com) in an Electron window, so it needs the network; the overlay
 window is transparent and is layered over the app exactly where `main.js`
@@ -159,12 +165,14 @@ to update, Waiting to restart…).
 ## Packages and updates
 
 ```bash
-MORSE_UPDATE_URL=https://… npm run dist     # this OS's package into dist/release/, with latest*.yml
-npm run release                             # the same, then upload to the update feed
+bun install                                 # the Tauri CLI
+bun run release                             # this OS's packages into dist/release/
+bun run release --publish                   # the same, then publish the GitHub release
 ```
 
-The app updates itself from `MORSE_UPDATE_URL`, a plain HTTPS folder
-(electron-builder's `generic` provider; no GitHub releases). It checks a
+The app updates itself from the newest GitHub release (`latest.json`, each
+package signed with Morse's update key; `MORSE_UPDATE_URL` points a copy at
+another feed, still checked against that key). It checks a
 minute after start and every 4 hours, downloads in the background, says once
 that an update is ready, and installs it on quit or on Restart to update,
 never while Morse is working. An update also replaces the always-on service:
@@ -187,6 +195,8 @@ and inlined into the pages at build time (never fetched at runtime):
 | `docker.svg` | Docker | simple-icons 16.38.1, `docker` (from docker.com's media resources) | CC0 1.0 (the mark is Docker's trademark) |
 | `openai.svg` | OpenAI | [lobe-icons](https://github.com/lobehub/lobe-icons) `@lobehub/icons-static-svg` 1.106.0, `openai` | MIT (the mark is OpenAI's trademark) |
 | `zai.svg` | Z.ai, the maker of GLM (shown for Abliteration's models: GLM 5.3 (abliterated) is GLM-5.3) | lobe-icons `@lobehub/icons-static-svg` 1.106.0, `zai`, drawn white on Z.ai's black rounded tile | MIT (the mark is Z.ai's trademark) |
+| `google.svg` | Google, on "Continue with Google" | Google's standard "G" mark, from Google's Sign in with Google branding guidelines | Used as those guidelines allow for sign-in buttons (the mark is Google's trademark) |
+| `github.svg` | GitHub, on "Continue with GitHub" | simple-icons, `github` (GitHub's Invertocat mark) | CC0 1.0 (the mark is GitHub's trademark) |
 
 The two black marks turn white in dark mode (the kit's `LogoTile invertInDark`).
 The app Morse is over shows its own icon: `main.js` reads it from the app's

@@ -1,0 +1,27 @@
+{
+  "frida": "17.32.1",
+  "napi": 8,
+  "file": "build/frida_binding.node",
+  "files": {
+    "darwin-arm64": {
+      "url": "https://github.com/frida/frida/releases/download/17.32.1/frida-v17.32.1-napi-v8-darwin-arm64.tar.gz",
+      "sha256": "2f2bdeba93e3ec4bbb94bb41b652e93b59bb6b7f3dc6e5ea83a4f77a38ed4e43",
+      "size": 48962783
+    },
+    "darwin-x64": {
+      "url": "https://github.com/frida/frida/releases/download/17.32.1/frida-v17.32.1-napi-v8-darwin-x64.tar.gz",
+      "sha256": "3c3d009b48be6fb0e4a8ff662d6924a2c4d509436e15e2253cda1146fff1634f",
+      "size": 35393661
+    },
+    "win32-x64": {
+      "url": "https://github.com/frida/frida/releases/download/17.32.1/frida-v17.32.1-napi-v8-win32-x64.tar.gz",
+      "sha256": "35167101d538ef70c4fa2658ef0ab93599b28154f1f5faaecf80a67779ce288d",
+      "size": 61530464
+    },
+    "linux-x64": {
+      "url": "https://github.com/frida/frida/releases/download/17.32.1/frida-v17.32.1-napi-v8-linux-x64.tar.gz",
+      "sha256": "51ad87914a9efaf14bdcd9fd9d01c7079f97a49e5b3fde3c923e7e5f590c7c60",
+      "size": 53157574
+    }
+  }
+}

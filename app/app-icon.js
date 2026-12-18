@@ -1,11 +1,11 @@
 // The app's own icon, as a PNG data URL the overlay draws beside its name.
 //
-// macOS: read straight from the bundle. Electron's app.getFileIcon asks the
-// OS for a .app's icon and, on macOS 26, gets the blank placeholder for every
-// app (Ghostty, Spotify, ...). So the bundle's own icon file is converted with
+// macOS: read straight from the bundle. Asking the OS for a .app's icon
+// (Electron's app.getFileIcon did) gets, on macOS 26, the blank placeholder for
+// every app (Ghostty, Spotify, ...). So the bundle's own icon file is converted with
 // sips (built into macOS): Info.plist names it (CFBundleIconFile, else
 // CFBundleIconName), and it lives in Contents/Resources. getFileIcon is the
-// fallback when that fails. Windows: getFileIcon on the executable works.
+// fallback when that fails (the host's app.fileIcon). Windows: getFileIcon on the executable works.
 // Linux: the OS only has a generic file icon, so the overlay shows a plain window.
 //
 // Everything runs through execFile (no shell), and the icon name from the
@@ -28,7 +28,7 @@ const run = (cmd, args) => new Promise((resolve, reject) => {
 /**
  * createAppIcon({ platform, getFileIcon, run?, readFile?, stat?, tmpdir? })
  *   → iconFor(target) → Promise<string | undefined>
- * getFileIcon(file) → Promise<{ isEmpty(), toDataURL() }> (Electron's app.getFileIcon).
+ * getFileIcon(file) → Promise<{ isEmpty(), toDataURL() }> (app.getFileIcon in app/host/electron.js).
  */
 export function createAppIcon({ platform = process.platform, getFileIcon, run: runCmd = run, readFile = fs.readFile, stat = fs.stat, rm = fs.rm, tmpdir = os.tmpdir() } = {}) {
   const cache = new Map(); // bundle path -> { stamp, url }

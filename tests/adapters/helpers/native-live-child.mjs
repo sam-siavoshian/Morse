@@ -14,7 +14,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const done = o => { process.stdout.write("RESULT " + JSON.stringify(o) + "\n"); process.exit(0); };
 
 try {
-  if (!(await loadFrida())) done({ skip: "frida missing" });
+  if (!(await loadFrida({ install: false }))) done({ skip: "frida missing" });
   const target = { id: "t", name: "t", pid: 1, exe, platform: "linux", kind: "native", owner: { isCurrentUser: true } };
   let session;
   try { session = await native.attach(target, { spawn: { program: exe } }); }

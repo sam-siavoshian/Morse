@@ -116,7 +116,7 @@ the Supabase project from `../supabase/README.md`.
 
    ```sh
    cd cloud
-   npm run deploy        # builds .build/, then sam deploy --guided
+   bun run deploy        # builds .build/, then sam deploy --guided
    ```
 
    SAM asks for the parameters:
@@ -132,7 +132,7 @@ the Supabase project from `../supabase/README.md`.
    | `MemorySize` | 256 (128 halves the Lambda cost; try it with real traffic) |
    | `ReservedConcurrency` | 0, or the most steps at once across everyone |
 
-   Later deploys: `npm run build && sam deploy`.
+   Later deploys: `bun run build && sam deploy`.
 
 5. **Point the app at it.** The stack's output `MorseCloudUrl` is the
    Function URL. The Morse service reads it from its environment:
@@ -215,18 +215,18 @@ the share read from cache.
 
 ```sh
 cd cloud
-npm test                         # the server's tests (no AWS, no network)
-npm run test:live                # one real step with gpt-6-luna (needs OPENAI_API_KEY)
-MORSE_BILLING_MIGRATIONS=../../Morse-billing/supabase/migrations npm test   # also runs the SQL on a real Postgres
-npm run dev                      # the server on http://127.0.0.1:8787, store in memory
+bun run test                     # the server's tests, on Node (no AWS, no network)
+bun run test:live                # one real step with gpt-6-luna (needs OPENAI_API_KEY)
+MORSE_BILLING_MIGRATIONS=../../Morse-billing/supabase/migrations bun run test   # also runs the SQL on a real Postgres
+bun run dev                      # the server on http://127.0.0.1:8787, store in memory
 ```
 
-`npm run dev` reads `OPENAI_API_KEY`, `SUPABASE_URL`,
+`bun run dev` reads `OPENAI_API_KEY`, `SUPABASE_URL`,
 `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_JWT_SECRET` (or uses the project's
 JWKS). Point the app at it with `MORSE_CLOUD_URL=http://127.0.0.1:8787`. For a
 quick try without the account code, `MORSE_CLOUD_TOKEN=<a Supabase access token>`
 stands in for the signed-in account.
 
-From the repository root, `npm test` runs these tests too, plus the app's
+From the repository root, `bun run test` runs these tests too, plus the app's
 cloud runner against a local server (`tests/agent/cloud-runner.test.js`) and
 a full tool loop through it (`tests/integration/cloud-e2e.test.js`).

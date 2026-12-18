@@ -25,6 +25,7 @@
 
 import { EventEmitter } from "node:events";
 import { NativeFridaSession, loadFrida, fridaMissingMessage } from "./session.js";
+import { fridaStatus } from "./frida.js";
 import { validateNativePart } from "./schema.js";
 import { toFridaPattern } from "./sigscan.js";
 import { compileWebViewPayload } from "./webview.js";
@@ -37,15 +38,22 @@ export const name = "native";
 
 export async function probe(target) {
   if (!target || typeof target !== "object") return { ok: false, reason: "no target" };
-  if (!(await loadFrida())) return { ok: false, reason: fridaMissingMessage() };
+  // Never Morse's own service: it holds the keys, the backend's token and the grants.
+  if (target.pid != null && Number(target.pid) === process.pid) return { ok: false, reason: "Morse doesn't look inside itself" };
+  // Not downloaded yet: attach() downloads it, so a probe never starts a 50 MB download.
+  const status = fridaStatus();
+  if (status.unavailable) return { ok: false, reason: status.unavailable };
+  if (status === "downloadable") return { ok: true, reason: "Frida is downloaded the first time Morse uses it" };
+  if (!(await loadFrida({ install: false }))) return { ok: false, reason: fridaMissingMessage(status) };
   return { ok: true, reason: "Frida can attach to this process" };
 }
 
 // opts.spawn ({ program, argv? }): start that program under Frida instead of
 // attaching to target.pid (tests; containers that refuse attach-to-running).
 // A spawned process is Morse's own child, and detach() ends it.
+// opts.progress(line): told when Frida has to be downloaded first.
 export async function attach(target, opts = {}) {
-  const fsess = new NativeFridaSession(target, opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {});
+  const fsess = new NativeFridaSession(target, { ...(opts.fetchImpl && { fetchImpl: opts.fetchImpl }), fridaOpts: { ...(opts.progress && { progress: opts.progress }), ...opts.frida } });
   const emitter = new EventEmitter();
   for (const ev of ["mod", "tap", "output", "error", "ui"]) fsess.on(ev, e => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, e); });
   fsess.on("detached", e => { emitter.emit("detached", e); emitter.removeAllListeners(); });

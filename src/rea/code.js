@@ -142,7 +142,7 @@ export class CodeView {
   async #rea(name, args, { first = false } = {}) {
     if (!this.client) {
       const cmd = this.reaCmd || reaCommand(["mcp"], { env: this.env });
-      this.client = new ReaClient({ command: cmd.command, args: cmd.args, env: this.env });
+      this.client = new ReaClient({ command: cmd.command, args: cmd.args, env: cmd.env || this.env });
       await this.client.start();
     }
     const firstCall = !this.analysed && !["open_binary", "binary_session", "close_binary", "execute_rizin_command"].includes(name);

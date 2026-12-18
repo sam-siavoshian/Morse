@@ -20,22 +20,90 @@ export function stripAnsi(text) {
   return String(text || "").replace(ANSI_RE, "");
 }
 
+// What a pty part may carry. The person reads the command, its arguments and
+// any typed input on a card before it runs (src/service/sessions.js), so all
+// of it is short, plain printable text with nothing hidden.
+const PLAIN_LINE = /^[\x20-\x7e]*$/;
+const PLAIN_TEXT = /^[\x20-\x7e\t\n]*$/;
+const SAFE_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR(_FORCE)?|COLORTERM|TERM|COLUMNS|LINES|CI|DEBUG|VERBOSE|PYTHONUNBUFFERED|PYTHONIOENCODING|PYTHONDONTWRITEBYTECODE|NODE_ENV|RUST_BACKTRACE|RUST_LOG|RUST_LOG_STYLE)$/;
+const SAFE_ENV_VALUE = /^(?!\/)(?!.*\.\.)[\w.@:+,=\/-]{0,256}$/;
+export const PTY_LIMITS = { command: 200, args: 64, arg: 1000, input: 2000, inputLines: 30, env: 8, match: 200, scan: 16 * 1024 };
+
 export function validatePtyPart(part) {
   const errors = [];
   if (!part || typeof part !== "object") return { ok: false, errors: ["pty part must be an object"] };
-  if (part.command != null && (typeof part.command !== "string" || !part.command.trim())) {
-    errors.push("pty.command must be a non-empty string");
+  if (part.command != null && (typeof part.command !== "string" || !part.command.trim() || part.command.length > PTY_LIMITS.command || !PLAIN_LINE.test(part.command))) {
+    errors.push(`pty.command must be one line of plain text, at most ${PTY_LIMITS.command} characters`);
+  }
+  if (part.args != null && (!Array.isArray(part.args) || part.args.length > PTY_LIMITS.args || part.args.some((x) => typeof x !== "string" || x.length > PTY_LIMITS.arg || !PLAIN_LINE.test(x)))) {
+    errors.push(`pty.args must be at most ${PTY_LIMITS.args} one-line plain-text strings`);
   }
   if (part.mode != null && !["spawn", "tty", "tmux", "kitty", "iterm2"].includes(part.mode)) {
     errors.push('pty.mode must be one of "spawn", "tty", "tmux", "kitty", "iterm2"');
   }
-  if (part.match != null && typeof part.match !== "string") {
-    errors.push("pty.match must be a regex pattern string");
+  if (part.input != null && (typeof part.input !== "string" || part.input.length > PTY_LIMITS.input || part.input.split("\n").length > PTY_LIMITS.inputLines || !PLAIN_TEXT.test(part.input))) {
+    errors.push(`pty.input must be plain text, at most ${PTY_LIMITS.input} characters and ${PTY_LIMITS.inputLines} lines`);
   }
-  if (part.replace != null && typeof part.replace !== "string") {
-    errors.push("pty.replace must be a string");
+  if (part.env != null) {
+    const env = part.env;
+    if (!env || typeof env !== "object" || Array.isArray(env) || Object.keys(env).length > PTY_LIMITS.env) errors.push(`pty.env must be an object of at most ${PTY_LIMITS.env} settings`);
+    else for (const [k, v] of Object.entries(env)) {
+      if (!SAFE_ENV.test(k)) errors.push(`pty.env can't set ${k}: only display and language settings (LANG, TZ, NO_COLOR...)`);
+      else if (typeof v !== "string" || !SAFE_ENV_VALUE.test(v)) errors.push(`pty.env ${k} must be a plain value, not a path`);
+    }
+  }
+  if (part.cwd != null && (typeof part.cwd !== "string" || part.cwd.length > 512 || !PLAIN_LINE.test(part.cwd))) errors.push("pty.cwd must be a plain folder path");
+  if (part.pane != null && (typeof part.pane !== "string" || part.pane.length > 100 || !PLAIN_LINE.test(part.pane))) errors.push("pty.pane must be a short plain name");
+  if (part.pane != null && part.mode === "iterm2") errors.push("pty.pane isn't supported for iterm2: it uses the iTerm2 window in front");
+  if (part.match != null) {
+    if (typeof part.match !== "string" || part.match.length > PTY_LIMITS.match) errors.push(`pty.match must be a regex pattern string of at most ${PTY_LIMITS.match} characters`);
+    else if (part.flags != null && (typeof part.flags !== "string" || !/^[gimsuy]{0,6}$/.test(part.flags))) errors.push("pty.flags must be regex flags (g, i, m, s, u, y)");
+    else { try { new RegExp(part.match, part.flags || "g"); } catch { errors.push("pty.match isn't a valid regex"); } }
+  }
+  if (part.replace != null && (typeof part.replace !== "string" || part.replace.length > 1000)) {
+    errors.push("pty.replace must be a string of at most 1000 characters");
   }
   return { ok: errors.length === 0, errors };
+}
+
+// The environment a pty command runs with: the service's own minus anything
+// that looks like a key, token or password, plus the part's display settings.
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION|AUTH|SUPABASE|STRIPE/i;
+const LOADER_NAME = /^(DYLD_|LD_|NODE_OPTIONS$|NODE_PATH$|PYTHONPATH$|PYTHONSTARTUP$|PERL5OPT$|RUBYOPT$|BASH_ENV$|ENV$|ZDOTDIR$|PROMPT_COMMAND$)/;
+export function ptyEnv(partEnv = {}, base = process.env) {
+  const out = Object.fromEntries(Object.entries(base).filter(([k]) => !SECRET_NAME.test(k) && !LOADER_NAME.test(k)));
+  for (const [k, v] of Object.entries(partEnv || {})) if (SAFE_ENV.test(k) && typeof v === "string" && SAFE_ENV_VALUE.test(v)) out[k] = v;
+  if (!partEnv?.TERM) out.TERM = "xterm-256color";
+  return out;
+}
+
+/** What the person is asked about for a pty part: the exact command line, or the text typed into their terminal. null when it runs nothing. */
+export function ptyAsk(part) {
+  if (!part || typeof part !== "object") return null;
+  const quote = (a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`);
+  if (["tmux", "kitty", "iterm2"].includes(part.mode)) {
+    return typeof part.input === "string" ? { command: part.input, cwd: terminalWords(part) } : null;
+  }
+  if (!part.command) return null;
+  const line = [part.command, ...(Array.isArray(part.args) ? part.args : [])].map(String).map(quote).join(" ");
+  return {
+    command: typeof part.input === "string" ? `${line}\n# then typed into it:\n${part.input}` : line,
+    ...(part.cwd ? { cwd: part.cwd } : {}),
+    ...(part.env && Object.keys(part.env).length ? { env: Object.entries(part.env).map(([k, v]) => `${k}=${v}`) } : {}),
+  };
+}
+
+/** The open terminal a part reads (tmux, kitty, iTerm2 with a match to watch for), in words for the card; null when it reads none. */
+export function ptyWatch(part) {
+  if (!part || typeof part !== "object" || !["tmux", "kitty", "iterm2"].includes(part.mode) || part.match == null) return null;
+  const w = terminalWords(part);
+  return `${w[0].toUpperCase()}${w.slice(1)}, while this feature is on`;
+}
+
+// Which terminal, in words: iTerm2 has no pane choice, so it's the window in front.
+function terminalWords(part) {
+  if (part.mode === "iterm2") return "the iTerm2 window in front";
+  return `your open ${part.mode} terminal${part.pane ? ` (${part.pane})` : ""}`;
 }
 
 /** Apply registered line rewrite rules to a terminal output chunk. */
@@ -110,9 +178,8 @@ export async function sendToOpenTerminal(text, {
     return true;
   }
   if (mode === "iterm2") {
-    const escaped = val.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    const script = `tell application "iTerm2" to tell current session of current window to write text "${escaped}"`;
-    await run("osascript", ["-e", script]);
+    // The text goes in as an argument, never inside the script.
+    await run("osascript", ["-e", "on run argv", "-e", 'tell application "iTerm2" to tell current session of current window to write text (item 1 of argv)', "-e", "end run", "--", val]);
     return true;
   }
   throw new Error(`unsupported open terminal mode: ${mode}`);
@@ -174,7 +241,7 @@ export async function attach(target = null, opts = {}) {
               if (snap !== lastSnap) {
                 lastSnap = snap;
                 recordLine(snap);
-                if (rule.re.test(snap)) {
+                if (rule.re.test(snap.slice(-PTY_LIMITS.scan))) {
                   rule.re.lastIndex = 0;
                   emitter.emit("match", { id, mode: part.mode, text: snap, match: part.match });
                 }
@@ -202,14 +269,14 @@ export async function attach(target = null, opts = {}) {
         isTty = spec.isTty;
         child = start(spec.file, spec.args, {
           cwd: part.cwd || undefined,
-          env: { ...process.env, TERM: "xterm-256color", ...(part.env || {}) },
+          env: ptyEnv(part.env),
           stdio: ["pipe", "pipe", "pipe"],
         });
         const onChunk = (stream, chunk) => {
           const transformed = rewriteChunk(chunk.toString("utf8"), [...rewrites.values()]);
           const plain = recordLine(transformed);
           emitter.emit("output", { id, stream, raw: transformed, text: plain });
-          if (rule?.re && rule.re.test(plain)) {
+          if (rule?.re && rule.re.test(plain.slice(-PTY_LIMITS.scan))) {
             rule.re.lastIndex = 0;
             emitter.emit("match", { id, stream, text: plain, match: part.match });
           }

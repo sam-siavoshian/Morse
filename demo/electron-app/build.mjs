@@ -10,7 +10,7 @@
 //   1. $MORSE_ELECTRON: the electron binary, or the folder holding it
 //   2. the `electron` npm package, if the repo has it installed
 //   3. ~/.cache/morse/electron, set up with:
-//        npm install --prefix ~/.cache/morse/electron electron
+//        mkdir -p ~/.cache/morse/electron && bun add electron --cwd ~/.cache/morse/electron
 //        node ~/.cache/morse/electron/node_modules/electron/install.js   (if dist/ is missing)
 
 import { existsSync, promises as fs, readFileSync, statSync } from "node:fs";
@@ -86,7 +86,7 @@ export async function packAsar(dir, out) {
 // Builds the packaged app in outDir; returns { dir, exe, version }.
 //   asar: ship the app as resources/app.asar instead of resources/app/
 export async function buildTunes(outDir = "/opt/Tunes", { dist = findElectron(), asar = false } = {}) {
-  if (!dist) throw new Error("No Electron runtime found. Install one: npm install --prefix ~/.cache/morse/electron electron");
+  if (!dist) throw new Error("No Electron runtime found. Install one: mkdir -p ~/.cache/morse/electron && bun add electron --cwd ~/.cache/morse/electron");
   if (process.platform === "darwin") return buildTunesMac(outDir, { dist, asar });
   await fs.rm(outDir, { recursive: true, force: true });
   await cloneTree(dist, outDir);

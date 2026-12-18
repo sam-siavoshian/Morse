@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into Morse.app's Info.plist by the Tauri bundler. The same words the
+     Electron builds used: macOS shows them when Morse, or a program it runs,
+     first asks. -->
+<plist version="1.0">
+<dict>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Morse uses this to see and change the app you ask it to.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Morse uses this to let a feature you allowed hear the app it adds to, for example to write lyrics for a song.</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.productivity</string>
+</dict>
+</plist>

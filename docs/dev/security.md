@@ -113,34 +113,96 @@ confined to `~/.morse/work/<session>/`.
   the overlay first, and again for anything new; the Morse window lists each
   feature's sites and keys.
 
-## The desktop app (Electron)
+## The desktop app (the native host)
 
-- Every window: `contextIsolation`, `sandbox`, no `nodeIntegration`, no
-  devtools. Pages come only from Morse's own `morse-app://` scheme, from an
-  allowlist of files, with a strict CSP (`default-src 'none'`, no
-  `connect-src`).
-- `preload.cjs` exposes three functions with fixed channel lists. In
-  `main.js` each listener checks which window sent it: the bar's channels
-  answer only the bar, settings and the Morse server's controls only the Morse
-  window (the bar may set the model), and the parts windows (which draw a
-  saved feature's own content) only their own channels.
-- Electron is pinned at 45.5.0, a release that still gets security fixes.
-  Move it up with each new supported release; `tests/app/electron.test.js`
-  fails on a version older than 45. `npm audit` in `app/` lists no issue in
-  Electron itself; what it lists (minimatch, through electron-builder) is
-  only used to build the packages, not shipped in them.
+- The host (`app/host/`, Tauri) draws Morse's pages in the system's web view.
+  Pages come only from Morse's own scheme, from an allowlist of files, with a
+  strict CSP (`default-src 'none'`, no `connect-src`). Navigation, new windows
+  and permission prompts are refused, and a release build has no developer
+  tools (the crate is built without Tauri's `devtools` feature).
+- A page reaches the host through one command, `morse_ipc`
+  (`app/host/capabilities/`); no other Tauri command or plugin is reachable
+  from a page, not even listening for events. What the shell sends a page
+  comes back on a Tauri channel that page made, which answers only its own
+  web view: one page can't read another window's messages (an event sent to
+  one window would reach a listener for every window in any page). A window
+  may have 64 invokes waiting at once, and what pages send waits in at most
+  64 MiB on its way to the shell; past that it's dropped. Downloads are
+  refused in every web view.
+  `app/host/inject.js` gives it `window.morse` with three fixed channel lists,
+  and the host checks the same lists (`app/host/src/allow.rs`). The window a
+  message came from is the host's to say, never the page's, and a message over
+  1 MiB is refused. In `main.js` each listener checks which window sent it:
+  the bar's channels answer only the bar, settings and the Morse server's
+  controls only the Morse window (the bar may set the model), and the parts
+  windows (which draw a saved feature's own content) only their own channels.
+- `docs/dev/native-host.md` has the whole protocol between the host and the
+  shell.
+- **Node on a Mac runs only as the binary pinned.** `<data>/runtime` is this
+  user's to change, and what Node runs counts as Morse's for macOS's
+  permissions (Accessibility, Screen Recording, Apple Events, the
+  microphone). A same-user program that swapped `bin/node` would get them. So
+  every Node starts suspended, through the host binary inside Morse.app
+  (`<host> --morse-node-launch`), is checked against Node's pinned code
+  requirement (the Node.js Foundation's Developer ID team and the exact
+  cdhash, `app/host/runtime.json`), and is resumed only if it matches, or
+  killed before it ran (`app/host/src/launch.rs`, native-host.md "Starting
+  Node on a Mac"). npm, npx and REA start disclaimed, without Morse's
+  permissions. A Node that fails the check for the shell makes Morse delete
+  the install's `.ok`, say so and quit; the next start downloads it again.
+  **Left open:** what that Node then loads from places this user can write
+  is still Morse's: `~/.morse` (saved features, the Frida install under
+  `modules/`), the global module folders Node falls back to for a bare
+  `require()` (`~/.node_modules`, `~/.node_libraries`, `<runtime>/lib/node`),
+  and programs found on `PATH` (a `PATH` set with `launchctl setenv` could
+  point `python3` elsewhere). Windows and Linux have no line between one
+  user's programs, so there the SHA-256 at install is the check.
+- **The shell's environment is an allowlist** (`shell_env`,
+  `app/host/src/shell.rs`): nothing Node or OpenSSL reads to load code or
+  change whom it trusts (`NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS`,
+  `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_PATH`, `SSL_CERT_*`, `OPENSSL_*`...)
+  gets through, whatever `launchctl setenv` planted. A release build also
+  drops the `MORSE_*` settings that point Morse at other servers or programs
+  (`MORSE_CLOUD_URL`, `MORSE_MODELS_URL`, `MORSE_PYTHON`, `MORSE_WHISPER_BIN`,
+  `MORSE_UPDATE_URL`...); the list is in native-host.md.
+
+## Code Morse downloads after it's installed
+
+- **Node.js**, the first time Morse opens: from `https://nodejs.org` only,
+  checked against the SHA-256 compiled into the host (`app/host/runtime.json`,
+  written by `app/scripts/node-pins.mjs` from `SHASUMS256.txt` after checking
+  its signature by one of Node's releasers). A folder without its `.ok` stamp
+  isn't used. On a Mac every start of Node is checked again against its
+  pinned code signature (above).
+- **Frida**, the first time a feature changes an app's own program: npm (the
+  one beside that Node, no shell) installs it from a lock file in which every
+  package has its sha512 (`app/ondemand/frida/package-lock.json`), with
+  install scripts off. Frida's own install script would download its native
+  part with no check, so Morse downloads it instead, over https only, and uses
+  it only when its SHA-256 matches `binding.json` (`src/adapters/native/frida.js`).
+  One install at a time (a lock file under `~/.morse/modules`), built in a
+  temporary folder and moved into place whole, so a crash never leaves a
+  half-installed Frida in use.
+- **REA's tools** run through that Node's `npx` at one exact version
+  (`REA_PIN`, `src/rea/provision.js`), with no shell. npm checks the package
+  against the registry's hash; REA's own Frida, which it installs for itself,
+  comes through Frida's install script, which doesn't check its download.
 
 ## The update channel
 
 Releases reach people through auto-update, so a bad or tampered release
-spreads by itself. Today Morse ships through npm (`morse-cli`) and the desktop
-app's packaging; the update feed must be served over HTTPS and the app signed
-(Developer ID and notarisation on macOS, Authenticode on Windows) so the OS
-and the updater check the signature. AGENTS.md step 10 asks for a check on
-each OS before the feed is published. The in-app updater is `app/updater.js`
-over electron-updater, which checks each download's SHA-512 from the feed;
-the app never runs against a service of another version (`app/daemon.js`).
-Packaging, signing and the feed: `docs/dev/releasing.md`.
+spreads by itself. The host installs an update only when its signature
+(minisign, Ed25519) was made with Morse's update key and is bound to the
+version the feed announces; the public key is in the host
+(`app/host/tauri.conf.json`), the private key is a release secret that never
+touches the repository. `app/scripts/publish-release.mjs` checks every
+signature the same way before anything is published. The feed is served over
+HTTPS from the GitHub release. On a Mac the app is also signed with Morse's
+certificate (or a Developer ID), so the Electron builds (2.0.8 and earlier)
+install it only when it is signed by the same certificate. AGENTS.md step 10
+asks for a check on each OS before the feed is published. The app never runs
+against a service of another version (`app/daemon.js`). Packaging, signing
+and the feed: `docs/dev/releasing.md`.
 
 ## Files under ~/.morse
 

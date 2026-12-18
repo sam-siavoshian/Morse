@@ -15,7 +15,7 @@
 #
 # A file downloaded with curl carries no quarantine flag, so macOS opens Morse
 # without the "unidentified developer" prompt. Morse then updates itself from
-# the newest release (app/updater.js, app/mac-updater.js).
+# the newest release (app/updater.js, through the host's signed updates).
 #
 # Settings, all optional:
 #   MORSE_VERSION=2.0.6              install this version, not the newest

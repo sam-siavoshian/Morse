@@ -13,30 +13,32 @@ already have the answer.
 ## Work on the code
 
 Start with the [developer guide](docs/dev/README.md) and
-[ARCHITECTURE.md](ARCHITECTURE.md). You need Node.js 22.13 or newer.
+[ARCHITECTURE.md](ARCHITECTURE.md). You need Node.js 22.13 or newer, which
+runs Morse and its tests, and [Bun](https://bun.sh), which installs the
+packages and runs the scripts.
 
 ```bash
 git clone https://github.com/sam-siavoshian/Morse morse && cd morse
-npm install
-npm link             # so `morse` runs this checkout
-cd app && npm install && npm run build:ui   # the Morse app (needs access to the design system repo)
+bun install
+bun link             # so `morse` runs this checkout
+cd app && bun install && bun run build:ui   # the Morse app (needs access to the design system repo)
 ```
 
 The tests start real Chromium through Playwright. On a machine without a
 screen, run them under Xvfb:
 
 ```bash
-xvfb-run -a npm test
+xvfb-run -a bun run test
 ```
 
 See [Testing](docs/dev/testing.md) for what runs for real and what skips.
 
 Before you open a pull request:
 
-- `npm test` passes.
+- `bun run test` passes.
 - UI changes use only the design system's components and tokens
-  (`npm run check:ui` in `app/`), and come with updated screenshots in
-  `docs/screenshots/v2/` (`npm run shots` in `app/`).
+  (`bun run check:ui` in `app/`), and come with updated screenshots in
+  `docs/screenshots/v2/` (`bun run shots` in `app/`).
 - Words people read follow [docs/WRITING.md](docs/WRITING.md): short
   sentences, everyday words, one name for each thing.
 - A change to what leaves the computer also changes
