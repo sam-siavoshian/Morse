@@ -181,8 +181,9 @@ function trackPreviews(mods, emit) {
     },
     mods: mods && {
       list: mods.list,
-      async preview(parts) {
-        const res = await mods.preview(parts);
+      // meta: the mod's scope, other apps (targets) and routes, passed on whole.
+      async preview(parts, meta) {
+        const res = await mods.preview(parts, meta);
         const handle = res?.handle ?? null;
         if (handle != null) live.add(handle);
         emit({ type: "preview", handle, mod: res?.mod, parts });
