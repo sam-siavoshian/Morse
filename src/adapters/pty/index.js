@@ -92,6 +92,12 @@ export function ptyAsk(part) {
   };
 }
 
+/** The open terminal a part reads (tmux, kitty, iTerm2 with a match to watch for), in words for the card; null when it reads none. */
+export function ptyWatch(part) {
+  if (!part || typeof part !== "object" || !["tmux", "kitty", "iterm2"].includes(part.mode) || part.match == null) return null;
+  return `Your open ${part.mode} terminal${part.pane ? ` (${part.pane})` : ""}, while this feature is on`;
+}
+
 /** Apply registered line rewrite rules to a terminal output chunk. */
 export function rewriteChunk(text, rules) {
   let out = String(text ?? "");

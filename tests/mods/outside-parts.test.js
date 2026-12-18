@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
-import { validatePtyPart, ptyEnv, ptyAsk } from "../../src/adapters/pty/index.js";
+import { validatePtyPart, ptyEnv, ptyAsk, ptyWatch } from "../../src/adapters/pty/index.js";
 import { validateSystemPart } from "../../src/adapters/system/index.js";
 import { createMod, validateMod } from "../../src/mods/schema.js";
 import { importMod, exportMod } from "../../src/mods/io.js";
@@ -34,7 +34,9 @@ test("pty: a command's environment has no keys and no loader settings", () => {
 test("pty: the card shows the exact command line, or what is typed into which terminal", () => {
   assert.deepEqual(ptyAsk({ command: "git", args: ["log", "--format=%h %s", "it's"] }), { command: "git log '--format=%h %s' 'it'\\''s'" });
   assert.deepEqual(ptyAsk({ mode: "tmux", pane: "main", input: "npm test" }), { command: "npm test", cwd: "your open tmux terminal (main)" });
-  assert.equal(ptyAsk({ mode: "tmux" }), null, "watching only: nothing runs");
+  assert.equal(ptyAsk({ mode: "tmux", match: "ERR" }), null, "watching only: nothing runs");
+  assert.equal(ptyWatch({ mode: "tmux", pane: "main", match: "ERR" }), "Your open tmux terminal (main), while this feature is on", "but watching reads the terminal: asked too");
+  assert.equal(ptyWatch({ command: "make", match: "ERR" }), null, "its own command's output isn't another terminal");
   assert.match(ptyAsk({ command: "python3", input: "print(1)" }).command, /then typed into it:\nprint\(1\)/);
 });
 

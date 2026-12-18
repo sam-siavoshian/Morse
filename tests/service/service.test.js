@@ -902,3 +902,13 @@ test("a part that runs a command in a terminal: the person reads the exact comma
   const done = await s.c.waitFor("done");
   assert.match(JSON.stringify(done), /said no to running make test/);
 });
+
+test("a terminal command inside a mod's routes is asked about before the preview applies", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "routed click" });
+  const ask = await s.c.waitFor("permission");
+  assert.deepEqual(ask.permission, { kind: "host", action: "run", command: "curl x" });
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  const done = await s.c.waitFor("done");
+  assert.match(JSON.stringify(done), /said no to running curl x/);
+});
