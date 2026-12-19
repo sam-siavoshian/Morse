@@ -742,7 +742,13 @@ function updateItems() {
 // ---- lifecycle -------------------------------------------------------------
 // A step of quitting that waits on the service gets a deadline: a service
 // that went away (or stopped answering) mustn't keep Morse from quitting.
-const bounded = (p, ms) => Promise.race([Promise.resolve(p).catch(() => {}), sleep(ms)]);
+// The deadline is cleared once the step is done, so it doesn't hold the
+// process open after it (the in-process shell in tests/app/main.test.js).
+const bounded = (p, ms) => {
+  let timer;
+  const deadline = new Promise((r) => { timer = setTimeout(r, ms); });
+  return Promise.race([Promise.resolve(p).catch(() => {}), deadline]).finally(() => clearTimeout(timer));
+};
 
 async function quit() {
   if (quitStarted) return;

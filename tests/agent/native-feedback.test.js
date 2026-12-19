@@ -109,24 +109,26 @@ test("the dossier tool sees a pass that finished after the run started", async (
 // hook has thrown, or every hook has run and the app is still up 250 ms later.
 test("nativeCheck: done early once the hooks have run, or one threw; waits the full time when none has run", async () => {
   const deps = (hooks) => ({ sessions: { native: { inspect: async () => ({ hooks: hooks() }) } } });
-  let t = Date.now();
-  const ran = await nativeCheck(deps(() => [{ id: "a", hits: 2, errors: 0 }]), { waitMs: 1500 });
-  const ranMs = Date.now() - t;
+  // The four checks share nothing: they run at the same time, each timed from its own start.
+  const timed = async (check) => { const t = Date.now(); const out = await check(); return [out, Date.now() - t]; };
+  let alive = true;
+  const [[ran, ranMs], [threw, threwMs], [idle, idleMs], crashed] = await Promise.all([
+    timed(() => nativeCheck(deps(() => [{ id: "a", hits: 2, errors: 0 }]), { waitMs: 1500 })),
+    timed(() => nativeCheck(deps(() => [{ id: "a", hits: 1, errors: 1, lastError: "boom" }]), { waitMs: 1500 })),
+    timed(() => nativeCheck(deps(() => [{ id: "a", hits: 0, errors: 0 }]), { waitMs: 600 })),
+    (() => {
+      setTimeout(() => { alive = false; }, 200);
+      return nativeCheck({ sessions: { native: { inspect: async () => { if (!alive) throw new Error("process has terminated"); return { hooks: [{ id: "a", hits: 0, errors: 0 }] }; } } } }, { waitMs: 1500 });
+    })(),
+  ]);
   assert.equal(ran.hooks[0].hits, 2);
   assert.ok(ranMs < 900, `hooks that ran: done in ${ranMs} ms, not 1500`);
 
-  t = Date.now();
-  const threw = await nativeCheck(deps(() => [{ id: "a", hits: 1, errors: 1, lastError: "boom" }]), { waitMs: 1500 });
   assert.match(threw.note, /a: boom/);
-  assert.ok(Date.now() - t < 500, "a hook that threw is reported at once");
+  assert.ok(threwMs < 500, "a hook that threw is reported at once");
 
-  t = Date.now();
-  const idle = await nativeCheck(deps(() => [{ id: "a", hits: 0, errors: 0 }]), { waitMs: 600 });
-  assert.ok(Date.now() - t >= 550, "a hook that hasn't run yet: the whole wait, so a late crash is still seen");
+  assert.ok(idleMs >= 550, "a hook that hasn't run yet: the whole wait, so a late crash is still seen");
   assert.match(idle.note, /Installed/);
 
-  let alive = true;
-  setTimeout(() => { alive = false; }, 200);
-  const crashed = await nativeCheck({ sessions: { native: { inspect: async () => { if (!alive) throw new Error("process has terminated"); return { hooks: [{ id: "a", hits: 0, errors: 0 }] }; } } } }, { waitMs: 1500 });
   assert.equal(crashed.crashed, true, "a crash during the wait is still caught");
 });
