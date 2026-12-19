@@ -398,6 +398,21 @@ pub fn png_of(image: &NSImage, pw: usize, ph: usize) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
+/// The app in front (NSWorkspace): its pid, its name as the Dock shows it, and
+/// its bundle. Read before the overlay shows, so it is the person's app, not
+/// Morse; microseconds, where asking System Events through osascript took a
+/// quarter of a second on every press of the shortcut.
+pub fn frontmost(app: &AppHandle) -> Option<super::Front> {
+    on_main(app, || {
+        let a = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let pid = a.processIdentifier();
+        let name = a.localizedName().map(|s| s.to_string());
+        let path = a.bundleURL().and_then(|u| u.path()).map(|s| s.to_string());
+        (pid > 0).then_some(super::Front { pid: pid as u32, name, path })
+    })
+    .flatten()
+}
+
 pub fn file_icon(app: &AppHandle, path: &str, size: u32) -> Option<String> {
     if !std::path::Path::new(path).is_absolute() || path.len() > 4096 {
         return None;

@@ -16,8 +16,11 @@
 //
 //
 // From the shell (window.morse.on):
-//   morse:open      { target, capabilities, settings, sessionId }  the overlay opened over an app
+//   morse:open      { target, capabilities, settings, sessionId, pending? }  the overlay opened over an app
 //                                    target.icon: the app's own icon (a data: URL) when the OS has one
+//                                    pending: drawn at the shortcut, before the session; morse:session follows
+//   morse:session   { target, capabilities, settings, sessionId }  the session for a pending morse:open
+//                                    (sessionId null: it couldn't be opened)
 //   session.event   { event }        one of: progress{line} tool{name,label} question{id,question,choices?}
 //                                    permission{id,permission} preview{mod} done{summary,mod?}
 //                                    error{message,hint?} cancelled reverted{warning?} kept{mod}
@@ -74,7 +77,7 @@
   const call = (cmd, args) => apply(rawInvoke, tauri, [cmd, args]);
 
   const FROM_MAIN = new Set([
-    "morse:open", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
+    "morse:open", "morse:session", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
     "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state", "keys:changed",
   ]);
   const TO_MAIN = new Set([
