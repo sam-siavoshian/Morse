@@ -452,6 +452,39 @@ test("ui adapter: probe stays available without pre-refusing on ownership", asyn
   assert.equal((await ui.probe({ pid: exited.pid, owner: { isCurrentUser: false } })).ok, true);
 });
 
+test("ui adapter on macOS: no Accessibility permission is asked about first; a yes or an unknown answer isn't", async () => {
+  const { macAccessibility } = await import("../../src/adapters/ui/ax.js");
+  const calls = [];
+  const answer = (out) => async (file, args) => { calls.push([file, args]); return out; };
+  // The OS is asked, through JXA, about the app this process runs for: no prompt.
+  assert.equal(await macAccessibility({ run: answer("no\n") }), false);
+  assert.equal(calls[0][0], "osascript");
+  assert.deepEqual(calls[0][1].slice(0, 3), ["-l", "JavaScript", "-e"]);
+  assert.match(calls[0][1][3], /AXIsProcessTrusted\(\)/);
+  assert.doesNotMatch(calls[0][1][3], /Prompt|WithOptions/, "checking never shows anything");
+  assert.equal(await macAccessibility({ run: answer("yes\n") }), true);
+  assert.equal(await macAccessibility({ run: answer(null) }), null, "osascript failed: not known");
+  assert.equal(await macAccessibility({ run: answer("maybe") }), null);
+
+  const target = { pid: 4242, name: "Ghostty", platform: "darwin" };
+  const off = await ui.probe(target, { run: answer("no") });
+  assert.equal(off.ok, true, "the adapter still attaches: what needs the permission says why when it fails");
+  assert.equal(off.needsPermission, "accessibility");
+  assert.equal((await ui.probe(target, { run: answer("yes") })).needsPermission, undefined);
+  assert.equal((await ui.probe(target, { run: answer(null) })).needsPermission, undefined, "never asks the person on a guess");
+  // Elsewhere there is no such permission, and nothing is run.
+  const before = calls.length;
+  for (const platform of ["linux", "win32"]) assert.equal((await ui.probe({ ...target, platform }, { run: answer("no") })).needsPermission, undefined);
+  assert.equal(calls.length, before);
+});
+
+test("ui adapter on macOS: a failed read says what's missing, and that Morse asks for it itself", async () => {
+  const r = await readTree({ pid: 1, platform: "darwin" }, { run: async () => null });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /no window open, or Morse doesn't have macOS's Accessibility permission/);
+  assert.match(r.reason, /Morse asks the person for that itself; don't ask them to change settings/);
+});
+
 test("Windows scripts compile the UIA/MSAA helper once and call it; values are quoted for PowerShell", async () => {
   const { winUiaTreeScript, winActScript } = await import("../../src/adapters/ui/ax.js");
   const { WIN_UIA_CS } = await import("../../src/adapters/ui/win-uia.js");

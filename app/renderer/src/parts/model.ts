@@ -181,6 +181,23 @@ export function stepCountdown(secs: number, dir: -1 | 1, floor: number): number 
   return Math.max(low, (Math.ceil(secs / 60) - 1) * 60);
 }
 
+/**
+ * How many ms from `now` until timerText changes (Infinity when it won't by
+ * itself: a stopwatch or countdown that isn't running), so a timer wakes once
+ * a second, as its seconds turn over, and not in between.
+ */
+export function nextTickIn(el: PartElement, run: TimerRun, now: number): number {
+  const mode = timerMode(el);
+  if (mode === "clock") return 1000 - (((now % 1000) + 1000) % 1000);
+  if (run.since === null) return Number.POSITIVE_INFINITY;
+  const ran = ranFor(run, now);
+  if (mode === "countdown") {
+    const left = countdownMs(el) - ran;
+    return left <= 0 ? Number.POSITIVE_INFINITY : left % 1000 || 1000;
+  }
+  return 1000 - (ran % 1000);
+}
+
 /** 0:05, 12:34, 1:02:03. */
 export function formatDuration(ms: number): string {
   const secs = Math.max(0, Math.floor(ms / 1000));

@@ -17,12 +17,12 @@ export const echoTranscriber = async (buf) => {
   return { text: lines.join(" "), language: "en", duration: lines.length, segments: lines.map((text, i) => ({ start: i, end: i + 1, text })) };
 };
 
-export async function startServer({ root = tempDir("morse-be-"), token = crypto.randomBytes(16).toString("hex"), transcribeCfg, secrets, env, jobRetryBaseMs = 50, lookup } = {}) {
+export async function startServer({ root = tempDir("morse-be-"), token = crypto.randomBytes(16).toString("hex"), transcribeCfg, secrets, env, jobRetryBaseMs = 50, restartBackoffMs, lookup } = {}) {
   const app = await createServer({
     token, host: "127.0.0.1", port: 0,
     featuresDir: path.join(root, "features"), dataDir: path.join(root, "data"),
     secrets: secrets || {}, transcribeCfg: transcribeCfg || { provider: "fake", fake: echoTranscriber },
-    env: env || process.env, log: () => {}, jobRetryBaseMs, lookup,
+    env: env || process.env, log: () => {}, jobRetryBaseMs, restartBackoffMs, lookup,
   });
   const addr = await app.listen();
   const base = `http://127.0.0.1:${addr.port}`;

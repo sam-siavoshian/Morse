@@ -43,6 +43,20 @@ export const defaultRun = (file, args, { timeout = 15000, env } = {}) => new Pro
 
 const unavailable = reason => ({ ok: false, unavailable: true, reason });
 
+// macOS: does the OS let Morse use other apps' controls (the Accessibility
+// permission)? Asked of the OS for the app this process runs for (Morse.app;
+// app/host/src/launch.rs), with no prompt. true / false, or null when it
+// couldn't tell. A yes is kept for a minute: every attach asks.
+const JXA_TRUSTED = `ObjC.import("ApplicationServices"); $.AXIsProcessTrusted() ? "yes" : "no"`;
+const TRUSTED_FOR_MS = 60_000;
+let trustedAt = 0;
+export async function macAccessibility({ run = defaultRun, now = Date.now } = {}) {
+  if (run === defaultRun && now() - trustedAt < TRUSTED_FOR_MS) return true;
+  const out = String((await run("osascript", ["-l", "JavaScript", "-e", JXA_TRUSTED], { timeout: 5000 })) ?? "").trim();
+  if (out === "yes" && run === defaultRun) trustedAt = now();
+  return out === "yes" ? true : out === "no" ? false : null;
+}
+
 
 // ---- normalisers (pure) ----------------------------------------------------
 
@@ -144,7 +158,7 @@ export async function readTree(target, { platform = target?.platform || process.
     const out = helper ? await run(helper, ["tree", pid]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_TREE, pid]);
     const tree = out ? parseMacAx(out) : null;
     return tree ? { ok: true, tree, source: helper ? "mac-ax-helper" : "mac-system-events" }
-      : unavailable("couldn't read this app's accessibility tree; Morse needs the Accessibility permission (System Settings > Privacy & Security > Accessibility), and the app needs a window");
+      : unavailable("couldn't read this app's accessibility tree: it has no window open, or Morse doesn't have macOS's Accessibility permission (Morse asks the person for that itself; don't ask them to change settings)");
   }
   if (platform === "win32") {
     const out = await run("powershell", psArgs(winUiaTreeScript(target.pid)), { timeout: 30000 });
@@ -239,7 +253,7 @@ $.CGEventPost($.kCGHIDEventTap, down);
 $.CGEventPost($.kCGHIDEventTap, up);
 "ok";`;
     const out = await run("osascript", ["-l", "JavaScript", "-e", jxa]);
-    return out && String(out).trim().endsWith("ok") ? { ok: true, position: { x, y } } : unavailable("CoreGraphics mouse click failed (needs Accessibility permission)");
+    return out && String(out).trim().endsWith("ok") ? { ok: true, position: { x, y } } : unavailable("CoreGraphics mouse click failed (Morse doesn't have macOS's Accessibility permission; Morse asks the person for it itself)");
   }
   if (platform === "win32") {
     const ps = `Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, int dwExtraInfo);' -Name Mouse -Namespace Morse

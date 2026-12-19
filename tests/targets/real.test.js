@@ -3,11 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import { classify, fromPid, list, createHost } from "../../src/targets/index.js";
-import { readAsarFile } from "../../src/targets/bundle.js";
 
 const posix = process.platform !== "win32";
 const nodeArch = process.arch;
@@ -51,9 +48,3 @@ test("the real shell-out captures stderr only when asked", { skip: !posix && "us
 });
 
 // The Electron shipped with the desktop shell carries a real asar.
-const realAsar = fileURLToPath(new URL("../../app/node_modules/electron/dist/resources/default_app.asar", import.meta.url));
-test("readAsarFile reads a file out of a real Electron asar", { skip: !existsSync(realAsar) && "app/ dependencies not installed" }, () => {
-  const pkg = JSON.parse(readAsarFile(createHost(), realAsar, "package.json").toString("utf8"));
-  assert.equal(pkg.main, "main.js");
-  assert.equal(readAsarFile(createHost(), realAsar, "no-such-file.json"), null);
-});

@@ -13,6 +13,14 @@ import { names } from "../../app/scripts/feeds.mjs";
 
 const { signMac: signBuilt, signingIdentity, skipReason, p12Bytes, identities, keychainsIn, isMachO, nestedCode, notarizeArgs, signWithOwnCertificate, ENTITLEMENTS } = signMac;
 const temp = () => mkdtempSync(path.join(os.tmpdir(), "morse-sign-test-"));
+// One "Morse Test Signing" certificate for the tests that sign with it: making it (an RSA key, the
+// certificate, the .p12) is the slow part, and signing only reads it.
+let morseCert = null;
+function certificate() {
+  if (morseCert) return morseCert;
+  const dir = temp();
+  try { return (morseCert = makeCertificate(dir)); } finally { rmSync(dir, { recursive: true, force: true }); }
+}
 const P12 = { MORSE_MAC_SIGN_P12: Buffer.alloc(200, 1).toString("base64"), MORSE_MAC_SIGN_PASSWORD: "pw" };
 
 test("signs Mac builds with Morse's certificate, or a Developer ID when one is set", () => {
@@ -100,7 +108,7 @@ Policy: Code Signing
 test("a wrong password fails the build, and the error doesn't show the passwords", { skip: cannotSign }, async () => {
   const dir = temp();
   try {
-    const cert = makeCertificate(dir);
+    const cert = certificate();
     const app = makeApp(dir, "2.0.5");
     const wrong = "not-the-password-0123456789";
     const err = await signWithOwnCertificate(app, { p12: cert.p12, password: wrong }).catch((e) => e);
@@ -184,7 +192,7 @@ test("a signing keychain a stopped build left on the list is cleared; keychains 
 test("signs with the certificate: hardened runtime, Morse's bundle id, pinned to the certificate", { skip: cannotSign }, async () => {
   const dir = temp();
   try {
-    const cert = makeCertificate(dir);
+    const cert = certificate();
     const app = makeApp(dir, "2.0.5");
     await signApp(app, cert);
     execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
@@ -201,7 +209,7 @@ test("signs with the certificate: hardened runtime, Morse's bundle id, pinned to
 test("the host's app, code inside code included, is signed and pinned to the certificate", { skip: cannotSign }, async () => {
   const dir = temp();
   try {
-    const cert = makeCertificate(dir);
+    const cert = certificate();
     const app = makeApp(dir, "2.0.8", { host: true });
     await signApp(app, cert);
     execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
@@ -222,7 +230,7 @@ const zip = (app, out) => execFileSync("/usr/bin/ditto", ["-c", "-k", "--sequest
 test("a 2.0.7 Mac installs the host's zip when it's signed with Morse's certificate, and refuses it otherwise", { skip: cannotSign }, async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "morse-migration-"));
   try {
-    const cert = makeCertificate(path.join(dir, "cert"));
+    const cert = certificate();
     const other = makeCertificate(path.join(dir, "other"), "Someone Else");
     // The running Electron app, signed as the releases were.
     const old = makeApp(path.join(dir, "old"), "2.0.7");

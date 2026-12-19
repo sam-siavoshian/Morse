@@ -10,6 +10,8 @@
 // ships in the app and is public by design; row-level security decides what it
 // may read. The service key bypasses that and never leaves AWS.
 import { createHmac, randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const b64url = (buf) => Buffer.from(buf).toString("base64url");
 
@@ -39,7 +41,11 @@ export function smtpPassword(secretAccessKey, region) {
   return Buffer.concat([Buffer.from([0x04]), sig]).toString("base64");
 }
 
-const [cmd, arg] = process.argv.slice(2);
+// The command line only when this file is what node runs: imported (by
+// tests/infra/aws.test.js, maybe in a test process shared with other files),
+// process.argv is someone else's.
+const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+const [cmd, arg] = isMain ? process.argv.slice(2) : [];
 if (cmd === "new") {
   process.stdout.write(JSON.stringify(newSecrets()));
 } else if (cmd === "smtp") {

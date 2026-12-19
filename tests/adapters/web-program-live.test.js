@@ -39,7 +39,7 @@ function chromiumPath() {
   return null;
 }
 
-async function until(fn, ms = 5000, step = 50) {
+async function until(fn, ms = 5000, step = 10) {
   const end = Date.now() + ms;
   for (;;) {
     let v; try { v = await fn(); } catch {}
@@ -75,7 +75,7 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
   const proc = spawn(exe, args, { stdio: "ignore" });
   let exited = false;
   proc.on("exit", () => { exited = true; });
-  const port = await until(() => !exited && readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0], 20000, 100);
+  const port = await until(() => !exited && readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0], 20000, 20);
   if (!port) {
     proc.kill("SIGKILL"); site.close();
     await fs.rm(profile, { recursive: true, force: true });
@@ -85,7 +85,8 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
   const target = { id: "chromium", name: "Chromium", pid: proc.pid, platform: process.platform, kind: "browser", owner: { isCurrentUser: true }, window: null };
   let session;
   try {
-    session = await web.attach(target);
+    // (a closed tab is checked for every 10 ms instead of every 100 ms)
+    session = await web.attach(target, { closePollMs: 10 });
     const pageOf = async url => (await session.pages()).pages.find(p => p.url.startsWith(url));
     const ev = async (page, expression) => {
       const r = await session.inspect({ what: "eval", page, expression });
@@ -238,8 +239,9 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
     if (session) await session.detach().catch(() => {});
     proc.kill("SIGKILL");
     site.close();
-    await sleep(200);
-    await fs.rm(profile, { recursive: true, force: true }).catch(() => {});
+    // Wait for the browser to be gone (not a fixed 200 ms) before removing its profile.
+    if (!exited) await new Promise(r => proc.once("exit", r));
+    await fs.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
     await fs.rm(downloads, { recursive: true, force: true }).catch(() => {});
   }
 });

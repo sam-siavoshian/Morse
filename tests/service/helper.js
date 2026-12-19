@@ -13,6 +13,9 @@ export async function startTestService(opts = {}) {
   const dir = tempDir("morse-svc-");
   const sock = path.join(dir, "s.sock");
   const settings = createSettings({ file: path.join(dir, "settings.json") });
+  // "ask" brings back the person's cards and questions; Morse's default is
+  // "auto" (autopilot), tested in autopilot.test.js and with { autonomy: "auto" }.
+  if (opts.autonomy) await settings.set({ autonomy: opts.autonomy });
   const composition = opts.composition || fakeComposition({ dir, ...(opts.fakes || {}) });
   const service = await createService({
     composition, socketPath: sock, workRoot: path.join(dir, "work"), settings,

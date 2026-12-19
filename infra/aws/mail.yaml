@@ -1,0 +1,170 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Morse's support inbox. SES receives mail for support@<domain>, keeps the raw
+  message in a private bucket (90 days), and a small function sends it on to
+  the owner's inbox. Deployed with `deploy.sh mail` (infra/aws/README.md).
+
+Parameters:
+  Domain:
+    Type: String
+    Default: trymorse.xyz
+    Description: The domain SES already sends from (verified for sending).
+  Mailbox:
+    Type: String
+    Default: support
+    AllowedPattern: "[a-z0-9][a-z0-9.-]{0,40}"
+    Description: The part before the @.
+  ForwardTo:
+    Type: String
+    NoEcho: true
+    AllowedPattern: "[^@\\s]+@[^@\\s]+\\.[^@\\s]+"
+    Description: Where mail is forwarded. Kept in Parameter Store (/morse/mail/forward-to), not in the repo.
+
+Resources:
+  Inbox:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-mail
+            Status: Enabled
+            ExpirationInDays: 90
+
+  InboxPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Inbox
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: SesPutsMail
+            Effect: Allow
+            Principal: { Service: ses.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub "${Inbox.Arn}/inbox/*"
+            Condition:
+              StringEquals: { "AWS:SourceAccount": !Ref AWS::AccountId }
+              ArnLike: { "AWS:SourceArn": !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/morse-mail:receipt-rule/*" }
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt Inbox.Arn, !Sub "${Inbox.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  ForwarderLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /morse/mail-forwarder
+      RetentionInDays: 30
+
+  ForwarderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: forward
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${Inbox.Arn}/inbox/*"
+              - Effect: Allow
+                Action: ses:SendRawEmail
+                Resource: !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/${Domain}"
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${ForwarderLogs.Arn}:*"
+
+  Forwarder:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Sends mail for the support inbox on to the owner.
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: forward.handler
+      Code: mail/
+      MemorySize: 256
+      Timeout: 60
+      Role: !GetAtt ForwarderRole.Arn
+      LoggingConfig: { LogGroup: !Ref ForwarderLogs }
+      Environment:
+        Variables:
+          BUCKET: !Ref Inbox
+          PREFIX: inbox/
+          FROM_ADDRESS: !Sub "${Mailbox}@${Domain}"
+          FORWARD_TO: !Ref ForwardTo
+
+  SesInvokes:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Forwarder
+      Action: lambda:InvokeFunction
+      Principal: ses.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/morse-mail:receipt-rule/*"
+
+  # Only one rule set can be active per region; deploy.sh makes this one active.
+  RuleSet:
+    Type: AWS::SES::ReceiptRuleSet
+    Properties:
+      RuleSetName: morse-mail
+
+  Rule:
+    Type: AWS::SES::ReceiptRule
+    DependsOn: [InboxPolicy, SesInvokes]
+    Properties:
+      RuleSetName: !Ref RuleSet
+      Rule:
+        Name: support
+        Enabled: true
+        ScanEnabled: true
+        TlsPolicy: Optional
+        Recipients: [!Sub "${Mailbox}@${Domain}"]
+        Actions:
+          - S3Action: { BucketName: !Ref Inbox, ObjectKeyPrefix: inbox/ }
+          - LambdaAction: { FunctionArn: !GetAtt Forwarder.Arn, InvocationType: Event }
+
+  # Forwarding that keeps failing (a bad FORWARD_TO, SES refusing) shows here.
+  ForwarderErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The support inbox couldn't forward mail. See /morse/mail-forwarder; the raw mail is kept in the bucket.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref Forwarder }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  Address:
+    Value: !Sub "${Mailbox}@${Domain}"
+  InboxBucket:
+    Value: !Ref Inbox
+  RuleSet:
+    Value: !Ref RuleSet
+  MxRecord:
+    Description: The MX record the domain needs (priority 10).
+    Value: !Sub "inbound-smtp.${AWS::Region}.amazonaws.com"

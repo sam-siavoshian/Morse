@@ -73,7 +73,7 @@ Signed out, Morse works as before: the credits live in `~/.morse/credits.json` o
 
 ### How it is built
 
-- **Supabase** holds the accounts (email code sign-in), the credit ledger and three small functions. **Stripe** takes the payments. Setup steps: [supabase/README.md](../supabase/README.md).
+- **Morse's account service** (open-source Supabase, run on Morse's own AWS) holds the accounts (email code sign-in), the credit ledger and three small functions. **Stripe** takes the payments. Setup steps: [supabase/README.md](../supabase/README.md).
 - **Morse's server** (`cloud/`, on AWS Lambda) runs Morse's models for signed-in people. With `MORSE_CLOUD_URL` set, the app sends each step there (`src/agent/runners/cloud.js`); the server adds Morse's instructions, calls the model's maker (OpenAI or Abliteration) with its own key, and takes the step's credits from the account once, even if the step is sent again. The tools still run on your computer, because they work on your own apps. Its code and how to put it online: [cloud/README.md](../cloud/README.md).
 - **Plans and packs** are in one file, `src/billing/plans.js`, with the owner's prices. Each names the secret that holds its Stripe price id. Pro and the 2,600 pack give a little more than their price, so those credits keep a slightly smaller margin.
 - **The ledger** (`credit_ledger`) only ever gets new rows: + for the starter credits, a pack or a month of a plan, − for each model step. A person reads only their own rows and can't write any. Each Stripe grant carries its Stripe id, which is unique, so a payment Stripe reports twice is counted once.

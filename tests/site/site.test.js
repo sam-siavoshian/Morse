@@ -158,6 +158,24 @@ test("the legal pages render the Markdown in docs/legal", async () => {
   }
 });
 
+test("no page people read has an unfilled slot, a draft notice or a missing contact", async () => {
+  // "[CONTACT EMAIL]", "[OWNER TO CONFIRM: …]", "[WEBSITE HOST, for example Vercel]": a slot left
+  // for someone to fill. Markdown links ("[text](url)") start lowercase or are followed by "(".
+  const slot = /\[[A-Z][A-Z0-9 /,.'-]{2,}(?::[^\]]*)?\](?!\()/;
+  const docs = ["docs/legal/terms.md", "docs/legal/privacy.md", "docs/troubleshooting.md", "docs/getting-started.md", "docs/models-and-credits.md"];
+  for (const f of docs) {
+    const md = await fs.readFile(new URL(`../../${f}`, import.meta.url), "utf8");
+    assert.doesNotMatch(md, slot, `${f} has an unfilled slot`);
+    assert.doesNotMatch(md, /\bdraft\b|not yet in effect/i, `${f} still says it is a draft`);
+  }
+  for (const p of PAGES) assert.doesNotMatch(visibleText(html[p]), slot, `${p} shows an unfilled slot`);
+  for (const name of ["terms", "privacy"]) {
+    const text = visibleText(html[`${name}/index.html`]);
+    assert.ok(text.includes(SITE.contactEmail), `${name} page doesn't give ${SITE.contactEmail}`);
+    assert.match(text, /Effective date: \d{1,2} [A-Z][a-z]+ \d{4}/, `${name} page has no effective date`);
+  }
+});
+
 test("the Markdown renderer covers what legal documents use, and escapes HTML", () => {
   const { html: out, title, headings } = renderMarkdown([
     "# Terms of service",

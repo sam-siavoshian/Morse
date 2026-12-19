@@ -87,18 +87,18 @@ test("credits a day: paid, free credits only, and new accounts", async () => {
 
   const paid = setup({ limits, accounts: { balance: 1000, paid: true }, answers: big });
   for (let i = 0; i < 3; i++) assert.equal((await paid.handle(event({ body: stepBody({ step: i }) }))).statusCode, 200);
-  refusedWith(await paid.handle(event({ body: stepBody({ step: 3 }) })), 429, "daily_credits", /today's limit of 12 credits/);
+  refusedWith(await paid.handle(event({ body: stepBody({ step: 3 }) })), 429, "daily_credits", /^You've used today's limit\. It resets at midnight UTC\.$/);
   // Tomorrow (UTC) it starts again.
   paid.now.set(Date.parse(new Date(paid.now() + 86_400_000).toISOString().slice(0, 10)) + 1000);
   assert.equal((await paid.handle(event({ body: stepBody({ step: 3 }), token: hsToken({ exp: Math.floor(paid.now() / 1000) + 3600 }) }))).statusCode, 200);
 
   const free = setup({ limits, accounts: { balance: 1000, paid: false }, answers: big });
   for (let i = 0; i < 2; i++) assert.equal((await free.handle(event({ body: stepBody({ step: i }) }))).statusCode, 200);
-  refusedWith(await free.handle(event({ body: stepBody({ step: 2 }) })), 429, "daily_credits", /free credits can use 6 credits a day/);
+  refusedWith(await free.handle(event({ body: stepBody({ step: 2 }) })), 429, "daily_credits", /choose a plan in Morse's settings for a higher one/);
 
   const fresh = setup({ limits, accounts: { balance: 1000, paid: true, createdAt: Date.now() - 3_600_000 }, answers: big });
   for (let i = 0; i < 2; i++) assert.equal((await fresh.handle(event({ body: stepBody({ step: i }) }))).statusCode, 200);
-  refusedWith(await fresh.handle(event({ body: stepBody({ step: 2 }) })), 429, "daily_credits", /New accounts can use 9 credits on their first day/);
+  refusedWith(await fresh.handle(event({ body: stepBody({ step: 2 }) })), 429, "daily_credits", /today's limit for new accounts/);
   // A day later it's an ordinary paid account.
   fresh.now.advance(25 * 3_600_000);
   assert.equal(fresh.limits.user.dailyCredits.paid, 12);

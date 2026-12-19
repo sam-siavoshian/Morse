@@ -53,15 +53,18 @@ const skip = CHROME ? false : "no Chromium binary (install playwright's chromium
 const PAGE = `<!doctype html><title>Shop</title>
 <body><h1 id="title">A shop</h1><div id="ad" style="display:block">BUY NOW</div><p id="text">Real content.</p></body>`;
 
+// served(): how many times the page has been sent (to know the browser is up and showing it).
 async function pageServer(t) {
-  const srv = http.createServer((_q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end(PAGE); });
+  let served = 0;
+  const srv = http.createServer((_q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end(PAGE, () => served++); });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   t.after(() => srv.close());
-  return `http://127.0.0.1:${srv.address().port}/`;
+  return { url: `http://127.0.0.1:${srv.address().port}/`, served: () => served };
 }
 
-// Start Chromium as a person would; Morse is not involved.
-async function startChromium(url, { debugPort = true } = {}) {
+// Start Chromium as a person would; Morse is not involved. Returns once it is
+// up: its DevToolsActivePort is written, or (no port) it has loaded the page.
+async function startChromium({ url, served }, { debugPort = true } = {}) {
   const profile = tempDir("morse-e2e-chrome-");
   const args = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", `--user-data-dir=${profile}`,
     // Linux: as root, and on hosts that restrict unprivileged user namespaces
@@ -77,7 +80,7 @@ async function startChromium(url, { debugPort = true } = {}) {
   const child = spawn(CHROME, args, { stdio: "ignore", detached: false });
   child.on("error", () => {});
   if (debugPort) await waitUntil(() => existsSync(path.join(profile, "DevToolsActivePort")), 15000, "Chromium up");
-  else await new Promise((r) => setTimeout(r, 1500));
+  else await waitUntil(() => served() > 0, 15000, "Chromium showing the page");
   return { child, profile };
 }
 
@@ -168,9 +171,11 @@ function script(gate) {
   };
 }
 
-async function startService(t) {
+async function startService(t, { autonomy } = {}) {
   const dir = tempDir("morse-e2e-svc-");
   const settings = createSettings({ file: path.join(dir, "settings.json") });
+  // "ask" for a test of the person's card; Morse's default is autopilot.
+  if (autonomy) await settings.set({ autonomy });
   const real = await realComposition({ settings });
   const gate = {}; gate.promise = new Promise((r) => (gate.open = r));
   const sdk = scriptedModel(script(gate));
@@ -197,8 +202,8 @@ async function startService(t) {
 }
 
 test("a running Chromium page: preview, undo, keep, survive close and reload, toggle, cancel, shut down clean", { skip, timeout: 120_000 }, async (t) => {
-  const url = await pageServer(t);
-  const { child, profile } = await startChromium(url);
+  const page = await pageServer(t);
+  const { child, profile } = await startChromium(page);
   t.after(() => child.kill("SIGKILL"));
   await waitUntil(async () => (await seen(profile))?.ad === "block", 30000, "page loaded").catch((e) => { throw new Error(`${e.message} (${lastLook})`); });
   const { service, client, sdk, gate, logs } = await startService(t);
@@ -270,10 +275,9 @@ test("a running Chromium page: preview, undo, keep, survive close and reload, to
 });
 
 test("an app started without a debugging port: Morse asks, reopens it once, and changes it", { skip, timeout: 120_000 }, async (t) => {
-  const url = await pageServer(t);
-  const { child } = await startChromium(url, { debugPort: false });
+  const { child } = await startChromium(await pageServer(t), { debugPort: false });
   t.after(() => child.kill("SIGKILL"));
-  const { client, logs } = await startService(t);
+  const { client, logs } = await startService(t, { autonomy: "ask" });
   const opened = await client.call("session.open", { pid: child.pid });
   const c = collect(client, opened.sessionId);
   await client.call("session.request", { sessionId: opened.sessionId, text: "hide the ad" });
@@ -282,7 +286,10 @@ test("an app started without a debugging port: Morse asks, reopens it once, and 
   const perm = await c.waitFor("permission", { timeout: 20000 });
   assert.equal(perm.permission.kind, "relaunch");
   await client.call("session.answer", { sessionId: opened.sessionId, id: perm.id, grant: true });
-  const end = await Promise.race([c.waitFor("done", { timeout: 40000 }), c.waitFor("error", { timeout: 40000 })]);
+  // The first done or error. One wait for either, not a race of two: the losing
+  // waiter's 40 s timer kept the test process open for 40 s after the test.
+  await waitUntil(() => c.events.some((e) => e.type === "done" || e.type === "error"), 40000, `done or error${story()}`);
+  const end = c.events.find((e) => e.type === "done" || e.type === "error");
   assert.equal(end.type, "done", JSON.stringify(c.events));
   await waitUntil(() => child.exitCode !== null || child.signalCode !== null, 5000, "the original process closed");
   const [info] = (await client.call("session.list")).filter((s) => s.id === opened.sessionId);

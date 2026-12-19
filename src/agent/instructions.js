@@ -64,8 +64,9 @@ export const RETRIEVE_CONTEXT_TOOL = {
 // The helpers the main agent can start, each with fixed instructions and a
 // fixed set of tools.
 const READ_TOOLS = ["target_info", "dossier", "web_inspect", "web_eval", "web_pages", "native_inspect", "native_find_function",
-  "native_function_code", "native_resolve", "native_events", "ui_tree", "screenshot", "workspace_read", "workspace_list"];
-const BACKEND_TOOLS = ["workspace_list", "workspace_read", "workspace_write", "backend_deploy_feature", "backend_call", "backend_logs"];
+  "native_function_code", "native_resolve", "native_events", "ui_tree", "screenshot", "workspace_read", "workspace_list", "workspace_search"];
+const BACKEND_TOOLS = ["workspace_list", "workspace_read", "workspace_write", "workspace_edit", "workspace_search", "code_check",
+  "backend_deploy_feature", "backend_call", "backend_logs"];
 
 const HELPER_RULES = `## Rules that always hold
 - You work for Morse's main agent, on the app a person runs on their own computer. You can't ask the person anything; do the task you were given and report back.
@@ -87,7 +88,7 @@ ${HELPER_RULES}`,
     description: "Writes, deploys and tests one Morse Backend feature folder in the workspace from a precise spec (id, routes with inputs and outputs, data, jobs, permissions), and reports what works. Give it the full spec.",
     tools: Object.freeze(BACKEND_TOOLS),
     skills: Object.freeze(["morse-backend"]),
-    text: `You are a helper Morse's main agent started to build one Morse Backend feature from the spec in your task. Write its folder in the workspace (feature.json, handler.js, migrations), deploy it with backend_deploy_feature, and call every route with backend_call, a write followed by a read of the stored data, until all of it works. Read backend_logs when something fails, fix it and deploy again.
+    text: `You are a helper Morse's main agent started to build one Morse Backend feature from the spec in your task. Write its folder in the workspace (feature.json, handler.js, migrations), run code_check on the folder and fix every error, deploy it with backend_deploy_feature, and call every route with backend_call, a write followed by a read of the stored data, until all of it works. Read backend_logs when something fails, fix it with workspace_edit (not a whole new file) and deploy again.
 
 Follow the Morse Backend skill below exactly. Declare only the permissions the spec needs. Never return, log or send a key anywhere but its own service.
 
