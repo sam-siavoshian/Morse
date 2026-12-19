@@ -28,6 +28,7 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { paths } from "../shared/paths.js";
 import { RpcError, RPC } from "./errors.js";
+import { self } from "./compose.js";
 import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/index.js";
 import { normalisePlan } from "../agent/tools.js";
 import { partIndexOf } from "../mods/apply.js";
@@ -144,7 +145,13 @@ export function createSessionManager({
     if (pid != null && (!Number.isInteger(pid) || pid <= 0)) throw new RpcError("pid must be a positive integer", RPC.invalidParams);
     let target;
     try {
-      target = pid != null ? await comp.targets.fromPid(pid) : await comp.targets.frontmost();
+      // Morse itself (picked from the list, or its own window in front) opens as
+      // Morse, the app Morse can change (src/targets/self.js), never as a process.
+      if (pid != null && self.owns({ pid })) target = self.target();
+      else {
+        target = pid != null ? await comp.targets.fromPid(pid) : await comp.targets.frontmost();
+        if (self.owns(target)) target = self.target();
+      }
     } catch (e) {
       telemetry.capture("overlay_opened", { ok: false, error_category: errorCategory(e) });
       throw e;
@@ -265,6 +272,8 @@ class Session {
   // ---------------------------------------------------------------- dossier
   beginDossier() {
     this._dossierP = (async () => {
+      // REA doesn't read Morse: Morse describes itself.
+      if (self.is(this.target)) return (this.dossier = self.dossier(this.target));
       try {
         // Closing the session stops a REA pass still running for it.
         this.dossier = (await this.comp.rea.loadDossier(this.target)) || (await this.comp.rea.buildDossier(this.target, { signal: this._life.signal }));
@@ -306,6 +315,12 @@ class Session {
   async _attach(name) {
     const adapter = this.comp.adapters.get(name);
     if (!adapter) throw new RpcError(`Morse has no ${name} adapter`, RPC.unsupported);
+    // Morse itself: only what its target says can change it, and never reopened
+    // (that would quit Morse mid-change). Web and native stay out of its processes.
+    if (self.is(this.target)) {
+      const cap = this.target.capabilities?.[name];
+      if (cap && cap.ok === false) throw new RpcError(cap.reason || `Morse doesn't change itself through ${name}`, RPC.unsupported);
+    }
     await this.followApp();
     let probe = await adapter.probe(this.target);
     if (!probe.ok && probe.needsRelaunch && probe.relaunch) {
@@ -349,6 +364,7 @@ class Session {
   // Is the app's process still running? (The targets area answers; without a
   // way to tell, it is taken to be.)
   appAlive() {
+    if (self.is(this.target)) return true; // Morse runs as long as this service does
     if (!Number.isInteger(this.target?.pid) || typeof this.comp.targets?.alive !== "function") return true;
     try { return this.comp.targets.alive(this.target.pid) !== false; } catch { return true; }
   }
@@ -389,6 +405,7 @@ class Session {
   // closes the app and starts it again with the adapter's arguments, and the
   // session follows the new process.
   async relaunch(spec, adapter) {
+    if (self.is(this.target)) throw new RpcError("Morse doesn't reopen itself while it works", RPC.unsupported);
     let next;
     try {
       next = await this.comp.targets.relaunch(this.target, spec, { ready: async (t) => (await adapter.probe(t)).ok });
@@ -1022,6 +1039,14 @@ class Session {
     }
     const mod = { ...this.preview.mod, parts, ...(title && { title: oneLine(title, 80) }), ...(reopen && { reopen: true }), active: true };
     const saved = await this.comp.mods.save(mod);
+    // A change kept for Morse itself while "Changes to Morse" is off: keeping
+    // it says the person wants it, so the switch comes back on (otherwise the
+    // watcher would take it straight off again).
+    if (self.is(this.target)) {
+      try {
+        if ((await this.settings.resolved()).selfChanges === false) this.notify("settings.changed", await this.settings.set({ selfChanges: true }));
+      } catch (e) { this.log("self on", e?.message || e); }
+    }
     for (const p of saved.parts || []) if (p?.kind === "backend") this._features.delete(p.feature);
     this.turn = false;
     await this.stopAgent();

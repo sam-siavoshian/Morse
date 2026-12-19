@@ -50,13 +50,16 @@ const PART = {
     "{kind:'replace',retType?,argTypes?,body} | {kind:'call',retType?,argTypes?,args,thread?,when?,every?,times?,undo?} | {kind:'webview',engine?,css?,js?} }. ui: { kind:'ui', overlay:{ anchor?, elements:[{type:'button'|'panel'|'text'|'label'|'toggle'|'group'|'timer',…}] } }; a timer is { type:'timer', mode?:'stopwatch'|'countdown'|'clock', seconds? (countdown, 1-86400), label?, autostart? } and Morse keeps it ticking itself. The person can drag any ui part to another spot, and set a stopped countdown's time with − and +; Morse keeps both. " +
     "os: { kind:'os', surface:'scripting'|'document'|'device'|'ui-action', verb, args?, undo? }. " +
     "audio: { kind:'audio', where?:'auto'|'inside'|'outside', device?:'playback'|'mic', filter:{ gain?, mute?, muteRanges?, eq?, pitch?, route? } }. " +
-    "backend: { kind:'backend', feature:'<id>', dir?:'<folder in your workspace>' }.",
+    "backend: { kind:'backend', feature:'<id>', dir?:'<folder in your workspace>' }. " +
+    "self (only when the app is Morse itself): { kind:'self', surface:'style', page?:'overlay'|'window'|'all', css } | " +
+    "{ kind:'self', surface:'panel', key, title, html?, css?, js? } | { kind:'self', surface:'command', key, label, request } | " +
+    "{ kind:'self', surface:'tray', key, label, request? | panel? }.",
   properties: {
-    kind: { type: "string", enum: ["web", "native", "ui", "backend", "os", "audio", "system", "network", "video", "gpu", "pty"] },
+    kind: { type: "string", enum: ["web", "native", "ui", "backend", "os", "audio", "system", "network", "video", "gpu", "pty", "self"] },
     targetKey: str("Optional target key referencing an entry in mod `targets` for multi-app mods."),
     via: str("web: 'cdp' (Chromium DevTools, default), 'bidi' (Firefox WebDriver BiDi), or 'webview' (WKWebView/WebView2/WebKitGTK script API after native attach).", { enum: ["cdp", "bidi", "webview"] }),
     engine: str("web (via:'webview'): webview engine.", { enum: ["auto", "webview2", "wkwebview", "webkit2gtk"] }),
-    css: str("web: CSS added to the page."),
+    css: str("web: CSS added to the page. self: CSS for Morse's own pages (style), or for a panel's own page."),
     deep: { type: "boolean", description: "web: also apply the CSS inside every shadow root (web components, e.g. a browser's own settings and new-tab pages)." },
     network: { type: "array", items: { type: "object", additionalProperties: true }, description: "web: declarative network interception rules [{ urlPattern, status?, headers?, body?, block? }]." },
     where: {
@@ -78,12 +81,19 @@ const PART = {
         { type: "string", enum: ["auto", "inside", "outside"], description: "audio: where to filter playback ('inside' render hook, 'outside' muted tap/loopback, or 'auto')." },
       ],
     },
-    js: str("web: the body of a function that receives the tracked kit as its parameter `morse` (there is no global); everything made through it is undone on revert. Call your backend with morse.backend('<id>').get(path) / .post(path, json) / .call(path, init), each resolving { ok, status, contentType, body } (a JSON body is already parsed: don't JSON.parse it; binary bodies are Uint8Array); receive pushes by long-polling get('/_morse/events?since=<next>&wait=25000'). If the part declared program, morse.program.tabs is also available (list/open/close/focus the program's own tabs)."),
+    js: str("web: the body of a function that receives the tracked kit as its parameter `morse` (there is no global); everything made through it is undone on revert. Call your backend with morse.backend('<id>').get(path) / .post(path, json) / .call(path, init), each resolving { ok, status, contentType, body } (a JSON body is already parsed: don't JSON.parse it; binary bodies are Uint8Array); receive pushes by long-polling get('/_morse/events?since=<next>&wait=25000'). If the part declared program, morse.program.tabs is also available (list/open/close/focus the program's own tabs). self panel: the page's script, run in its sandboxed frame with a global `morse` (morse.backend(id)); read the briefing's section on changing Morse."),
     program: { type: "array", items: { type: "string", enum: ["tabs.list", "tabs.open", "tabs.close", "tabs.focus"] }, description: "web: the runtime tab capability this SAVED feature needs — list and open the program's own tabs through Morse at run time (what web_pages/web_open give you while building, but for the kept feature). Declare only the actions it uses; the feature's js calls morse.program.tabs.list() / .open(url) / .close(id) / .focus(id). It sees only id/title/url/windowId of the program's own tabs (never page content), and may close only tabs it opened. Read the morse-program skill before using it." },
     target: { type: "object", description: "native: the function or runtime method to hook.", additionalProperties: true },
     action: { type: "object", description: "native: observe, replace, call, webview or advanced. The injected body receives Morse's kit as a trailing `morse` parameter and can call this mod's backend feature with morse.backend('<id>').get/post/call (async, resolving { ok, status, contentType, body }; the token stays in Node, only this mod's granted features are reachable). A replace body runs on the caller's thread and returns synchronously, so it can start a backend call but not await it; an observe or advanced body can await the result. See the morse-backend skill §8. The kit also has fn/call (an app or library function by export name), cstr, str, main(fn) (run on the main thread), state, and overlay.set(id, text) (live text in this mod's ui overlay part): see the morse-native skill.", additionalProperties: true },
     overlay: { type: "object", description: "ui: an overlay Morse draws over the app window.", additionalProperties: true },
-    surface: str("os: outside surface ('scripting', 'document', 'device', 'ui-action').", { enum: ["scripting", "document", "device", "ui-action"] }),
+    surface: str("os: outside surface ('scripting', 'document', 'device', 'ui-action'). self: what it adds to Morse ('style', 'panel', 'command', 'tray').", { enum: ["scripting", "document", "device", "ui-action", "style", "panel", "command", "tray"] }),
+    page: str("self style: which of Morse's pages get the CSS: 'overlay' (the bar over apps), 'window' (the Morse window) or 'all' (default).", { enum: ["overlay", "window", "all"] }),
+    key: str("self panel, command, tray: a short id, lowercase letters, digits and '-', unique in the mod."),
+    title: str("self panel: its title in the Morse window."),
+    html: str("self panel: the page's HTML (shown in a sandboxed frame; scripts go in js)."),
+    label: str("self command, tray: the words on the button or menu item, at most 40 characters."),
+    request: str("self command, tray: what Morse is asked, over the app in front, when the person presses it."),
+    panel: str("self tray: the key of a panel part in this mod that the menu item opens."),
     verb: str("os: operation on that outside surface (e.g. 'run', 'dictionary', 'import', 'write-document', 'midi-send', 'virtual-mic')."),
     args: { type: "object", description: "os: arguments for the outside surface verb.", additionalProperties: true },
     undo: { type: "object", description: "os: optional undo verb/args run on revert.", additionalProperties: true },

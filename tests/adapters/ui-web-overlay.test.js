@@ -47,7 +47,8 @@ test("ui session grantBackend + callBridge proxies backend, ui.act, os.act, and 
     kind: "ui",
     overlay: { mode: "web", html: "<div>hi</div>", interactive: true },
   });
-  const release = session.grantBackend("search", { url: "http://127.0.0.1:4321/f/search", token: "secret-tok" });
+  // The Backend's root, as src/mods/apply.js grants it (backend.ensureRunning's endpoint).
+  const release = session.grantBackend("search", { url: "http://127.0.0.1:4321", token: "secret-tok" });
 
   const res = await session.callBridge(handle.id, {
     op: "backend",
@@ -75,6 +76,29 @@ test("ui session grantBackend + callBridge proxies backend, ui.act, os.act, and 
 
   release();
   await assert.rejects(() => session.callBridge(handle.id, { op: "backend", feature: "search", path: "/query" }), /not granted/);
+  await session.detach();
+});
+
+// The token the bridge adds is the Backend's own: a path must never leave
+// the feature's routes for the management API (/features, /keys) or another
+// feature's data. Failing before featureUrl: "../keys" reached /keys with it.
+test("ui callBridge keeps every backend call under its feature's routes, with only safe headers", async () => {
+  const requests = [];
+  const fakeFetch = async (url, init) => { requests.push({ url, init }); return { ok: true, status: 200, text: async () => "{}" }; };
+  const session = await uiAdapter.attach({ id: "com.apple.Notes", name: "Notes", pid: 100, platform: "darwin" },
+    { platform: "darwin", fetchImpl: fakeFetch, run: async () => JSON.stringify({ x: 0, y: 0, w: 800, h: 600 }) });
+  const { handle } = await session.apply({ kind: "ui", overlay: { mode: "web", html: "<div>hi</div>" } });
+  session.grantBackend("search", { url: "http://127.0.0.1:4321/", token: "secret-tok" });
+  for (const bad of ["../keys", "/../features", "..%2fkeys", "%2e%2e/keys", "..\\keys", "http://evil.example/x", "javascript:alert(1)", "../other/data"]) {
+    await assert.rejects(() => session.callBridge(handle.id, { op: "backend", feature: "search", path: bad }), /isn't allowed/, bad);
+  }
+  assert.equal(requests.length, 0, "nothing left the bridge");
+  await session.callBridge(handle.id, { op: "backend", feature: "search", path: "/a/b?q=1", method: "post", body: "x",
+    headers: { authorization: "Bearer forged", cookie: "c", host: "evil", "x-mine": "1", "content-type": "text/plain", accept: "text/plain" } });
+  assert.equal(requests[0].url, "http://127.0.0.1:4321/f/search/a/b?q=1");
+  assert.equal(requests[0].init.method, "POST");
+  assert.deepEqual(requests[0].init.headers, { "x-mine": "1", "content-type": "text/plain", accept: "text/plain", authorization: "Bearer secret-tok" });
+  await assert.rejects(() => session.callBridge(handle.id, { op: "backend", feature: "../keys", path: "/" }), /not granted/);
   await session.detach();
 });
 

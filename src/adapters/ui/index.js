@@ -33,6 +33,7 @@
 import { EventEmitter } from "node:events";
 import { readTree, windowBounds, performAction, captureWindow, findNodes, findByIdentifier, nodeAtPosition, clickAtPosition, nodeAt, focusWindow, ACTION_KINDS } from "./ax.js";
 import { validateOverlayPart, overlayPayload, normaliseOverlay, elementByKey, clickSteps, cleanOffset, validSeconds } from "./overlay.js";
+import { featureUrl } from "../web/backend-bridge.js";
 
 export const name = "ui";
 
@@ -220,9 +221,14 @@ export async function attach(target, opts = {}) {
         const feature = String(req.feature || "");
         const ep = backends.get(feature);
         if (!ep) throw new Error(`feature "${feature}" is not granted to this overlay`);
-        const rel = String(req.path || "/").replace(/^\/+/, "");
-        const url = `${ep.url}/${rel}`;
-        const headers = { ...(req.headers && typeof req.headers === "object" ? req.headers : {}) };
+        // Only under this feature's own routes (/f/<feature>/): the token here
+        // is the Backend's own, so a path like "../keys" or "/features" must
+        // never reach the management API or another feature.
+        const url = featureUrl(ep.url, feature, String(req.path || "/"));
+        const headers = {};
+        if (req.headers && typeof req.headers === "object") {
+          for (const [k, v] of Object.entries(req.headers).slice(0, 16)) if (/^(content-type|accept|x-[a-z0-9-]{1,40})$/i.test(k) && typeof v === "string" && v.length <= 1024) headers[k] = v;
+        }
         if (ep.token) headers.authorization = `Bearer ${ep.token}`;
         const init = { method: String(req.method || "GET").toUpperCase(), headers };
         if (req.body != null && init.method !== "GET" && init.method !== "HEAD") {

@@ -33,6 +33,7 @@ function adapterLines(caps = {}) {
     ...(caps.video ? { video: "video: live window capture and virtual camera output" } : {}),
     ...(caps.gpu ? { gpu: "gpu: anti-cheat-aware Vulkan/Metal/DXGI frame hook" } : {}),
     ...(caps.pty ? { pty: "pty: live terminal output rewrite and command triggers" } : {}),
+    ...(caps.self ? { self: "self: Morse's own pages, its bar, its menu and pages of its own" } : {}),
   };
   return Object.keys(what).map((k) => {
     const c = caps[k];
@@ -41,9 +42,29 @@ function adapterLines(caps = {}) {
   }).join("\n");
 }
 
+// The landmarks of Morse's own pages, for style parts. Kept in step with the
+// data-morse attributes in app/renderer/src (tests/agent/briefing.test.js checks).
+export const SELF_LANDMARKS = Object.freeze({
+  overlay: ["bar", "bar-header", "composer", "commands", "apps"],
+  window: ["window-header", "page-features", "added", "panel", "page-settings"],
+});
+
+// Changing Morse itself: its write path, and how each self part works.
+function selfGuide() {
+  const marks = (page) => SELF_LANDMARKS[page].map((m) => `\`[data-morse="${m}"]\``).join(", ");
+  return `- **style** \`{ kind:"self", surface:"style", page?:"overlay"|"window"|"all", css }\`: CSS on Morse's own pages. \`overlay\` is the bar Morse opens over apps (\`body[data-page="overlay"]\`; its card carries \`data-screen\`: pick, bar, working, question, preview, error, mods), \`window\` is the Morse window (\`body[data-page="settings"]\`). Change the look through the kit's variables first, set on \`:root\` (\`--background\`, \`--foreground\`, \`--card\`, \`--card-foreground\`, \`--primary\`, \`--primary-foreground\`, \`--muted\`, \`--muted-foreground\`, \`--accent\`, \`--border\`, \`--radius\`), then the landmarks: in the bar ${marks("overlay")}; in the window ${marks("window")}. Morse turns style off while it asks the person for an OK or a sign-in, and on its Keys and Account pages: those always look as shipped.
+- **panel** \`{ kind:"self", surface:"panel", key, title, html?, css?, js? }\`: a page of its own in the Morse window, under "Added to Morse". It runs in a sandboxed frame with the kit's variables set: no network and no reach into Morse's own page. \`js\` runs once \`html\` is in place, with a global \`morse\`: \`await morse.backend("<id>").get(path)\`, \`.post(path, json)\` or \`.call(path, { method, body, headers })\`, each resolving \`{ ok, status, body }\` (a JSON body already parsed). Only the Backend features of the same change answer it: add \`{ kind:"backend", feature:"<id>" }\` to the change.
+- **command** \`{ kind:"self", surface:"command", key, label, request }\`: a button in Morse's bar, over every app. Pressing it asks Morse for \`request\` in the app the bar is over, as if the person typed it: write it the way they would.
+- **tray** \`{ kind:"self", surface:"tray", key, label, request? | panel? }\`: an item in Morse's menu. It opens a panel of the same change (\`panel:"<key>"\`), or opens Morse over the app in front and asks for \`request\`.
+- **Also as for any app**: Backend features, a \`ui\` overlay over Morse's windows, and system hotkeys.
+- **Where it stops**: Morse's processes stay as shipped (they keep the person's keys and ask for every OK), so \`web_*\` and \`native_*\` don't reach Morse; self parts do. Every key in a change is unique within it.
+- **Check it**: \`screenshot\`, \`ui_tree\` and \`ui_act\` don't read or press Morse's own windows (they ask for the person's OK), so build from the landmarks above, then \`mod_preview\`: the bar the person is looking at is Morse, so a style change shows there at once, and they say what they see.`;
+}
+
 // Where the client part of a feature lives, for this kind of app.
 function clientGuide(target) {
   const kind = String(target.kind || "").toLowerCase();
+  if (kind === "morse") return selfGuide();
   const webOk = target.capabilities?.web?.ok !== false && /(electron|cef|browser|tauri|chrom|webview)/.test(kind);
   const web = `- **web part** \`{ kind:"web", css?, js? }\`. The JS is the body of a function that receives Morse's kit as its parameter \`morse\` (there is no global \`morse\` in the page); everything it creates through the kit is removed on revert. It calls your backend with \`morse.backend("<id>").get(path)\`, \`.post(path, json)\` or \`.call(path, init)\`, each resolving \`{ ok, status, contentType, body }\`: a JSON reply's \`body\` is already the parsed value (do not \`JSON.parse\` it), a text reply a string, anything else a \`Uint8Array\`; the request goes through Morse, so the page never holds a token and its CSP does not apply. It receives \`ctx.push\` events by long-polling \`get("/_morse/events?since=<next>&wait=25000")\`, as \`.reference/send-later/client.js\` does. The kit: \`morse.el(tag, props, ...children)\`, \`css(text)\`, \`cssDeep(text)\`, \`on(target, type, fn)\`, \`watch(selector, fn)\` (each matching element, now and later), \`observe(target, fn, init)\`, \`setTimeout\`, \`setInterval\`, \`raf\`, \`$\`, \`$$\`, \`$deep\`, \`$$deep\`, \`cleanup(fn)\` and \`backend(id)\`. Only what goes through the kit is undone on revert: a plain \`addEventListener\`, \`MutationObserver\`, timer or element you add yourself keeps running after Undo unless you register its removal with \`morse.cleanup(fn)\`. Find the view with \`web_inspect\` and where its data comes from with \`web_modules\`, then feed that. To let the kept feature act on the program's other tabs (list them, reopen saved ones), declare \`program:["tabs.list","tabs.open","tabs.close","tabs.focus"]\` on the web part and use \`morse.program.tabs\`; read ${skillRef("morse-program")}.`;
   const native = `- **native part** \`{ kind:"native", target, action }\`: read the native skill, ${skillRef("morse-native")}, first and follow its recipe one step at a time: find the function (\`native_find_function\` by a string or name), read it (\`native_function_code\`), target it (\`native_resolve\`), observe it with a one-line hook, trigger it yourself (\`ui_act\`) and confirm with \`native_events\` (\`hits\`), then read values through the app's own functions (\`morse.call\`), add \`morse.backend("<id>")\` (backend skill §8) and preview. Keep injected code small: a wrong native call crashes the app.`;
@@ -89,7 +110,11 @@ You work within Morse, not on your own. Deliver what the person asked, end to en
 - **Morse's tools**: the app (\`target_info\`, \`dossier\`), the adapters (\`web_inspect\`, \`web_modules\`, \`web_eval\`, \`native_inspect\`, \`native_hook\`, \`native_find_function\`, \`native_function_code\`, \`native_resolve\`, \`native_call\`, \`native_events\`, \`ui_tree\`, \`ui_act\`, \`os_act\`, \`screenshot\`), the Morse Backend (\`backend_deploy_feature\`, \`backend_call\`, \`backend_logs\`), the change (\`mod_preview\`, \`mod_revert\`, \`mod_save\`), and the person (\`plan\`, \`report\`, \`ask_user\`).
 - **Host & file tools**: \`host_run\`, \`host_read\`, \`host_write\` run commands and read or write files outside your workspace, each after the person OKs the exact command or file (so ask only for what you need, and say why in your progress line first); \`workspace_list\`, \`workspace_read\`, \`workspace_write\` keep feature folders and notes inside your session workspace.
 
-## This app
+${target.kind === "morse" ? `## This app is Morse itself
+
+The person picked Morse, the app you work inside, to change it: its look, its bar, its menu, pages of its own, features of its own. Build it like any feature (a Backend feature when it needs a server or storage), with the client parts made of self parts (step 4). Its saved changes come back each time Morse starts, and the person can switch all of them off from Morse's menu ("Changes to Morse").
+
+` : ""}## This app
 
 - Name: ${inline("app name", target.name || "unknown", 120)}
 - Kind: ${target.kind || "unknown"} · ${target.format || "?"} · ${target.platform || "?"}/${target.arch || "?"} · version ${inline("app version", target.version, 60)}

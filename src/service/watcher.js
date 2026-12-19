@@ -21,7 +21,12 @@ import { adapterForPart } from "../mods/schema.js";
 import { partsForTarget } from "../mods/match.js";
 import { amendOverlayPart } from "../adapters/ui/overlay.js";
 
-export function createWatcher({ comp, attachments, emit = () => {}, log = () => {}, interval = 4000, crashWindowMs = 20_000, retryMs = 60_000, platform = process.platform } = {}) {
+// Morse itself (selfTarget(), src/targets/self.js) is reconciled every pass,
+// like the system target: it always runs. Its saved changes are on only while
+// selfOn() says so (the "Changes to Morse" switch in Morse's menu), so a change
+// that spoiled Morse's own pages can always be turned off from the menu, which
+// no page draws.
+export function createWatcher({ comp, attachments, emit = () => {}, log = () => {}, interval = 4000, crashWindowMs = 20_000, retryMs = 60_000, platform = process.platform, selfTarget = null, selfOn = async () => true } = {}) {
   const tracked = new Map();   // "<targetId>:<instance pid>" -> { target, sessions: {name: Promise<lease>}, applied: Map<modId, { tx, sessions, key, at }>, unreachable }
   let timer = null;
   let modsCache = null;
@@ -46,7 +51,10 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
 
   async function wantedMods() {
     modsCache ??= await comp.mods.list().catch((e) => { log("watcher: mods", e?.message || e); return []; });
-    return modsCache.filter((m) => comp.mods.isSafeToApply(m));
+    const safe = modsCache.filter((m) => comp.mods.isSafeToApply(m));
+    const self = selfTarget?.();
+    if (!self || (await Promise.resolve(selfOn()).catch(() => true)) !== false) return safe;
+    return safe.filter((m) => !comp.mods.matches(m, self));
   }
 
   // An app the person started the usual way, with no way in for an adapter
@@ -219,8 +227,15 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     // Trust the listing; ask the OS directly only when the listing came back empty (it failed).
     const gone = (pid) => (procs.length ? !live.has(pid) : !alive(pid));
     for (const entry of [...tracked.values()]) {
-      if (entry.target.kind === "system") continue;
+      if (entry.target.kind === "system" || entry.target.kind === "morse") continue;
       if (gone(entry.target.pid)) await exited(entry);
+    }
+
+    // Morse's own changes: its look, its pages, its bar and menu (src/adapters/self).
+    const self = selfTarget?.();
+    if (self) {
+      const selfMods = wanted.filter((m) => comp.mods.matches(m, self));
+      if (selfMods.length || tracked.get(keyOf(self))) await reconcile(self, selfMods, { recheck: true });
     }
 
     // Reconcile system-scoped mods (global hotkeys, OS scripting, audio/MIDI
@@ -265,6 +280,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     // Every pid some tracked instance already covers.
     const covered = new Set([...tracked.values()].flatMap((e) => e.target.pids || [e.target.pid]));
     for (const app of lastTargets) {
+      if (app.kind === "morse") continue; // reconciled above
       const mine = wanted.filter((m) => comp.mods.matches(m, app));
       const known = [...tracked.values()].filter((e) => e.target.id === app.id);
       if (!mine.length && !known.length) continue;
