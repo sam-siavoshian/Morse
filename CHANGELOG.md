@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse works on Electron apps that turn off its debugging port.** Some
+  apps (OpenCode, for one) take the port away themselves unless they're a
+  beta, so reopening them with one did nothing and Morse said it couldn't
+  connect. Now Morse notices, and offers to open a copy of the app that keeps
+  the port. The app on your computer isn't changed; macOS may ask once
+  whether the copy can use the app's saved passwords.
+
 - **Morse is in the Dock.** On a Mac, Morse now has a Dock icon and shows in
   Cmd-Tab like any app. Clicking it, or opening Morse from Applications, opens
   the Morse window, where **Pick an app** brings up the overlay to change an
