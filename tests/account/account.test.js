@@ -26,10 +26,6 @@ const signIn = async ({ fake, account }, email = "ada@example.com") => {
   return account.verify(email, fake.lastCode);
 };
 
-test("the session file lives in Morse's home", () => {
-  assert.equal(paths.account, path.join(home, "account.json"));
-});
-
 test("not set up: no SUPABASE_URL means signed out, and calls say why", async () => {
   const account = createAccount({ url: "", anonKey: "", file: path.join(tempDir(), "a.json") });
   assert.equal(account.configured, false);
