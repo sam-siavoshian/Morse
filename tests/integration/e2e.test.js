@@ -53,15 +53,18 @@ const skip = CHROME ? false : "no Chromium binary (install playwright's chromium
 const PAGE = `<!doctype html><title>Shop</title>
 <body><h1 id="title">A shop</h1><div id="ad" style="display:block">BUY NOW</div><p id="text">Real content.</p></body>`;
 
+// served(): how many times the page has been sent (to know the browser is up and showing it).
 async function pageServer(t) {
-  const srv = http.createServer((_q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end(PAGE); });
+  let served = 0;
+  const srv = http.createServer((_q, s) => { s.writeHead(200, { "content-type": "text/html" }); s.end(PAGE, () => served++); });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   t.after(() => srv.close());
-  return `http://127.0.0.1:${srv.address().port}/`;
+  return { url: `http://127.0.0.1:${srv.address().port}/`, served: () => served };
 }
 
-// Start Chromium as a person would; Morse is not involved.
-async function startChromium(url, { debugPort = true } = {}) {
+// Start Chromium as a person would; Morse is not involved. Returns once it is
+// up: its DevToolsActivePort is written, or (no port) it has loaded the page.
+async function startChromium({ url, served }, { debugPort = true } = {}) {
   const profile = tempDir("morse-e2e-chrome-");
   const args = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", `--user-data-dir=${profile}`,
     // Linux: as root, and on hosts that restrict unprivileged user namespaces
@@ -77,7 +80,7 @@ async function startChromium(url, { debugPort = true } = {}) {
   const child = spawn(CHROME, args, { stdio: "ignore", detached: false });
   child.on("error", () => {});
   if (debugPort) await waitUntil(() => existsSync(path.join(profile, "DevToolsActivePort")), 15000, "Chromium up");
-  else await new Promise((r) => setTimeout(r, 1500));
+  else await waitUntil(() => served() > 0, 15000, "Chromium showing the page");
   return { child, profile };
 }
 
@@ -197,8 +200,8 @@ async function startService(t) {
 }
 
 test("a running Chromium page: preview, undo, keep, survive close and reload, toggle, cancel, shut down clean", { skip, timeout: 120_000 }, async (t) => {
-  const url = await pageServer(t);
-  const { child, profile } = await startChromium(url);
+  const page = await pageServer(t);
+  const { child, profile } = await startChromium(page);
   t.after(() => child.kill("SIGKILL"));
   await waitUntil(async () => (await seen(profile))?.ad === "block", 30000, "page loaded").catch((e) => { throw new Error(`${e.message} (${lastLook})`); });
   const { service, client, sdk, gate, logs } = await startService(t);
@@ -270,8 +273,7 @@ test("a running Chromium page: preview, undo, keep, survive close and reload, to
 });
 
 test("an app started without a debugging port: Morse asks, reopens it once, and changes it", { skip, timeout: 120_000 }, async (t) => {
-  const url = await pageServer(t);
-  const { child } = await startChromium(url, { debugPort: false });
+  const { child } = await startChromium(await pageServer(t), { debugPort: false });
   t.after(() => child.kill("SIGKILL"));
   const { client, logs } = await startService(t);
   const opened = await client.call("session.open", { pid: child.pid });
