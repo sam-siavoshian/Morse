@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { refusal, rewrite, safeName, senderLabel } from "../../infra/aws/mail/rewrite.mjs";
+import { refusal, rewrite, safeName, senderLabel, verified } from "../../infra/aws/mail/rewrite.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const FROM = "support@trymorse.xyz";
@@ -79,13 +79,30 @@ test("mail with bare LF line ends, no From, or no body is still forwarded sensib
   assert.match(rewrite("Subject: only headers", { from: FROM }).toString(), /Subject: only headers\r\n\r\n$/);
 });
 
-test("spam, viruses and mail its own domain says to reject aren't forwarded", () => {
-  assert.equal(refusal({ spamVerdict: { status: "PASS" }, virusVerdict: { status: "PASS" } }), null);
-  assert.equal(refusal({ virusVerdict: { status: "FAIL" } }), "virus");
-  assert.equal(refusal({ spamVerdict: { status: "FAIL" } }), "spam");
-  assert.equal(refusal({ dmarcVerdict: { status: "FAIL" }, dmarcPolicy: "REJECT" }), "dmarc reject");
-  assert.equal(refusal({ dmarcVerdict: { status: "FAIL" }, dmarcPolicy: "NONE" }), null, "a domain with no reject policy still gets through");
-  assert.equal(refusal(), null);
+test("spam, mail the virus scan didn't pass, and mail its own domain says to reject aren't forwarded", () => {
+  const clean = { virusVerdict: { status: "PASS" } };
+  assert.equal(refusal({ ...clean, spamVerdict: { status: "PASS" } }), null);
+  for (const status of ["FAIL", "GRAY", "PROCESSING_FAILED", undefined]) {
+    assert.equal(refusal({ virusVerdict: { status } }), "virus scan didn't pass", `virus ${status} fails closed`);
+  }
+  assert.equal(refusal(), "virus scan didn't pass", "no scan at all isn't forwarded");
+  assert.equal(refusal({ ...clean, spamVerdict: { status: "FAIL" } }), "spam");
+  assert.equal(refusal({ ...clean, dmarcVerdict: { status: "FAIL" }, dmarcPolicy: "REJECT" }), "dmarc reject");
+  assert.equal(refusal({ ...clean, dmarcVerdict: { status: "FAIL" }, dmarcPolicy: "NONE" }), null, "a domain with no reject policy still gets through");
+});
+
+test("a sender whose address couldn't be checked is marked, and the checks stay readable", () => {
+  assert.equal(verified({ spfVerdict: { status: "PASS" }, dmarcVerdict: { status: "PASS" } }), true);
+  assert.equal(verified({ dkimVerdict: { status: "PASS" } }), true);
+  assert.equal(verified({ spfVerdict: { status: "FAIL" }, dkimVerdict: { status: "GRAY" } }), false);
+  assert.equal(verified({ spfVerdict: { status: "PASS" }, dmarcVerdict: { status: "FAIL" } }), false, "DMARC failing beats an SPF pass");
+  assert.equal(verified(), false);
+  const msg = "Authentication-Results: amazonses.com;\r\n spf=fail smtp.mailfrom=ceo@bank.com\r\nFrom: CEO <ceo@bank.com>\r\n\r\npay now";
+  const { head } = split(rewrite(msg, { from: FROM, unverified: true }));
+  assert.match(head, /^From: "\[unverified\] CEO via Morse" <support@trymorse\.xyz>/);
+  assert.match(head, /\r\nX-Original-Authentication-Results: amazonses\.com;\r\n spf=fail/);
+  assert.doesNotMatch(head, /^Authentication-Results:/im, "the forwarded copy doesn't claim the old results");
+  assert.match(split(rewrite(msg, { from: FROM })).head, /^From: "CEO via Morse"/);
 });
 
 test("the mail stack forwards only to the owner, only mail SES got for Morse, and keeps the address out of the repo", () => {
@@ -94,6 +111,7 @@ test("the mail stack forwards only to the owner, only mail SES got for Morse, an
   const deploy = readFileSync(path.join(ROOT, "infra/aws/deploy.sh"), "utf8");
   assert.match(yaml, /ForwardTo:\n\s+Type: String\n\s+NoEcho: true/);
   assert.match(fwd, /Destination: \{ ToAddresses: \[FORWARD_TO\] \}/, "only ever to FORWARD_TO");
+  assert.match(fwd, /unverified: !verified\(receipt\)/, "the handler marks unchecked senders");
   assert.match(yaml, /Action: ses:SendRawEmail\n\s+Resource: !Sub "arn:aws:ses:\$\{AWS::Region\}:\$\{AWS::AccountId\}:identity\/\$\{Domain\}"/, "can send only as Morse's domain");
   assert.match(yaml, /Principal: ses\.amazonaws\.com\n\s+SourceAccount: !Ref AWS::AccountId/, "only this account's SES may call it");
   assert.match(yaml, /BlockPublicPolicy: true/);

@@ -4,7 +4,7 @@
 
 // Headers that belong to the original delivery and would make the forwarded
 // copy fail checks or look like it came from the sender.
-const DROP = new Set(["return-path", "sender", "message-id", "dkim-signature", "domainkey-signature", "x-ses-dkim-signature", "x-ses-receipt", "received-spf", "authentication-results", "arc-seal", "arc-message-signature", "arc-authentication-results"]);
+const DROP = new Set(["return-path", "sender", "message-id", "dkim-signature", "domainkey-signature", "x-ses-dkim-signature", "x-ses-receipt", "received-spf", "arc-seal", "arc-message-signature", "arc-authentication-results"]);
 
 /** The header block as a list of { name, line } (a folded header is one entry). */
 function headersOf(block) {
@@ -15,6 +15,10 @@ function headersOf(block) {
   }
   return out;
 }
+
+// Kept under another name: what the receiving server found about the sender,
+// for the owner to read, without the forwarded copy claiming those results.
+const RENAME = new Map([["authentication-results", "X-Original-Authentication-Results"]]);
 
 const valueOf = (h) => h.line.slice(h.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim();
 
@@ -35,9 +39,10 @@ export function senderLabel(from) {
 /**
  * Rewrite one raw message (a Buffer or string, RFC 5322) for forwarding.
  * Returns a Buffer: the same body, with From, Reply-To and the delivery
- * headers changed as the comment at the top says.
+ * headers changed as the comment at the top says. unverified: the sender's
+ * address couldn't be checked (verified() below), so the name says so.
  */
-export function rewrite(raw, { from, label = "Morse" }) {
+export function rewrite(raw, { from, label = "Morse", unverified = false }) {
   const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), "utf8");
   // The header block ends at the first blank line; the body is passed on as bytes.
   const text = buf.toString("latin1");
@@ -52,19 +57,32 @@ export function rewrite(raw, { from, label = "Morse" }) {
   const original = fromH ? valueOf(fromH) : "";
   const kept = headers.filter((h) => !DROP.has(h.name) && h.name !== "from" && h.name !== "reply-to");
 
-  const who = senderLabel(original) || "Someone";
+  const who = (unverified ? "[unverified] " : "") + (senderLabel(original) || "Someone");
   const lines = [`From: "${who} via ${safeName(label)}" <${from}>`];
   // Replies go to whoever the sender asked for, or to the sender.
   const replyTo = replyH ? valueOf(replyH) : original;
   if (replyTo && !/[\r\n]/.test(replyTo)) lines.push(`Reply-To: ${replyTo}`);
-  for (const h of kept) lines.push(h.line.replace(/\r?\n/g, "\r\n"));
+  for (const h of kept) {
+    const line = RENAME.has(h.name) ? RENAME.get(h.name) + h.line.slice(h.line.indexOf(":")) : h.line;
+    lines.push(line.replace(/\r?\n/g, "\r\n"));
+  }
   return Buffer.concat([Buffer.from(lines.join("\r\n") + "\r\n\r\n", "latin1"), body]);
 }
 
-/** Why a received message isn't forwarded, or null to forward it. */
+/**
+ * Why a received message isn't forwarded, or null to forward it. Fails
+ * closed on viruses: a scan that didn't run or didn't pass isn't forwarded.
+ * Nothing is lost: the raw message stays in the bucket for 90 days.
+ */
 export function refusal(receipt = {}) {
-  if (receipt.virusVerdict?.status === "FAIL") return "virus";
+  if (receipt.virusVerdict?.status !== "PASS") return "virus scan didn't pass";
   if (receipt.spamVerdict?.status === "FAIL") return "spam";
   if (receipt.dmarcVerdict?.status === "FAIL" && String(receipt.dmarcPolicy || "").toLowerCase() === "reject") return "dmarc reject";
   return null;
+}
+
+/** The sender's address was checked: SPF or DKIM passed, and DMARC didn't fail. */
+export function verified(receipt = {}) {
+  const pass = (v) => v?.status === "PASS";
+  return (pass(receipt.spfVerdict) || pass(receipt.dkimVerdict)) && receipt.dmarcVerdict?.status !== "FAIL";
 }
