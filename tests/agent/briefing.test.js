@@ -39,7 +39,7 @@ test("walks through building, deploying, wiring and verifying all three pieces",
     assert.ok(b.includes(s), `missing ${s}`);
   }
   // The steps come in build order.
-  const order = ["**Understand.**", "**Design the three pieces**", "**Build the backend first.**", "**Build the client part**", "**Preview all of it together**", "**Verify every piece", "**Finish.**"].map((s) => b.indexOf(s));
+  const order = ["**Understand.**", "**Design the three pieces**", "**Build the backend first.**", "**Build the client part**", "**Check, then preview all of it together.**", "**Verify every piece", "**Finish.**"].map((s) => b.indexOf(s));
   assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), `steps out of order: ${order}`);
   // No contradiction: the person keeps the preview; mod_save only on request.
   assert.match(b, /Call `mod_save` only if they asked you to save/);

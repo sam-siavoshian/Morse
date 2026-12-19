@@ -5,9 +5,10 @@
 
 /// Channels the shell may send to a page (window.morse.on).
 pub const FROM_MAIN: &[&str] = &[
-    "morse:open", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
+    "morse:open", "morse:session", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
     "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state",
-    "update:state", "keys:changed", "morse:self", "morse:run",
+    "update:state", "keys:changed", "morse:accessibility", "perms:state",
+    "morse:self", "morse:run",
 ];
 
 /// Channels a page may send to the shell (window.morse.send).
@@ -16,7 +17,8 @@ pub const TO_MAIN: &[&str] = &[
     "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size", "morse:drag",
     "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set",
     "parts:focus", "parts:bridge", "account:action", "update:restart", "update:check", "keys:list", "keys:set", "keys:remove",
-    "morse:apps", "morse:switch", "self:bridge",
+    "morse:apps", "morse:switch", "morse:accessibility", "perms:allow", "morse:pick",
+    "self:bridge",
 ];
 
 /// Channels a page may invoke and await an answer on (window.morse.invoke).

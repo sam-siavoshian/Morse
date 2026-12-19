@@ -2,10 +2,9 @@
 //
 // Reads raw GPU compositor pixels (via ScreenCaptureKit SCStream, Windows DXGI
 // Desktop Duplication / WGC, or Linux PipeWire) and reconstructs structured text,
-// pixel regions, diff events, and clickable UI coordinates for any app on screen.
+// and clickable UI coordinates for any app on screen.
 
 import { ocrImageFile, ocrWindow, parseTesseractTsv } from "./ocr.js";
-import { readRegionStats, regionDiffRatio, colorMatches, PixelRegionWatcher } from "./diff.js";
 import { reconstructVisualTree } from "./reconstruct.js";
 
 export async function perceiveImage(imagePath, { axTree = null, platform = process.platform, run, helperBin } = {}) {
@@ -34,10 +33,6 @@ export {
   ocrImageFile,
   ocrWindow,
   parseTesseractTsv,
-  readRegionStats,
-  regionDiffRatio,
-  colorMatches,
-  PixelRegionWatcher,
   reconstructVisualTree,
 };
 
@@ -46,9 +41,5 @@ export default {
   perceiveWindow,
   ocrImageFile,
   ocrWindow,
-  readRegionStats,
-  regionDiffRatio,
-  colorMatches,
-  PixelRegionWatcher,
   reconstructVisualTree,
 };

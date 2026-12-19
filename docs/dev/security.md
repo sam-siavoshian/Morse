@@ -96,6 +96,38 @@ confined to `~/.morse/work/<session>/`.
 | Read or write outside the workspace with `..` | `inWorkspace` resolves the path and refuses it |
 | …through a symbolic link in the workspace | `inWorkspace` resolves the deepest existing part to its real place; links to nowhere are refused too |
 | Give the model more tools | The model gets Morse's tool list (`instructions.js` modelTools); the tool loop answers any other name with "Unknown tool" and runs nothing |
+| Hang the service with a search pattern that backtracks for ever | `workspace_search` runs the pattern in a worker thread that is stopped after 5 s (`src/agent/workspace-search.js`) |
+| Hang or fill memory with a migration during `code_check` | Migrations are tried in a child Node of their own, on an in-memory database capped at 64 MB, with SQLite's heap capped and the child killed after 10 s; no file is ever opened, ATTACH and VACUUM INTO are refused (`src/agent/code-check.js`) |
+| Run code by asking Morse to "check" it | `code_check` and the pre-flight checks only compile: `new vm.Script` never runs what it compiles, and modules go through `node --check` on a temporary copy, with no environment |
+
+## Autopilot (the `autonomy` setting)
+
+`autonomy` in `~/.morse/settings.json` is `"auto"` by default: every card the
+agent would have shown (a `host_run` command, a file outside the workspace, a
+feature's hosts, commands, folders and packages, another app, the whole
+computer, a relaunch, a window, the clipboard) is answered yes at once by the
+session (`src/service/sessions.js` `askPermission`, `askFeature`), and
+`ask_user` gets an answer that tells the model to decide. `"ask"` brings the
+cards back exactly as before.
+
+What stays true with no one watching:
+
+| Try | What stops it |
+|---|---|
+| Read or write keys, sign-ins, Morse's own folder | `isSensitive` runs before any card is reached, in every mode (`backend/src/sensitive.js`) |
+| Plant a program that runs later (shell startup files, LaunchAgents and LaunchDaemons, autostart, systemd user units, cron, the Windows Startup folder, git hooks and `.git/config`, `~/.gitconfig`) | `isAutorun` refuses `host_write`, an os part's file write and a feature's `fs.write`, in every mode, before any card |
+| Take Morse's keys or tokens into a command | `host_run` gets the service's environment with every name that looks like a key, token, secret, password, cookie or session removed, and can add only a short list of locale and output settings |
+| Hide what ran | Each allowed action is a progress line in the bar and a JSON line in `~/.morse/logs/autopilot.log` (0600, rotated at 5 MB) |
+| Overwrite a file by mistake | `host_write` copies an existing file to `~/.morse/backups/` (0700, files 0600) before writing it, and writes nothing if the copy fails. The folder outlives the session; copies older than 30 days go, then the oldest past 512 MB or 2000 files |
+| Use a secret the person never gave | A feature's secret with no saved value is never invented or asked for on autopilot; the deploy fails with a message the model passes on |
+
+What autopilot can't stop, by design: `host_run` runs any shell command the
+model writes, as the person. A page that talks the model into a command
+(prompt injection) can run it. The fences around app data
+(below) and the model's instructions are the defence there; the floors above
+keep it away from keys and from planting anything that outlives the session.
+Turn autopilot off (`"autonomy": "ask"`) wherever that matters more than not
+being asked.
 
 ## Text and pages read from apps (prompt injection)
 

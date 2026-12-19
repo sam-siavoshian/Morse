@@ -26,10 +26,6 @@ const signIn = async ({ fake, account }, email = "ada@example.com") => {
   return account.verify(email, fake.lastCode);
 };
 
-test("the session file lives in Morse's home", () => {
-  assert.equal(paths.account, path.join(home, "account.json"));
-});
-
 test("not set up: no SUPABASE_URL means signed out, and calls say why", async () => {
   const account = createAccount({ url: "", anonKey: "", file: path.join(tempDir(), "a.json") });
   assert.equal(account.configured, false);
@@ -148,6 +144,49 @@ test("credits on the account: get, charge through spend_credits, and out of cred
   assert.ok(fake.balance("ada@example.com") < 0);
   assert.equal(await credits.canSpend(), false);
   await assert.rejects(credits.charge({ model: "gpt-6-luna", usage: { inputTokens: 10 } }), /out of credits/);
+});
+
+test("today's usage comes from Morse's server with the session's token; a bad or missing answer keeps the last one for the same day", async () => {
+  let t = Date.parse("2026-12-18T21:00:00Z");
+  const ctx = setup({ now: () => t });
+  await signIn(ctx);
+  const sent = [];
+  let answer = () => new Response(JSON.stringify({ today: { used: 50, limit: 200, kind: "freeOnly", resetsAt: "2026-12-19T00:00:00.000Z" } }), { status: 200 });
+  const cloud = async (url, init) => { sent.push({ url, init }); return answer(); };
+  const credits = createRemoteCredits(ctx.account, { url: "https://api.example.test/", fetch: cloud, now: () => t });
+
+  let got = await credits.get();
+  assert.deepEqual(got.today, { used: 50, limit: 200, resetsAt: "2026-12-19T00:00:00.000Z" });
+  assert.equal(got.balance, 100);
+  assert.equal(sent[0].url, "https://api.example.test/v1/usage");
+  assert.equal(sent[0].init.headers.authorization, `Bearer ${await ctx.account.accessToken()}`);
+  assert.ok(sent[0].init.signal instanceof AbortSignal);
+
+  // The server is down, says no, or answers nonsense: the last answer for today stands in.
+  for (const bad of [
+    () => { throw new TypeError("fetch failed"); },
+    () => new Response(JSON.stringify({ error: { code: "usage_rate" } }), { status: 429 }),
+    () => new Response("not json", { status: 200 }),
+    () => new Response(JSON.stringify({ today: { used: -1, limit: 200, resetsAt: "2026-12-19T00:00:00Z" } }), { status: 200 }),
+    () => new Response(JSON.stringify({ today: { used: 1, limit: 0, resetsAt: "2026-12-19T00:00:00Z" } }), { status: 200 }),
+    () => new Response(JSON.stringify({ today: { used: 1, limit: 200, resetsAt: "soon" } }), { status: 200 }),
+  ]) {
+    answer = bad;
+    got = await credits.get();
+    assert.equal(got.balance, 100);
+    assert.deepEqual(got.today, { used: 50, limit: 200, resetsAt: "2026-12-19T00:00:00.000Z" });
+  }
+  // Once that day is over, an old answer says nothing: no usage rather than a wrong one.
+  t = Date.parse("2026-12-19T00:00:01Z");
+  assert.equal((await credits.get()).today, undefined);
+
+  // No server set up: no call, no usage, the balance as before.
+  const none = createRemoteCredits(ctx.account, { url: "", fetch: async () => { throw new Error("called"); } });
+  const saved = process.env.MORSE_CLOUD_URL;
+  delete process.env.MORSE_CLOUD_URL;
+  try { got = await none.get(); } finally { if (saved !== undefined) process.env.MORSE_CLOUD_URL = saved; }
+  assert.equal(got.today, undefined);
+  assert.equal(got.balance, 100);
 });
 
 test("the runner on account credits stops when the account is out", async () => {

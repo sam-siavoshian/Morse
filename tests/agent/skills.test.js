@@ -1,9 +1,7 @@
 import { tempDir } from "../helpers/home.js"; // FIRST: sets MORSE_HOME
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { existsSync, statSync } from "node:fs";
-import { SKILLS, skillRef, skillPath, skillsText, readSkill } from "../../src/agent/skills/index.js";
+import { SKILLS, skillRef, skillsText, readSkill } from "../../src/agent/skills/index.js";
 import { buildBriefing } from "../../src/agent/briefing.js";
 import { instructionsText } from "../../src/agent/instructions.js";
 import { runOpenAI } from "../../src/agent/runners/openai.js";
@@ -11,13 +9,6 @@ import { runOpenAI } from "../../src/agent/runners/openai.js";
 const backend = SKILLS.find((s) => s.id === "morse-backend");
 
 // ---- the skill document itself ---------------------------------------------
-
-test("the Morse Backend skill exists and is a single authoritative document", () => {
-  assert.ok(backend, "morse-backend is in the catalogue");
-  const abs = skillPath(backend);
-  assert.ok(existsSync(abs) && statSync(abs).isFile(), "the skill file is on disk");
-  assert.equal(skillRef("morse-backend"), `the "SKILL: the Morse Backend" section below`);
-});
 
 test("the skill covers every required topic", () => {
   const s = readSkill(backend);

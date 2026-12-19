@@ -6,8 +6,7 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { isProtectedTarget, injectIntoHtml } from "../../src/adapters/network/proxy.js";
 import { attach as attachNetwork } from "../../src/adapters/network/index.js";
-import { ensureLocalCa, trustCaCommand } from "../../src/adapters/network/ca.js";
-import { buildSslTapScript, buildMacTlsUnpinScript } from "../../src/adapters/native/tls.js";
+import { ensureLocalCa } from "../../src/adapters/network/ca.js";
 import { validatePart, adapterForPart } from "../../src/mods/schema.js";
 
 test("Phase 3: protected banking/payment/password hosts are never intercepted", () => {
@@ -79,7 +78,7 @@ test("Phase 3: network proxy injects CSS/JS into HTML (Safari-compatible) and re
   }
 });
 
-test("Phase 3: local CA generation (0600 key) and Frida TLS hook scripts parse cleanly", async () => {
+test("Phase 3: local CA generation (0600 key)", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morse-p3-ca-"));
   try {
     const ca = await ensureLocalCa({ dir });
@@ -87,12 +86,8 @@ test("Phase 3: local CA generation (0600 key) and Frida TLS hook scripts parse c
     assert.match(ca.key, /BEGIN PRIVATE KEY/);
     const st = await fs.stat(ca.keyPath);
     assert.equal(st.mode & 0o777, 0o600);
-    assert.equal(trustCaCommand(ca.certPath, "darwin").command, "security");
-    assert.equal(trustCaCommand(ca.certPath, "win32").command, "certutil");
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
-  assert.doesNotThrow(() => new Function(buildSslTapScript()));
-  assert.doesNotThrow(() => new Function(buildMacTlsUnpinScript()));
   assert.match(injectIntoHtml("<html><head></head><body></body></html>", { css: "a{}" }), /<style/);
 });

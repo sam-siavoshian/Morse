@@ -1,7 +1,8 @@
 // Service settings, persisted at ~/.morse/settings.json (0600): the hotkey, the
 // model (the overlay's model menu), where the Morse Backend runs, voice transcription, start
-// at login, whether Morse shares usage and crash reports (src/telemetry), and
-// the Morse window's reduce motion and first-run welcome, and whether the
+// at login, whether Morse shares usage and crash reports (src/telemetry), the
+// Morse window's reduce motion and first-run welcome, whether the agent
+// works on autopilot (src/service/sessions.js autopilot), and whether the
 // changes the person made to Morse itself are on. Reads tolerate a
 // missing or corrupt file; writes are validated and atomic.
 
@@ -19,6 +20,7 @@ export const DEFAULTS = {
   telemetry: true,         // "Share usage and crash reports": on by default; off sends nothing
   reduceMotion: false,     // the Settings window's "Reduce motion"
   loginSet: false,         // the Morse window's first-run welcome is done
+  autonomy: "auto",        // "auto": Morse's agent acts without asking (autopilot); "ask": a card for each command, file and permission
   selfChanges: true,       // "Changes to Morse" in Morse's menu: off puts Morse back as shipped
 };
 
@@ -43,6 +45,7 @@ const RULES = {
   telemetry: (v) => typeof v === "boolean",
   reduceMotion: (v) => typeof v === "boolean",
   loginSet: (v) => typeof v === "boolean",
+  autonomy: (v) => v === "auto" || v === "ask",
   selfChanges: (v) => typeof v === "boolean",
 };
 

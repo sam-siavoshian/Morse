@@ -11,6 +11,7 @@ import { listen, endpoint, keyPathFor, connectAuthed } from "../../src/service/t
 import { createClient } from "../../src/service/client.js";
 import { createService } from "../../src/service/service.js";
 import { fakeComposition } from "./fakes.js";
+import { VERSION } from "../../src/service/version.js";
 
 const sockIn = () => path.join(tempDir("morse-auth-"), "s.sock");
 
@@ -40,7 +41,7 @@ test("a connection without the key gets no answer and is dropped", async (t) => 
   // The real client still works.
   const client = createClient({ socketPath: sock });
   t.after(() => client.close());
-  assert.equal((await client.call("status")).version, "2.1.0");
+  assert.equal((await client.call("status")).version, VERSION);
 });
 
 test("a client sends nothing to a server that can't prove it holds the key", async (t) => {

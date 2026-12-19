@@ -17,7 +17,7 @@
 // send nothing themselves: what they report comes here over IPC first. The
 // service sends the rest. Both follow the "Share usage and crash reports" setting.
 
-import { app, BrowserWindow, Tray, Menu, Notification, nativeImage, globalShortcut, ipcMain, clipboard, screen, shell, autoUpdater } from "./host/electron.js";
+import { app, BrowserWindow, Tray, Menu, Notification, nativeImage, globalShortcut, ipcMain, clipboard, screen, shell, autoUpdater, systemPreferences } from "./host/electron.js";
 import os from "node:os";
 import path from "node:path";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,6 +25,7 @@ import { performance } from "node:perf_hooks";
 import { createOverlayWindow, overlayBoundsFor, draggedBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, quietLaunch } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createAppIcon } from "./app-icon.js";
+import { createAccessibility } from "./accessibility.js";
 import { createClient, ping } from "../src/service/client.js";
 import { createSettings } from "../src/service/settings.js";
 import { createTelemetry, noopTelemetry } from "../src/telemetry/index.js";
@@ -53,6 +54,15 @@ const NO_SELF = Object.freeze({ on: true, styles: { overlay: "", window: "" }, p
 let selfView = NO_SELF;
 let settingsPending = null;  // a page to show once the Morse window is ready (a menu item's panel)
 
+let axAsk = null;            // { sessionId, id }: the overlay's Accessibility card that is waiting
+
+// macOS's Accessibility permission (./accessibility.js): the Morse window's
+// row and the overlay's card both show where it is.
+const accessibility = createAccessibility({
+  check: (ask) => systemPreferences.isTrustedAccessibilityClient(ask),
+  onChange: () => sendAccessibility(),
+});
+
 // Crash reports. The monitor sees an uncaught exception without changing what
 // Node does with it (the shell ends; the host starts it again). An unhandled
 // rejection is only warned about; it still is, after the report. A listener
@@ -68,11 +78,11 @@ process.on("unhandledRejection", (e) => {
 app.on("handler-error", (e) => telemetry.exception(e, { crash_kind: "uncaught_exception", process_type: "main" }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Opening Morse again (the Start menu, the dock, the AppImage) while it runs:
-// the overlay comes up to pick an app, or comes forward if it's open.
+// Opening Morse again (the Dock, Applications, the Start menu, the AppImage)
+// while it runs: the Morse window comes forward, like any app's.
 // The host keeps one Morse running and tells this one.
 app.on("second-instance", () => showMorse());
-app.on("activate", () => showMorse()); // macOS: the dock icon, or opening Morse.app again
+app.on("activate", () => showMorse()); // macOS: the Dock icon, or opening Morse.app again
 // Nothing but Morse's own pages, ever: a window loads only those (host/electron.js
 // pageFor), and the host refuses navigation, new windows and permission prompts.
 
@@ -119,6 +129,7 @@ async function reconnect() {
 
 function onNotification(method, params) {
   if (method === "session.event" && current && params.sessionId === current.sessionId) {
+    if (params.event?.type === "permission" && params.event.permission?.kind === "accessibility") return askAccessibility(current, params.event);
     const type = params.event?.type;
     current.state = type === "done" ? (params.event?.mod ? "preview" : "idle") : stateAfter(current.state, type);
     overlay?.webContents.send("session.event", { event: params.event });
@@ -184,6 +195,21 @@ async function runSelfItem(item) {
 // Is the Morse window the window in front? Then the shortcut opens Morse on Morse itself.
 const morseWindowInFront = () => !!(settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible() && settingsWin.isFocused());
 
+// The service needs macOS's Accessibility permission to use the app's buttons
+// and menus. Already on (allowed earlier, or in the Morse window): it carries
+// on, no card. Otherwise the overlay's card: Open Settings asks macOS (Morse
+// shows up in the list, and the list opens), and once the person turns it on
+// the request carries on by itself (morse:accessibility).
+async function askAccessibility(open, event) {
+  const answer = (grant) => quiet("session.answer", { sessionId: open.sessionId, id: event.id, grant });
+  if ((await accessibility.refresh()) === "on") return answer(true);
+  if (current !== open) return; // the overlay closed meanwhile, and its session with it
+  axAsk = { sessionId: open.sessionId, id: event.id };
+  current.state = "permission";
+  overlay?.webContents.send("session.event", { event });
+  sendAccessibility();
+}
+
 // One call on a connection of its own (the shell's may be closing, or not open yet).
 async function requestOnce(method, params) {
   const c = createClient();
@@ -205,8 +231,9 @@ async function toggleOverlay() {
   if (overlay && !overlay.isDestroyed()) await overlay.syncState().catch((e) => log("overlay", e?.message || e));
   const visible = !!(current && overlay && !overlay.isDestroyed() && overlay.isVisible());
   const focused = visible && overlay.isFocused();
-  // Only when it matters: which app the person is in now.
-  const frontPid = visible && !focused ? (await quiet("targets.frontmost"))?.pid : undefined;
+  // Only when it matters: which app the person is in now (the host knows at
+  // once; on Linux the service finds it).
+  const frontPid = visible && !focused ? ((await app.frontmost())?.pid ?? (await quiet("targets.frontmost"))?.pid) : undefined;
   const action = shortcutAction({ visible, focused, frontPid, session: current && { pid: current.target?.pid, busy: BUSY.has(current.state) } });
   if (action === "hide") return hideOverlay();
   if (action === "focus") { overlay.showInactive(); overlay.focus(); return; }
@@ -230,21 +257,19 @@ async function sendMods() {
   overlay?.webContents.send("morse:mods", { mods: mine });
 }
 
-// Morse itself was opened (not the shortcut over an app): there is no app in
-// front to work on (Morse is, or the Finder, the Start menu or the desktop),
-// so the overlay opens on the list of open apps. If it's open, it comes forward.
-async function showMorse() {
+// Morse itself was opened (the Dock, Applications, the Start menu; not the
+// shortcut over an app): the Morse window, as any app opens its own. Its
+// "Pick an app" button (morse:pick) and the shortcut bring up the overlay.
+function showMorse() {
   // Before startup is done, the start itself decides (quietLaunch); macOS sends
   // "activate" on a first launch too, a login one included.
   if (quitting || !started) return;
-  if (overlay && !overlay.isDestroyed()) await overlay.syncState().catch((e) => log("overlay", e?.message || e));
-  const visible = !!(overlay && !overlay.isDestroyed() && overlay.isVisible());
-  if (visible) { overlay.showInactive(); overlay.focus(); return; }
-  return openPicker();
+  openSettings();
 }
 
 async function openPicker() {
   log("overlay", "choose an app");
+  opening++; // an open still waiting on its session gives it back
   const win = ensureOverlay();
   if (current) await closeSession();
   await screen.update().catch((e) => log("screen", e?.message || e));
@@ -260,17 +285,61 @@ async function openPicker() {
 // own. Morse itself is one, listed as Morse (the service's self target).
 const ownPids = async () => new Set(await app.pids());
 
+// Each open of the overlay, counted: an open that finishes after the overlay
+// was closed, or opened again, gives its session back instead of drawing it.
+let opening = 0;
+// The settings the bar was last drawn with, so the next one can be drawn
+// before the service answers. Each app's name and icon as the service last
+// named them, by the program the host reports, so the early bar shows the
+// same ones (at most 64 apps).
+let lastSettings = null;
+const seenApps = new Map();
+const remember = (path, target) => {
+  if (!path || !target?.name) return;
+  seenApps.delete(path);
+  seenApps.set(path, { name: target.name, ...(target.icon ? { icon: target.icon } : {}) });
+  if (seenApps.size > 64) seenApps.delete(seenApps.keys().next().value);
+};
+
 async function openOverlay({ pid = null } = {}) {
   const t0 = performance.now();
+  const seq = ++opening;
   const win = ensureOverlay();
   if (current) await closeSession();
-  // Show at once on the display the person is working on; anchor to the app's
-  // window as soon as the service says where it is. Shown inactive so the app
-  // stays frontmost while the service reads which app that is.
+  // The app in front, from the host, read before the overlay shows (so it's
+  // the person's app, not Morse). With it the bar is drawn at once, and the
+  // session opens behind it while the person types: the service's own
+  // lookup (osascript, PowerShell) took from a quarter of a second to
+  // seconds. Linux has no such answer: there the service finds the app, and
+  // the bar waits for it, as before.
+  // Read before the overlay shows and takes the focus: the Morse window in
+  // front means the person wants to change Morse itself.
+  const morseInFront = !pid && morseWindowInFront();
+  const front = pid ? null : await app.frontmost();
+  if (seq !== opening) return;
+  // The shortcut pressed over Morse: with the Morse window in front, change
+  // Morse itself (the service opens Morse's own target for its pid). With none
+  // of its windows in front (it was just opened, or the bar was closed a
+  // moment ago), there is nothing in front to change, so pick an app; Morse is
+  // first on that list.
+  if (front && (await ownPids()).has(front.pid) && !morseInFront) return openPicker();
   await screen.update().catch((e) => log("screen", e?.message || e));
+  if (seq !== opening) return;
   win.setBounds(overlayBoundsFor({ screen }, null).bounds);
   setClickThrough(win, true);
   if (!win.isVisible()) win.showInactive();
+  const early = !!front;
+  if (early) {
+    const known = (front.path && seenApps.get(front.path)) || null;
+    win.focus(); // so the person can type straight away
+    win.webContents.send("morse:open", {
+      target: { name: known?.name || front.name || "", ...(known?.icon ? { icon: known.icon } : {}) },
+      capabilities: {},
+      settings: { ...(lastSettings || {}), ...(lastCredits ? { credits: lastCredits } : {}) },
+      sessionId: null,
+      pending: true,
+    });
+  }
   const tShown = performance.now();
   let settings = {};
   try {
@@ -279,7 +348,7 @@ async function openOverlay({ pid = null } = {}) {
     // up the bar.
     let opened = null;
     const got = await openSession({
-      call, quiet, lastCredits, pid,
+      call, quiet, lastCredits, pid: pid ?? front?.pid ?? null,
       onCredits: (credits) => {
         lastCredits = credits;
         if (opened && current?.sessionId === opened) win.webContents.send("morse:credits", { credits });
@@ -287,24 +356,33 @@ async function openOverlay({ pid = null } = {}) {
     });
     settings = got.settings;
     const open = got.open;
-    // The shortcut pressed over Morse with the Morse window in front: change
-    // Morse itself. Over Morse with none of its windows in front (it was just
-    // opened, or the bar was closed a moment ago), there is nothing in front
-    // to change, so pick an app; Morse is first on that list.
+    // Closed (Esc, the shortcut again) or opened again while the session came: give it back.
+    if (seq !== opening) { quiet("session.close", { sessionId: open.sessionId }); return; }
+    lastSettings = { ...settings };
+    delete lastSettings.credits;
+    // Over Morse (no answer from the host about the app in front: Linux): the
+    // Morse window in front changes Morse itself; otherwise pick an app.
     const overMorse = open.target?.kind === "morse" || (await ownPids()).has(open.target?.pid);
-    if (!pid && overMorse && !(open.target?.kind === "morse" && morseWindowInFront())) {
+    if (!pid && overMorse && !(open.target?.kind === "morse" && morseInFront)) {
       quiet("session.close", { sessionId: open.sessionId });
       return openPicker();
     }
     open.target = { ...open.target, icon: await appIcon(open.target) };
+    if (seq !== opening) { quiet("session.close", { sessionId: open.sessionId }); return; }
+    remember(front?.path, open.target);
     current = { sessionId: open.sessionId, target: open.target, state: "idle" };
     win.setBounds(overlayBoundsFor({ screen }, open.target.window?.bounds ? open.target.window : null).bounds);
-    win.focus(); // so the person can type straight away
-    win.webContents.send("morse:open", { target: open.target, capabilities: open.capabilities, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: open.sessionId });
+    const payload = { target: open.target, capabilities: open.capabilities, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: open.sessionId };
+    if (early) win.webContents.send("morse:session", payload);
+    else {
+      win.focus(); // so the person can type straight away
+      win.webContents.send("morse:open", payload);
+    }
     opened = open.sessionId;
     win.webContents.send("morse:mods", { mods: open.mods || [] });
-    log("shortcut→overlay", `${(tShown - t0).toFixed(1)}ms`, "· session open", `${(performance.now() - t0).toFixed(1)}ms`);
+    log("shortcut→overlay", `${(tShown - t0).toFixed(1)}ms`, early ? "(bar drawn)" : "", "· session open", `${(performance.now() - t0).toFixed(1)}ms`);
   } catch (e) {
+    if (seq !== opening) return;
     // Say why, in the overlay, rather than showing a bar that can't do anything.
     if (e?.settings) settings = e.settings;
     current = null;
@@ -320,10 +398,12 @@ const appIcon = createAppIcon({ getFileIcon: (file) => app.getFileIcon(file, { s
 async function closeSession() {
   const s = current;
   current = null;
+  if (axAsk) { axAsk = null; accessibility.stop(); }
   if (s) await quiet("session.close", { sessionId: s.sessionId });
 }
 
 function hideOverlay() {
+  opening++; // an open still waiting on its session gives it back
   closeSession();
   if (!overlay || overlay.isDestroyed()) return;
   overlay.webContents.send("morse:hide");
@@ -376,11 +456,25 @@ function wireIpc() {
   onOverlay("morse:cancel", () => { if (sid()) quiet("session.cancel", { sessionId: sid() }); });
   onOverlay("morse:answer", ({ id, answer, grant, secrets }) => {
     if (!sid()) return;
+    // Not now on the Accessibility card: stop waiting for the switch.
+    if (axAsk && id === axAsk.id) { axAsk = null; accessibility.stop(); }
     // A feature's secrets, typed in its permission prompt: names and values, bounded. They go to the service only.
     const typed = secrets && typeof secrets === "object" && !Array.isArray(secrets)
       ? Object.fromEntries(Object.entries(secrets).slice(0, 32).filter(([k, v]) => str(k, 128) && str(v, 8192)))
       : null;
     quiet("session.answer", { sessionId: sid(), ...(str(id, 200) && { id }), ...(typeof grant === "boolean" && { grant }), ...(answer != null && { answer: String(answer).slice(0, 2000) }), ...(typed && grant === true && { secrets: typed }) });
+  });
+  // Open Settings on the Accessibility card: once it's on, the request carries on.
+  onOverlay("morse:accessibility", async () => {
+    const ask = axAsk;
+    if (!ask || ask.sessionId !== sid()) return;
+    const first = accessibility.state !== "waiting"; // Open Settings again joins the same wait
+    const on = await accessibility.allow();
+    if (first) telemetry.capture("accessibility_asked", { from: "overlay", ok: on });
+    if (!on || axAsk !== ask || current?.sessionId !== ask.sessionId) return;
+    axAsk = null;
+    current.state = "working";
+    quiet("session.answer", { sessionId: ask.sessionId, id: ask.id, grant: true });
   });
   onOverlay("morse:keep", async ({ title }) => {
     if (!sid()) return;
@@ -456,7 +550,7 @@ function wireIpc() {
     quiet("settings.set", p);
   });
   onSettings("settings:ready", (e) => {
-    refreshSettings(); sendAccount(); sendUpdate(); sendSelf();
+    refreshSettings(); sendAccount(); sendUpdate(); sendSelf(); accessibility.refresh().then(sendAccessibility);
     if (settingsPending) { e.sender.send("settings:page", settingsPending); settingsPending = null; }
   });
   // A page a change to Morse added to the Morse window calls its own change's
@@ -467,9 +561,17 @@ function wireIpc() {
     const req = p?.req && typeof p.req === "object" && !Array.isArray(p.req) ? p.req : {};
     return call("self.bridge", { panel, req });
   });
+  // The Morse window's "Let Morse use your apps": Allow.
+  onSettings("perms:allow", async () => {
+    const first = accessibility.state !== "waiting";
+    const on = await accessibility.allow();
+    if (first) telemetry.capture("accessibility_asked", { from: "window", ok: on });
+  });
   // Updates: the Morse window's row (Restart to update, Check now).
   onSettings("update:restart", () => { updater?.restart(); });
   onSettings("update:check", () => { updater?.check(); });
+  // The Morse window's "Pick an app": the overlay, on the list of open apps.
+  onSettings("morse:pick", () => { openPicker().catch((err) => log("overlay", err?.message || err)); });
   // The Morse account, from the Morse window: each action is one service call;
   // a Stripe page it returns opens in the browser. The answer is { ok, ... } or { error }.
   // The Keys page. Only the Morse window reaches these; a value goes to the
@@ -620,7 +722,7 @@ function openSettings(page, extra = {}) {
   settingsWin = new BrowserWindow({ width: 720, height: 600, resizable: false, title: "Morse", show: false, backgroundColor: "#0b0b0c" });
   settingsWin.loadURL(page === "settings" || page === "account" ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
   settingsWin.once("ready-to-show", () => settingsWin.show());
-  settingsWin.on("focus", () => sendAccount()); // back from paying in the browser: the new balance
+  settingsWin.on("focus", () => { sendAccount(); accessibility.refresh().then(sendAccessibility); }); // back from paying in the browser, or from System Settings
   settingsWin.on("closed", () => (settingsWin = null));
 }
 // The account's state and what's for sale, for the Morse window's Account page.
@@ -636,6 +738,13 @@ async function sendAccount(status) {
   if (!settingsWin || settingsWin.isDestroyed()) return;
   const [account, offers] = await Promise.all([status ? status : quiet("account.status"), quiet("billing.plans")]);
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("account:state", { account: account || null, offers: offers || null });
+}
+// Where the Accessibility permission is: the Morse window's row (macOS only;
+// null hides it) and the overlay's card.
+function sendAccessibility() {
+  const state = accessibility.state;
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("perms:state", { accessibility: MAC ? state : null });
+  if (axAsk && overlay && !overlay.isDestroyed()) overlay.webContents.send("morse:accessibility", { state });
 }
 // Stripe's pages open in the person's browser, and only https ones.
 function openHttps(url) {
@@ -718,7 +827,13 @@ function updateItems() {
 // ---- lifecycle -------------------------------------------------------------
 // A step of quitting that waits on the service gets a deadline: a service
 // that went away (or stopped answering) mustn't keep Morse from quitting.
-const bounded = (p, ms) => Promise.race([Promise.resolve(p).catch(() => {}), sleep(ms)]);
+// The deadline is cleared once the step is done, so it doesn't hold the
+// process open after it (the in-process shell in tests/app/main.test.js).
+const bounded = (p, ms) => {
+  let timer;
+  const deadline = new Promise((r) => { timer = setTimeout(r, ms); });
+  return Promise.race([Promise.resolve(p).catch(() => {}), deadline]).finally(() => clearTimeout(timer));
+};
 
 async function quit() {
   if (quitStarted) return;

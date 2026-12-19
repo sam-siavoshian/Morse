@@ -74,7 +74,7 @@ export class Supervisor {
     this.manifest = manifest;
     this.id = manifest.id;
     this.dir = dir;
-    this.deps = deps; // { hostOp(op, args), log(line), dbFile, workerEnv }
+    this.deps = deps; // { hostOp(op, args), log(line), dbFile, workerEnv, backoffMs? }
     this.state = "idle"; // idle | starting | running | backoff | failed | disabled | stopped
     this.worker = null;
     this.lastError = null;
@@ -186,7 +186,8 @@ export class Supervisor {
     }
     this.state = "backoff";
     this.restarts++;
-    const delay = BACKOFF[Math.min(this.faults.length - 1, BACKOFF.length - 1)];
+    const backoff = this.deps.backoffMs || BACKOFF;
+    const delay = backoff[Math.min(this.faults.length - 1, backoff.length - 1)];
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
       if (this.state === "backoff") { this.state = "idle"; this.start().catch(() => {}); }

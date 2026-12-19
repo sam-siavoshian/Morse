@@ -39,6 +39,10 @@ pub struct Win {
     pub announced: bool,
     pub ignore: bool,
     pub forward: bool,
+    /// Shown by the shell (win.create with show, win.show, win.showInactive,
+    /// win.focus) and not hidden since: the pointer is forwarded only to a
+    /// window on screen (forward.rs).
+    pub shown: bool,
     /// Where win.send goes: the channel the page gave with bridge:ready (bridge.rs).
     pub events: Option<tauri::ipc::Channel<Value>>,
     /// Its invokes waiting on the shell.
@@ -140,7 +144,7 @@ pub fn create(h: &'static Host, p: &Map<String, Value>) -> Reply {
         _ => None,
     };
 
-    lock(&h.wins).insert(label.clone(), Win { id, label: label.clone(), bridge, focusable, loaded: false, bridge_ready: false, announced: false, ignore: false, forward: false, events: None, invokes: 0 });
+    lock(&h.wins).insert(label.clone(), Win { id, label: label.clone(), bridge, focusable, loaded: false, bridge_ready: false, announced: false, ignore: false, forward: false, shown: false, events: None, invokes: 0 });
 
     let start = url.clone();
     let mut b = WebviewWindowBuilder::new(&h.app, &label, if bridge { WebviewUrl::CustomProtocol(url) } else { WebviewUrl::External(url) })
@@ -195,8 +199,15 @@ pub fn create(h: &'static Host, p: &Map<String, Value>) -> Reply {
     platform::style(&w, top, all_workspaces);
     if show {
         show_window(&w, focusable);
+        set_shown(h, &label, true);
     }
     Ok(Value::Null)
+}
+
+fn set_shown(h: &Host, label: &str, shown: bool) {
+    if let Some(x) = lock(&h.wins).get_mut(label) {
+        x.shown = shown;
+    }
 }
 
 /// Electron's show(): in front and focused (on macOS it also makes Morse the
@@ -328,6 +339,11 @@ pub fn act(h: &'static Host, m: &str, p: &Map<String, Value>) -> Reply {
         "win.destroy" => {
             let _ = w.destroy();
         }
+        _ => {}
+    }
+    match m {
+        "win.show" | "win.showInactive" | "win.focus" => set_shown(h, w.label(), true),
+        "win.hide" => set_shown(h, w.label(), false),
         _ => {}
     }
     forward::update(h);

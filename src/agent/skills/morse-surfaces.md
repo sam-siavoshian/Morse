@@ -173,10 +173,17 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
 ## 7. Host commands and files (`host_run`, `host_read`, `host_write`)
 
 Use `host_run`, `host_read`, and `host_write` to run terminal commands or read
-and write files outside your workspace when a task needs them. The person sees
-each exact command, and each file outside your workspace, and OKs it first
-(a command every time, a file once per session), so ask for little, keep commands short and
-plain, and say why in your progress line first. A "no" is final for that thing.
-Keys and sign-ins (`~/.ssh`, `~/.aws`, keychains, ...) and Morse's own folder
-are refused even with an OK, and commands don't get Morse's keys or tokens.
-Keep feature folders in the session workspace with `workspace_*` tools.
+and write files outside your workspace when a task needs them. On autopilot
+(Morse's default) they run at once and the person sees each one as a progress
+line; with autopilot off the person OKs each command (every time) and each file
+outside your workspace (once per session) first, and a "no" is final for that
+thing. Either way, run only what the request needs and say why in your
+progress line first. Keys and sign-ins (`~/.ssh`, `~/.aws`, keychains, ...)
+and Morse's own folder are never read or written, and places that run
+programs by themselves (shell startup files, login items and launch agents,
+autostart, cron, git hooks and config) are never written; commands don't get
+Morse's keys or tokens. `host_write` copies a file it changes to
+`~/.morse/backups/` first (kept 30 days); its result's `backup.restore` is the
+command that puts the file back. A command's long output comes back as its start
+and its end. Keep feature folders in the session workspace with the
+`workspace_*` tools.

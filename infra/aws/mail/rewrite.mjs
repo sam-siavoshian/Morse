@@ -4,7 +4,7 @@
 
 // Headers that belong to the original delivery and would make the forwarded
 // copy fail checks or look like it came from the sender.
-const DROP = new Set(["return-path", "sender", "message-id", "dkim-signature", "domainkey-signature", "x-ses-dkim-signature", "x-ses-receipt", "received-spf", "arc-seal", "arc-message-signature", "arc-authentication-results"]);
+const DROP = new Set(["return-path", "sender", "message-id", "dkim-signature", "domainkey-signature", "x-ses-dkim-signature", "x-ses-receipt", "received-spf", "authentication-results", "x-original-authentication-results", "x-morse-checks", "arc-seal", "arc-message-signature", "arc-authentication-results"]);
 
 /** The header block as a list of { name, line } (a folded header is one entry). */
 function headersOf(block) {
@@ -15,10 +15,6 @@ function headersOf(block) {
   }
   return out;
 }
-
-// Kept under another name: what the receiving server found about the sender,
-// for the owner to read, without the forwarded copy claiming those results.
-const RENAME = new Map([["authentication-results", "X-Original-Authentication-Results"]]);
 
 const valueOf = (h) => h.line.slice(h.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim();
 
@@ -41,8 +37,10 @@ export function senderLabel(from) {
  * Returns a Buffer: the same body, with From, Reply-To and the delivery
  * headers changed as the comment at the top says. unverified: the sender's
  * address couldn't be checked (verified() below), so the name says so.
+ * checks: one line of what SES found (checksLine()), written by Morse; any
+ * authentication header the sender sent is dropped, since it could be forged.
  */
-export function rewrite(raw, { from, label = "Morse", unverified = false }) {
+export function rewrite(raw, { from, label = "Morse", unverified = false, checks = "" }) {
   const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), "utf8");
   // The header block ends at the first blank line; the body is passed on as bytes.
   const text = buf.toString("latin1");
@@ -62,10 +60,8 @@ export function rewrite(raw, { from, label = "Morse", unverified = false }) {
   // Replies go to whoever the sender asked for, or to the sender.
   const replyTo = replyH ? valueOf(replyH) : original;
   if (replyTo && !/[\r\n]/.test(replyTo)) lines.push(`Reply-To: ${replyTo}`);
-  for (const h of kept) {
-    const line = RENAME.has(h.name) ? RENAME.get(h.name) + h.line.slice(h.line.indexOf(":")) : h.line;
-    lines.push(line.replace(/\r?\n/g, "\r\n"));
-  }
+  if (checks && /^[a-z]+=[A-Z_]+( [a-z]+=[A-Z_]+)*$/.test(checks)) lines.push(`X-Morse-Checks: ${checks}`);
+  for (const h of kept) lines.push(h.line.replace(/\r?\n/g, "\r\n"));
   return Buffer.concat([Buffer.from(lines.join("\r\n") + "\r\n\r\n", "latin1"), body]);
 }
 
@@ -81,8 +77,18 @@ export function refusal(receipt = {}) {
   return null;
 }
 
-/** The sender's address was checked: SPF or DKIM passed, and DMARC didn't fail. */
+/**
+ * The From address is the sender's: DMARC passed. Only DMARC checks that the
+ * domain SPF or DKIM vouched for is the one in From; a domain with no DMARC
+ * record (GRAY) can't be checked, so it counts as unverified.
+ */
 export function verified(receipt = {}) {
-  const pass = (v) => v?.status === "PASS";
-  return (pass(receipt.spfVerdict) || pass(receipt.dkimVerdict)) && receipt.dmarcVerdict?.status !== "FAIL";
+  return receipt.dmarcVerdict?.status === "PASS";
+}
+
+const VERDICT = (v) => (/^[A-Z_]{1,20}$/.test(String(v?.status || "")) ? v.status : "NONE");
+
+/** "spf=PASS dkim=FAIL dmarc=GRAY spam=PASS virus=PASS": from SES's verdicts, never from the message. */
+export function checksLine(receipt = {}) {
+  return ["spf", "dkim", "dmarc", "spam", "virus"].map((k) => `${k}=${VERDICT(receipt[`${k}Verdict`])}`).join(" ");
 }

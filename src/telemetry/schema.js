@@ -33,6 +33,7 @@ export const EVENTS = {
   credits_ran_out: [...APP, "runner", "model"],
   settings_changed: ["setting", "value"],
   key_saved: ["created", "known_service"], // never a key's name or value
+  accessibility_asked: ["from", "ok"],       // macOS's Accessibility: where Morse asked, and whether it got turned on
   // A crash or an error report. $exception_list is built by scrub.js from a
   // scrubbed message and stack, never passed through from a caller.
   $exception: ["$exception_list", "$exception_level", "$exception_fingerprint", "handled", "crash_kind", "process_type", "reason", "exit_code", "error_category"],
@@ -49,6 +50,7 @@ export const ENUMS = {
   outcome: ["kept", "undone", "failed", "cancelled", "no_change", "revised", "abandoned"],
   runner: ["openai"],
   scope: ["change", "server_feature"],
+  from: ["overlay", "window"],
   setting: ["hotkey", "model", "backendMode", "transcription", "startAtLogin", "telemetry", "reduceMotion", "loginSet"],
   crash_kind: ["uncaught_exception", "unhandled_rejection", "render_process_gone", "reported"],
   process_type: ["service", "main", "renderer"],

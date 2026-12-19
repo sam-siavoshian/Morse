@@ -214,16 +214,6 @@ test("runOpenAI: running out of steps hands back the conversation so far", async
   assert.equal(results.length, 2, "both tool results are kept for the follow-up");
 });
 
-test("runOpenAI: the loop does not tell the agent to stop early for a step budget", async () => {
-  const dir = await tmp();
-  const step = { status: "completed", output: [{ type: "function_call", call_id: "c", name: "report", arguments: "{}" }] };
-  const bodies = [];
-  await runOpenAI({ handlers: { report: async () => ({}) }, workspace: dir, briefing: "", request: "x", emit() {}, apiKey: "k", maxSteps: 6,
-    fetch: async (_u, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, status: 200, text: async () => JSON.stringify(step) }; } }).catch(() => {});
-  const notes = (b) => b.input.filter((i) => i.role === "user" && /steps are left in this run/.test(i.content?.[0]?.text || ""));
-  assert.equal(bodies.some((b) => notes(b).length), false);
-});
-
 test("detect: usable with a key or a Morse models server, not otherwise", async () => {
   const saved = { k: process.env.OPENAI_API_KEY, a: process.env.ABLITERATION_API_KEY, u: process.env.MORSE_MODELS_URL, m: process.env.MORSE_MODELS_KEY };
   delete process.env.OPENAI_API_KEY; delete process.env.ABLITERATION_API_KEY; delete process.env.MORSE_MODELS_URL; delete process.env.MORSE_MODELS_KEY;

@@ -31,14 +31,20 @@
 //          countdown's length. The overlay is re-sent at its new place.
 
 import { EventEmitter } from "node:events";
-import { readTree, windowBounds, performAction, captureWindow, findNodes, findByIdentifier, nodeAtPosition, clickAtPosition, nodeAt, focusWindow, ACTION_KINDS } from "./ax.js";
+import { macAccessibility, readTree, windowBounds, performAction, captureWindow, findNodes, findByIdentifier, nodeAtPosition, clickAtPosition, nodeAt, focusWindow, ACTION_KINDS } from "./ax.js";
 import { validateOverlayPart, overlayPayload, normaliseOverlay, elementByKey, clickSteps, cleanOffset, validSeconds } from "./overlay.js";
 import { featureUrl } from "../web/backend-bridge.js";
 
 export const name = "ui";
 
-export async function probe(target) {
-  return { ok: true, reason: "overlay parts over the window; the accessibility tree and actions where the OS gives them" };
+// needsPermission "accessibility": macOS hasn't let Morse use other apps'
+// controls yet, so the tree, the actions and the window's place all fail. The
+// session asks the person first (src/service/sessions.js _attach).
+// opts: platform, run (as attach's).
+export async function probe(target, { platform = target?.platform || process.platform, run } = {}) {
+  const ok = { ok: true, reason: "overlay parts over the window; the accessibility tree and actions where the OS gives them" };
+  if (platform !== "darwin") return ok;
+  return (await macAccessibility(run ? { run } : {})) === false ? { ...ok, needsPermission: "accessibility" } : ok;
 }
 
 // opts: run (injected shell), helper (macOS AX helper path), platform,

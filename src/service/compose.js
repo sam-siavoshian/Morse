@@ -176,7 +176,8 @@ export function askToQuit(pid) {
 // Close a running app and start it again with new arguments (the web
 // adapter's one-time offer). Waits for the old process to go and for the new
 // one to be `ready`. The app's files are never touched.
-export async function relaunch(target, { exe, args = [] } = {}, { ready = async () => true, fromPid, closeMs = 10_000, helpersMs = 5_000, upMs = 20_000, log = () => {}, close = askToQuit } = {}) {
+// pollMs: how often each wait looks again (tests shorten it).
+export async function relaunch(target, { exe, args = [] } = {}, { ready = async () => true, fromPid, closeMs = 10_000, helpersMs = 5_000, upMs = 20_000, pollMs = 150, log = () => {}, close = askToQuit } = {}) {
   if (!exe) throw new RpcError("Morse doesn't know how to reopen this app", RPC.unsupported);
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
   const until = async (ms, fn) => {
@@ -186,7 +187,7 @@ export async function relaunch(target, { exe, args = [] } = {}, { ready = async 
       try { v = await fn(); } catch {}
       if (v) return v;
       if (Date.now() > end) return null;
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, pollMs));
     }
   };
   close(target.pid);
