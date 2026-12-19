@@ -61,18 +61,28 @@ export function setClickThrough(win, on, platform = process.platform) {
 export const OVERLAY_SIZE = { width: 760, height: 640, margin: 24 };
 
 // What the shortcut does, wherever the person presses it:
-//   "open"   the overlay over the app in front (a fresh request)
-//   "hide"   close the overlay (the person is in it)
-//   "focus"  bring the overlay to the person without losing what is on it
+//   "open"   the overlay over the app in front (its session, if one is open there)
+//   "hide"   put the overlay away (the person is in it); its session goes on
+//   "focus"  bring the overlay to the person (back to full size if minimized)
 // With the overlay open and the person in another window: the same app gets
-// the overlay back; another app gets a fresh overlay, unless Morse is building
-// or a change waits to be kept or undone, which switching apps must not throw away.
+// the overlay back; another app gets its own. Nothing is lost either way: the
+// session shown goes on out of sight.
 export function shortcutAction({ visible, focused, session, frontPid }) {
   if (!visible || !session) return "open";
   if (focused) return "hide";
   if (Number.isInteger(frontPid) && frontPid === session.pid) return "focus";
-  if (session.busy) return "focus";
   return "open";
+}
+
+// The overlay minimized: a small bar in the bottom right-hand corner of the
+// work area it was on, out of the app's way. The height is a first guess: the
+// page reports the bar's own (morse:size), and the window keeps its bottom edge.
+export const MINI_SIZE = { width: 360, height: 72 };
+export function miniBounds(work) {
+  const { margin } = OVERLAY_SIZE;
+  const width = Math.min(MINI_SIZE.width, Math.max(0, work.width - margin * 2));
+  const height = MINI_SIZE.height;
+  return { x: Math.round(work.x + work.width - width - margin), y: Math.round(work.y + work.height - height - margin), width, height };
 }
 
 // Where the overlay goes while the person drags it by its header: moved by
@@ -159,12 +169,19 @@ export function spawnDaemon(launch = {}) {
 // for it made every press of the shortcut as slow as the network.
 //   → { settings, open }  (throws when settings.get or session.open fails; a
 //                          session that opened anyway is closed again)
-// pid: open on that app (picked in the overlay); without it, on the app in front.
-export async function openSession({ call, quiet, lastCredits = null, onCredits = () => {}, pid = null }) {
+// sessionId: that session (picked from the list of sessions, or a notification).
+// pid: the app picked in the overlay; without either, the app in front. Either
+// way a session already open on the app is picked up (`resumed`, with the
+// `view` the overlay draws it again from) instead of starting another.
+export async function openSession({ call, quiet, lastCredits = null, onCredits = () => {}, pid = null, sessionId = null }) {
   quiet("credits.get").then((credits) => { if (credits) onCredits(credits); }, () => {});
-  const [settings, catalog, open] = await Promise.allSettled([call("settings.get"), quiet("models.list"), call("session.open", Number.isInteger(pid) && pid > 0 ? { pid } : {})]);
+  const asked = typeof sessionId === "string" && sessionId
+    ? call("session.resume", { sessionId })
+    : call("session.open", Number.isInteger(pid) && pid > 0 ? { pid, reuse: true } : { reuse: true });
+  const [settings, catalog, open] = await Promise.allSettled([call("settings.get"), quiet("models.list"), asked]);
   if (settings.status === "rejected" || open.status === "rejected") {
-    if (open.status === "fulfilled" && open.value?.sessionId) quiet("session.close", { sessionId: open.value.sessionId });
+    // A session it opened anyway is closed again; one that was open already goes on.
+    if (open.status === "fulfilled" && open.value?.sessionId && !open.value.resumed) quiet("session.close", { sessionId: open.value.sessionId });
     throw Object.assign(settings.status === "rejected" ? settings.reason : open.reason, { settings: settings.value || {} });
   }
   const cat = catalog.status === "fulfilled" ? catalog.value : null;

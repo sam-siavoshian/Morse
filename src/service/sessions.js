@@ -1,4 +1,10 @@
-// Sessions: one per time the person opens Morse over an app.
+// Sessions: one per app the person opens Morse over.
+//
+// The overlay's sessions (opened with `reuse`) outlive the bar: closing it,
+// or showing another app's, leaves the session working. Opening Morse over the
+// same app again picks it up where it is, and `view()` gives the overlay what
+// it needs to draw it again. A session ends when the person keeps its change,
+// ends it, quits Morse, or leaves it idle (idleMs, nothing running or waiting).
 //
 // A session holds the target, its dossier (loaded or built in the background
 // from the moment the overlay opens), the adapter sessions it attached (lazily,
@@ -140,7 +146,10 @@ export function createSessionManager({
 }) {
   const sessions = new Map();
 
-  async function open({ pid } = {}) {
+  // reuse: the overlay's open. A session already open on this app (one the
+  // overlay opened) is picked up instead of starting another, with what the
+  // overlay needs to draw it (`resumed`, `view`).
+  async function open({ pid, reuse = false } = {}) {
     if (pid != null && (!Number.isInteger(pid) || pid <= 0)) throw new RpcError("pid must be a positive integer", RPC.invalidParams);
     let target;
     try {
@@ -149,13 +158,27 @@ export function createSessionManager({
       telemetry.capture("overlay_opened", { ok: false, error_category: errorCategory(e) });
       throw e;
     }
-    const session = new Session({ target, comp, settings, credits, account, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry });
-    sessions.set(session.id, session);
-    session.beginDossier();
-    const mods = await comp.mods.forTarget(target).catch(() => []);
-    const caps = target.capabilities || {};
-    telemetry.capture("overlay_opened", { ...appFacts(target), ok: true, web_ok: !!caps.web?.ok, native_ok: !!caps.native?.ok, ui_ok: !!caps.ui?.ok, saved_changes: mods.length });
-    return { sessionId: session.id, target, capabilities: target.capabilities, mods };
+    const found = reuse ? [...sessions.values()].find((s) => s.reusable && s.sameApp(target)) : null;
+    const session = found || new Session({ target, comp, settings, credits, account, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry });
+    if (found) found.lastUsed = Date.now();
+    else {
+      session.reusable = reuse === true;
+      sessions.set(session.id, session);
+      session.beginDossier();
+    }
+    const mods = await comp.mods.forTarget(session.target).catch(() => []);
+    const caps = session.target.capabilities || {};
+    telemetry.capture("overlay_opened", { ...appFacts(session.target), ok: true, resumed: !!found, web_ok: !!caps.web?.ok, native_ok: !!caps.native?.ok, ui_ok: !!caps.ui?.ok, saved_changes: mods.length });
+    return { sessionId: session.id, target: session.target, capabilities: session.target.capabilities, mods, ...(reuse && { resumed: !!found, view: session.view() }) };
+  }
+
+  // An open session, to draw again (the overlay's list of sessions).
+  async function resume(id) {
+    // Only the overlay's own sessions: one the command line opened is not the overlay's to take over.
+    if (!sessions.get(id)?.reusable) throw new RpcError(`No session ${id}`, RPC.noSession);
+    const s = get(id);
+    const mods = await comp.mods.forTarget(s.target).catch(() => []);
+    return { sessionId: s.id, target: s.target, capabilities: s.target.capabilities, mods, resumed: true, view: s.view() };
   }
 
   function get(id) {
@@ -170,6 +193,7 @@ export function createSessionManager({
     if (!s) return { ok: true };
     sessions.delete(id);
     await s.dispose();
+    notify("session.closed", { sessionId: id });
     return { ok: true };
   }
 
@@ -185,9 +209,10 @@ export function createSessionManager({
   }
 
   return {
-    open, get, close, sweep, closeAll,
+    open, resume, get, close, sweep, closeAll,
     has: (id) => sessions.has(id),
-    list: () => [...sessions.values()].map((s) => s.info()),
+    // Most recently used first.
+    list: () => [...sessions.values()].sort((a, b) => b.lastUsed - a.lastUsed).map((s) => s.info()),
     count: () => sessions.size,
     // In the middle of something: a turn running, a prompt waiting on the
     // person, or a change on the app that is neither kept nor undone.
@@ -219,6 +244,8 @@ class Session {
     this.workspace = path.join(workRoot, this.id);
     this.state = "idle";
     this.lastUsed = Date.now();
+    this.reusable = false;          // the overlay's: picked up again when Morse opens over this app
+    this._view = null;              // what the overlay shows for the request on the go (see view())
 
     this.dossier = null;
     this._dossierP = null;
@@ -249,8 +276,18 @@ class Session {
   get busy() { return this.turn || this._prompts.size > 0; }
 
   info() {
-    return { id: this.id, target: { id: this.target.id, name: this.target.name, pid: this.target.pid }, state: this.state,
-      requests: this.history.length, hasPreview: !!this.preview, preview: this.preview ? { title: this.preview.mod.title } : null };
+    const last = this.history.at(-1);
+    return { id: this.id, target: { id: this.target.id, name: this.target.name, pid: this.target.pid, exe: this.target.exe }, state: this.state,
+      requests: this.history.length, hasPreview: !!this.preview, preview: this.preview ? { title: this.preview.mod.title } : null,
+      reusable: this.reusable, request: last ? oneLine(last.text, 120) : "", lastUsed: this.lastUsed };
+  }
+
+  // The same app as `target`: the same process, or, once this session's app
+  // has exited, the same app opened again (the session follows it, followApp).
+  sameApp(target) {
+    if (!target || this._closed) return false;
+    if (Number.isInteger(target.pid) && target.pid === this.target.pid) return true;
+    return !this.appAlive() && ((!!target.exe && target.exe === this.target.exe) || (!!target.id && target.id === this.target.id));
   }
 
   emit(event) {
@@ -259,7 +296,50 @@ class Session {
     const waiting = this._prompts?.size && (event.type === "progress" || event.type === "tool" || event.type === "plan");
     if (!waiting) this.state = nextState(this.state, event);
     this.lastUsed = Date.now();
+    this.remember(event);
     this._emit(event);
+  }
+
+  // ---------------------------------------------------------------- what the overlay shows
+  // The overlay draws a session from its events. To draw it again (Morse
+  // opened over this app after the bar was closed, or picked from the list of
+  // sessions), it needs only the request on the go and the latest event of
+  // each kind that decides what it shows, in the order they came. Bounded: one
+  // of each kind, plus the prompts still waiting (a handful at most).
+  remember(event) {
+    const v = this._view;
+    if (!v) return;
+    const put = (key, ev) => { v.last.delete(key); v.last.set(key, ev); };
+    switch (event.type) {
+      case "progress": case "tool": put("line", event); return;
+      case "plan": put("plan", event); return;
+      case "question": case "permission": put(`prompt:${event.id}`, event); return;
+      case "preview": put("preview", event); return;
+      case "done": case "error": case "cancelled": case "reverted": {
+        // What a run cost is counted once, live; drawn again it costs nothing.
+        const { usage, ...rest } = event;
+        put("end", rest);
+        return;
+      }
+      case "kept": this._view = null; return;
+      default: return;
+    }
+  }
+
+  // A prompt was answered, or every prompt went with the run that asked.
+  forgetPrompts(id) {
+    const v = this._view;
+    if (!v) return;
+    let gone = false;
+    for (const key of [...v.last.keys()]) if (key.startsWith("prompt:") && (id == null || key === `prompt:${id}`)) { v.last.delete(key); gone = true; }
+    if (gone) { v.last.delete("answered"); v.last.set("answered", { type: "answered" }); }
+  }
+
+  // → { request, startedAt, events }: empty until the first request.
+  view() {
+    const v = this._view;
+    if (!v) return { request: "", startedAt: 0, events: [] };
+    return { request: v.request, startedAt: v.startedAt, events: [...v.last.values()] };
   }
 
   // ---------------------------------------------------------------- dossier
@@ -377,7 +457,7 @@ class Session {
       p.then((lease) => lease.release()).catch(() => {});
     }
     this._probes = [];
-    if (this.preview) { this.preview = null; this.log("follow", "the previewed process is gone; the preview went with it"); }
+    if (this.preview) { this.preview = null; this._view?.last.delete("preview"); this.log("follow", "the previewed process is gone; the preview went with it"); }
     this.target = next;
     this.notify("target.changed", { sessionId: this.id, target: next });
     this.emit({ type: "progress", line: `Following the reopened ${oneLine(next.name || "app", 60)}` });
@@ -450,6 +530,7 @@ class Session {
     const slot = key != null && this._prompts.get(key);
     if (!slot) throw new RpcError("No question is waiting", RPC.app);
     this._prompts.delete(key);
+    this.forgetPrompts(key);
     this.state = "working";
     if (slot.kind === "permission" && slot.secretNames) {
       const typed = {};
@@ -806,6 +887,7 @@ class Session {
     this.turn = true;
     const turnId = ++this._turns;
     this.history.push({ text, at: Date.now() });
+    this._view = { request: oneLine(text, MAX_REQUEST), startedAt: Date.now(), last: new Map() };
     // A request while a change is on screen asks for a change to it.
     if (this.run?.ended) this.finishRun("revised");
     const s0 = await this.settings.resolved().catch(() => ({}));
@@ -931,6 +1013,7 @@ class Session {
     if (agent) { try { await agent.cancel?.(); } catch (e) { this.log("cancel", e?.message || e); } }
     for (const { kind, resolve } of this._prompts.values()) resolve(kind === "permission" ? false : "");
     this._prompts.clear();
+    this.forgetPrompts();
   }
 
   async cancel() {

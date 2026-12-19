@@ -3,7 +3,7 @@
 // sessions, the process watcher, the settings and the doctor. The CLI and the
 // desktop shell are both thin clients of the methods here.
 //
-// Notifications: session.event · mods.changed · settings.changed ·
+// Notifications: session.event · session.closed · mods.changed · settings.changed ·
 // target.changed · account.changed · ui.overlay (an overlay part for the shell to draw or remove)
 // · ui.click (the person clicked an element of one, and what it did).
 // ui.adjust: the person dragged a part or set a countdown's length (saved into
@@ -123,7 +123,8 @@ export async function createService({
     // The apps the overlay offers to switch to (each with a window on screen).
     "targets.windowed": async () => (comp.targets.windowed ? comp.targets.windowed() : comp.targets.list()),
 
-    "session.open": (p) => sessions.open({ pid: p.pid }),
+    "session.open": (p) => sessions.open({ pid: p.pid, reuse: p.reuse === true }),
+    "session.resume": (p) => sessions.resume(str(p, "sessionId")),
     "session.request": (p) => session(p).request(p),
     "session.cancel": (p) => session(p).cancel(),
     "session.answer": (p) => session(p).answer(p),

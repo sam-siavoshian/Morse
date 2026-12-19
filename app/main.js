@@ -4,9 +4,15 @@
 // shortcut, the overlay window and the Morse (settings) window; everything else
 // is a service call.
 //
-// One overlay session at a time: the shortcut opens a session on the frontmost
-// app; closing the overlay (Esc, the shortcut again, Keep) closes it, which
-// puts back any change the person didn't keep.
+// Sessions outlive the overlay. The shortcut opens Morse over the app in
+// front: the session already open there (the service picks it up, with what
+// the overlay needs to draw it again), or a new one. Closing the overlay (Esc,
+// Close, the shortcut again) only puts it away: Morse keeps working, and a
+// change waiting to be kept stays on the app. Minimize shrinks it to a small
+// bar in the corner. A session ends when its change is kept, when the person
+// ends it from the list of sessions, when it sits idle (the service), or when
+// Morse quits. A session out of sight that needs the person, or finishes,
+// says so in a notification.
 //
 // The shell runs on Node under the native host (docs/dev/native-host.md), which
 // owns the windows, the tray, the shortcut and updates; ./host/electron.js
@@ -22,7 +28,7 @@ import os from "node:os";
 import path from "node:path";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { createOverlayWindow, overlayBoundsFor, draggedBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, quietLaunch } from "./shell.js";
+import { createOverlayWindow, overlayBoundsFor, draggedBounds, miniBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, quietLaunch } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createAppIcon } from "./app-icon.js";
 import { createClient, ping } from "../src/service/client.js";
@@ -35,13 +41,16 @@ import { createUpdater } from "./updater.js";
 // Written just before "Restart to update", read (and removed) at the next start: see quietLaunch.
 const restartMark = () => path.join(app.getPath("userData"), "restart-quiet");
 const MAC = process.platform === "darwin";
+const NO_SESSION = -32001; // RPC.noSession (src/service/errors.js)
 // stdout is the host protocol: the log goes to stderr, which the host keeps.
 const log = (...a) => { if (process.env.MORSE_DEBUG || !app.isPackaged) console.error("[morse]", ...a); };
 
 if (process.env.MORSE_HOME) app.setPath("userData", path.join(process.env.MORSE_HOME, "desktop-profile"));
 
 let overlay = null, tray = null, settingsWin = null, client = null, ownService = null, parts = null, updater = null;
-let current = null;          // { sessionId, target } of the open overlay session
+let current = null;          // { sessionId, target } of the session the overlay shows; null while it's put away
+let mini = null;             // minimized: { full }, the bounds the overlay goes back to
+const known = new Map();     // sessionId -> { name } of the overlay's sessions, for notifications (the service says when one closes)
 let lastCredits = null;      // the last credits balance the service gave, shown at once when the overlay opens
 let hotkey = "", hotkeyOk = true, quitting = false, quitStarted = false, quitDone = false;
 let started = false;         // startup is done: from here, opening Morse again shows the overlay
@@ -91,6 +100,8 @@ async function connectService() {
   await client.call("subscribe");
   client.on(onNotification);
   client.onClose = () => { if (!quitting) reconnect(); };
+  // Sessions opened before this shell started (it restarted): still Morse's to tell about.
+  for (const x of (await quiet("session.list")) || []) if (x.reusable) known.set(x.id, { name: x.target?.name || "" });
   // The overlay parts already on screen (a mod applied before the shell started).
   parts?.reset(await quiet("ui.overlays") || []);
 }
@@ -101,6 +112,7 @@ let reconnecting = false;
 async function reconnect() {
   if (reconnecting) return; reconnecting = true;
   log("service connection lost; reconnecting");
+  known.clear(); // the service's sessions went with it
   if (current) { overlay?.webContents.send("session.event", { event: { type: "error", message: "Morse restarted, so this request stopped.", hint: "Press the shortcut again." } }); current = null; }
   for (let delay = 200; !quitting; delay = Math.min(delay * 2, 5000)) {
     try { await connectService(); hotkey = ""; await syncHotkey(); await refreshTray(); break; }
@@ -110,11 +122,25 @@ async function reconnect() {
 }
 
 function onNotification(method, params) {
-  if (method === "session.event" && current && params.sessionId === current.sessionId) {
-    const type = params.event?.type;
-    current.state = type === "done" ? (params.event?.mod ? "preview" : "idle") : stateAfter(current.state, type);
-    overlay?.webContents.send("session.event", { event: params.event });
-    if (params.event?.type === "kept") refreshTray();
+  if (method === "session.event") {
+    const shown = !!current && params.sessionId === current.sessionId;
+    if (shown) {
+      overlay?.webContents.send("session.event", { event: params.event });
+      if (params.event?.type === "kept") refreshTray();
+    }
+    if (!shown || mini) tellAbout(params.sessionId, params.event);
+  } else if (method === "session.closed") {
+    known.delete(params?.sessionId);
+    // Ended while on screen, not by the person here (it sat idle, or the
+    // command line closed it): a fresh session over the same app.
+    if (current && params?.sessionId === current.sessionId) {
+      const pid = current.target?.pid;
+      current = null;
+      openOverlay({ pid: Number.isInteger(pid) ? pid : null });
+    }
+  } else if (method === "target.changed") {
+    // The app was reopened (a relaunch Morse did, or the person did): the session follows it.
+    if (current && params?.sessionId === current.sessionId && params.target) current.target = { ...params.target, icon: current.target?.icon };
   } else if (method === "mods.changed") {
     refreshTray();
     if (current) sendMods();
@@ -156,18 +182,12 @@ async function toggleOverlay() {
   const focused = visible && overlay.isFocused();
   // Only when it matters: which app the person is in now.
   const frontPid = visible && !focused ? (await quiet("targets.frontmost"))?.pid : undefined;
-  const action = shortcutAction({ visible, focused, frontPid, session: current && { pid: current.target?.pid, busy: BUSY.has(current.state) } });
+  const action = shortcutAction({ visible, focused, frontPid, session: current && { pid: current.target?.pid } });
   if (action === "hide") return hideOverlay();
-  if (action === "focus") { overlay.showInactive(); overlay.focus(); return; }
+  if (action === "focus") { if (mini) await expand(); overlay.showInactive(); overlay.focus(); return; }
   return openOverlay();
 }
 
-// A run on the go, or a change waiting for Keep or Undo: what the shortcut keeps.
-const BUSY = new Set(["working", "question", "permission", "preview"]);
-const stateAfter = (prev, type) => ({
-  progress: "working", tool: "working", plan: "working", question: "question", permission: "permission", preview: "preview",
-  done: null, error: "idle", cancelled: "idle", reverted: "idle", kept: "idle",
-})[type] ?? prev;
 
 async function sendMods() {
   const open = current;
@@ -188,14 +208,14 @@ async function showMorse() {
   if (quitting || !started) return;
   if (overlay && !overlay.isDestroyed()) await overlay.syncState().catch((e) => log("overlay", e?.message || e));
   const visible = !!(overlay && !overlay.isDestroyed() && overlay.isVisible());
-  if (visible) { overlay.showInactive(); overlay.focus(); return; }
+  if (visible) { if (mini) await expand(); overlay.showInactive(); overlay.focus(); return; }
   return openPicker();
 }
 
 async function openPicker() {
   log("overlay", "choose an app");
   const win = ensureOverlay();
-  if (current) await closeSession();
+  current = null; mini = null; // the session shown goes on, out of sight
   await screen.update().catch((e) => log("screen", e?.message || e));
   win.setBounds(overlayBoundsFor({ screen }, null).bounds);
   setClickThrough(win, true);
@@ -208,10 +228,12 @@ async function openPicker() {
 // Morse's own processes (the shell, the host, its pages): never an app to change.
 const ownPids = async () => new Set(await app.pids());
 
-async function openOverlay({ pid = null } = {}) {
+// sessionId: show that session (picked from the list of sessions); else the
+// one on `pid`, or on the app in front, picked up if it is open already.
+async function openOverlay({ pid = null, sessionId = null } = {}) {
   const t0 = performance.now();
   const win = ensureOverlay();
-  if (current) await closeSession();
+  current = null; mini = null; // the session shown goes on, out of sight
   // Show at once on the display the person is working on; anchor to the app's
   // window as soon as the service says where it is. Shown inactive so the app
   // stays frontmost while the service reads which app that is.
@@ -227,7 +249,7 @@ async function openOverlay({ pid = null } = {}) {
     // up the bar.
     let opened = null;
     const got = await openSession({
-      call, quiet, lastCredits, pid,
+      call, quiet, lastCredits, pid, sessionId,
       onCredits: (credits) => {
         lastCredits = credits;
         if (opened && current?.sessionId === opened) win.webContents.send("morse:credits", { credits });
@@ -236,19 +258,22 @@ async function openOverlay({ pid = null } = {}) {
     settings = got.settings;
     const open = got.open;
     // The shortcut pressed in Morse's own window: nothing to change there, so pick an app.
-    if (!pid && (await ownPids()).has(open.target?.pid)) {
-      quiet("session.close", { sessionId: open.sessionId });
+    if (!pid && !sessionId && (await ownPids()).has(open.target?.pid)) {
+      if (!open.resumed) quiet("session.close", { sessionId: open.sessionId });
       return openPicker();
     }
     open.target = { ...open.target, icon: await appIcon(open.target) };
-    current = { sessionId: open.sessionId, target: open.target, state: "idle" };
+    current = { sessionId: open.sessionId, target: open.target };
+    known.set(open.sessionId, { name: open.target.name || "" });
     win.setBounds(overlayBoundsFor({ screen }, open.target.window?.bounds ? open.target.window : null).bounds);
     win.focus(); // so the person can type straight away
-    win.webContents.send("morse:open", { target: open.target, capabilities: open.capabilities, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: open.sessionId });
+    win.webContents.send("morse:open", { target: open.target, capabilities: open.capabilities, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: open.sessionId, view: open.view || null });
     opened = open.sessionId;
     win.webContents.send("morse:mods", { mods: open.mods || [] });
     log("shortcut→overlay", `${(tShown - t0).toFixed(1)}ms`, "· session open", `${(performance.now() - t0).toFixed(1)}ms`);
   } catch (e) {
+    // A session picked from a notification or the list that ended meanwhile: choose again.
+    if (sessionId && e?.code === NO_SESSION) return openPicker();
     // Say why, in the overlay, rather than showing a bar that can't do anything.
     if (e?.settings) settings = e.settings;
     current = null;
@@ -261,19 +286,64 @@ async function openOverlay({ pid = null } = {}) {
 // The app's own icon beside its name in the overlay (app-icon.js says how).
 const appIcon = createAppIcon({ getFileIcon: (file) => app.getFileIcon(file, { size: "normal" }) });
 
-async function closeSession() {
-  const s = current;
-  current = null;
-  if (s) await quiet("session.close", { sessionId: s.sessionId });
+// End a session: its run stops and a change not kept is taken back (the service).
+async function endSession(sessionId) {
+  known.delete(sessionId);
+  await quiet("session.close", { sessionId });
 }
 
+// Put the overlay away. The session it showed goes on (see the top of this file).
 function hideOverlay() {
-  closeSession();
+  current = null; mini = null;
   if (!overlay || overlay.isDestroyed()) return;
   overlay.webContents.send("morse:hide");
   setClickThrough(overlay, true);
   overlay.hide();
 }
+
+// ---- minimized ---------------------------------------------------------------
+// The overlay shrinks to a small bar in the corner of the screen it is on
+// (miniBounds); the page draws the bar and reports its height (morse:size).
+// Open puts it back where it was.
+function minimize() {
+  if (!current || mini || !overlay || overlay.isDestroyed()) return;
+  const full = overlay.getBounds();
+  mini = { full };
+  overlay.webContents.send("morse:mini", { on: true });
+  const work = screen.getDisplayMatching(full)?.workArea || screen.getPrimaryDisplay().workArea;
+  overlay.setBounds(miniBounds(work));
+}
+async function expand() {
+  if (!mini || !overlay || overlay.isDestroyed()) return;
+  const { full } = mini;
+  mini = null;
+  overlay.webContents.send("morse:mini", { on: false });
+  overlay.setBounds(full);
+  overlay.focus();
+}
+
+// ---- notifications ------------------------------------------------------------
+// A session out of sight (put away, minimized, or another app's shown) needs
+// the person, or finished: a quiet notification says so, and a click opens it.
+function tellAbout(sessionId, event) {
+  const s = known.get(sessionId);
+  if (!s || !event || !Notification.isSupported()) return;
+  const app = s.name || "your app";
+  const words = {
+    question: [`Morse needs you in ${app}`, oneLine(event.question) || "It has a question."],
+    permission: [`Morse needs you in ${app}`, "It’s asking for your OK."],
+    done: event.mod ? [`Ready to try in ${app}`, oneLine(event.mod.title) || "Try it, then keep it or undo it."] : [`Morse is done in ${app}`, oneLine(event.summary) || "Nothing to keep."],
+    error: [`That didn’t work in ${app}`, oneLine(event.message) || "Open Morse to see why."],
+  }[event.type];
+  if (!words) return;
+  const n = new Notification({ title: words[0], body: words[1], silent: true });
+  n.on("click", () => openOverlay({ sessionId }));
+  n.show();
+}
+const oneLine = (v, max = 140) => {
+  const t = typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+};
 
 // ---- IPC from the overlay and the Morse window ------------------------------
 // The renderer is Morse's own page, but its input is still checked: strings
@@ -294,27 +364,44 @@ function wireIpc() {
   const sid = () => current?.sessionId;
   const onOverlayHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromOverlay(e)) throw new Error("blocked"); return fn(p || {}); });
 
-  // The open apps the overlay can switch to (each with a window on screen), Morse itself left out.
+  // The open apps the overlay can switch to (each with a window on screen), Morse itself left
+  // out, and the overlay's sessions, newest first.
   onOverlayHandle("morse:apps", async () => {
     const own = await ownPids();
-    const listed = (await quiet("targets.windowed")) || [];
-    const apps = listed.filter((a) => !(a.pids?.length ? a.pids : [a.pid]).some((p) => own.has(p))).slice(0, 60);
+    const [listed, open] = await Promise.all([quiet("targets.windowed"), quiet("session.list")]);
+    const apps = (listed || []).filter((a) => !(a.pids?.length ? a.pids : [a.pid]).some((p) => own.has(p))).slice(0, 60);
+    const sessions = (open || []).filter((x) => x.reusable).slice(0, 20);
+    for (const x of sessions) known.set(x.id, { name: x.target?.name || "" });
+    const icon = (t) => Promise.resolve().then(() => appIcon(t)).catch(() => undefined);
     return {
-      apps: await Promise.all(apps.map(async (a) => ({
-        pid: a.pid,
-        name: String(a.name || "").slice(0, 120),
-        icon: await Promise.resolve().then(() => appIcon(a)).catch(() => undefined),
+      apps: await Promise.all(apps.map(async (a) => ({ pid: a.pid, name: String(a.name || "").slice(0, 120), icon: await icon(a) }))),
+      sessions: await Promise.all(sessions.map(async (x) => ({
+        id: x.id, pid: x.target?.pid, name: String(x.target?.name || "").slice(0, 120), icon: await icon(x.target || {}),
+        state: x.state, request: String(x.request || "").slice(0, 120), current: x.id === current?.sessionId,
       }))),
     };
   });
-  // Work on another app: between runs only (a run, a question or a live change belongs to its app).
-  onOverlay("morse:switch", ({ pid }) => {
+  // Work on another app, or another session: the one shown goes on, out of sight.
+  onOverlay("morse:switch", ({ pid, sessionId }) => {
+    if (str(sessionId, 200)) return openOverlay({ sessionId });
     if (!Number.isInteger(pid) || pid <= 0) return;
-    if (current && BUSY.has(current.state)) return;
     openOverlay({ pid });
   });
+  onOverlay("morse:minimize", ({ on }) => (on === true ? minimize() : expand()));
+  // End a session from the list. Ending the one shown starts a fresh one over the same app.
+  onOverlayHandle("morse:end", async ({ sessionId }) => {
+    const id = str(sessionId, 200);
+    // Only the overlay's own sessions: never one the command line opened.
+    if (!id || !((await quiet("session.list")) || []).some((x) => x.id === id && x.reusable)) return { ok: false };
+    const wasShown = current?.sessionId === id;
+    const pid = current?.target?.pid;
+    if (wasShown) current = null;
+    await endSession(id);
+    if (wasShown) openOverlay({ pid: Number.isInteger(pid) ? pid : null });
+    return { ok: true };
+  });
 
-  onOverlay("morse:submit", ({ text }) => { const t = str(text); if (t?.trim() && sid()) { current.state = "working"; quiet("session.request", { sessionId: sid(), text: t }); } });
+  onOverlay("morse:submit", ({ text }) => { const t = str(text); if (t?.trim() && sid()) { quiet("session.request", { sessionId: sid(), text: t }); } });
   onOverlay("morse:cancel", () => { if (sid()) quiet("session.cancel", { sessionId: sid() }); });
   onOverlay("morse:answer", ({ id, answer, grant, secrets }) => {
     if (!sid()) return;
@@ -324,10 +411,20 @@ function wireIpc() {
       : null;
     quiet("session.answer", { sessionId: sid(), ...(str(id, 200) && { id }), ...(typeof grant === "boolean" && { grant }), ...(answer != null && { answer: String(answer).slice(0, 2000) }), ...(typed && grant === true && { secrets: typed }) });
   });
+  // Keep ends the session: the change is saved, and Morse is done there. If
+  // it couldn't be saved, nothing is lost: the change stays on the app and the
+  // overlay is drawn again from the session (Keep and Undo still there).
   onOverlay("morse:keep", async ({ title }) => {
-    if (!sid()) return;
-    await quiet("session.keep", { sessionId: sid(), ...(str(title, 200) && { title }) });
-    hideOverlay();
+    const id = sid();
+    if (!id) return;
+    const saved = await quiet("session.keep", { sessionId: id, ...(str(title, 200) && { title }) });
+    if (!saved) {
+      log("keep", "not saved; the change stays on the app");
+      if (current?.sessionId === id) openOverlay({ sessionId: id });
+      return;
+    }
+    if (current?.sessionId === id) hideOverlay();
+    endSession(id);
     refreshTray();
   });
   onOverlay("morse:undo", () => { if (sid()) quiet("session.undo", { sessionId: sid() }); });
@@ -350,7 +447,7 @@ function wireIpc() {
   onOverlay("morse:size", ({ height }) => {
     if (!Number.isFinite(height)) return;
     const b = overlay.getBounds();
-    const h = Math.max(120, Math.min(Math.round(height), OVERLAY_SIZE.height));
+    const h = Math.max(mini ? 40 : 120, Math.min(Math.round(height), OVERLAY_SIZE.height));
     if (h !== b.height) overlay.setBounds({ ...b, y: b.y + b.height - h, height: h });
   });
   // The person drags the overlay by its header. The page only says when the
@@ -640,11 +737,18 @@ function updateItems() {
 // that went away (or stopped answering) mustn't keep Morse from quitting.
 const bounded = (p, ms) => Promise.race([Promise.resolve(p).catch(() => {}), sleep(ms)]);
 
+async function endAll() {
+  const open = (await quiet("session.list")) || [];
+  await Promise.all(open.filter((x) => x.reusable).map((x) => endSession(x.id)));
+}
+
 async function quit() {
   if (quitStarted) return;
   quitStarted = quitting = true;
   try { globalShortcut.unregisterAll(); } catch {}
-  await bounded(closeSession(), 3000);
+  // Quitting ends the overlay's sessions: nothing keeps working once Morse is gone.
+  current = null;
+  await bounded(endAll(), 3000);
   updater?.stop();
   // An update that is ready installs as Morse quits, if the service can stop.
   try { await updater?.beforeQuit(); } catch (e) { log("update", e?.message || e); }

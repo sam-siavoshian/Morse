@@ -253,7 +253,10 @@ first proves, both ways, that it holds a key only this user can read
 (`service.sock.key`, 0600; see `src/service/transport.js`), so another account
 can't use a Windows pipe or pose as one. Methods:
 
-`status` · `targets.frontmost` · `targets.list` · `session.open {pid?}` ·
+`status` · `targets.frontmost` · `targets.list` · `session.open {pid?, reuse?}`
+(`reuse`: the overlay's open; a session already open on that app is picked up,
+with `resumed` and `view`, what the overlay needs to draw it again) ·
+`session.resume {sessionId}` (one the overlay opened, by id) · `session.list` · `session.close` ·
 `session.request {sessionId, text, attachments?}` · `session.cancel` ·
 `session.answer` · `mods.list` · `mods.save` · `mods.toggle` · `mods.remove` ·
 `mods.export` · `mods.import` · `backend.status` · `backend.start` ·
@@ -269,7 +272,7 @@ countdown's length; saved into the preview or the saved mod) ·
 Backend). `status` reports `version` and `working` (sessions in the middle of
 something).
 
-Notifications to subscribers: `session.event` (the agent events above),
+Notifications to subscribers: `session.event` (the agent events above), `session.closed`,
 `target.changed`, `mods.changed`, `account.changed`, `ui.overlay` (an overlay part to draw, move
 or remove), `ui.click` (what a click on one did).
 

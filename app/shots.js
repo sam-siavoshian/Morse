@@ -20,7 +20,7 @@ import { app, BrowserWindow, ipcMain, nativeTheme } from "./host/electron.js";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createOverlayWindow, overlayBoundsFor, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL } from "./shell.js";
+import { createOverlayWindow, overlayBoundsFor, miniBounds, MINI_SIZE, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL } from "./shell.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT = path.join(HERE, "..", "docs", "screenshots", "v2");
@@ -118,6 +118,12 @@ const OVERLAY = [
   ["overlay-undone", "After Undo: the app is as it was", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); await click(o.win, "Undo"); o.win.webContents.send("session.event", ev({ type: "reverted" })); await sleep(500); }],
   ["overlay-mods", "Features in this app: on or off, share, remove", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); }],
   ["overlay-mods-remove", "Removing a mod asks first", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); await click(o.win, "More for Board archive"); await sleep(300); await click(o.win, "Remove", "[role=menuitem]"); }],
+  ["overlay-minimized", "Minimized while Morse builds: a small bar in the corner, what it is doing and for how long", async (o) => { await open(o); await type(o.win, REQUEST); await key(o.win, "Return"); await events(o, WORKING); await click(o.win, "Minimize"); await sleep(600); }],
+  ["overlay-minimized-needs-you", "Minimized, and Morse has a question: the small bar says it needs you", async (o) => { await open(o); await events(o, WORKING.slice(0, 2)); await click(o.win, "Minimize"); await events(o, [{ type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
+  ["overlay-minimized-ready", "Minimized, and the feature is ready: the small bar says so", async (o) => { await open(o); await events(o, WORKING.slice(0, 2)); await click(o.win, "Minimize"); await events(o, [PREVIEW]); }],
+  ["overlay-resumed", "Opened again over the app while Morse works: where it was, its clock still running", async (o) => { await open(o, { view: { request: REQUEST, startedAt: Date.now() - 95_000, events: [step(BOARD_STEPS, 2), WORKING.at(-1)] } }); await sleep(600); }],
+  ["overlay-sessions", "Choose an app, with the sessions Morse has open: how each is going, open it or end it", async (o) => { sessionsNow = SESSIONS(); await open(o); await events(o, WORKING.slice(0, 2)); await click(o.win, "Excalidraw. Choose another app"); await sleep(600); sessionsNow = []; }],
+  ["overlay-sessions-end", "Ending a session that needs you asks first", async (o) => { sessionsNow = SESSIONS(); await open(o); await click(o.win, "Excalidraw. Choose another app"); await sleep(600); await click(o.win, "End the session in Figma"); await sleep(400); sessionsNow = []; }],
   ["overlay-pick", "Morse opened from the dock or Start: choose the app to change", async (o) => { await open(o, { target: {}, sessionId: null, pick: true }); await sleep(400); }],
   ["overlay-pick-search", "Type to find the app; Enter works on it", async (o) => { await open(o, { target: {}, sessionId: null, pick: true }); await sleep(400); await type(o.win, "s"); }],
   ["overlay-switch", "Another app without opening Morse again: the app's name at the top", async (o) => { await open(o); await click(o.win, "Excalidraw. Choose another app"); await sleep(400); }],
@@ -168,9 +174,17 @@ ipcMain.on("morse:size", (_e, { height }) => {
   sent.push(["morse:size", { height }]);
   if (!overlayWin || overlayWin.isDestroyed() || !Number.isFinite(height)) return;
   const b = overlayWin.getBounds();
-  const h = Math.max(120, Math.min(Math.round(height), OVERLAY_SIZE.height));
+  const h = Math.max(b.width === MINI_SIZE.width ? 40 : 120, Math.min(Math.round(height), OVERLAY_SIZE.height));
   if (h !== b.height) overlayWin.setBounds({ ...b, y: b.y + b.height - h, height: h });
 });
+// Minimize, as main.js does it: the small bar in the corner of the screen.
+ipcMain.on("morse:minimize", (_e, p) => {
+  sent.push(["morse:minimize", p]);
+  if (!overlayWin || overlayWin.isDestroyed() || p?.on !== true) return;
+  overlayWin.webContents.send("morse:mini", { on: true });
+  overlayWin.setBounds(miniBounds({ x: 0, y: 0, width: W, height: H }));
+});
+ipcMain.handle("morse:end", (_e, p) => { sent.push(["morse:end", p]); return { ok: true }; });
 for (const ch of ["morse:answer", "morse:keep", "morse:undo", "morse:cancel", "morse:close", "morse:mod", "morse:interactive", "tray:action", "settings:ready", "morse:ready", "morse:settings", "update:restart", "update:check"]) ipcMain.on(ch, (_e, p) => sent.push([ch, p]));
 let settingsNow = { ...SETTINGS };
 ipcMain.handle("settings:set", (_e, patch) => (settingsNow = { ...settingsNow, ...patch }));
@@ -193,7 +207,14 @@ const OPEN_APPS = () => [
   { pid: 501, name: "Excalidraw", icon: TARGET.icon }, { pid: 502, name: "Figma" }, { pid: 503, name: "Slack" },
   { pid: 504, name: "Spotify" }, { pid: 505, name: "Notes" }, { pid: 506, name: "Visual Studio Code" },
 ];
-ipcMain.handle("morse:apps", () => ({ apps: OPEN_APPS() }));
+// The overlay's sessions, as main.js lists them: newest first, each with how it is going.
+const SESSIONS = () => [
+  { id: "shot", pid: 501, name: "Excalidraw", icon: TARGET.icon, state: "working", request: "Keep every board I draw, and let me search them", current: true },
+  { id: "s-figma", pid: 502, name: "Figma", state: "question", request: "Add a button that exports every frame as PNG" },
+  { id: "s-slack", pid: 503, name: "Slack", state: "preview", request: "Let me schedule messages to send later" },
+];
+let sessionsNow = [];
+ipcMain.handle("morse:apps", () => ({ apps: OPEN_APPS(), sessions: sessionsNow }));
 ipcMain.on("morse:switch", (_e, p) => sent.push(["morse:switch", p]));
 ipcMain.handle("keys:set", (_e, p) => { sent.push(["keys:set", { name: p?.name }]); return { ok: true, name: p?.name }; });
 ipcMain.handle("keys:remove", (_e, p) => { sent.push(["keys:remove", p]); return { ok: true, revoked: [] }; });

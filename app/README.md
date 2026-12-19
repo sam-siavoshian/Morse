@@ -141,7 +141,7 @@ shell its height with `morse:size`):
 
 | State | What it shows |
 |---|---|
-| Bar | The app's icon and name, and the composer ("Add a feature to …"). Enter sends, Shift+Enter is a new line, Esc closes. |
+| Bar | The app's icon and name, and the composer ("Add a feature to …"). Enter sends, Shift+Enter is a new line, Esc puts Morse away (the session goes on; the shortcut over the same app brings it back as it was, from the service's `view`). |
 | Building | The step it's on: Looking at the app, Building the server part, Setting up saved data, Adding it to the app, Testing it. Stop. |
 | Question | Choices as buttons, or a field and Send. |
 | Needs you | "Allow <feature>?" with what it needs (Save data, Connect to <site>, Use your <key>, with a field for each key), or "Restart <app>?". Allow or Restart / Not now. |
@@ -151,6 +151,8 @@ shell its height with `morse:size`):
 | After a run | `done` with nothing to keep, a stop, or an undo: a quiet line in the bar. |
 | Morse is starting | The bar, disabled, with a notice. |
 | Features | This app's saved features: each on or off, Copy to share (copies the feature), Remove (asks first). Empty state. |
+| Choose an app | The sessions Morse has open (app, last request, Building / Needs you / Try it / Didn't work), each with Open and End (asks first while it is working or has a change to keep), then the open apps to search. From the app's name in the header, any time: the session shown goes on underneath. |
+| Minimized | `morse:minimize` → the shell answers `morse:mini`: a small bar (the kit's FloatingBar) in the bottom right-hand corner of the screen: the app's icon, what Morse is doing and for how long, or Needs you / Ready to try / Didn't work; Open, Close. Dragged by its words. |
 
 **Morse window** (720 by 600, so each row's control sits beside its words):
 the first-run welcome (4 steps, start at sign in, Done); **Features** (the

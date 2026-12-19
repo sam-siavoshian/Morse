@@ -79,7 +79,7 @@ GPT or GLM name, `auto`, or `other`.
 |---|---|---|---|
 | `app_installed` | either | the first event after the install id is made | (common only) |
 | `app_opened` | shell | the desktop app starts | (common only) |
-| `overlay_opened` | service | the shortcut opened the overlay over an app (`session.open`) | `app_kind`, `app_hash`, `ok`, `web_ok`, `native_ok`, `ui_ok`, `saved_changes` (count), `error_category` when `ok` is false |
+| `overlay_opened` | service | the shortcut opened the overlay over an app (`session.open`) | `app_kind`, `app_hash`, `ok`, `resumed` (Morse picked up the session already open on that app), `web_ok`, `native_ok`, `ui_ok`, `saved_changes` (count), `error_category` when `ok` is false |
 | `request_sent` | service | the person sent a request | `app_kind`, `app_hash`, `runner` and `model` (the settings), `turn` (1, 2… in the session), `attachments` (count), `has_preview` |
 | `run_finished` | service | a request's outcome is known | `app_kind`, `app_hash`, `outcome`, `runner`, `model`, `input_tokens`, `cached_tokens`, `output_tokens`, `credits`, `cost_usd`, `revenue_usd`, `margin_usd`, `billed`, `duration_ms`, `steps`, `tool_calls`, `turn`, `error_category` (failed only) |
 | `change_kept` | service | Keep | `app_kind`, `app_hash`, `runner`, `model`, `web_parts`, `native_parts`, `ui_parts`, `backend_parts` |

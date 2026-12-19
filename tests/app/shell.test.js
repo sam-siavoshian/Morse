@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { overlayBoundsFor, acceleratorFor, draggedBounds, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S } from "../../app/shell.js";
+import { overlayBoundsFor, acceleratorFor, draggedBounds, miniBounds, MINI_SIZE, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S } from "../../app/shell.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 
@@ -124,14 +124,15 @@ test("the overlay's drag channel: the page says only start, move and end; the sh
 });
 
 test("the shortcut works over every app: open, close, bring back, or open over the app now in front", () => {
-  const ghostty = { pid: 100, busy: false };
+  const ghostty = { pid: 100 };
   assert.equal(shortcutAction({ visible: false, focused: false, session: null }), "open", "closed: open over the app in front");
   assert.equal(shortcutAction({ visible: true, focused: false, session: null }), "open");
   assert.equal(shortcutAction({ visible: true, focused: true, session: ghostty }), "hide", "in the overlay: close it");
   assert.equal(shortcutAction({ visible: true, focused: false, session: ghostty, frontPid: 100 }), "focus", "back in the same app: the overlay comes back as it was");
   // Seen for real: open over Ghostty, click into Brave, press the shortcut: it used to only close the overlay.
   assert.equal(shortcutAction({ visible: true, focused: false, session: ghostty, frontPid: 200 }), "open", "another app: a fresh overlay over it");
-  assert.equal(shortcutAction({ visible: true, focused: false, session: { pid: 100, busy: true }, frontPid: 200 }), "focus", "building, or a change to keep: switching apps doesn't throw it away");
+  // Switching apps never throws work away now: the session shown goes on out of sight, so the shortcut follows the person.
+  assert.equal(shortcutAction({ visible: true, focused: false, session: { pid: 100 }, frontPid: 200 }), "open", "building over Ghostty, the shortcut in Brave: Brave's own");
   assert.equal(shortcutAction({ visible: true, focused: false, session: ghostty, frontPid: undefined }), "open", "front app unknown: open, as before");
 });
 
@@ -176,7 +177,37 @@ test("openSession: a picked app is opened by its pid; anything else opens the ap
   await openSession({ call, quiet, pid: 4242 });
   await openSession({ call, quiet });
   for (const pid of [0, -3, 1.5, "4242", NaN, null, { pid: 1 }]) await openSession({ call, quiet, pid });
-  assert.deepEqual(opened, [{ pid: 4242 }, {}, {}, {}, {}, {}, {}, {}, {}]);
+  assert.deepEqual(opened, [{ pid: 4242, reuse: true }, ...Array(8).fill({ reuse: true })]);
+});
+
+test("minimized: a small bar in the bottom right-hand corner of the work area it was on, inside it on a narrow one", () => {
+  assert.deepEqual(MINI_SIZE, { width: 360, height: 72 });
+  assert.deepEqual(miniBounds({ x: 0, y: 25, width: 1920, height: 1055 }), { x: 1536, y: 984, width: 360, height: 72 });
+  assert.deepEqual(miniBounds({ x: 1920, y: 0, width: 2560, height: 1400 }), { x: 4096, y: 1304, width: 360, height: 72 }, "a second display, to the right");
+  assert.deepEqual(miniBounds({ x: -1280, y: 0, width: 1280, height: 800 }), { x: -384, y: 704, width: 360, height: 72 }, "one to the left");
+  const narrow = miniBounds({ x: 0, y: 0, width: 300, height: 600 });
+  assert.equal(narrow.width, 252, "never wider than the screen, less the margins");
+  assert.ok(narrow.x >= 0 && narrow.x + narrow.width <= 300);
+});
+
+test("openSession: the overlay's open picks up the session already open on the app; one picked from the list is resumed by id", async () => {
+  const asked = [];
+  const call = async (m, p) => { asked.push([m, p]); return m === "settings.get" ? {} : { sessionId: "s1", resumed: m === "session.resume" }; };
+  const quiet = async () => null;
+  await openSession({ call, quiet });
+  await openSession({ call, quiet, pid: 4242 });
+  await openSession({ call, quiet, sessionId: "s7" });
+  await openSession({ call, quiet, sessionId: "", pid: 4242 });
+  assert.deepEqual(asked.filter(([m]) => m !== "settings.get"), [
+    ["session.open", { reuse: true }], ["session.open", { pid: 4242, reuse: true }], ["session.resume", { sessionId: "s7" }], ["session.open", { pid: 4242, reuse: true }],
+  ]);
+  // A failure never ends a session that was open already: only one it opened just now.
+  const closed = [];
+  const quietClose = async (m, p) => { if (m === "session.close") closed.push(p.sessionId); return null; };
+  const down = async (m) => { if (m === "settings.get") throw new Error("down"); return { sessionId: "old", resumed: true }; };
+  await assert.rejects(openSession({ call: down, quiet: quietClose }), /down/);
+  await assert.rejects(openSession({ call: down, quiet: quietClose, sessionId: "old" }), /down/);
+  assert.deepEqual(closed, []);
 });
 
 test("quietLaunch: Morse opened by the person shows the overlay; at login or back from an update it stays out of sight", () => {

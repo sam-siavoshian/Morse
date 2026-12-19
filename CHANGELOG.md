@@ -7,6 +7,22 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Closing Morse no longer loses your work.** Esc, Close or the shortcut
+  only put Morse away. It keeps working, and a change you haven't kept stays
+  on the app. Press the shortcut over the same app and Morse is where you
+  left it: the request, the steps, a question waiting for you, or the change
+  to keep or undo.
+- **Minimize.** While Morse builds, shrink it to a small bar in the corner of
+  the screen. It shows what Morse is doing and for how long, then "Needs you"
+  or "Ready to try". Open brings the whole bar back where it was.
+- **Your sessions, in one list.** Choose an app (press the app's name at the
+  top) now lists every app Morse is open in, with how each is going. Open one
+  to go to it, or end it. Ending one that is still working or has a change to
+  keep asks first.
+- **A notice when Morse is done.** If Morse is out of sight when it needs you,
+  finishes or hits a problem, a quiet notification says so. Click it to go
+  back.
+
 - **A real contact address.** The terms, the privacy policy and the site now
   give support@trymorse.xyz, which reaches a person, and the empty slots that
   were left in them are gone. They also say that accounts run on Morse's own

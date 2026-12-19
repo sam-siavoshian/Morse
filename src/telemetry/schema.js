@@ -23,7 +23,7 @@ const COST = ["input_tokens", "cached_tokens", "output_tokens", "credits", "cost
 export const EVENTS = {
   app_installed: [],
   app_opened: [],
-  overlay_opened: [...APP, "ok", "web_ok", "native_ok", "ui_ok", "saved_changes", "error_category"],
+  overlay_opened: [...APP, "ok", "resumed", "web_ok", "native_ok", "ui_ok", "saved_changes", "error_category"],
   request_sent: [...APP, "runner", "model", "turn", "attachments", "has_preview"],
   run_finished: [...APP, "outcome", "runner", "model", ...COST, "duration_ms", "steps", "tool_calls", "turn", "error_category"],
   change_kept: [...APP, "runner", "model", "web_parts", "native_parts", "ui_parts", "backend_parts"],

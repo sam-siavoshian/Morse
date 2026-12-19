@@ -1,6 +1,11 @@
 // The overlay's state, as a pure reducer over what the shell sends: the target
 // (morse:open), the session's events (session.event) and this app's mods. No
 // business logic: the service decides, this only keeps what to draw.
+//
+// A session outlives the bar: closed, or another app's shown, it goes on in
+// the service. Opened again, morse:open carries its `view` (the request on the
+// go and the latest events that decide what is shown), which this folds in
+// exactly as it folded them live.
 
 /** One of the steps Morse made for this request (its plan tool), and where it is. */
 export interface PlanStep { title: string; state: "done" | "now" | "next" }
@@ -95,10 +100,45 @@ export interface Failure { message: string; hint?: string; details?: string; cod
 /** "signin": sign in to a Morse account, in the overlay (from the bar's "Sign in for free credits", or a run that needs it). */
 export type Screen = "closed" | "pick" | "signin" | "bar" | "working" | "question" | "permission" | "preview" | "error" | "mods";
 
+/** Screens the person opened on top of the session's own: its events go on underneath, and Back returns to it. */
+const ASIDE: Screen[] = ["pick", "signin", "mods"];
+
+/** A session open in Morse, as the shell lists it (newest first). */
+export interface SessionInfo {
+  id: string;
+  pid?: number;
+  name: string;
+  icon?: string;
+  /** The service's word for where it is (src/service/sessions.js nextState). */
+  state: string;
+  /** Its last request, one line. */
+  request?: string;
+  /** The one this overlay shows. */
+  current?: boolean;
+}
+
+/** How a session reads at a glance, in a word and a tone; null when there is nothing to say. */
+export function sessionStatus(state: string): { word: string; tone: "live" | "attention" | "success" | "danger" } | null {
+  switch (state) {
+    case "working": return { word: "Building", tone: "live" };
+    case "question": case "permission": return { word: "Needs you", tone: "attention" };
+    case "preview": return { word: "Try it", tone: "success" };
+    case "error": return { word: "Didn’t work", tone: "danger" };
+    default: return null;
+  }
+}
+
+/** What the service keeps of a session for drawing it again (Session.view()). */
+export interface SessionView { request?: string; startedAt?: number; events?: AgentEvent[] }
+
 export interface State {
   screen: Screen;
   /** The session could not be opened: Morse's service didn't answer. */
   offline: boolean;
+  /** Shrunk to the small bar while Morse works (the shell sends morse:mini). */
+  mini: boolean;
+  /** Under pick, sign in or the features list: the session's own screen, where Back goes. */
+  returnTo: Screen | null;
   target: Target;
   caps: Capabilities;
   settings: Settings;
@@ -127,14 +167,15 @@ export interface State {
 }
 
 export const initial: State = {
-  screen: "closed", offline: false, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
+  screen: "closed", offline: false, mini: false, returnTo: null, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
   line: "", plan: [], startedAt: 0, question: null, permission: null, preview: null, error: null, mods: null, busy: null, notice: null,
 };
 
 export type AgentEvent = { type: string; [k: string]: any };
 
 export type Action =
-  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean }
+  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean; view?: SessionView | null; mini?: boolean }
+  | { type: "mini"; on: boolean }
   | { type: "pick" }
   | { type: "signin" }
   | { type: "event"; event: AgentEvent; now?: number }
@@ -166,6 +207,11 @@ function previewFrom(event: AgentEvent): Preview {
   return { title: mod.title || event.summary || "Your new feature", summary: event.mod ? event.summary : undefined, parts: Array.isArray(mod.parts) ? mod.parts : [] };
 }
 
+/** Open a screen on top of the session's own, remembering it for Back (only the first: mods from pick goes back to the session). */
+function aside(s: State, screen: Screen): State {
+  return { ...s, screen, returnTo: ASIDE.includes(s.screen) ? s.returnTo : s.screen };
+}
+
 /** "Done" alone says nothing: say there is nothing to keep. */
 function nothingAdded(summary: unknown): NonNullable<State["notice"]> {
   const text = typeof summary === "string" ? summary.trim() : "";
@@ -187,17 +233,32 @@ function working(s: State, now: number): State {
   return s.screen === "working" ? s : { ...s, screen: "working", startedAt: s.startedAt || now };
 }
 
+/** A session drawn again from its view: its request, then its events, as they came. */
+function resumed(s: State, view: SessionView): State {
+  const events = Array.isArray(view.events) ? view.events.filter((e) => e && typeof e.type === "string").slice(0, 32) : [];
+  if (typeof view.request === "string" && view.request) {
+    s = reduce(s, { type: "submit", text: view.request, now: Number.isFinite(view.startedAt) && view.startedAt ? view.startedAt : Date.now() });
+  }
+  for (const event of events) s = reduce(s, { type: "event", event });
+  return s;
+}
+
 export function reduce(s: State, a: Action): State {
   switch (a.type) {
-    case "open":
-      return {
+    case "open": {
+      const opened: State = {
         ...initial,
         screen: a.pick ? "pick" : "bar",
         offline: !a.sessionId,
+        mini: !a.pick && a.mini === true,
         target: a.target || {},
         caps: a.capabilities || {},
         settings: { ...s.settings, ...(a.settings || {}) },
       };
+      return a.view && !a.pick && a.sessionId ? resumed(opened, a.view) : opened;
+    }
+    case "mini":
+      return s.screen === "closed" ? s : { ...s, mini: a.on };
     case "submit":
       return { ...s, screen: "working", request: a.text, draft: "", line: "", plan: [], startedAt: a.now ?? Date.now(), error: null, question: null, permission: null, preview: null, notice: null };
     case "answered":
@@ -205,13 +266,15 @@ export function reduce(s: State, a: Action): State {
     case "change":
       return { ...s, screen: "bar", changing: s.preview };
     case "back":
-      return { ...s, screen: "bar" };
+      return { ...s, screen: s.returnTo ?? "bar", returnTo: null };
     case "signin":
-      // Between runs only, like picking another app.
-      return s.screen === "bar" || s.screen === "error" || s.screen === "mods" ? { ...s, screen: "signin" } : s;
+      // Between runs only: signing in changes how the next run is paid for.
+      // Signed in from a run that needed it, Back is the bar, to send it again.
+      if (s.screen === "error") return { ...s, screen: "signin", returnTo: "bar" };
+      return s.screen === "bar" || s.screen === "mods" ? aside(s, "signin") : s;
     case "pick":
-      // Another app: only between runs (a run, a question or a live change belongs to this app).
-      return s.screen === "bar" || s.screen === "error" || s.screen === "mods" ? { ...s, screen: "pick" } : s;
+      // Another app, or another session, any time: this one goes on in the background.
+      return s.screen === "pick" || s.screen === "signin" || s.screen === "closed" ? s : aside(s, "pick");
     case "dismiss-notice":
       return { ...s, notice: null };
     case "retry":
@@ -223,12 +286,18 @@ export function reduce(s: State, a: Action): State {
     case "mods":
       return { ...s, mods: a.mods };
     case "show-mods":
-      return { ...s, screen: "mods", mods: a.mods ?? s.mods ?? [] };
+      return { ...aside(s, "mods"), mods: a.mods ?? s.mods ?? [] };
     case "hide":
-      return { ...s, screen: "closed", busy: null };
+      return { ...s, screen: "closed", busy: null, mini: false, returnTo: null };
     case "render":
       return { ...s, ...(a.data || {}), screen: a.state };
     case "event": {
+      // Under a screen the person opened, the session's own screen follows its
+      // events out of sight; that screen stays until they go back (kept closes all).
+      if (ASIDE.includes(s.screen) && s.returnTo && a.event.type !== "kept") {
+        const under = reduce({ ...s, screen: s.returnTo, returnTo: null }, a);
+        return { ...under, screen: s.screen, returnTo: under.screen };
+      }
       const e = a.event;
       const now = a.now ?? Date.now();
       switch (e.type) {
@@ -267,7 +336,10 @@ export function reduce(s: State, a: Action): State {
         case "reverted":
           return { ...s, screen: "bar", busy: null, preview: null, changing: null, notice: { text: e.warning ? String(e.warning) : "Undone.", tone: e.warning ? "neutral" : "done" } };
         case "kept":
-          return { ...s, screen: "closed", busy: null };
+          return { ...s, screen: "closed", busy: null, mini: false, returnTo: null };
+        // A session drawn again: a prompt shown earlier was answered since, and the work went on.
+        case "answered":
+          return s.screen === "question" || s.screen === "permission" || s.screen === "preview" ? { ...s, screen: "working", question: null, permission: null } : s;
         default:
           return s;
       }

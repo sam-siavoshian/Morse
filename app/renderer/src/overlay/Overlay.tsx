@@ -4,12 +4,16 @@
 // needs from you, the new feature to try (keep, change, undo), or what went
 // wrong. Few words, an icon on everything. Everything is drawn from the kit;
 // this file only composes it.
+//
+// Closing it (Esc, Close, the shortcut) puts it away and leaves Morse working:
+// opened again over the app, it is where it was. Minimize shrinks it to a small
+// bar in the corner of the screen that says how the work is going.
 
 import {
   AutocompleteEmpty, Command, CommandInput, CommandItem, CommandList, ShortcutHint,
   Alert, AlertAction, AlertDescription, AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
-  Badge, Button, ComposerPrompt, ComposerSurface, Card, Chip, EmptyState, Field, IconButton, Input,
-  ListGroup, ListRow, Menu, StatusNote, MenuItem, MenuPopup, MenuTrigger, NoticeBar, ProblemCard, Radar, SectionHeader,
+  Badge, Button, ComposerPrompt, ComposerSurface, Card, Chip, EmptyState, Field, FloatingBar, IconButton, Input,
+  ListGroup, ListRow, ListSection, Menu, StatusNote, MenuItem, MenuPopup, MenuTrigger, NoticeBar, ProblemCard, Radar, SectionHeader,
   MenuGroup, MenuGroupLabel, MenuRadioGroup, MenuRadioItem, MenuRadioItemIndicator,
   Shimmer, Stagger, StatusLabel, StepTrail, Switch, type StepTrailStep,
 } from "@sam/design-system";
@@ -17,7 +21,7 @@ import {
   ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, CircleDashedIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ServerIcon, SettingsIcon,
   ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
-  ClipboardIcon, AppWindowIcon,
+  ClipboardIcon, AppWindowIcon, MinusIcon, Maximize2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
@@ -27,7 +31,7 @@ import { useGrowToFit } from "../lib/grow";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
 import { SignInForm, type SignInAct } from "../lib/SignInForm";
 import { ideasFor, placeholderAt } from "./ideas";
-import { chosenModel, initial, lowOnCredits, reduce, type Mod, type ModelInfo, type ModPart, type Permission, type State } from "./model";
+import { chosenModel, initial, lowOnCredits, reduce, sessionStatus, type Mod, type ModelInfo, type ModPart, type Permission, type SessionInfo, type State } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
 
@@ -43,6 +47,7 @@ export function Overlay() {
       morse.on("morse:credits", (p) => p?.credits && dispatch({ type: "settings", patch: { credits: p.credits } })),
       morse.on("morse:show-mods", (p) => dispatch({ type: "show-mods", mods: p?.mods })),
       morse.on("morse:hide", () => dispatch({ type: "hide" })),
+      morse.on("morse:mini", (p) => dispatch({ type: "mini", on: p?.on === true })),
       morse.on("morse:render", (p) => p?.state && dispatch({ type: "render", state: p.state, data: p.data })),
     ];
     morse.send("morse:ready");
@@ -52,7 +57,7 @@ export function Overlay() {
   useEffect(() => { applyMotion(s.settings.reduceMotion === true); }, [s.settings.reduceMotion]);
   useClickThrough();
 
-  // Esc closes the overlay (the shell cancels the session, which undoes an unkept change),
+  // Esc puts the overlay away (Morse keeps working; the shortcut brings it back),
   // unless a menu or dialog took it first.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -70,7 +75,10 @@ export function Overlay() {
   return (
     <div data-passthrough className="flex h-dvh w-full flex-col justify-end">
       <div ref={box} data-passthrough className="px-2 pt-3 pb-2">
+      {s.mini ? <MiniBar s={s} /> : null}
+      {/* Minimized, the card stays, hidden: what was typed in it is still there when it comes back. */}
       <Card
+        hidden={s.mini}
         variant="solid"
         radius="panel"
         key={opened}
@@ -136,6 +144,11 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
         <IconButton label="Settings" onClick={() => morse.send("morse:settings")}>
           <SettingsIcon />
         </IconButton>
+        {!s.offline && s.screen !== "pick" && s.screen !== "signin" ? (
+          <IconButton label="Minimize" onClick={() => morse.send("morse:minimize", { on: true })}>
+            <MinusIcon />
+          </IconButton>
+        ) : null}
         <IconButton label="Close" shortcut="escape" onClick={() => morse.send("morse:close")}>
           <XIcon />
         </IconButton>
@@ -145,8 +158,8 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 }
 
 /**
- * Which app Morse works on, at the head of the overlay. Between runs it is a
- * button: press it to pick another app (no need to open Morse again in it).
+ * Which app Morse works on, at the head of the overlay. It is a button: press
+ * it to pick another app or session (this one goes on meanwhile).
  */
 function AppName({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const heading = "min-w-0 truncate text-body font-header tracking-header text-foreground";
@@ -154,8 +167,7 @@ function AppName({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   if (s.screen === "signin") return <h1 className={heading}>Sign in to Morse</h1>;
   const name = s.target.name || "This app";
   const icon = <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={s.target.icon} /></span>;
-  const canSwitch = s.screen === "bar" || s.screen === "error" || s.screen === "mods";
-  if (!canSwitch) return <>{icon}<h1 className={heading}>{name}</h1></>;
+  if (s.screen === "closed") return <>{icon}<h1 className={heading}>{name}</h1></>;
   return (
     <h1 className="-ml-2 min-w-0">
       <Button variant="ghost" size="sm" className="max-w-full" aria-label={`${name}. Choose another app`} onClick={() => dispatch({ type: "pick" })}>
@@ -173,21 +185,32 @@ interface AppChoice { pid: number; name: string; icon?: string }
 /**
  * Pick the app to work on: type to narrow the list, arrows and Enter, or a
  * press. Opened when Morse itself is opened (there is no app in front then),
- * and from the app's name in the header.
+ * and from the app's name in the header. Above it, the sessions Morse has
+ * open, each with how it is going: open one, or end it.
  */
 function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const [apps, setApps] = useState<AppChoice[] | null>(null);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [failed, setFailed] = useState(false);
+  const [listed, setListed] = useState(0);
   useEffect(() => {
     let live = true;
     morse.invoke("morse:apps").then(
-      (r) => { if (live) setApps(Array.isArray(r?.apps) ? r.apps : []); },
+      (r) => {
+        if (!live) return;
+        const open: SessionInfo[] = Array.isArray(r?.sessions) ? r.sessions : [];
+        const busy = new Set(open.map((x) => x.pid));
+        setSessions(open);
+        // An app with a session is listed once, as its session.
+        setApps(Array.isArray(r?.apps) ? r.apps.filter((a: AppChoice) => !busy.has(a.pid)) : []);
+      },
       () => { if (live) { setFailed(true); setApps([]); } },
     );
     return () => { live = false; };
-  }, []);
+  }, [listed]);
   const hotkey = s.settings.effectiveHotkey ? String(s.settings.effectiveHotkey).toLowerCase() : "";
   return <Settle>{[
+    sessions.length ? <Sessions key="sessions" sessions={sessions} dispatch={dispatch} onEnded={() => setListed((n) => n + 1)} /> : null,
     apps === null
       ? <StatusNote key="wait" tone="working" className="px-1">Finding your open apps…</StatusNote>
       : failed
@@ -223,6 +246,114 @@ function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       </Button>
     ) : null,
   ]}</Settle>;
+}
+
+/** States where ending a session loses something: it asks first. */
+const ENDS_WORK = new Set(["working", "question", "permission", "preview"]);
+
+/**
+ * The sessions Morse has open, newest first: the app, its last request and how
+ * it is going. Open goes to it (the one shown now: back to it); End stops it
+ * and takes back a change not kept, asking first when that loses work.
+ */
+function Sessions({ sessions, dispatch, onEnded }: { sessions: SessionInfo[]; dispatch: Dispatch; onEnded: () => void }) {
+  const [ending, setEnding] = useState<SessionInfo | null>(null);
+  const end = async (x: SessionInfo) => {
+    setEnding(null);
+    try { await morse.invoke("morse:end", { sessionId: x.id }); } catch { /* the list says what is still open */ }
+    onEnded();
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <ListSection title="Sessions" className="max-h-56 overflow-y-auto overscroll-contain">
+        {sessions.map((x) => {
+          const status = sessionStatus(x.state);
+          return (
+            <ListRow
+              key={x.id}
+              variant="item"
+              media={<span className="flex text-muted-foreground"><AppIcon icon={x.icon} /></span>}
+              title={x.name || "An app"}
+              description={x.request ? `“${x.request}”` : undefined}
+              status={status ? <StatusLabel tone={status.tone}>{status.word}</StatusLabel> : undefined}
+              control={
+                <>
+                  <Button variant="outline" size="sm" aria-label={`Open the session in ${x.name || "this app"}`}
+                    onClick={() => (x.current ? dispatch({ type: "back" }) : morse.send("morse:switch", { sessionId: x.id }))}>
+                    Open
+                  </Button>
+                  <IconButton size="sm" label={`End the session in ${x.name || "this app"}`} onClick={() => (ENDS_WORK.has(x.state) ? setEnding(x) : end(x))}>
+                    <XIcon />
+                  </IconButton>
+                </>
+              }
+            />
+          );
+        })}
+      </ListSection>
+      <AlertDialog open={!!ending} onOpenChange={(open) => { if (!open) setEnding(null); }}>
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>End the session in {ending?.name || "this app"}?</AlertDialogTitle>
+            <AlertDialogDescription>Morse stops, and takes back a change you didn’t keep.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+            <AlertDialogClose render={<Button variant="destructive" />} onClick={() => ending && end(ending)}>
+              <XIcon /> End session
+            </AlertDialogClose>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- minimized
+
+/**
+ * The overlay, minimized: a small bar in the corner of the screen while Morse
+ * works. It says how the work is going (what Morse is doing and for how long,
+ * or that it needs you, or that the feature is ready to try). Drag it by its
+ * words; Open brings the whole overlay back where it was.
+ */
+const MINI_STATUS: Partial<Record<string, { word: string; tone: "attention" | "success" | "danger" }>> = {
+  question: { word: "Needs you", tone: "attention" },
+  permission: { word: "Needs you", tone: "attention" },
+  preview: { word: "Ready to try", tone: "success" },
+  error: { word: "Didn’t work", tone: "danger" },
+};
+
+function MiniBar({ s }: { s: State }) {
+  const drag = useDragWindow();
+  const screen = s.returnTo ?? s.screen;
+  const status = MINI_STATUS[screen];
+  const doing = screen === "working";
+  return (
+    <FloatingBar dock="sticky" size="sm" className="w-full" aria-label={`Morse in ${appName(s)}, minimized`}>
+      <div className="flex min-w-0 flex-1 cursor-grab touch-none items-center gap-2 select-none active:cursor-grabbing" {...drag}>
+        <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={s.target.icon} /></span>
+        {doing ? (
+          <>
+            <Radar size="sm" tone="live" label="Building" />
+            <p className="min-w-0 flex-1 truncate text-sm text-foreground"><Shimmer text={s.line || "Building"} /></p>
+            <Elapsed since={s.startedAt} />
+          </>
+        ) : status ? (
+          <StatusLabel tone={status.tone} variant="caption" className="min-w-0 flex-1">{status.word}</StatusLabel>
+        ) : (
+          <p className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{s.notice?.text || appName(s)}</p>
+        )}
+      </div>
+      <IconButton size="sm" label="Open" onClick={() => morse.send("morse:minimize", { on: false })}>
+        <Maximize2Icon />
+      </IconButton>
+      <IconButton size="sm" label="Close" shortcut="escape" onClick={() => morse.send("morse:close")}>
+        <XIcon />
+      </IconButton>
+      <p className="sr-only" aria-live="polite">{doing ? "Building." : status ? `${status.word}.` : ""}</p>
+    </FloatingBar>
+  );
 }
 
 /**
