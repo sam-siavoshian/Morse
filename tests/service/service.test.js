@@ -25,7 +25,7 @@ test("status over the socket", async (t) => {
   const { client, stop } = await startTestService();
   t.after(stop);
   const s = await client.call("status");
-  assert.equal(s.version, "2.0.10");
+  assert.equal(s.version, "2.0.11");
   assert.ok(s.hotkey);
   assert.equal(s.sessions, 0);
 });
@@ -60,7 +60,7 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   const closed = new Promise((r) => raw.once("close", r));
   raw.write("x".repeat(9 * 1024 * 1024));
   await closed;
-  assert.equal((await client.call("status")).version, "2.0.10");
+  assert.equal((await client.call("status")).version, "2.0.11");
 });
 
 test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
@@ -189,6 +189,39 @@ test("a refused reopen reaches the agent as a tool error and nothing changes", a
   assert.equal(done.mod, undefined);
   assert.equal(s.composition.targets._calls.relaunch.length, 0);
   assert.deepEqual(s.page(), []);
+});
+
+test("macOS Accessibility: asked for before the app's controls are used; once it's on, the feature is built", async (t) => {
+  let ax = "off";
+  const s = await openSession(t, { fakes: { uiAccessibility: () => ax } });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "add a tea timer" });
+  const perm = await s.c.waitFor("permission");
+  assert.equal(perm.permission.kind, "accessibility");
+  assert.equal(perm.permission.app, "Spotify");
+  ax = "on"; // the person turned Morse on; the desktop answers once it is
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: perm.id, grant: true });
+  const done = await s.c.waitFor("done");
+  assert.ok(done.mod, "the feature was built");
+  assert.equal(s.c.byType("permission").length, 1);
+});
+
+test("macOS Accessibility, Not now: remembered for the session, and the run still ends", async (t) => {
+  const s = await openSession(t, { fakes: { uiAccessibility: "off" } });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "add a tea timer" });
+  const perm = await s.c.waitFor("permission");
+  assert.equal(perm.permission.kind, "accessibility");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: perm.id, grant: false });
+  const done = await s.c.waitFor("done");
+  assert.ok(done.mod, "the run goes on without it: an overlay part is still made");
+  assert.equal(s.c.byType("permission").length, 1);
+  assert.ok(s.service.sessions.get(s.sessionId)._refused.has("accessibility"), "a no stands for the rest of the session");
+});
+
+test("macOS Accessibility already on: nothing is asked", async (t) => {
+  const s = await openSession(t, { fakes: { uiAccessibility: "on" } });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "add a tea timer" });
+  assert.ok((await s.c.waitFor("done")).mod);
+  assert.equal(s.c.byType("permission").length, 0);
 });
 
 test("a failed run ends in an honest error, and the session can try again", async (t) => {
@@ -603,7 +636,7 @@ test("a second daemon on the same socket refuses to start; the first keeps servi
   const { createService } = await import("../../src/service/service.js");
   const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
   await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
-  assert.equal((await s.client.call("status")).version, "2.0.10");
+  assert.equal((await s.client.call("status")).version, "2.0.11");
   assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
 });
 

@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse asks for Accessibility itself.** On a Mac, Morse needs
+  Accessibility to click buttons and read menus in other apps. Before, Morse
+  wasn't in that list in System Settings, so you couldn't turn it on. Now
+  Morse shows "Open Settings", adds itself to the list and opens it. Turn
+  Morse on there and it carries on by itself. You can also allow it from the
+  first-run screen or from Settings, under "Let Morse use your apps".
+
 - **A real contact address.** The terms, the privacy policy and the site now
   give support@trymorse.xyz, which reaches a person, and the empty slots that
   were left in them are gone. They also say that accounts run on Morse's own

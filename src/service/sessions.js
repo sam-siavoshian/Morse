@@ -334,6 +334,14 @@ class Session {
         probe = await adapter.probe(this.target);
       }
     }
+    if (probe.needsPermission === "accessibility" && !this._refused.has("accessibility")) {
+      // macOS: the app's buttons and menus need Morse to have Accessibility.
+      // The desktop shows a card that gets it turned on and answers once it
+      // is; a no stands for the rest of the session. Either way the adapter
+      // attaches, and what needs the permission says why when it fails.
+      if (await this.askPermission({ kind: "accessibility", app: this.target.name })) probe = await adapter.probe(this.target);
+      else this._refused.add("accessibility");
+    }
     if (!probe.ok) throw new RpcError(probe.reason || `Can't reach this app through ${name}`, RPC.unsupported);
     if (this._closed) throw new RpcError("This session is closed", RPC.noSession);
     // Shared with the watcher and other sessions on this app (see attach.js).

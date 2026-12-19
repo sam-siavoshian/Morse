@@ -99,7 +99,9 @@ function Body({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     case "working": return <Working s={s} />;
     case "question": return <Question s={s} dispatch={dispatch} />;
     // Keyed by the request: each one starts fresh, nothing (like "read to the end") carries over.
-    case "permission": return <PermissionAsk key={s.permission?.id ?? "permission"} s={s} dispatch={dispatch} />;
+    case "permission": return s.permission?.kind === "accessibility"
+      ? <AccessibilityAsk key={s.permission.id ?? "accessibility"} s={s} dispatch={dispatch} />
+      : <PermissionAsk key={s.permission?.id ?? "permission"} s={s} dispatch={dispatch} />;
     case "preview": return <PreviewReady s={s} dispatch={dispatch} />;
     case "error": return <Failed s={s} dispatch={dispatch} />;
     case "mods": return <Mods s={s} dispatch={dispatch} />;
@@ -559,12 +561,6 @@ const ASK: Record<string, { title: (p: Permission, app: string) => string; why: 
     allow: "Restart",
     icon: <RotateCcwIcon />,
   },
-  accessibility: {
-    title: (_p, app) => `Let Morse click in ${app}?`,
-    why: () => "Your computer will ask you.",
-    allow: "Open Settings",
-    icon: <SettingsIcon />,
-  },
   host: {
     title: (p) => ({ run: "Let Morse run this command?", write: "Let Morse change this file?", clipboard: "Let Morse read what you copied?", window: "Let Morse read this window?" } as Record<string, string>)[p.action || ""] || "Let Morse read this file?",
     why: (p) => ({
@@ -612,6 +608,39 @@ function useReadToEnd() {
     return () => ro.disconnect();
   }, [el, check]);
   return { el, ref: setEl, onScroll: check, read };
+}
+
+/**
+ * macOS's Accessibility permission, which Morse needs to use the app's buttons
+ * and menus. Open Settings: macOS adds Morse to its Accessibility list and the
+ * list opens; the person turns Morse on there and the request carries on by
+ * itself (the shell waits, app/accessibility.js). Open Settings again while
+ * waiting opens the list again.
+ */
+function AccessibilityAsk({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+  const p = s.permission;
+  const [waiting, setWaiting] = useState(false);
+  const openRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { openRef.current?.focus(); }, []);
+  useEffect(() => morse.on("morse:accessibility", (m) => setWaiting(m?.state === "waiting")), []);
+  if (!p) return null;
+  const open = () => { setWaiting(true); morse.send("morse:accessibility"); };
+  const notNow = () => { morse.send("morse:answer", { id: p.id, grant: false }); dispatch({ type: "answered" }); };
+  return <Settle>{[
+    <SectionHeader
+      key="h"
+      level="step"
+      inset={false}
+      icon={<ShieldCheckIcon />}
+      title={`Let Morse click in ${appName(s)}?`}
+      description={waiting ? "Turn on Morse in System Settings. Morse goes on by itself." : "macOS asks you once. Turn on Morse in the list that opens."}
+    />,
+    waiting ? <StatusNote key="wait" tone="working" className="px-1">Waiting for you to turn on Morse…</StatusNote> : null,
+    <div key="actions" className="flex flex-wrap items-center gap-2">
+      <Button ref={openRef} variant={waiting ? "outline" : "primary"} kbd={waiting ? undefined : "enter"} onClick={open}><SettingsIcon /> Open Settings</Button>
+      <Button variant="outline" onClick={notNow}><XIcon /> Not now</Button>
+    </div>,
+  ]}</Settle>;
 }
 
 /** A brand's mark when the name is one, else the plain icon. */

@@ -1132,6 +1132,63 @@ test("overlay: a feature that wants to hear the app says so in the prompt, befor
   });
 });
 
+test("overlay: macOS Accessibility: Open Settings, then a wait the person can see, and Not now", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { target: { name: "Ghostty" } });
+    await o.p.getByRole("textbox").fill("Add a tea timer");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "permission", id: "a1", permission: { kind: "accessibility", app: "Ghostty" } });
+    await o.p.getByText("Let Morse click in Ghostty?").waitFor();
+    assert.match(await o.text(), /macOS asks you once\. Turn on Morse in the list that opens\./);
+    const settings = o.p.getByRole("button", { name: /Open Settings/ });
+    assert.ok(await settings.evaluate((el) => el === document.activeElement), "Enter opens Settings");
+    await o.p.keyboard.press("Enter");
+    assert.ok((await o.sent()).some(([c]) => c === "morse:accessibility"));
+    await o.p.getByText("Waiting for you to turn on Morse…").waitFor();
+    assert.match(await o.text(), /Morse goes on by itself/);
+    // The person closed System Settings: Open Settings opens it again.
+    await o.p.getByRole("button", { name: /Open Settings/ }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:accessibility").length, 2);
+    // The wait ran out: back to the first words.
+    await o.emit("morse:accessibility", { state: "off" });
+    await o.p.getByText("Waiting for you to turn on Morse…").waitFor({ state: "detached" });
+    // The page never says yes itself: the shell does, once it's on.
+    assert.ok(!(await o.sent()).some(([c, p]) => c === "morse:answer" && p?.grant === true));
+    await o.p.getByRole("button", { name: "Not now" }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "a1", grant: false });
+  });
+});
+
+test("the Morse window: on a Mac, one row lets Morse use your apps: Allow, a wait, then On; elsewhere no row", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    // Sent before the window drew anything: kept, and shown when the welcome is.
+    await o.emit("perms:state", { accessibility: "off" });
+    await o.emit("settings:state", { ...SETTINGS, loginSet: false });
+    await o.emit("account:state", { account: { configured: false, signedIn: false }, offers: null });
+    await o.p.getByText("Morse is ready").waitFor();
+    await o.p.getByText("Let Morse use your apps").waitFor();
+    assert.match(await o.text(), /So Morse can click buttons and read menus\. macOS asks you once\./);
+    await o.p.getByRole("button", { name: /^Allow/ }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "perms:allow").length, 1);
+    await o.emit("perms:state", { accessibility: "waiting" });
+    await o.p.getByText("Turn on Morse in System Settings.").waitFor();
+    await o.p.getByRole("button", { name: "Open Settings" }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "perms:allow").length, 2, "opens the list again");
+    await o.emit("perms:state", { accessibility: "on" });
+    await o.p.getByText("On", { exact: true }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /^Allow|Open Settings/ }).count(), 0);
+    // After the welcome, the same row heads Settings.
+    await o.p.getByRole("button", { name: /^Done/ }).click();
+    await o.p.getByRole("radio", { name: "Settings" }).click();
+    await o.p.getByText("Let Morse use your apps").waitFor();
+    // Not a Mac (or not known): no row.
+    await o.emit("perms:state", { accessibility: null });
+    await o.p.getByText("Let Morse use your apps").waitFor({ state: "detached" });
+    await o.emit("perms:state", { accessibility: "sure" });
+    assert.equal(await o.p.getByText("Let Morse use your apps").count(), 0, "anything else is no row");
+  });
+});
+
 test("parts: draws a mod's overlay parts at their rects, reports clicks and where it drew", async (t) => {
   await withPage(t, "parts", async (o) => {
     assert.ok((await o.sent()).some(([c]) => c === "parts:ready"));

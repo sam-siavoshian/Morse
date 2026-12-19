@@ -460,6 +460,47 @@ pub fn opened_at_login() -> bool {
     }
 }
 
+// ---- the Accessibility permission ------------------------------------------------
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: *const AnyObject) -> u8;
+    static kAXTrustedCheckOptionPrompt: *const AnyObject;
+}
+
+/// System Settings › Privacy & Security › Accessibility.
+const ACCESSIBILITY_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+/// Whether macOS lets Morse use other apps' buttons and menus (what Morse
+/// runs counts as Morse's: launch.rs). `ask`, when it doesn't: macOS adds
+/// Morse to the Accessibility list (it lists only an app that asked, which is
+/// why a person looking there found no Morse), shows its own alert, and that
+/// list opens. Nothing here can turn it on: the person does.
+pub fn accessibility(app: &AppHandle, ask: bool) -> bool {
+    // SAFETY: a plain C call with no arguments.
+    if unsafe { AXIsProcessTrusted() } != 0 {
+        return true;
+    }
+    if !ask {
+        return false;
+    }
+    // SAFETY: kAXTrustedCheckOptionPrompt is a constant CFString, toll-free
+    // bridged to NSString; the dictionary lives across the call.
+    let trusted = unsafe {
+        let key = &*(kAXTrustedCheckOptionPrompt as *const NSString);
+        let yes = NSNumber::numberWithBool(true);
+        let opts = NSDictionary::<NSString, NSNumber>::from_slices(&[key], &[&*yes]);
+        AXIsProcessTrustedWithOptions(Retained::as_ptr(&opts) as *const AnyObject) != 0
+    };
+    if !trusted {
+        if let Err(e) = open_url(app, ACCESSIBILITY_SETTINGS) {
+            hlog!("accessibility settings: {e}");
+        }
+    }
+    trusted
+}
+
 // ---- links, pids, errors, quitting ---------------------------------------------
 
 pub fn open_url(app: &AppHandle, url: &str) -> Result<(), String> {

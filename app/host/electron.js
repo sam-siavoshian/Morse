@@ -592,6 +592,14 @@ export const shell = {
   },
 };
 
+// Electron's, as far as the shell uses it; the host answers, so a promise.
+export const systemPreferences = {
+  // macOS: may Morse use other apps' buttons and menus (Accessibility)?
+  // prompt, when not: Morse is added to that list in System Settings and the
+  // list opens, for the person to turn it on. Other systems: always true.
+  isTrustedAccessibilityClient: (prompt = false) => request("perm.accessibility", { ask: prompt === true }).then((r) => r?.trusted === true),
+};
+
 // ---- updates ----------------------------------------------------------------------
 // electron-updater's autoUpdater, as far as app/updater.js uses it, over update.*.
 class AutoUpdater extends EventEmitter {

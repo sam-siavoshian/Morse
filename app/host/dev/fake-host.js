@@ -56,6 +56,7 @@ export function createFakeHost({
     "app.getLoginItem": () => ({ openAtLogin: false, wasOpenedAtLogin: false }),
     "app.openExternal": () => null,
     "app.pids": () => pids,
+    "perm.accessibility": () => ({ trusted: true }),
     "app.quit": () => { setImmediate(() => host.close()); return null; },
     "update.check": () => ({ available: false }),
     "update.download": () => null,

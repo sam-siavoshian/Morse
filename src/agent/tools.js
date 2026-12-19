@@ -415,7 +415,8 @@ export const TOOL_DEFS = [
     label: "Asking you a question",
     description:
       "Ask the person a question and wait for the answer. Only for a choice only they can make or a fact no tool " +
-      "can find; never to confirm a step.",
+      "can find; never to confirm a step, and never to have them change a setting or a permission (System " +
+      "Settings, Accessibility, Screen Recording): Morse's tools ask for those themselves.",
     inputSchema: obj({
       question: str("A short, specific question."),
       choices: { type: "array", items: { type: "string" }, description: "Optional answers to pick from." },

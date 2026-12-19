@@ -95,6 +95,11 @@ function makeAdapters(opts) {
   const mk = (name) => ({
     name,
     async probe(target) {
+      // ui on a Mac without the Accessibility permission (src/adapters/ui
+      // probe): uiAccessibility "off" (or a function that says), or
+      // MORSE_FAKE_AX=off for the shell's end-to-end test.
+      const ax = typeof opts.uiAccessibility === "function" ? opts.uiAccessibility() : (opts.uiAccessibility ?? process.env.MORSE_FAKE_AX);
+      if (name === "ui" && ax === "off") return { ok: true, reason: "", needsPermission: "accessibility" };
       if (name === "web" && opts.webNeedsRelaunch && !relaunched.has(target.pid)) {
         if (target.pid !== 4242) { relaunched.add(target.pid); return { ok: true, reason: "" }; }
         return { ok: false, needsRelaunch: true, reason: "This app isn't exposing a local debugging endpoint.", relaunch: { exe: target.exe, args: ["--remote-debugging-port=0"] } };

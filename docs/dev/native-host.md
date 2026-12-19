@@ -269,6 +269,7 @@ written there that isn't a request goes to stderr instead.
 | `app.setLoginItem` / `app.getLoginItem` | `{ openAtLogin, args }` / `{}` | `null` / `{ openAtLogin, wasOpenedAtLogin }` |
 | `app.openExternal` | `{ url }` | `null` (https only, checked again here) |
 | `app.pids` | `{}` | `[pid…]` (the host, its web view processes it can name) |
+| `perm.accessibility` | `{ ask? }` | `{ trusted }`: may Morse use other apps' controls (macOS's Accessibility; `true` elsewhere). With `ask`, when not: Morse is added to that list in System Settings and the list opens |
 | `app.quit` | `{}` | the host exits after replying |
 | `update.check` | `{ url? }` | `{ available, version? }` (`url`: a development build only; a release build checks the feed it was built with) |
 | `update.download` | `{}` | `null` (progress as events) |
