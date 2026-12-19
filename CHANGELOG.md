@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.0.13 (2026-12-18)
+
 - **Morse asks for Accessibility itself.** On a Mac, Morse needs
   Accessibility to click buttons and read menus in other apps. Before, Morse
   wasn't in that list in System Settings, so you couldn't turn it on. Now
