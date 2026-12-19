@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.0.14 (2026-12-18)
+
 - **Morse works on Electron apps that turn off its debugging port.** Some
   apps (OpenCode, for one) take the port away themselves unless they're a
   beta, so reopening them with one did nothing and Morse said it couldn't
