@@ -60,8 +60,10 @@ function checkOrigin(origin) {
   return u.origin;
 }
 
+// ctx.closePollMs: how often closing a tab checks that it is gone (default 100).
 export function createProgram(ctx) {
   const { root } = ctx;
+  const closePollMs = ctx.closePollMs > 0 ? ctx.closePollMs : 100;
   const done = new Map(); // handle id -> { kind, undo }
   let seq = 0;
   const overrides = new Map(); // handle id -> { origin, name, setting }
@@ -100,13 +102,15 @@ export function createProgram(ctx) {
   // Closed means gone from the program's targets, not just asked: a busy
   // program (an internal page mid-load, a slow CI machine) can leave the page
   // open after the first request. Ask again once, then report the truth.
+  // Each request is given about 3 s, checked every closePollMs.
   async function close(id) {
     const gone = async () => !((await root.send("Target.getTargets").catch(() => null))?.targetInfos || []).some(t => t.targetId === id);
+    const checks = Math.ceil(3000 / closePollMs);
     for (let attempt = 0; attempt < 2; attempt++) {
       await root.send("Target.closeTarget", { targetId: id }).catch(() => {});
-      for (let i = 0; i < 30; i++) {
+      for (let i = 0; i < checks; i++) {
         if (await gone()) return true;
-        await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, closePollMs));
       }
     }
     return gone();

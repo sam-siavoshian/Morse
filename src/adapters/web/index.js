@@ -104,7 +104,6 @@ export async function probe(target, opts = {}) {
   return { ok: false, reason: ep.reason, needsRelaunch: true, relaunch: ep.relaunch };
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const PAUSE_BUDGET_MS = 1500; // how long a new page may be held while Morse sets it up
 
 // opts.endpoint: { port } or { wsUrl } skips discovery (tests).
@@ -112,6 +111,11 @@ const PAUSE_BUDGET_MS = 1500; // how long a new page may be held while Morse set
 //                morse.backend(); features still need grantBackend().
 // opts.features: features allowed from the start.
 // opts.pickPage: (pages, target) => page, to override which page is current.
+// opts.scriptsSettleMs: how long a script search waits after turning the
+//                debugger on, for the page's scripts to be listed (default
+//                250; tests pass less).
+// opts.closePollMs: how often closing a tab checks that it is gone (default
+//                100; tests pass less).
 export async function attach(target, opts = {}) {
   if (isFirefox(target) || opts.engine === "bidi") {
     return attachBidi(target, { endpoint: opts.endpoint || { port: 9222 }, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl });
@@ -300,7 +304,9 @@ export async function attach(target, opts = {}) {
     })();
     // Some embedders (Electron) don't answer a paused page until it runs: the
     // page waits at most a moment, and setup then finishes in its document.
-    await Promise.race([work, sleep(PAUSE_BUDGET_MS)]);
+    // (the budget's timer is cleared once setup wins, so it doesn't keep the process up)
+    let budget;
+    await Promise.race([work, new Promise(r => { budget = setTimeout(r, PAUSE_BUDGET_MS); })]).finally(() => clearTimeout(budget));
     await resume();
     await work;
     finish();
@@ -513,6 +519,7 @@ export async function attach(target, opts = {}) {
     pages: () => pageList().map(p => p.info),
     page: ref => pageByRef(ref).info,
     windowOf, sessionFor, waitForPage,
+    closePollMs: opts.closePollMs,
   });
 
   try {
@@ -564,7 +571,7 @@ export async function attach(target, opts = {}) {
         if (!sc.ok) throw new Error(sc.reason);
       }
       const s = await ready(p);
-      return inspect(s, query);
+      return inspect(s, query, { scriptsSettleMs: opts.scriptsSettleMs });
     },
 
     // part: { kind:"web", css?, js?, deep?, where? } (both css and js: CSS
@@ -669,7 +676,7 @@ function describeException(d) {
 //                          with pauses skipped so a `debugger;` can't stop the app.
 // A selector/at without `what` means "element".
 
-async function inspect(session, query) {
+async function inspect(session, query, { scriptsSettleMs } = {}) {
   const what = query.what || (query.selector || query.at ? "element" : "outline");
   const ev = async (expression, { awaitPromise = false, byValue = true } = {}) => {
     const r = await session.send("Runtime.evaluate", { expression, returnByValue: byValue, awaitPromise });
@@ -712,11 +719,11 @@ async function inspect(session, query) {
       if (q.regex && q.module == null) {
         const probe = (await ev(`(${pageModules.toString()})(${JSON.stringify({ ...q, dump: { start: 0, maxBytes: 1 } })})`)).value;
         if (probe?.webpack) return webpackRegexSearch((start) => ev(`(${pageModules.toString()})(${JSON.stringify({ ...q, dump: { start, maxBytes: DUMP_BYTES } })})`).then((r) => r.value), q);
-        return scriptSearch(session, q);
+        return scriptSearch(session, q, scriptsSettleMs);
       }
       const r = (await ev(`(${pageModules.toString()})(${JSON.stringify(q)})`)).value;
       if (r?.webpack) return r;
-      return scriptSearch(session, q);
+      return scriptSearch(session, q, scriptsSettleMs);
     }
     default:
       throw new Error(`unknown web inspect query: ${what}`);
@@ -820,7 +827,7 @@ async function webpackRegexSearch(batch, q) {
 // Not webpack (or webpack that hides its modules): search each script the
 // page loaded, through the debugger. Pauses are skipped while it is on, so a
 // `debugger;` statement in the app can't stop it, and it is turned off after.
-async function scriptSearch(session, q) {
+async function scriptSearch(session, q, settleMs = 250) {
   const scripts = [];
   // Only scripts the page loaded (they have a URL): code evaluated over the debugging
   // port, Morse's own search included, has none, and would match its own query.
@@ -830,7 +837,7 @@ async function scriptSearch(session, q) {
   try {
     await session.send("Debugger.enable", {}, { timeoutMs: 10000 });
     await session.send("Debugger.setSkipAllPauses", { skip: true }).catch(() => {});
-    await new Promise((r) => setTimeout(r, 250)); // the page's existing scripts are announced right after enable
+    await new Promise((r) => setTimeout(r, settleMs)); // the page's existing scripts are announced right after enable
     if (q.module != null) {
       const s = scripts.find((x) => x.id === q.module);
       if (!s) return { webpack: false, script: q.module, found: false, scripts: scripts.length };
