@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **See how much you've used today.** A small bar at the foot of the
+  overlay shows today's use of Morse's models. Press it to see the percent
+  used, when it resets, and a way to get more. It replaces the credits
+  count, and running out now says "out of usage".
+
 - **A real contact address.** The terms, the privacy policy and the site now
   give support@trymorse.xyz, which reaches a person, and the empty slots that
   were left in them are gone. They also say that accounts run on Morse's own
