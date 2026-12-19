@@ -366,6 +366,15 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
         return false;
       });
     },
+    // Where a saved feature is applied now: its transaction and the adapter
+    // sessions it runs in (one instance of the app is enough to point at it).
+    applied(modId) {
+      for (const entry of tracked.values()) {
+        const rec = entry.applied.get(modId);
+        if (rec) return { tx: rec.tx, sessions: rec.sessions };
+      }
+      return null;
+    },
     get tracked() { return tracked.size; },
     get ticks() { return ticks; },
     // The mods applied to an app, over all its instances.

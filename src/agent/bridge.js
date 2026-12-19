@@ -177,6 +177,7 @@ export function createToolHandlers(deps) {
         ...(args.scope ? { scope: args.scope } : {}),
         ...(Array.isArray(args.targets) ? { targets: args.targets } : {}),
         ...(Array.isArray(args.routes) ? { routes: args.routes } : {}),
+        ...(args.find && typeof args.find === "object" ? { find: args.find } : {}),
       };
       const preview = () => need(deps.mods, "Mods").preview(parts, meta);
       const res = parts.some((p) => p?.kind === "native") ? await crashAware(deps, preview) : await preview();

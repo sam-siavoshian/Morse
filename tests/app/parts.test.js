@@ -235,3 +235,17 @@ test("dragging with the pointer read from the host: steps one at a time, the spo
   assert.equal(layer.dragging, null);
   assert.equal(adjusts.length, 2);
 });
+
+test("Show me: the parts named pulse in the window that draws them; others are skipped", () => {
+  const e = fakeElectron();
+  const layer = createPartsLayer({ ...e, url: "u", platform: "linux", onClick: async () => ({ ok: true }) });
+  layer.update(part("a", { x: 0, y: 0, width: 200, height: 48 }));
+  layer.update(part("b", { x: 0, y: 0, width: 200, height: 48 }, { pid: 8 }));
+  assert.equal(e.made.length, 2, "two app windows, two parts windows");
+  layer.pulse(["a", "gone", 5]);
+  const pulses = (w) => w.sent.filter(([c]) => c === "parts:pulse").map(([, p]) => p);
+  assert.deepEqual(pulses(e.made[0]), [{ ids: ["a"] }]);
+  assert.deepEqual(pulses(e.made[1]), [], "the other app's window isn't touched");
+  layer.pulse(null);
+  assert.deepEqual(pulses(e.made[0]), [{ ids: ["a"] }]);
+});

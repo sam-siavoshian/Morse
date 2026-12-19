@@ -50,7 +50,22 @@ export function newId() {
   return "mod_" + randomBytes(6).toString("hex");
 }
 
-export function createMod({ id, title, request, match, targets, scope, routes, parts, active, createdAt } = {}) {
+// Where the person finds what a mod added, so Morse can take them to it
+// (src/service/find.js): `say`, plain words the overlay shows ("In the chat's
+// top bar, next to the info button"); `selector`, for a web part, the CSS
+// selector of the element it added. Kept short; anything else is dropped.
+export const FIND_SAY_MAX = 160;
+export const FIND_SELECTOR_MAX = 300;
+export function normalizeFind(f) {
+  if (!f || typeof f !== "object") return undefined;
+  const line = (v, max) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+  const say = line(f.say, FIND_SAY_MAX);
+  const selector = line(f.selector, FIND_SELECTOR_MAX);
+  if (!say && !selector) return undefined;
+  return { ...(say && { say }), ...(selector && { selector }) };
+}
+
+export function createMod({ id, title, request, match, targets, scope, routes, parts, active, createdAt, find } = {}) {
   const out = {
     morse: MOD_VERSION,
     id: id || newId(),
@@ -64,6 +79,8 @@ export function createMod({ id, title, request, match, targets, scope, routes, p
   if (scope === "system" || scope === "app") out.scope = scope;
   if (Array.isArray(targets) && targets.length) out.targets = targets.map(normalizeTargetEntry);
   if (Array.isArray(routes) && routes.length) out.routes = routes;
+  const where = normalizeFind(find);
+  if (where) out.find = where;
   return out;
 }
 
@@ -136,6 +153,14 @@ export function validateMod(mod) {
         }
       }
     });
+  }
+  if (mod.find != null) {
+    const f = mod.find;
+    if (!f || typeof f !== "object" || Array.isArray(f)) bad("mod.find must be an object");
+    else {
+      if (f.say != null && (typeof f.say !== "string" || f.say.length > FIND_SAY_MAX)) bad(`mod.find.say must be a string of at most ${FIND_SAY_MAX} characters`);
+      if (f.selector != null && (typeof f.selector !== "string" || f.selector.length > FIND_SELECTOR_MAX)) bad(`mod.find.selector must be a string of at most ${FIND_SELECTOR_MAX} characters`);
+    }
   }
   if (!Array.isArray(mod.parts)) bad("mod.parts must be an array");
   else if (mod.parts.length === 0) bad("mod has no parts");

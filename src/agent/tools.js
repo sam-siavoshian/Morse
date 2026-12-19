@@ -377,6 +377,20 @@ export const TOOL_DEFS = [
       scope: str("Optional mod scope: 'app' (default) or 'system' (OS-wide triggers and overlays).", { enum: ["app", "system"] }),
       targets: { type: "array", items: { type: "object", additionalProperties: true }, description: "Optional list of target descriptors for multi-app mods." },
       routes: { type: "array", items: { type: "object", additionalProperties: true }, description: "Optional cross-part event routes [{ from, to, key? }]." },
+      find: {
+        type: "object",
+        description: "Where the person finds what you added, so Morse takes them to it: right after the preview Morse scrolls to it " +
+          "and rings it, and the overlay shows `say` with a Show me button. say: plain words, at most 160 characters, naming " +
+          "the spot as the person sees it (\"In the chat's top bar, right of the info button\"; for a shortcut or a menu item, " +
+          "how to reach it). selector: for a web part, a CSS selector of the element you added (one your css or js gives " +
+          "it, e.g. [data-morse-summary]). The result's `find.found` says whether Morse found it: false means fix the selector.",
+        properties: {
+          say: str("Where it is, in plain words (at most 160 characters)."),
+          selector: str("Web parts: a CSS selector of the element you added (at most 300 characters)."),
+        },
+        required: ["say"],
+        additionalProperties: false,
+      },
     }, ["parts"]),
   },
   {

@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.2 (2026-12-18)
+
+- **Morse takes you to what it added.** Right after a change is ready, Morse
+  scrolls to it in the app and rings it for a moment (buttons and panels Morse
+  draws pulse), and the card says where it is. "Show me" on the card, and on
+  each feature in your list, does it again.
+
 ## 2.1.1 (2026-12-18)
 
 - **Big pictures no longer stop a run.** A screenshot of a large window on a
