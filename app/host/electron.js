@@ -9,6 +9,7 @@
 //   events: a window's visible/focused/destroyed and bounds, the displays and
 //   the pointer. Code that needs them fresh awaits win.syncState(),
 //   screen.update() or screen.cursor() first.
+// - app.frontmost() is the host's own: the app in front, in microseconds.
 // - globalShortcut.register and app.pids() are async; clipboard and
 //   shell.openExternal return promises, as in Electron.
 // - Pages are named by their morse-app:// URL (app/shell.js); the host serves
@@ -592,6 +593,14 @@ export const shell = {
   },
 };
 
+// Electron's, as far as the shell uses it; the host answers, so a promise.
+export const systemPreferences = {
+  // macOS: may Morse use other apps' buttons and menus (Accessibility)?
+  // prompt, when not: Morse is added to that list in System Settings and the
+  // list opens, for the person to turn it on. Other systems: always true.
+  isTrustedAccessibilityClient: (prompt = false) => request("perm.accessibility", { ask: prompt === true }).then((r) => r?.trusted === true),
+};
+
 // ---- updates ----------------------------------------------------------------------
 // electron-updater's autoUpdater, as far as app/updater.js uses it, over update.*.
 class AutoUpdater extends EventEmitter {
@@ -680,6 +689,15 @@ class App extends EventEmitter {
   async pids() {
     const list = await request("app.pids", {}).catch((e) => { log("pids", e?.message || e); return []; });
     return [process.pid, ...(Array.isArray(list) ? list.filter((p) => Number.isInteger(p) && p > 0) : [])];
+  }
+  // The app in front, as the OS knows it at once: { pid, name, path } or null
+  // (Linux, or the host couldn't tell). Not Electron's: the host has it in
+  // microseconds, where the service's lookup runs a program each time.
+  async frontmost() {
+    const f = await request("app.frontmost", {}).catch((e) => { log("frontmost", e?.message || e); return null; });
+    if (!f || !Number.isInteger(f.pid) || f.pid <= 0) return null;
+    const text = (v) => (typeof v === "string" && v ? v.slice(0, 4096) : null);
+    return { pid: f.pid, name: text(f.name), path: text(f.path) };
   }
   // The OS's icon for a file or app, at 32 px (Electron's "normal").
   async getFileIcon(file, { size = "normal" } = {}) {

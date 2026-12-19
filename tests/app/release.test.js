@@ -377,11 +377,18 @@ test("the workflow: the build holds no secret, each signing secret reaches only 
   for (const name of ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"]) assert.deepEqual(holders(name), ["sign"], name);
   for (const name of ["MORSE_MAC_SIGN_P12", "MORSE_MAC_SIGN_PASSWORD", "MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"]) assert.deepEqual(holders(name), ["mac"], name);
   for (const name of ["WIN_CSC_LINK", "WIN_CSC_KEY_PASSWORD"]) assert.deepEqual(holders(name), ["windows"], name);
-  // Those jobs run only for a run that publishes, in the release environment.
+  // Those jobs run only for a run that publishes, in the release environment
+  // (its reviewer approves each, on the environment that holds the secrets).
   for (const name of ["mac", "windows", "sign", "publish"]) {
     assert.match(j[name], /\n {4}if: needs\.check\.outputs\.publish == 'true'\n/, name);
     assert.match(j[name], /\n {4}environment: release\n/, name);
   }
+  // Each Mac chip builds on its own machine, at the same time, and one signing
+  // job takes both apps (it writes the one latest-mac.yml naming both zips).
+  assert.match(j.build, /- \{ os: macos-latest, arch: arm64 \}\n\s+- \{ os: macos-latest, arch: x64 \}/);
+  assert.match(j.build, /MORSE_BUILD_ARCH: \$\{\{ matrix\.arch \}\}\n\s+run: bun run release build\n/);
+  for (const arch of ["arm64", "x64"]) assert.match(j.mac, new RegExp(`name: app-\\$\\{\\{ needs\\.check\\.outputs\\.version \\}\\}-macOS-${arch}\\n\\s+path: app/dist/release\\n`), arch);
+  assert.doesNotMatch(j.mac, /^\s+pattern:/m, "the signer takes the Mac apps by exact name, never a pattern");
   // Signing machines run no build: no cargo, no Rust. Only the update signer
   // installs anything: app/'s lock (the Tauri CLI), with bun, once, no scripts,
   // through an empty cache of its own. The others don't even have bun.

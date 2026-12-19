@@ -285,6 +285,11 @@ async function onDispute(dispute, reinstated, event, { db }) {
   return takeBack(db, event, dispute, { ref: `dispute:${dispute.id}`, note: "Disputed payment", amount });
 }
 
+/**
+ * @param {any} event a verified Stripe event
+ * @param {{ db?: any, prices?: Map<string, { kind: string, offer: any }> }} [ctx]
+ * @returns {Promise<{ action: string, reason?: string, [k: string]: any }>}
+ */
 export async function handleEvent(event, { db, prices = new Map() } = {}) {
   if (!event || typeof event !== "object" || !event.type) throw new BillingError("Not a Stripe event.", 400);
   const obj = event.data?.object || {};

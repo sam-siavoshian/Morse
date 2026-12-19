@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createConnection, streamTransport, useTransport, pageFor, IPC_MAX, QUEUE_MAX, app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, globalShortcut, clipboard, shell, Notification, screen, autoUpdater, nativeTheme } from "../../app/host/electron.js";
+import { createConnection, streamTransport, useTransport, pageFor, IPC_MAX, QUEUE_MAX, app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, globalShortcut, clipboard, shell, Notification, screen, autoUpdater, nativeTheme, systemPreferences } from "../../app/host/electron.js";
 import { createFakeHost } from "../../app/host/dev/fake-host.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
@@ -370,6 +370,21 @@ test("the global shortcut: registered when the host says so; its press calls bac
   await tick(); await tick();
   assert.equal(pressed, 1);
   assert.deepEqual(host.callsOf("shortcut.unregister"), [{ accelerator: "Control+Shift+Space" }]);
+});
+
+test("systemPreferences: the Accessibility permission, from the host; asking is only on request", async () => {
+  assert.equal(await systemPreferences.isTrustedAccessibilityClient(), true);
+  assert.deepEqual(host.callsOf("perm.accessibility").at(-1), { ask: false });
+  host.answers["perm.accessibility"] = () => ({ trusted: false });
+  assert.equal(await systemPreferences.isTrustedAccessibilityClient(true), false);
+  assert.deepEqual(host.callsOf("perm.accessibility").at(-1), { ask: true });
+  assert.equal(await systemPreferences.isTrustedAccessibilityClient("yes"), false);
+  assert.deepEqual(host.callsOf("perm.accessibility").at(-1), { ask: false }, "only a real true asks");
+  host.answers["perm.accessibility"] = () => ({ trusted: "true" });
+  assert.equal(await systemPreferences.isTrustedAccessibilityClient(), false, "only a real true is trusted");
+  host.answers["perm.accessibility"] = () => { throw new Error("no"); };
+  await assert.rejects(systemPreferences.isTrustedAccessibilityClient(), /no/);
+  delete host.answers["perm.accessibility"];
 });
 
 test("clipboard, links (https only) and notifications", async () => {

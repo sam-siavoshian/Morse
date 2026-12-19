@@ -47,6 +47,8 @@ import { contextWindowOf } from "../models.js";
 import { ROLES, SUBAGENT_TOOL, roleInstructionsText } from "../instructions.js";
 import { MorseModel, createRunState, withRetry, RETRY_DELAYS_MS } from "./morse-model.js";
 import { imageData, repairMessages, responsesToMessages } from "./convert.js";
+import { checkFile } from "../code-check.js";
+import { searchWorkspace } from "../workspace-search.js";
 
 export { withRetry, RETRY_DELAYS_MS };
 
@@ -71,23 +73,101 @@ export function fileHandlers(workspace) {
       await walk(root);
       return out;
     },
-    async workspace_read({ path: p } = {}) {
+    // The whole file as it is; with offset/limit, those lines, each numbered.
+    async workspace_read({ path: p, offset, limit } = {}) {
       const abs = inWorkspace(workspace, p);
       const st = await fs.stat(abs).catch(() => null);
       if (!st?.isFile()) throw new ToolError(`No file ${p} in your workspace.`);
       if (st.size > MAX_FILE) throw new ToolError(`${p} is larger than 1 MB.`);
-      return fs.readFile(abs, "utf8");
+      const text = await fs.readFile(abs, "utf8");
+      if (offset == null && limit == null) return text;
+      const lines = text.split(/\r?\n/);
+      const start = Math.max(1, Math.floor(Number(offset) || 1));
+      const count = limit == null ? lines.length : Math.max(1, Math.floor(Number(limit) || 1));
+      const shown = lines.slice(start - 1, start - 1 + count);
+      return { path: p, totalLines: lines.length, from: start, to: start + shown.length - 1, content: shown.map((l, i) => `${String(start + i).padStart(5)}  ${l}`).join("\n") };
     },
     async workspace_write({ path: p, content } = {}) {
-      const abs = inWorkspace(workspace, p);
-      if (abs === path.resolve(workspace)) throw new ToolError("Give a file path, not the workspace itself.");
+      const abs = writable(workspace, p);
       const text = String(content ?? "");
       if (text.length > MAX_FILE) throw new ToolError("Files are limited to 1 MB.");
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, text);
-      return { written: p, bytes: Buffer.byteLength(text) };
+      return { written: p, bytes: Buffer.byteLength(text), ...await checked(abs, p) };
+    },
+    // Exact replacements in one file, all or none: each `old` must be in the
+    // file exactly once (or `all` for every place), applied in order.
+    async workspace_edit({ path: p, edits, old: o, new: n, all } = {}) {
+      const abs = writable(workspace, p);
+      const list = Array.isArray(edits) && edits.length ? edits : o != null ? [{ old: o, new: n, all }] : null;
+      if (!list) throw new ToolError("workspace_edit needs `edits`: [{ old, new, all? }] (or `old` and `new`).");
+      if (list.length > 64) throw new ToolError("At most 64 edits in one call.");
+      const st = await fs.stat(abs).catch(() => null);
+      if (!st?.isFile()) throw new ToolError(`No file ${p} in your workspace: create it with workspace_write first.`);
+      if (st.size > MAX_FILE) throw new ToolError(`${p} is larger than 1 MB.`);
+      let text = await fs.readFile(abs, "utf8");
+      let replaced = 0;
+      for (const [i, e] of list.entries()) {
+        const from = typeof e?.old === "string" ? e.old : null;
+        const to = typeof e?.new === "string" ? e.new : e?.new == null ? "" : String(e.new);
+        const which = list.length > 1 ? `Edit ${i + 1}: ` : "";
+        if (!from) throw new ToolError(`${which}\`old\` must be the exact, non-empty text to replace. Nothing was changed.`);
+        if (from === to) throw new ToolError(`${which}\`old\` and \`new\` are the same. Nothing was changed.`);
+        const count = occurrences(text, from);
+        if (count === 0) throw new ToolError(`${which}the \`old\` text isn't in ${p}${hint(text, from)}. Read the file again (workspace_read with offset/limit) and copy the text exactly, spaces and line breaks included. Nothing was changed.`);
+        if (count > 1 && !e.all) throw new ToolError(`${which}the \`old\` text is in ${p} ${count} times (lines ${lineNumbers(text, from).join(", ")}). Add more of the lines around it so it is there once, or set \`all\` to change every one. Nothing was changed.`);
+        text = e.all ? text.split(from).join(to) : text.replace(from, () => to);
+        replaced += e.all ? count : 1;
+      }
+      if (text.length > MAX_FILE) throw new ToolError("The edited file would be larger than 1 MB. Nothing was changed.");
+      await fs.writeFile(abs, text);
+      return { edited: p, edits: list.length, replaced, bytes: Buffer.byteLength(text), ...await checked(abs, p) };
+    },
+    async workspace_search({ pattern, regex, caseSensitive, dir, limit } = {}) {
+      const root = path.resolve(workspace);
+      await fs.mkdir(root, { recursive: true });
+      const start = dir ? inWorkspace(workspace, dir) : root;
+      try { return await searchWorkspace(root, { pattern, regex, caseSensitive, dir: start, limit }); }
+      catch (e) { throw new ToolError(e?.message || String(e)); }
     },
   };
+}
+
+// A file path in the workspace the agent may write (not the folder itself).
+function writable(workspace, p) {
+  const abs = inWorkspace(workspace, p);
+  if (abs === path.resolve(workspace)) throw new ToolError("Give a file path, not the workspace itself.");
+  return abs;
+}
+
+function occurrences(text, needle) {
+  let n = 0;
+  for (let i = text.indexOf(needle); i !== -1; i = text.indexOf(needle, i + needle.length)) n++;
+  return n;
+}
+function lineNumbers(text, needle) {
+  const out = [];
+  for (let i = text.indexOf(needle); i !== -1 && out.length < 10; i = text.indexOf(needle, i + needle.length)) out.push(text.slice(0, i).split("\n").length);
+  return out;
+}
+// Where the first line of a missed `old` does appear, which usually means the
+// rest differs in spaces or line breaks.
+function hint(text, from) {
+  const first = from.split(/\r?\n/).find((l) => l.trim());
+  if (!first) return "";
+  const at = lineNumbers(text, first.trim());
+  return at.length ? ` (its first line, trimmed, is at line ${at.join(", ")}: the lines after it differ)` : "";
+}
+
+// After a write: Morse's check of the file, for the kinds it knows
+// (code-check.js). Clean files add nothing; problems ride along with the result.
+async function checked(abs, rel) {
+  if (!/\.(m?js|cjs|json|css|sql)$/i.test(rel)) return {};
+  // A migration is checked with its folder (in order) by code_check and the deploy, not alone.
+  if (/\.sql$/i.test(rel)) return {};
+  const r = await checkFile(abs, rel).catch(() => null);
+  if (!r || !r.problems.length) return {};
+  return { check: { ok: r.ok, problems: r.problems } };
 }
 
 // One tool result in Responses form: text for the model, plus an image it

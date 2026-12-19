@@ -16,6 +16,9 @@ const HOME = mkdtempSync(path.join(os.tmpdir(), "mm-"));
 process.env.MORSE_HOME = HOME;
 process.env.MORSE_FAKE = "1";
 process.env.MORSE_TELEMETRY = "0";
+// The fake service's ui adapter says macOS hasn't given Morse Accessibility
+// (tests/service/fakes.js): a tea timer asks for it. The fake host answers.
+process.env.MORSE_FAKE_AX = "off";
 delete process.env.MORSE_UPDATE_URL;
 
 // Started with the computer (--login): Morse stays out of sight until the shortcut.
@@ -110,6 +113,79 @@ test("Keep saves the change and puts the overlay away; the tray lists the new mo
   await until(() => host.calls.slice(from).some((c) => c.m === "tray.setMenu" && menuItem(c.p.items, "Your mods")?.submenu?.some((app) => app.submenu?.some((m) => m.label === "Tea timer"))), "the kept mod in the tray menu");
 });
 
+// What the overlay was sent from `from` on, on a channel.
+const sentSince = (id, channel, from) => (host.windows.get(id)?.sent || []).slice(from).filter((m) => m.channel === channel).map((m) => m.payload);
+const isAxCard = (e) => e.event?.type === "permission" && e.event.permission?.kind === "accessibility";
+
+test("macOS Accessibility already on: the tea timer above carried on, with no card and nothing shown by macOS", async () => {
+  assert.ok(host.callsOf("perm.accessibility").some((p) => p.ask === false), "the shell checked");
+  assert.ok(!host.callsOf("perm.accessibility").some((p) => p.ask === true), "macOS was never asked to show anything");
+  assert.ok(!sentTo(overlay, "session.event").some(isAxCard), "no card");
+});
+
+// Opens the overlay over the app in front and asks for a tea timer; resolves
+// with the overlay's sent-list index from just before the request.
+async function teaTimer() {
+  const opens = sentTo(overlay, "morse:open").length;
+  host.emit("shortcut", { accelerator });
+  await until(() => sentTo(overlay, "morse:open").slice(opens).some((o) => o.sessionId), "a new session");
+  const from = host.windows.get(overlay).sent.length;
+  host.ipc(overlay, "morse:submit", { text: "add a tea timer" });
+  return from;
+}
+
+test("macOS Accessibility off: the card; Open Settings asks macOS; once it's on, the request carries on by itself", async () => {
+  let on = false;
+  host.answers["perm.accessibility"] = () => ({ trusted: on });
+  const from = await teaTimer();
+  const card = await until(() => sentSince(overlay, "session.event", from).find(isAxCard), "the Accessibility card");
+  assert.equal(card.event.permission.app, "Spotify");
+  assert.ok(!host.callsOf("perm.accessibility").some((p) => p.ask === true), "nothing shown by macOS before the person asks");
+  const asks = host.callsOf("perm.accessibility").length;
+  host.ipc(overlay, "morse:accessibility");
+  await host.waitFor("perm.accessibility", (p) => p.ask === true, { past: true });
+  await until(() => sentSince(overlay, "morse:accessibility", from).some((m) => m.state === "waiting"), "the card told it's waiting");
+  await until(() => host.callsOf("perm.accessibility").length > asks + 1, "a check while the person is in System Settings", 4000);
+  assert.ok(!sentSince(overlay, "session.event", from).some((e) => e.event?.type === "preview"), "nothing goes on before it's on");
+  on = true; // the person turns Morse on in System Settings
+  await until(() => sentSince(overlay, "session.event", from).some((e) => e.event?.type === "preview"), "the request carried on", 6000);
+  assert.ok(sentSince(overlay, "morse:accessibility", from).some((m) => m.state === "on"));
+  const n = host.callsOf("perm.accessibility").length;
+  await new Promise((r) => setTimeout(r, 1300));
+  assert.equal(host.callsOf("perm.accessibility").length, n, "no more checks once it's on");
+  delete host.answers["perm.accessibility"];
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+});
+
+test("macOS Accessibility, Not now: the wait stops, and the request goes on without it", async () => {
+  host.answers["perm.accessibility"] = () => ({ trusted: false });
+  const from = await teaTimer();
+  const card = await until(() => sentSince(overlay, "session.event", from).find(isAxCard), "the Accessibility card");
+  host.ipc(overlay, "morse:accessibility");
+  await host.waitFor("perm.accessibility", (p) => p.ask === true, { past: false });
+  host.ipc(overlay, "morse:answer", { id: card.event.id, grant: false });
+  await until(() => sentSince(overlay, "session.event", from).some((e) => e.event?.type === "preview"), "the request went on");
+  const n = host.callsOf("perm.accessibility").length;
+  await new Promise((r) => setTimeout(r, 1300));
+  assert.equal(host.callsOf("perm.accessibility").length, n, "no more checks after Not now");
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+});
+
+test("macOS Accessibility: closing the overlay while waiting stops the wait", async () => {
+  const from = await teaTimer();
+  await until(() => sentSince(overlay, "session.event", from).find(isAxCard), "the Accessibility card");
+  host.ipc(overlay, "morse:accessibility");
+  await host.waitFor("perm.accessibility", (p) => p.ask === true, { past: false });
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  const n = host.callsOf("perm.accessibility").length;
+  await new Promise((r) => setTimeout(r, 1300));
+  assert.equal(host.callsOf("perm.accessibility").length, n, "no more checks once it's closed");
+  delete host.answers["perm.accessibility"];
+});
+
 test("the Morse window: opened from the tray menu, shown when ready, and only it gets the settings channels", async () => {
   const items = host.callsOf("tray.setMenu").at(-1).items;
   host.emit("tray.item", { id: menuItem(items, "Settings…").id });
@@ -135,6 +211,29 @@ test("the Morse window: opened from the tray menu, shown when ready, and only it
   assert.equal(host.callsOf("win.create").filter((p) => p.page === "settings").length, 1);
 });
 
+test("the Morse window: Let Morse use your apps (macOS): where it is, and Allow waits until it's on", async () => {
+  const mac = process.platform === "darwin";
+  host.ipc(settings, "settings:ready");
+  await until(() => sentTo(settings, "perms:state").length, "the permission sent to the Morse window");
+  assert.deepEqual(sentTo(settings, "perms:state").at(-1), { accessibility: mac ? "on" : null }, "the fake host says it's on; off a Mac there's no row");
+  let on = false;
+  host.answers["perm.accessibility"] = () => ({ trusted: on });
+  const from = host.windows.get(settings).sent.length;
+  host.emit("win.event", { win: settings, type: "focus" }); // back from System Settings
+  await until(() => sentSince(settings, "perms:state", from).length, "checked again on focus");
+  host.ipc(settings, "perms:allow");
+  await host.waitFor("perm.accessibility", (p) => p.ask === true, { past: false });
+  on = true;
+  if (mac) {
+    await until(() => sentSince(settings, "perms:state", from).some((m) => m.accessibility === "waiting"), "waiting");
+    await until(() => sentSince(settings, "perms:state", from).some((m) => m.accessibility === "on"), "on", 4000);
+  } else {
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.ok(sentSince(settings, "perms:state", from).every((m) => m.accessibility === null));
+  }
+  delete host.answers["perm.accessibility"];
+});
+
 test("the person closes the Morse window: its channels stop answering", async () => {
   host.emit("win.event", { win: settings, type: "closed" });
   await new Promise((r) => setTimeout(r, 50));
@@ -146,6 +245,54 @@ test("Morse opened again (the dock, Start): the overlay comes up to choose an ap
   const pick = await until(() => sentTo(overlay, "morse:open").find((o) => o.pick), "the app picker");
   assert.equal(pick.sessionId, null);
   assert.equal(host.windows.get(overlay).visible, true);
+});
+
+test("the host knows the app in front: the bar is drawn at the shortcut, focused, and the session fills it in", async () => {
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  host.answers["app.frontmost"] = { pid: 4242, name: "Spotify", path: "/Applications/Spotify.app" };
+  const opens = sentTo(overlay, "morse:open").length, sessions = sentTo(overlay, "morse:session").length;
+  const from = host.calls.length;
+  host.emit("shortcut", { accelerator });
+  const session = await until(() => sentTo(overlay, "morse:session")[sessions], "the session for the bar");
+  const early = sentTo(overlay, "morse:open").slice(opens);
+  assert.equal(early.length, 1, "drawn once: the session fills it in, it isn't drawn again");
+  assert.equal(early[0].pending, true);
+  assert.equal(early[0].sessionId, null);
+  assert.equal(early[0].target.name, "Spotify", "the app's name from the host, at once");
+  assert.ok(session.sessionId);
+  assert.equal(session.target.name, "Spotify");
+  assert.equal(session.target.pid, 4242, "the session is on the app the host named");
+  const calls = host.calls.slice(from);
+  const at = (test) => calls.findIndex(test);
+  const asked = at((c) => c.m === "app.frontmost");
+  const shown = at((c) => c.m === "win.showInactive" && c.p.id === overlay);
+  const focused = at((c) => c.m === "win.focus" && c.p.id === overlay);
+  const drawn = at((c) => c.m === "win.send" && c.p.channel === "morse:open");
+  const filled = at((c) => c.m === "win.send" && c.p.channel === "morse:session");
+  assert.ok(asked >= 0 && asked < shown, "asked the host which app is in front before showing (so it's not Morse)");
+  assert.ok(shown < focused && focused < filled && drawn < filled, "shown, focused and drawn before the session came");
+  assert.ok(sentTo(overlay, "morse:mods").length >= 1);
+
+  // Again over the same app: the name the service gave last time, whatever the host calls it.
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  host.answers["app.frontmost"] = { pid: 4242, name: "Spotify Music", path: "/Applications/Spotify.app" };
+  const opens2 = sentTo(overlay, "morse:open").length;
+  host.emit("shortcut", { accelerator });
+  const again = await until(() => sentTo(overlay, "morse:open")[opens2], "the bar again");
+  assert.equal(again.target.name, "Spotify");
+
+  // The shortcut in Morse's own window: the app list, no session.
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  host.answers["app.frontmost"] = { pid: process.pid, name: "Morse", path: null };
+  const opens3 = sentTo(overlay, "morse:open").length;
+  host.emit("shortcut", { accelerator });
+  const pick = await until(() => sentTo(overlay, "morse:open")[opens3], "the app list");
+  assert.equal(pick.pick, true);
+  assert.notEqual(pick.pending, true);
+  delete host.answers["app.frontmost"];
 });
 
 test("the host goes away: the shell quits the way it always does, then exits", async () => {

@@ -37,6 +37,16 @@ export interface Feature {
 
 export interface Backend { running: boolean; mode?: string }
 
+// ---------------------------------------------------------------- the Accessibility permission
+// perms:state  { accessibility }: macOS's Accessibility permission, sent on
+//              settings:ready, when the window gets focus, and as it changes.
+//              perms:allow asks for it (app/accessibility.js).
+
+/** "on", "off", "waiting" (the person is turning it on), or null: not this computer's to give (or not known). */
+export type Access = "on" | "off" | "waiting" | null;
+
+export const readAccess = (v: unknown): Access => (v === "on" || v === "off" || v === "waiting" ? v : null);
+
 export interface BackendView { backend: Backend; features: Feature[] }
 
 export const FEATURE_STATUS: Record<FeatureState, { tone: "live" | "neutral" | "info" | "attention" | "idle"; word: string }> = {

@@ -61,6 +61,13 @@ Run them again after any change to `infra/aws/box`, `supabase/functions` or
 `bootstrap.sh`, which applies new migrations (each once, in one transaction)
 and restarts only what changed.
 
+The box keeps the image it runs (`/morse/backend/config/ami`, set by
+`deploy.sh` from the running box). A newer Amazon Linux image would make
+CloudFormation replace the box, and the new box can't take the database's
+disk while the old one holds it: the update fails and rolls back. Security
+fixes reach the box through `dnf`; moving to a new image is a planned box
+replacement, not part of a deploy.
+
 `deploy.sh` makes the secrets once and keeps them in Parameter Store under
 `/morse/backend/secret/` (SecureString): the database password, the JWT
 secret, the anon and service keys, and the SES SMTP sign-in. It never prints
@@ -136,6 +143,30 @@ read -rs v && aws ssm put-parameter --region us-west-2 --type SecureString \
 ```
 
 Never set test-mode keys here: a test card would buy real credits.
+
+## The support inbox
+
+`support@trymorse.xyz` is the address in the terms, the privacy policy and the
+site's footer. SES receives its mail, keeps each message in a private bucket
+for 90 days, and a small function (`infra/aws/mail/`) sends it on to the
+owner's own inbox. From shows "<sender> via Morse", and Reply-To is the
+sender, so a reply goes straight back to them. Spam, viruses and mail its own
+domain says to reject are dropped.
+
+Once, the inbox to forward to (kept out of the repo):
+
+```sh
+aws ssm put-parameter --region us-west-2 --type String --name /morse/mail/forward-to --value you@example.com
+```
+
+Then `bash infra/aws/deploy.sh mail`, and the MX record it prints at the DNS
+host: `trymorse.xyz  MX  10 inbound-smtp.us-west-2.amazonaws.com`. Failed
+forwards raise the `ForwarderErrors` alarm; the function logs to
+`/morse/mail-forwarder`, and the raw mail is still in the bucket.
+
+Answer from your own inbox as `support@trymorse.xyz` by adding it as a "send
+mail as" address there, with SES SMTP (Parameter Store `smtp-user` and
+`smtp-pass`, `email-smtp.us-west-2.amazonaws.com:587`).
 
 ## Run things on the box
 

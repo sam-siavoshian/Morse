@@ -281,7 +281,25 @@ test("after paying, Stripe sends people to the site's /paid page; after cancelli
   assert.doesNotMatch(src, /paid=1/);
 });
 
-test("checkout collects tax and asks for the terms, as the owner chose", () => {
+test("checkout goes through Managed Payments and asks for the terms, as the owner chose", () => {
   const src = readFileSync(path.join(ROOT, "supabase/functions/create-checkout/index.ts"), "utf8");
-  for (const want of [/automatic_tax: \{ enabled: true \}/, /customer_update: \{ address: "auto", name: "auto" \}/, /consent_collection: \{ terms_of_service: "required" \}/, /billing_address_collection: "auto"/, /planCheckoutRefusal\(subs\)/, /portal: true \}, 409/]) assert.match(src, want);
+  for (const want of [/managed_payments: \{ enabled: true \}/, /consent_collection: \{ terms_of_service: "required" \}/, /billing_address_collection: "auto"/, /planCheckoutRefusal\(subs\)/, /portal: true \}, 409/]) assert.match(src, want);
+  // Stripe is the merchant of record and refuses these on a Managed Payments session.
+  for (const refused of [/automatic_tax:/, /customer_update:/, /tax_id_collection:/, /payment_method_types:/, /invoice_creation:/]) assert.doesNotMatch(src, refused);
+});
+
+test("every function uses one Stripe SDK, on an API version Managed Payments accepts", () => {
+  const fns = ["supabase/functions/_shared/stripe.ts", "supabase/functions/stripe-webhook/index.ts"];
+  const pins = fns.map((f) => readFileSync(path.join(ROOT, f), "utf8").match(/npm:stripe@(\d+)\.(\d+)\.(\d+)/));
+  for (const [i, m] of pins.entries()) assert.ok(m, `${fns[i]} pins npm:stripe@x.y.z`);
+  assert.equal(new Set(pins.map((m) => m[0])).size, 1, "one version everywhere");
+  // stripe-node 18 is the first on the basil API (2025-03-31.basil), the oldest Managed Payments takes.
+  assert.ok(Number(pins[0][1]) >= 18, `stripe@${pins[0][1]} is older than basil`);
+});
+
+test("a refund on a plan finds its invoice through the invoice payment, not charge.invoice (gone in basil)", () => {
+  const src = readFileSync(path.join(ROOT, "supabase/functions/stripe-webhook/index.ts"), "utf8");
+  assert.match(src, /invoicePayments\.list\(\{ payment: \{ type: "payment_intent", payment_intent: pi \}/);
+  assert.doesNotMatch(src, /charge\.invoice\b(?! away)/);
+  assert.match(src, /checkout\.sessions\.list\(\{ payment_intent: pi/, "a pack's refund still finds its Checkout Session");
 });

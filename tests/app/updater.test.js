@@ -57,7 +57,7 @@ function setup(opts = {}) {
   return { u, au, timers, seen, ready, logs, prepared, setBusy: (b) => (busy = b), setPrepare: (ok) => (prepareOk = ok) };
 }
 
-test("checks a little after start and every few hours, downloading in the background", async () => {
+test("checks a little after start and every 10 minutes, downloading in the background", async () => {
   const { u, au, timers } = setup();
   au.autoDownload = false; au.autoInstallOnAppQuit = false;
   const fresh = createUpdater({ autoUpdater: au, version: "2.0.0", timers });
@@ -67,7 +67,7 @@ test("checks a little after start and every few hours, downloading in the backgr
   assert.equal(timers.pending.length, 1);
   assert.ok(timers.pending[0].ms >= 10_000, "not in the middle of starting up");
   assert.equal(timers.intervals.length, 1);
-  assert.ok(timers.intervals[0].ms >= 60 * 60 * 1000 && timers.intervals[0].ms <= 6 * 60 * 60 * 1000, "every few hours");
+  assert.equal(timers.intervals[0].ms, 10 * 60 * 1000, "every 10 minutes: a new version reaches a running Morse within about that");
   fresh.stop();
   assert.equal(timers.pending.length + timers.intervals.length, 0);
   u.stop();

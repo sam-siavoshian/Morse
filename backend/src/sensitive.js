@@ -11,6 +11,7 @@
 //
 // Used by src/agent/bridge.js (host_read, host_write, host_run's folder) and
 // by the Morse Backend (a feature's fs_local files and ctx.exec folder).
+// isAutorun (below) is the second list, for writes only.
 
 import os from "node:os";
 import path from "node:path";
@@ -31,6 +32,51 @@ export function sensitiveRoots({ home = os.homedir(), morse = morseHome(process.
     "/proc", // a process's environment and memory (the backend's token among them)
     morse,
   ].map((p) => path.resolve(p));
+}
+
+// Places that make a program run later by themselves: the shell's startup
+// files, login and launch agents, autostart entries, scheduled jobs, git's
+// hooks and config. Writing one plants a program that runs every time the
+// person logs in, opens a terminal or uses git. Morse's agent runs without
+// asking (autopilot), and a page it reads can try to talk it into anything,
+// so these are never written by its tools or by a feature, whatever was
+// allowed. Reading them stays as allowed as any other file.
+export function autorunPlaces({ home = os.homedir() } = {}) {
+  const h = (...p) => path.join(home, ...p);
+  return [
+    // Shells
+    h(".profile"), h(".bashrc"), h(".bash_profile"), h(".bash_login"), h(".bash_logout"),
+    h(".zshrc"), h(".zshenv"), h(".zprofile"), h(".zlogin"), h(".zlogout"), h(".zshrc.d"),
+    h(".kshrc"), h(".cshrc"), h(".tcshrc"), h(".login"), h(".logout"), h(".inputrc"),
+    h(".config", "fish"), h(".config", "nushell"), h(".config", "powershell"),
+    h("Documents", "PowerShell"), h("Documents", "WindowsPowerShell"),
+    // Login items, launch agents, autostart, timers, cron
+    h("Library", "LaunchAgents"), "/Library/LaunchAgents", "/Library/LaunchDaemons", "/Library/StartupItems",
+    "/System/Library/LaunchAgents", "/System/Library/LaunchDaemons",
+    h(".config", "autostart"), h(".config", "systemd"), h(".local", "share", "systemd"), "/etc/xdg/autostart",
+    "/etc/systemd", "/lib/systemd", "/usr/lib/systemd", "/etc/init.d", "/etc/rc.local",
+    "/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly", "/etc/cron.weekly", "/etc/cron.monthly", "/etc/crontab",
+    "/var/spool/cron", "/usr/lib/cron", "/private/var/at", "/var/at",
+    "/etc/profile", "/etc/profile.d", "/etc/bashrc", "/etc/bash.bashrc", "/etc/zshrc", "/etc/zprofile", "/etc/zshenv",
+    "/private/etc/profile", "/private/etc/bashrc", "/private/etc/zshrc", "/private/etc/zprofile", "/private/etc/zshenv",
+    h("AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"),
+    ...(process.platform === "win32" ? [path.join(process.env.ProgramData || "C:\\ProgramData", "Microsoft", "Windows", "Start Menu", "Programs", "Startup")] : []),
+    // Git runs these on every command
+    h(".gitconfig"), h(".config", "git"),
+  ].map((p) => path.resolve(p));
+}
+
+// Inside any git repository: its hooks run on commit, checkout, push...
+const GIT_HOOKS = /[\\/]\.git[\\/](hooks|config)([\\/]|$)/i;
+
+/** True when writing p would plant something that runs by itself later (autorunPlaces, or a repository's .git/hooks and .git/config). */
+export function isAutorun(p, places = autorunPlaces(), platform = process.platform) {
+  const abs = path.resolve(String(p));
+  if (GIT_HOOKS.test(abs)) return true;
+  let real = null;
+  try { real = realpathSync.native(abs); } catch {}
+  if (real && GIT_HOOKS.test(real)) return true;
+  return isSensitive(abs, places, platform);
 }
 
 const caseless = (platform) => platform === "darwin" || platform === "win32";

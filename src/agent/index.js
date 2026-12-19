@@ -207,8 +207,8 @@ function toolLabel({ name }) {
   const tool = name || "";
   if (tool === "report" || tool === "plan") return null;
   if (LABELS.has(tool)) return { type: "tool", name: tool, label: LABELS.get(tool) || "Working" };
-  if (tool === "workspace_write") return { type: "tool", name: tool, label: "Writing the feature's files" };
-  if (tool === "workspace_read" || tool === "workspace_list") return { type: "tool", name: tool, label: "Reading the feature's files" };
+  if (tool === "workspace_write" || tool === "workspace_edit") return { type: "tool", name: tool, label: "Writing the feature's files" };
+  if (tool === "workspace_read" || tool === "workspace_list" || tool === "workspace_search") return { type: "tool", name: tool, label: "Reading the feature's files" };
   // The loop's own tools (runners/loop.js): helpers, and reading back older work.
   if (tool === "subagent") return { type: "tool", name: tool, label: "Starting a helper" };
   if (tool === "retrieve_context") return { type: "tool", name: tool, label: "Reading back earlier work" };

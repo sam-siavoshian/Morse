@@ -171,9 +171,11 @@ function script(gate) {
   };
 }
 
-async function startService(t) {
+async function startService(t, { autonomy } = {}) {
   const dir = tempDir("morse-e2e-svc-");
   const settings = createSettings({ file: path.join(dir, "settings.json") });
+  // "ask" for a test of the person's card; Morse's default is autopilot.
+  if (autonomy) await settings.set({ autonomy });
   const real = await realComposition({ settings });
   const gate = {}; gate.promise = new Promise((r) => (gate.open = r));
   const sdk = scriptedModel(script(gate));
@@ -275,7 +277,7 @@ test("a running Chromium page: preview, undo, keep, survive close and reload, to
 test("an app started without a debugging port: Morse asks, reopens it once, and changes it", { skip, timeout: 120_000 }, async (t) => {
   const { child } = await startChromium(await pageServer(t), { debugPort: false });
   t.after(() => child.kill("SIGKILL"));
-  const { client, logs } = await startService(t);
+  const { client, logs } = await startService(t, { autonomy: "ask" });
   const opened = await client.call("session.open", { pid: child.pid });
   const c = collect(client, opened.sessionId);
   await client.call("session.request", { sessionId: opened.sessionId, text: "hide the ad" });
