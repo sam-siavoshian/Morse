@@ -524,7 +524,8 @@ test("quitting never waits on the service for ever: each step that asks it has a
   assert.match(quit, /await bounded\(closeSession\(\), \d+\)/, "a service that stopped answering mustn't keep Morse open");
   assert.match(quit, /bounded\(ownService\.stop\(\), \d+\)/);
   assert.doesNotMatch(quit, /await closeSession\(\);/);
-  assert.match(main, /const bounded = \(p, ms\) => Promise\.race\(\[Promise\.resolve\(p\)\.catch\(\(\) => \{\}\), sleep\(ms\)\]\)/);
+  // The step's own error is swallowed, the deadline wins after ms, and its timer is cleared once either is done.
+  assert.match(main, /const bounded = \(p, ms\) => \{[\s\S]{0,200}?setTimeout\(r, ms\)[\s\S]{0,120}?Promise\.race\(\[Promise\.resolve\(p\)\.catch\(\(\) => \{\}\), deadline\]\)\.finally\(\(\) => clearTimeout\(timer\)\)/);
 });
 
 test("the shell's files take Electron's API from the host shim, never from electron", () => {

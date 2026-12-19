@@ -163,7 +163,7 @@ pub fn create(h: &'static Host, p: &Map<String, Value>) -> Reply {
         .accept_first_mouse(p.bool_or("acceptFirstMouse", false))
         .theme(theme)
         .disable_drag_drop_handler()
-        // The page it was made with, and nothing else (iframes: srcdoc/blank only).
+        // The page it was made with, and nothing else (iframes: srcdoc, blank, and frame.html in the Morse window and the parts page).
         .on_navigation(move |to| {
             let ok = scheme::navigation_allowed(&start, to);
             if !ok {

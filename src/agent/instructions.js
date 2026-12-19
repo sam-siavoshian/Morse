@@ -161,7 +161,7 @@ export function briefingContext(raw) {
   }
   if (t.capabilities && typeof t.capabilities === "object") {
     target.capabilities = {};
-    for (const k of ["web", "native", "ui", "os", "audio"]) {
+    for (const k of ["web", "native", "ui", "os", "audio", "self"]) {
       const c = t.capabilities[k];
       if (!c || typeof c !== "object") continue;
       target.capabilities[k] = { ok: c.ok === true, ...(c.reason != null ? { reason: reason(c.reason) } : {}) };

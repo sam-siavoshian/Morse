@@ -5,14 +5,15 @@
 //
 // Notifications: session.event · mods.changed · settings.changed ·
 // target.changed · account.changed · ui.overlay (an overlay part for the shell to draw or remove)
-// · ui.click (the person clicked an element of one, and what it did).
+// · ui.click (the person clicked an element of one, and what it did)
+// · self.state (what the person's changes to Morse itself add: src/adapters/self).
 // ui.adjust: the person dragged a part or set a countdown's length (saved into
 // the live preview, or the saved mod).
 
 import { paths } from "../shared/paths.js";
 import { listen } from "./transport.js";
 import { createPeer } from "./jsonrpc.js";
-import { realComposition } from "./compose.js";
+import { realComposition, self } from "./compose.js";
 import { createSettings } from "./settings.js";
 import { createCredits } from "../billing/credits.js";
 import { createAccount, accountCredits, accountMethods } from "../account/index.js";
@@ -83,7 +84,12 @@ export async function createService({
     onOverlay: (payload) => broadcast("ui.overlay", payload),
     onClick: (event) => broadcast("ui.click", event),
   });
-  const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event) });
+  // Changes to Morse itself: what they add, drawn by the shell (self.state).
+  const selfSurface = comp.selfSurface || self.surface;
+  const selfOn = async () => (await settings.resolved().catch(() => ({}))).selfChanges !== false;
+  const selfState = async () => ({ ...selfSurface.state(), on: await selfOn() });
+  const offSelf = selfSurface.on(() => { selfState().then((st) => broadcast("self.state", st), () => {}); });
+  const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event), selfTarget: self.target, selfOn });
   const sessions = createSessionManager({
     comp, settings, credits: ledger, account, log, workRoot, watcher, attachments, idleMs: sessionIdleMs, telemetry,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
@@ -118,10 +124,11 @@ export async function createService({
     // The Morse account (sign in by email code) and paying for credits.
     ...accountMethods({ account, credits: ledger, broadcast: (m, p) => broadcast(m, p), log, telemetry }),
 
-    "targets.frontmost": () => comp.targets.frontmost(),
-    "targets.list": () => comp.targets.list(),
-    // The apps the overlay offers to switch to (each with a window on screen).
-    "targets.windowed": async () => (comp.targets.windowed ? comp.targets.windowed() : comp.targets.list()),
+    "targets.frontmost": async () => { const t = await comp.targets.frontmost(); return self.owns(t) ? self.target() : t; },
+    // Morse first: it always runs, and it is an app Morse can change too.
+    "targets.list": async () => self.list(await comp.targets.list()),
+    // The apps the overlay offers to switch to (each with a window on screen), Morse first.
+    "targets.windowed": async () => self.list(await (comp.targets.windowed ? comp.targets.windowed() : comp.targets.list())),
 
     "session.open": (p) => sessions.open({ pid: p.pid }),
     "session.request": (p) => session(p).request(p),
@@ -182,6 +189,17 @@ export async function createService({
       await comp.backend.removeFeature(str(p, "id"));
       telemetry.capture("feature_removed", { scope: "server_feature", backend_features_removed: 1 });
       return { ok: true };
+    },
+
+    // What the changes to Morse itself add now (a shell that starts or
+    // reconnects draws it), and a call from one of their pages in the Morse
+    // window: to its own mod's Backend features only (src/adapters/self).
+    "self.state": () => selfState(),
+    async "self.bridge"(p) {
+      const panel = str(p, "panel");
+      const req = p?.req && typeof p.req === "object" && !Array.isArray(p.req) ? p.req : {};
+      try { return await self.callPanel(selfSurface, panel, req, { backend: comp.backend }); }
+      catch (e) { throw new RpcError(e?.message || String(e), e?.code === "gone" ? RPC.invalidParams : RPC.app); }
     },
 
     // Overlay parts on screen now (a shell that starts or reconnects draws them),
@@ -281,6 +299,11 @@ export async function createService({
         telemetry.capture("settings_changed", { setting: key, ...(VALUE_SETTINGS.has(key) && { value: next[key] }) });
       }
       broadcast("settings.changed", next);
+      // "Changes to Morse" switched: the watcher puts them on or takes them off now.
+      if ("selfChanges" in (p || {}) && before.selfChanges !== next.selfChanges) {
+        watcher.invalidate(); watcher.kick();
+        broadcast("self.state", await selfState());
+      }
       return next;
     },
 
@@ -341,6 +364,7 @@ export async function createService({
   function stop() {
     stopping ??= (async () => {
       clearInterval(sweeper);
+      offSelf();
       await withTimeout(sessions.closeAll(), 8000, "closing sessions", log);
       await withTimeout(watcher.stop(), 8000, "reverting mods", log);
       for (const s of connections) { try { s.destroy(); } catch {} }

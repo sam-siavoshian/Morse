@@ -198,6 +198,55 @@ being asked.
   (`MORSE_CLOUD_URL`, `MORSE_MODELS_URL`, `MORSE_PYTHON`, `MORSE_WHISPER_BIN`,
   `MORSE_UPDATE_URL`...); the list is in native-host.md.
 
+## Morse changing itself
+
+Morse is an app Morse can change (`src/targets/self.js`,
+`src/adapters/self`). A change to Morse is written by the same models that
+read untrusted app text, so it is treated as untrusted code, and it can't
+take away the person's say:
+
+- **Morse's processes stay as shipped.** The service, the shell and the host
+  hold the keys, the Backend token and the session key, and they show and
+  answer every OK. `web` and `native` refuse the Morse target
+  (`selfCapabilities`, `sessions._attach`), a Morse session never reopens
+  Morse, and the native adapter refuses any process of Morse's own.
+- **Nothing presses Morse's buttons.** `src/adapters/ui/ax.js ownWindows`:
+  the accessibility layer never reads, presses, clicks or captures a window
+  of Morse's own, whichever session asks. Overlays may still be drawn over
+  them. (A global synthetic click at a screen position, from an `os` part the
+  person OK'd for another app, can still land anywhere: that is the person's
+  OK, as before.)
+- **Style never reaches a consent screen.** A `style` part's CSS is taken off
+  before paint (`useLayoutEffect`) on the bar's OK and sign-in screens and the
+  Keys and Account pages (`app/renderer/src/lib/self.ts PROTECTED`).
+- **Added code runs in its own origin.** A `panel` (and an interactive
+  overlay part) runs in `frame.html`: framed with `sandbox="allow-scripts"`
+  and served with `FRAME_CSP` (`sandbox allow-scripts`, `connect-src 'none'`,
+  `'unsafe-eval'` for the code, which arrives as a message). It can't read the
+  Morse window, its `window.morse`, or the invoke key in the main frame's
+  scripts (native-host.md has why the key is the one host-side barrier for
+  it). The bar's CSP frames nothing; only the Morse window and the parts page
+  may (`CSP_FRAMING`).
+- **One way out, to its own features.** A panel's calls go `postMessage` →
+  the Morse window → `self:bridge` (the Morse window only) → the service's
+  `self.bridge`, which allows only `op:"backend"`, only a feature of the
+  panel's own mod (taken from the mod being applied, never from the part),
+  only GET/POST/PUT/PATCH/DELETE, and only `content-type`, `accept` and `x-*`
+  headers; `backend.call` keeps the path under `/f/<feature>/`.
+- **Only a change made for Morse carries self parts** (`validateMod`: match
+  id `morse`, not system-wide, no `targets`), and the self adapter attaches
+  only to the Morse target. A shared change to Morse arrives off, like any
+  shared feature.
+- **One switch for all of it.** "Changes to Morse" in the tray menu (drawn by
+  the OS menu, never by a page, so a change that spoiled Morse's pages can't
+  hide it) and in Settings turns every change to Morse off at once; the
+  watcher takes them off within a pass.
+- **Fixed in passing:** an interactive overlay part's bridge (`ui` adapter
+  `callBridge`) built `<Backend root>/<path>` with the Backend's own token, so
+  its code could reach the management API (`/features`, `/keys`) or another
+  feature. It now goes through `featureUrl` (only `/f/<feature>/...`) with the
+  same header allowlist.
+
 ## Code Morse downloads after it's installed
 
 - **Node.js**, the first time Morse opens: from `https://nodejs.org` only,

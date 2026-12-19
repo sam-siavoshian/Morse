@@ -5,6 +5,8 @@
 //             fetch for OpenAI's Responses API that answers with tool calls).
 //   mods      the REAL src/mods, wrapped by the REAL compose.wrapMods, storing
 //             in a temp folder.
+//   self      the REAL self adapter (src/adapters/self), on a surface of the
+//             composition's own (selfSurface), so tests don't share Morse's.
 //   targets, rea, adapters, backend
 //             in-memory doubles with the exact shapes compose.js documents.
 //             The adapter double keeps a "page" per target so tests can assert
@@ -21,6 +23,7 @@ import { runAgent } from "../../src/agent/index.js";
 import { wrapMods } from "../../src/service/compose.js";
 import { RpcError, RPC } from "../../src/service/errors.js";
 import { vault } from "../../src/keys/index.js";
+import { bindSurface, createSelfSurface } from "../../src/adapters/self/index.js";
 
 // ---------------------------------------------------------------- targets
 export function fakeTarget(over = {}) {
@@ -86,7 +89,7 @@ const dossierFor = (target) => ({
 
 // ---------------------------------------------------------------- adapters
 // pages: targetId -> Map(partId -> part). What is "on screen" right now.
-function makeAdapters(opts) {
+function makeAdapters(opts, selfSurface) {
   const log = [];
   const pages = new Map();
   const page = (t) => pages.get(t.id) || pages.set(t.id, new Map()).get(t.id);
@@ -153,7 +156,8 @@ function makeAdapters(opts) {
       };
     },
   });
-  const map = { web: mk("web"), native: mk("native"), ui: mk("ui") };
+  // self: the REAL self adapter, on this composition's own surface (what Morse draws of itself).
+  const map = { web: mk("web"), native: mk("native"), ui: mk("ui"), self: bindSurface(selfSurface) };
   return {
     get: (n) => map[n] || null,
     _log: log,
@@ -305,10 +309,12 @@ export function fakeComposition(opts = {}) {
     },
     sdk,
   };
+  const selfSurface = createSelfSurface();
   return {
     targets: makeTargets(opts),
     rea: makeRea(opts),
-    adapters: makeAdapters(opts),
+    adapters: makeAdapters(opts, selfSurface),
+    selfSurface,
     mods: wrapMods(modsArea, { store: modsArea.createStore({ dir: path.join(dir, "mods") }) }),
     agent,
     backend: makeBackend(opts),

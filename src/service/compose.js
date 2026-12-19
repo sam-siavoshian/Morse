@@ -40,6 +40,36 @@ import { spawn } from "node:child_process";
 import { RpcError, RPC } from "./errors.js";
 import { grants, redactKeys } from "../keys/index.js";
 import { createAudio, audioGrants } from "../audio/index.js";
+import { selfTarget, isSelfTarget, isMorseProcess } from "../targets/self.js";
+import { surface as selfSurface, callPanel } from "../adapters/self/index.js";
+import { VERSION } from "./version.js";
+
+// ---------------------------------------------------------------- Morse itself
+// Morse is an app Morse can change (src/targets/self.js, src/adapters/self).
+// It is listed first among the apps, whether or not a window of it is open (it
+// always runs), and one of its own processes (the Morse window, the host, this
+// service) opens as Morse itself, never as an app of its own. Whatever the
+// composition: the service and its sessions ask here, the targets area never
+// lists Morse.
+export const self = {
+  target: () => selfTarget({ version: VERSION }),
+  is: isSelfTarget,
+  owns: (t) => isSelfTarget(t) || (!!t && isMorseProcess({ pid: t.pid, exe: t.exe })),
+  /** Morse first, then every other app, Morse's own processes left out. */
+  list: (apps) => [self.target(), ...(Array.isArray(apps) ? apps : []).filter((a) => !self.owns(a))],
+  /** The running service's surface (a composition may bring its own: comp.selfSurface). */
+  surface: selfSurface,
+  /** A Morse window page's call through its bridge (src/adapters/self callPanel). */
+  callPanel,
+  /** What Morse knows about itself, in the dossier's shape: REA doesn't read Morse. */
+  dossier: (target) => ({
+    target: { id: target.id, name: target.name, version: target.version },
+    createdAt: new Date().toISOString(),
+    summary: "Morse itself: the app that changes other apps. Its pages (the bar over apps and the Morse window) are Morse's own web pages; self parts change their look and add pages, bar buttons and menu items. Its processes stay as shipped.",
+    components: [{ type: "morse", version: target.version }],
+    js: null, native: null, evidence: [], limits: ["REA doesn't read Morse: Morse describes itself"],
+  }),
+};
 
 // ---------------------------------------------------------------- targets
 // The real functions answer a miss with { error, hint }; the daemon throws it

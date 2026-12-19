@@ -223,11 +223,24 @@ time it starts it, not once at install (`app/host/src/launch.rs`):
   downloads and permission prompts are all refused (as main.js does today).
 - A sandboxed iframe in a page can't reach the host: it has no
   `__TAURI_INTERNALS__` (Tauri's scripts and inject.js run in the main frame
-  only), and a hand-made IPC message from it is dropped twice over: it lacks
-  the per-launch invoke key, and its URL (`about:srcdoc`) isn't a local one the
-  capability allows. Checked on macOS with a forged message that carried the
-  real key: nothing reached the shell, while the same message from the main
-  frame did.
+  only), and a hand-made IPC message from it lacks the per-launch invoke key,
+  so Tauri drops it. An `about:srcdoc` frame is dropped a second time: its URL
+  isn't a local one the capability allows. Checked on macOS with a forged
+  message that carried the real key: nothing reached the shell, while the same
+  message from the main frame did.
+- Code a change added runs in `frame.html` (the Morse window's added pages,
+  interactive overlay parts), framed with `sandbox="allow-scripts"` and served
+  with its own CSP (`FRAME_CSP`: `sandbox allow-scripts`, `connect-src 'none'`,
+  `'unsafe-eval'` for the code, which arrives as a message). Its URL is under
+  `morse-app://localhost`, which Tauri counts as local, so for it the invoke
+  key is the one barrier at the host: the key lives only in the main frame's
+  scripts, and the frame is an opaque origin of its own that can't read them.
+  Its only way out is `postMessage` to the page that framed it, which sends
+  each call on through its own bridge (`parts:bridge`, `self:bridge`), where
+  the shell and the service decide what is allowed. Only the Morse window and
+  the parts page may frame it (`CSP_FRAMING`: `frame-src 'self'`; the bar's CSP
+  frames nothing), and only they may navigate a frame to it
+  (`scheme::navigation_allowed`).
 
 ## The host protocol (shell <-> host, one JSON object per line)
 

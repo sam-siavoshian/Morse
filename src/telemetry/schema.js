@@ -46,7 +46,7 @@ export const VALUE_SETTINGS = new Set(["model", "telemetry"]);
 // Values with a fixed vocabulary. Anything else becomes "other".
 export const ENUMS = {
   source: ["service", "shell"],
-  app_kind: ["electron", "cef", "browser", "tauri", "dotnet", "java", "qt", "native", "unknown"],
+  app_kind: ["electron", "cef", "browser", "tauri", "dotnet", "java", "qt", "native", "morse", "unknown"],
   outcome: ["kept", "undone", "failed", "cancelled", "no_change", "revised", "abandoned"],
   runner: ["openai"],
   scope: ["change", "server_feature"],

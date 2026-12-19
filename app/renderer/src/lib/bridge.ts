@@ -1,17 +1,18 @@
 // The renderer's only way to the shell: the `window.morse` bridge that
-// app/preload.cjs exposes (contextIsolation and the sandbox are on). These are
-// the channels it allows (the list and each payload are in preload.cjs's header).
+// app/host/inject.js gives each Morse page (the host checks the same lists,
+// app/host/src/allow.rs). These are the channels it allows.
 
 export type FromMain =
   | "morse:open" | "morse:session" | "session.event" | "morse:mods" | "morse:credits" | "morse:show-mods" | "morse:hide" | "morse:parts"
   | "morse:render" | "morse:state" | "tray:state" | "settings:state" | "parts:result" | "settings:page" | "account:state" | "update:state" | "keys:changed"
-  | "morse:accessibility" | "perms:state";
+  | "morse:accessibility" | "perms:state"
+  | "morse:self" | "morse:run";
 export type ToMain =
   | "morse:submit" | "morse:cancel" | "morse:answer" | "morse:keep" | "morse:undo"
   | "morse:close" | "morse:settings" | "morse:interactive" | "morse:mod" | "morse:ready" | "morse:size" | "morse:drag"
   | "tray:action" | "settings:set" | "settings:ready" | "parts:click" | "parts:ready" | "parts:shape" | "parts:drag" | "parts:set" | "parts:focus" | "parts:bridge" | "account:action"
   | "update:restart" | "update:check" | "keys:list" | "keys:set" | "keys:remove" | "morse:apps" | "morse:switch"
-  | "morse:accessibility" | "perms:allow" | "morse:pick";
+  | "morse:accessibility" | "perms:allow" | "morse:pick" | "self:bridge";
 
 export interface MorseBridge {
   platform: string;

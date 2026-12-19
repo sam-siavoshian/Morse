@@ -8,7 +8,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import http from "node:http";
 import path from "node:path";
 import { promises as fs, readFileSync, existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,7 +17,9 @@ const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", 
 const UI = path.join(APP, "ui");
 const SRC = path.join(APP, "renderer", "src");
 const PAGES = ["overlay", "settings", "parts"];
-const SERVED = PAGES.flatMap((p) => [`${p}.html`, `${p}.js`, `${p}.css`]);
+// The sandboxed frame added code runs in: two plain files, copied by the build.
+const FRAME = ["frame.html", "frame.js"];
+const SERVED = [...PAGES.flatMap((p) => [`${p}.html`, `${p}.js`, `${p}.css`]), ...FRAME];
 
 function loadChromium() {
   for (const spec of ["playwright", "playwright-core", "/opt/node-tools/node_modules/playwright/index.js"]) {
@@ -40,6 +41,11 @@ test("app/ui holds exactly the files the shell serves, built from app/renderer",
     const js = readFileSync(path.join(UI, `${page}.js`), "utf8");
     assert.doesNotMatch(js, /import\(|from"\.\/|from "\.\//, "no chunks to fetch");
   }
+  // The frame: a classic script (a module is fetched with CORS, which its opaque origin can't pass), nothing inline.
+  const frame = readFileSync(path.join(UI, "frame.html"), "utf8");
+  assert.match(frame, /<script src="\/frame\.js"><\/script>/);
+  assert.doesNotMatch(frame, /type="module"|<script>|<style>/);
+  assert.equal(readFileSync(path.join(UI, "frame.js"), "utf8"), readFileSync(path.join(APP, "renderer", "frame", "frame.js"), "utf8"));
   // The kit's tokens and its reduced motion come with the stylesheet.
   const css = readFileSync(path.join(UI, "overlay.css"), "utf8");
   assert.match(css, /data-theme/);
@@ -339,19 +345,25 @@ test("the overlay's model: Morse's own steps, done with and without a change, un
 
 // ---------------------------------------------------------------- in Chromium
 
-function serve() {
-  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
-  const server = http.createServer((req, res) => {
-    const name = new URL(req.url, "http://x").pathname.replace(/^\//, "");
-    if (!SERVED.includes(name)) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { "content-type": types[path.extname(name)], "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" });
-    res.end(readFileSync(path.join(UI, name)));
+// Each file with the CSP the host gives it (app/shell.js cspFor = app/host/src/scheme.rs csp_for),
+// answered inside the browser (Playwright routes every request, the frames'
+// too): no TCP port, so a busy machine's port pool can't fail the page load.
+const { cspFor } = await import(pathToFileURL(path.join(APP, "shell.js")).href);
+const ORIGIN = "http://morse.test";
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+async function serve(context) {
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const name = url.pathname.replace(/^\//, "");
+    if (url.origin !== ORIGIN || !SERVED.includes(name)) return route.fulfill({ status: 404, body: "" });
+    return route.fulfill({ status: 200, contentType: TYPES[path.extname(name)], headers: { "content-security-policy": cspFor(`/${name}`) }, body: readFileSync(path.join(UI, name)) });
   });
-  return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server)));
 }
 
 // window.morse as preload.cjs exposes it: on, send, invoke, platform. It records what the page sends.
 function bridge() {
+  // The main frame only, as the host injects it: a sandboxed frame gets nothing.
+  if (window.top !== window) return;
   const ls = {};
   window.__sent = [];
   window.morse = {
@@ -374,13 +386,14 @@ async function withPage(t, page, fn) {
   if (!chromium) return t.skip("playwright/Chromium not available");
   let browser;
   try { browser = await chromium.launch(); } catch (e) { return t.skip(`Chromium won't start: ${e.message.split("\n")[0]}`); }
-  const server = await serve();
   try {
-    const p = await browser.newPage({ viewport: page === "overlay" ? { width: 760, height: 640 } : { width: 720, height: 600 } });
+    const context = await browser.newContext({ viewport: page === "overlay" ? { width: 760, height: 640 } : { width: 720, height: 600 } });
+    await serve(context);
+    const p = await context.newPage();
     const errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
     await p.addInitScript(bridge);
-    await p.goto(`http://127.0.0.1:${server.address().port}/${page}.html?theme=light`);
+    await p.goto(`${ORIGIN}/${page}.html?theme=light`);
     const api = {
       p,
       emit: (c, x) => p.evaluate(([c, x]) => window.__emit(c, x), [c, x]),
@@ -393,7 +406,6 @@ async function withPage(t, page, fn) {
     assert.deepEqual(errors, [], "no errors on the page");
   } finally {
     await browser.close();
-    server.close();
   }
 }
 
@@ -1207,6 +1219,8 @@ test("overlay: today's usage is a small bar at the composer's foot; pressed, the
     // The server couldn't say: no bar. Nearly out, still the way to get more.
     await open(o, { settings: settings(87, null) });
     await o.p.getByRole("button", { name: "Model" }).waitFor();
+    // The bar from before goes once these settings are drawn ("Model" was already there).
+    await o.p.getByRole("button", { name: /Usage today|Get more usage/ }).waitFor({ state: "detached" });
     assert.equal(await o.p.getByRole("button", { name: /Usage today|Get more usage/ }).count(), 0);
     await open(o, { settings: settings(4.2, null) });
     await o.p.getByRole("button", { name: "Get more usage" }).click();
@@ -1526,7 +1540,9 @@ test("parts: a stopped countdown's time is set with − and +, a minute at a tim
     const more = o.p.getByRole("button", { name: "More time on tea" }), less = o.p.getByRole("button", { name: "Less time on tea" });
     await more.waitFor();
     assert.equal(await shown("Tea"), "2:00");
-    await more.click(); await more.click();
+    // Two quick clicks, in the page itself: a busy machine can put more than the
+    // 600 ms the clicks settle in between two clicks sent from here.
+    await more.evaluate(async (b) => { b.click(); await new Promise(requestAnimationFrame); b.click(); });
     assert.equal(await shown("Tea"), "4:00");
     await o.p.waitForFunction(() => window.__sent.some(([c]) => c === "parts:set"), null, { timeout: 3000 });
     assert.deepEqual(await sets(), [{ id: "t1", key: "tea", seconds: 240 }], "kept once the clicks settle, not on every click");
@@ -1610,4 +1626,123 @@ test("overlay: the first open after loading is about as quick as later ones, and
   t.diagnostic(`first/later open: ${times.join(", ")}`);
   const ratio = ratios.sort((a, b) => a - b)[1];
   assert.ok(ratio <= 2, `the first open took ${ratio.toFixed(2)}x as long as later ones (runs: ${ratios.map((r) => r.toFixed(2)).join(", ")}; first/later: ${times.join(", ")})`);
+});
+
+// ---------------------------------------------------------------- changes to Morse itself
+
+const selfStyle = (o) => o.p.evaluate(() => [...document.querySelectorAll("style[data-morse-self]")].map((s) => s.textContent).join("\n"));
+
+test("overlay: Morse is first in the app list, marked as Morse itself, and picking it switches to it", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await o.p.evaluate(() => { window.__answers = { "morse:apps": () => ({ apps: [{ pid: 9, name: "Morse", self: true }, { pid: 101, name: "Spotify" }] }) }; });
+    await o.emit("morse:open", { target: {}, capabilities: {}, settings: {}, sessionId: null, pick: true });
+    const first = o.p.getByRole("option").first();
+    await first.waitFor();
+    assert.match(await first.innerText(), /Morse[\s\S]*Change Morse itself/);
+    assert.equal(await o.p.locator("[data-morse=apps]").count(), 1, "the landmark is on the page");
+    await first.click();
+    assert.deepEqual(await o.last("morse:switch"), { pid: 9 });
+  });
+});
+
+test("overlay: a change to Morse adds buttons to the bar and restyles it, never the OK or sign-in screens", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    const css = "[data-morse=bar]{outline:3px solid rgb(255, 0, 0)}";
+    await o.emit("morse:self", { on: true, css, commands: [{ id: "m:sum", label: "Summarize", request: "summarize this page" }] });
+    await open(o);
+    await o.emit("morse:mods", { mods: [] });
+    for (const m of ["bar", "bar-header", "composer", "commands"]) assert.equal(await o.p.locator(`[data-morse=${m}]`).count(), 1, m);
+    assert.equal(await selfStyle(o), css);
+    assert.equal(await o.p.locator("[data-morse=bar]").evaluate((el) => getComputedStyle(el).outlineColor), "rgb(255, 0, 0)");
+    // The button asks for its request, as if typed.
+    await o.p.getByRole("button", { name: "Summarize" }).click();
+    assert.deepEqual(await o.last("morse:submit"), { text: "summarize this page" });
+    // An OK screen: the CSS comes off, so a change can't hide or restyle it.
+    await o.event({ type: "permission", id: "p1", permission: { kind: "feature", feature: "Notes", storage: true, hosts: ["api.example.com"] } });
+    await o.p.locator("[data-screen=permission]").waitFor();
+    assert.equal(await selfStyle(o), "");
+    assert.notEqual(await o.p.locator("[data-morse=bar]").evaluate((el) => getComputedStyle(el).outlineColor), "rgb(255, 0, 0)");
+    // Switched off from the menu: nothing of it is left.
+    await open(o);
+    await o.emit("morse:self", { on: false, css, commands: [{ id: "m:sum", label: "Summarize", request: "x" }] });
+    await o.p.locator("[data-screen=bar]").waitFor();
+    assert.equal(await selfStyle(o), "");
+    assert.equal(await o.p.getByRole("button", { name: "Summarize" }).count(), 0);
+    // A request from Morse's menu runs only on the bar, ready.
+    await o.emit("morse:run", { text: "make it blue" });
+    assert.deepEqual(await o.last("morse:submit"), { text: "make it blue" });
+  });
+});
+
+test("the Morse window: a page a change added runs in its sandboxed frame, reaching only its bridge", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.p.evaluate(() => {
+      window.__answers = { "self:bridge": (p) => ({ ok: true, status: 200, body: { n: 3, asked: p.req.path } }) };
+    });
+    await o.emit("settings:state", SETTINGS);
+    const js = `
+      const out = (k, v) => { const el = document.createElement("i"); el.id = k; el.textContent = v; document.body.appendChild(el); };
+      try { out("parent", String(parent.document.title)); } catch { out("parent", "blocked"); }
+      fetch("/settings.html").then(() => out("fetch", "reached"), () => out("fetch", "blocked"));
+      out("bridge", typeof window.__sent === "undefined" && typeof morse.backend === "function" ? "kit only" : "leaked");
+      morse.backend("notes").get("/list").then((r) => out("got", "got " + r.body.n + " " + r.body.asked));
+    `;
+    await o.emit("morse:self", { on: true, css: "[data-morse=added]{outline:2px solid rgb(0, 0, 255)}", panels: [{ id: "m1:notes", title: "Notes", html: "<p id=hi>Hello</p>", css: "#hi{color:rgb(1, 2, 3)}", js }] });
+    const added = o.p.locator("[data-morse=added]");
+    await added.waitFor();
+    assert.equal(await added.evaluate((el) => getComputedStyle(el).outlineColor), "rgb(0, 0, 255)");
+    await o.p.getByRole("button", { name: "Open" }).click();
+    await o.p.locator("[data-morse=panel]").waitFor();
+    const f = o.p.frameLocator("iframe[title=Notes]");
+    await f.locator("#got").waitFor();
+    assert.equal(await f.locator("#hi").evaluate((el) => getComputedStyle(el).color), "rgb(1, 2, 3)");
+    assert.equal(await f.locator("#got").innerText(), "got 3 /list");
+    assert.equal(await f.locator("#parent").innerText(), "blocked", "no reach into the Morse window");
+    assert.equal(await f.locator("#bridge").innerText(), "kit only", "no window.morse bridge in the frame");
+    await f.locator("#fetch").waitFor();
+    assert.equal(await f.locator("#fetch").innerText(), "blocked", "no network");
+    assert.deepEqual(await o.last("self:bridge"), { panel: "m1:notes", req: { op: "backend", feature: "notes", path: "/list", method: "GET" } });
+    // The Keys page: the CSS comes off.
+    assert.notEqual(await selfStyle(o), "");
+    await o.p.getByRole("radio", { name: "Keys" }).click();
+    await o.p.waitForFunction(() => !document.querySelector("style[data-morse-self]"));
+    // Back on Features, a menu item can open the page straight away; a page that went away says so.
+    await o.emit("settings:page", { page: "panel", id: "m1:gone" });
+    await o.p.getByText("This page is gone").waitFor();
+    await o.p.getByRole("button", { name: "Features" }).click();
+    await added.waitFor();
+  });
+});
+
+test("the Morse window: the Changes to Morse switch is in Settings", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await o.p.getByRole("radio", { name: "Settings" }).click();
+    const sw = o.p.getByRole("switch", { name: "Changes to Morse" });
+    await sw.waitFor();
+    assert.equal(await sw.getAttribute("aria-checked"), "true");
+    await sw.click();
+    assert.deepEqual(await o.last("settings:set"), { selfChanges: false });
+  });
+});
+
+test("parts: an interactive web overlay runs its code in the sandboxed frame, and calls through parts:bridge", async (t) => {
+  await withPage(t, "parts", async (o) => {
+    await o.p.evaluate(() => { window.__answers = { "parts:bridge": ({ req }) => ({ ok: true, json: { n: 5, path: req.path } }) }; });
+    await o.emit("morse:parts", { parts: [{ id: "w1", rect: { x: 20, y: 20, width: 320, height: 200 }, overlay: {
+      mode: "web", title: "Palette", interactive: true, html: "<b id=x>waiting</b>", elements: [],
+      js: "morse.backend('f').get('/a').then((r) => { document.getElementById('x').textContent = 'got ' + r.json.n + ' ' + r.json.path; });",
+    } }] });
+    const f = o.p.frameLocator("iframe[title=Palette]");
+    await f.locator("text=got 5 /a").waitFor();
+    assert.deepEqual(await o.last("parts:bridge"), { id: "w1", req: { op: "backend", feature: "f", path: "/a", method: "GET" } });
+    // A press in it asks for the keyboard (interactive), Esc gives it back.
+    const focus = (on) => o.p.waitForFunction((on) => window.__sent.filter(([c]) => c === "parts:focus").at(-1)?.[1]?.on === on, on);
+    await f.locator("#x").click();
+    await focus(true);
+    assert.deepEqual(await o.last("parts:focus"), { id: "w1", on: true });
+    await f.locator("#x").press("Escape");
+    await focus(false);
+    assert.deepEqual(await o.last("parts:focus"), { id: "w1", on: false });
+  });
 });

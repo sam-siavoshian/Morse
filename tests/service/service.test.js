@@ -928,9 +928,15 @@ test("targets.windowed: the apps the overlay offers to switch to; every app wher
   comp.targets.windowed = async () => [b];
   const { client, stop } = await startTestService({ composition: comp });
   t.after(stop);
-  assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [200]);
+  // Morse itself always leads (tests/service/self.test.js covers it); then the apps.
+  const apps = async () => {
+    const list = await client.call("targets.windowed");
+    assert.equal(list[0].kind, "morse", "Morse is first");
+    return list.slice(1).map((x) => x.pid);
+  };
+  assert.deepEqual(await apps(), [200]);
   delete comp.targets.windowed;
-  assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [100, 200], "no windowed(): the whole list");
+  assert.deepEqual(await apps(), [100, 200], "no windowed(): the whole list");
 });
 
 test("a part that runs a command in a terminal: the person reads the exact command first, and a no stops it", async (t) => {

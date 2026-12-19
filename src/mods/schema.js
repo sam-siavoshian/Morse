@@ -7,7 +7,8 @@
 //       { kind:"native",  target:{ kind:"export"|"signature"|"offset", … },
 //                         action:{ kind:"observe"|"replace"|"advanced", … } },
 //       { kind:"ui",      overlay?, automation? },
-//       { kind:"backend", feature:"<feature id>" }
+//       { kind:"backend", feature:"<feature id>" },
+//       { kind:"self",    surface:"style"|"panel"|"command"|"tray", … }  // Morse itself only (src/adapters/self)
 //     ],
 //     active }
 //
@@ -26,6 +27,8 @@ import { validatePtyPart } from "../adapters/pty/index.js";
 import { validateNetworkPart } from "../adapters/network/index.js";
 import { validateVideoPart } from "../adapters/video/index.js";
 import { validateGpuPart } from "../adapters/gpu/index.js";
+import { validateSelfPart, selfModErrors } from "../adapters/self/index.js";
+import { SELF_ID } from "../targets/self.js";
 
 // Ids become file names in the store; keep them to a safe alphabet.
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -33,7 +36,7 @@ import { ACTION_KINDS as UI_ACTIONS } from "../adapters/ui/ax.js";
 
 export const MOD_VERSION = 2;
 export const SYSTEM_SCOPE_KINDS = new Set(["system", "os", "pty", "network"]);
-export const PART_KINDS = ["web", "native", "ui", "backend", "os", "audio", "system", "pty", "network", "video", "gpu"];
+export const PART_KINDS = ["web", "native", "ui", "backend", "os", "audio", "system", "pty", "network", "video", "gpu", "self"];
 
 // The runtime "program" capability a web part may declare to let a SAVED
 // feature's own code act on the program's tabs through Morse at runtime
@@ -95,6 +98,13 @@ export function validateMod(mod) {
   // that (OS hotkeys and clipboard, OS surfaces, terminals, the network proxy).
   if (mod.scope === "system" && Array.isArray(mod.parts)) {
     for (const [i, p] of mod.parts.entries()) if (!SYSTEM_SCOPE_KINDS.has(p?.kind)) bad(`mod.parts[${i}]: a system-wide mod can only have ${[...SYSTEM_SCOPE_KINDS].join(", ")} parts`);
+  }
+  // Self parts change Morse itself: only in a change made for Morse, alone.
+  if (Array.isArray(mod.parts) && mod.parts.some((p) => p?.kind === "self")) {
+    if (mod.match?.id !== SELF_ID) bad("self parts change Morse itself: only a change made for Morse can have them");
+    if (mod.scope === "system") bad("a change to Morse isn't a system-wide mod");
+    if (mod.targets != null) bad("a change to Morse works in Morse alone (no mod.targets)");
+    for (const e of selfModErrors(mod.parts)) bad(e);
   }
   if (mod.targets != null) {
     if (!Array.isArray(mod.targets) || !mod.targets.length) bad("mod.targets must be a non-empty array");
@@ -193,6 +203,7 @@ export function validatePart(part) {
   if (part.kind === "network") return { ...validateNetworkPart(part), adapter: "network" };
   if (part.kind === "video") return { ...validateVideoPart(part), adapter: "video" };
   if (part.kind === "gpu") return { ...validateGpuPart(part), adapter: "gpu" };
+  if (part.kind === "self") return { ...validateSelfPart(part), adapter: "self" };
   if (part.kind === "backend") {
     const ok = typeof part.feature === "string" && ID_PATTERN.test(part.feature);
     return { ok, errors: ok ? [] : ["backend part needs a feature id (letters, digits, '.', '_' or '-')"], adapter: "backend" };
@@ -212,5 +223,6 @@ export function adapterForPart(part) {
   if (part.kind === "network") return "network";
   if (part.kind === "video") return "video";
   if (part.kind === "gpu") return "gpu";
+  if (part.kind === "self") return "self";
   return null; // backend parts aren't applied through an adapter session
 }
