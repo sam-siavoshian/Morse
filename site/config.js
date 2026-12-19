@@ -9,7 +9,7 @@ export const SITE = {
   // links, Open Graph and sitemap.xml.
   url: "https://trymorse.xyz/",
   // Shown in the footer and on the legal pages when set. Leave empty to hide.
-  contactEmail: "",
+  contactEmail: "support@trymorse.xyz",
 };
 
 // Prices come from src/billing/plans.js, the one place plans and packs are

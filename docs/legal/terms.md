@@ -1,10 +1,8 @@
-> Draft for the owner to review with a lawyer. Not yet in effect.
-
 # Morse terms of service
 
-Effective date: [EFFECTIVE DATE]
+Effective date: 18 December 2026
 
-These terms are an agreement between you and [COMPANY LEGAL NAME] ("Morse"). They cover the Morse desktop app, the Morse website, your Morse account, and the online services Morse runs for them, such as sign-in, billing and Morse's AI models (together, "the service").
+These terms are an agreement between you and Morse. They cover the Morse desktop app, the Morse website, your Morse account, and the online services Morse runs for them, such as sign-in, billing and Morse's AI models (together, "the service").
 
 How Morse handles your information is in the [privacy policy](privacy.md). It is part of these terms.
 
@@ -25,7 +23,7 @@ If you use Morse for a company or other organization, you agree to these terms f
 - You sign in with your email address. Morse sends you a one-time code; there is no password.
 - Give a real email address that you control, and keep it up to date.
 - Keep access to your email safe. Anyone who can read it can sign in as you.
-- You are responsible for what happens under your account. Tell Morse at [CONTACT EMAIL] straight away if you think someone else has used it.
+- You are responsible for what happens under your account. Tell Morse at support@trymorse.xyz straight away if you think someone else has used it.
 - One person per account. Don't share an account or sell it, and don't open extra accounts to get more free credits.
 
 ## 4. What Morse does
@@ -71,7 +69,7 @@ Parts of the service rely on other companies:
 
 - **OpenAI** runs Morse's models.
 - **Stripe** processes payments, and **Link**, Stripe's reseller service, sells you plans and packs.
-- **Supabase** runs accounts and sign-in.
+- **Amazon Web Services** runs Morse's servers: accounts, sign-in, credits and email.
 - **Websites and online services a feature connects to.** A feature may connect to sites it lists, or to an online service you set up, such as a speech-to-text service. Those are under their own terms.
 
 Morse is not responsible for other companies' services, or for outages or changes on their side. If one of them stops offering something, Morse may have to change or remove the part of the service that depends on it.
@@ -94,14 +92,14 @@ New accounts get 250 free credits. Free and promotional credits have no cash val
 
 - A monthly plan renews each month and charges your payment method at the start of each period until you cancel.
 - Each plan includes the credits shown when you choose it.
-- Plan credits that you don't use in a month stay in your balance. [OWNER TO CONFIRM: the earlier draft said unused plan credits expire after one month; Morse keeps one balance and nothing expires.]
+- Plan credits that you don't use in a month stay in your balance.
 - If you change plans in the middle of a month, you pay for the new plan's share of the month and get the same share of its credits.
 
 ### Credit packs
 
 - Credit packs are prepaid. You pay first, then use the credits.
 - Pack credits don't expire while your account is open.
-- All your credits, free, plan and pack, are one balance, and a request uses that balance. [OWNER TO CONFIRM: the earlier draft said free credits are used first, then plan, then pack; Morse keeps one balance, so there is no order.]
+- All your credits, free, plan and pack, are one balance, and a request uses that balance.
 
 ### Payments
 
@@ -119,7 +117,7 @@ Morse may change the price of plans and packs. Morse will tell you at least 30 d
 
 - Payments are non-refundable, except as this section says or where the law gives you a right to a refund.
 - **Unused packs.** You can get a refund for a credit pack within 14 days of buying it, if none of its credits have been used.
-- **Billing mistakes.** If Morse charged you by mistake, or charged credits for a request that failed because of a fault on Morse's side, tell Morse at [CONTACT EMAIL] within 60 days and Morse will correct it, with a refund or with credits.
+- **Billing mistakes.** If Morse charged you by mistake, or charged credits for a request that failed because of a fault on Morse's side, tell Morse at support@trymorse.xyz within 60 days and Morse will correct it, with a refund or with credits.
 - **Plans.** Plan payments are not refunded for a part of a month, or for plan credits you didn't use.
 - **What a refund takes back.** When a payment is refunded, in full or in part, Morse takes back the same share of the credits that payment added. A refund of half a payment takes back half its credits. If your balance doesn't cover them, it goes below zero, and you can't use Morse's models until it is above zero again.
 - **Your legal rights.** If you are a consumer in the EU or UK, you may have a right to withdraw from a purchase within 14 days. When you start using credits or a plan straight after buying, you ask Morse to start providing the service in that period and accept that you lose that right once the service is fully provided.
@@ -127,7 +125,7 @@ Morse may change the price of plans and packs. Morse will tell you at least 30 d
 ## 10. Cancelling
 
 - You can cancel a plan at any time from your account settings in Morse or the website. It stays active until the end of the period you paid for, then stops renewing.
-- You can close your account at any time, from your account settings or by emailing [CONTACT EMAIL].
+- You can close your account at any time, from your account settings or by emailing support@trymorse.xyz.
 - When your account closes, its remaining credits are lost and aren't refunded, except where section 9 or the law says otherwise.
 - Features you kept stay on your computer. Without an account or credits, Morse's models stop working. Whether your kept features keep running depends on the version of the app you have.
 
@@ -201,13 +199,9 @@ If someone makes a claim against Morse because of how you used the service, Mors
 
 Morse will tell you about the claim promptly and let you take part in handling it. This section doesn't apply to consumers where the law doesn't allow it.
 
-## 17. Governing law and disputes
+## 17. Disputes
 
-These terms are governed by the laws of [GOVERNING LAW: country and, where relevant, state], without regard to its conflict-of-law rules.
-
-Disputes about these terms or the service will be decided by the courts of [VENUE: city and country or state], and you and Morse agree to their jurisdiction.
-
-Before going to court, contact Morse at [CONTACT EMAIL] and give it 30 days to try to settle the problem.
+Before going to court, contact Morse at support@trymorse.xyz and give it 30 days to try to settle the problem.
 
 If you are a consumer, you also keep any right to bring a claim in the courts of where you live, and the protection of its consumer laws.
 
@@ -224,10 +218,9 @@ If you keep using the service after a change applies, you accept it. If you don'
 - **No waiver.** If Morse doesn't enforce a part of these terms, it can still do so later.
 - **Transfer.** You can't transfer these terms. Morse can transfer them to a company that takes over the service, and will tell you if it does.
 - **Events outside anyone's control,** such as outages at other companies, natural disasters or war, excuse delays they cause.
-- **Notices.** Morse sends notices to the email address on your account. Send notices to Morse at the address below.
+- **Notices.** Morse sends notices to the email address on your account. Send notices to Morse at support@trymorse.xyz.
 
 ## 20. Contact
 
-[COMPANY LEGAL NAME]
-[COMPANY POSTAL ADDRESS]
-Email: [CONTACT EMAIL]
+Morse
+Email: support@trymorse.xyz
