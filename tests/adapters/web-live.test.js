@@ -171,7 +171,10 @@ test("web adapter: live attach, parts, revert, reload, backend, screenshot, deta
       const detached = new Promise(r => fresh.on("detached", r));
       await ctx.close();
       ctx = null;
-      const e = await Promise.race([detached, sleep(5000).then(() => null)]);
+      // The 5 s limit is cleared once the event comes: left running, it kept
+      // the test process open 5 s after the last test.
+      let limit;
+      const e = await Promise.race([detached, new Promise(r => { limit = setTimeout(() => r(null), 5000); })]).finally(() => clearTimeout(limit));
       assert.ok(e, "detached fired when the app went away");
     } finally { await fresh.detach().catch(() => {}); }
   } finally {

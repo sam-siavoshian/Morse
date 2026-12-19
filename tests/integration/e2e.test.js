@@ -282,7 +282,10 @@ test("an app started without a debugging port: Morse asks, reopens it once, and 
   const perm = await c.waitFor("permission", { timeout: 20000 });
   assert.equal(perm.permission.kind, "relaunch");
   await client.call("session.answer", { sessionId: opened.sessionId, id: perm.id, grant: true });
-  const end = await Promise.race([c.waitFor("done", { timeout: 40000 }), c.waitFor("error", { timeout: 40000 })]);
+  // The first done or error. One wait for either, not a race of two: the losing
+  // waiter's 40 s timer kept the test process open for 40 s after the test.
+  await waitUntil(() => c.events.some((e) => e.type === "done" || e.type === "error"), 40000, `done or error${story()}`);
+  const end = c.events.find((e) => e.type === "done" || e.type === "error");
   assert.equal(end.type, "done", JSON.stringify(c.events));
   await waitUntil(() => child.exitCode !== null || child.signalCode !== null, 5000, "the original process closed");
   const [info] = (await client.call("session.list")).filter((s) => s.id === opened.sessionId);
