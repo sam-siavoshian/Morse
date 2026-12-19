@@ -1,6 +1,6 @@
 {
   "name": "morse-renderer",
-  "version": "2.0.11",
+  "version": "2.0.12",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",

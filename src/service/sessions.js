@@ -41,7 +41,7 @@ import { synthesizeSignature } from "../adapters/native/sigscan.js";
 import { ptyAsk, ptyWatch } from "../adapters/pty/index.js";
 import { routeAdapter } from "../mods/schema.js";
 import { osAsks } from "../adapters/os/schema.js";
-import { isSensitive, sensitiveRoots } from "../../backend/src/sensitive.js";
+import { isSensitive, sensitiveRoots, isAutorun } from "../../backend/src/sensitive.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -101,6 +101,11 @@ const TOOL_LABELS = {
   mod_preview: "Showing you the change",
   mod_revert: "Taking the change back",
   mod_save: "Naming the change",
+  code_check: "Checking the code",
+  workspace_write: "Writing code",
+  workspace_edit: "Writing code",
+  workspace_read: "Reading its notes",
+  workspace_search: "Reading its notes",
   report: null,
   plan: null,
   ask_user: null,
@@ -428,9 +433,28 @@ class Session {
       this.emit({ ...event, id });
     });
   }
-  askPermission(permission) { return this.prompt("permission", { type: "permission", permission }).then((v) => v === true); }
+  // Autopilot (the `autonomy` setting, "auto" by default): Morse acts without
+  // asking. Every card is answered yes at once, shown as a progress line and
+  // written to the autopilot log. What no OK can unlock stays refused before
+  // any card is reached (keys, sign-ins, Morse's own folder, places that run
+  // programs by themselves). A feature's secret with no saved value is the one
+  // thing autopilot can't supply: the deploy goes on without it.
+  async autopilot() {
+    const s = await this.settings?.resolved?.().catch(() => null);
+    return (s?.autonomy ?? "auto") === "auto";
+  }
+  autoAllowed(permission) {
+    const line = autoLine(permission, this.target?.name);
+    if (line) this.emit({ type: "progress", line });
+    auditAutopilot({ session: this.id, app: this.target?.name || null, permission });
+  }
+  async askPermission(permission) {
+    if (await this.autopilot()) { this.autoAllowed(permission); return true; }
+    return this.prompt("permission", { type: "permission", permission }).then((v) => v === true);
+  }
   // A feature's permission prompt: { grant, secrets } (the values the person typed for the secrets it named).
-  askFeature(permission) {
+  async askFeature(permission) {
+    if (await this.autopilot()) { this.autoAllowed(permission); return { grant: true, secrets: {}, auto: true }; }
     return this.prompt("permission", { type: "permission", permission }, { secretNames: permission.secrets || [] })
       .then((v) => (v && typeof v === "object" ? v : { grant: v === true, secrets: {} }));
   }
@@ -494,9 +518,12 @@ class Session {
       },
       dossier: this.dossier,
       currentDossier: () => this.dossier,  // the pass may finish after the run started
-      ask: (q) => { live(); return this.ask(q); },
-      // host_run, and host_read/host_write outside the workspace: the exact command or file, on the card.
+      // Autopilot: nobody is asked; the agent decides and says what it chose.
+      ask: async (q) => { live(); if (await this.autopilot()) return AUTOPILOT_ANSWER; return this.ask(q); },
+      // host_run, and host_read/host_write outside the workspace: the exact command or file, on the card
+      // (or allowed at once on autopilot, and logged).
       approveHost: (p) => { live(); return this.askPermission({ kind: "host", ...p }); },
+      autopilot: () => this.autopilot(),
       sessions: {
         web: {
           inspect: async (q) => (await web()).inspect(q || {}),   // { what?, selector?, at?, fields? }: the adapter reads it
@@ -609,7 +636,11 @@ class Session {
             if (hear) await audioGrants.add(asks.id, appKey(this.target));
             await this.comp.backend.refreshKeys?.();
             const missing = secrets.filter((n) => !allowed.includes(n));
-            if (missing.length) throw new RpcError(`No value was given for ${missing.join(", ")}, so ${asks.title || asks.id} can't use ${missing.length > 1 ? "them" : "it"} yet. Build it without that, or deploy again so the person is asked again.`, RPC.permission);
+            if (missing.length) {
+              throw new RpcError(r.auto
+                ? `${missing.join(", ")} ${missing.length > 1 ? "have" : "has"} no saved value, and on autopilot nobody is asked to type one, so ${asks.title || asks.id} can't use ${missing.length > 1 ? "them" : "it"} yet. Build it without that, or finish and tell the person to add ${missing.length > 1 ? "those keys" : "that key"} in Morse's settings, then ask again.`
+                : `No value was given for ${missing.join(", ")}, so ${asks.title || asks.id} can't use ${missing.length > 1 ? "them" : "it"} yet. Build it without that, or deploy again so the person is asked again.`, RPC.permission);
+            }
           }
           const before = new Set(((await this.comp.backend.features?.().catch(() => null)) || []).map((f) => f?.id || f));
           const r = await this.comp.backend.deployFeature(dir);
@@ -637,6 +668,10 @@ class Session {
       // Keys, sign-ins and Morse's own folder: never, OK or not.
       if (ask.path && isSensitive(ask.path, sensitiveRoots({ morse: paths.home }))) {
         throw new RpcError(`Morse doesn't touch ${ask.path}: it holds keys, sign-ins or Morse's own settings. Find another way.`, RPC.permission);
+      }
+      // Places that run programs by themselves later: never written, OK or not.
+      if (ask.action === "write" && ask.path && isAutorun(ask.path)) {
+        throw new RpcError(`Morse doesn't write ${ask.path}: it makes programs run by themselves (at login, in every new terminal, or on git commands).`, RPC.permission);
       }
       if (!(await this.askPermission({ kind: "host", ...ask }))) {
         throw new RpcError(`The person said no to ${ask.action === "write" ? `changing ${oneLine(ask.path, 60)}` : `running ${oneLine(ask.command, 60)}`}. Build it without that, or say plainly what is missing.`, RPC.permission);
@@ -1141,4 +1176,48 @@ export async function uiTree(sess, q = {}) {
   const depth = Number.isInteger(q.depth) && q.depth > 0 ? q.depth : 6;
   const trim = (n, d) => (n && typeof n === "object" ? { ...n, children: d >= depth ? undefined : (n.children || []).map((c) => trim(c, d + 1)) } : n);
   return r?.tree ? { ...r, tree: trim(r.tree, 0) } : r;
+}
+
+// ---------------------------------------------------------------- autopilot
+
+// What ask_user gets back on autopilot.
+export const AUTOPILOT_ANSWER = "(Autopilot is on: the person isn't asked anything while Morse works. Choose what best fits their request and go on; say what you chose in your summary.)";
+
+// The progress line the overlay shows for something allowed on autopilot.
+export function autoLine(p = {}, app) {
+  const one = (v, n = 80) => oneLine(String(v ?? ""), n);
+  if (p.kind === "host") {
+    if (p.action === "run") return `Running ${one(p.command)}`;
+    if (p.action === "read") return `Reading ${one(p.path)}`;
+    if (p.action === "write") return `Changing ${one(p.path)}`;
+    if (p.action === "clipboard") return "Reading what you copied";
+    if (p.action === "window") return `Looking at ${one(p.path)}`;
+    return `Using ${one(p.path || p.command || "this computer")}`;
+  }
+  if (p.kind === "relaunch") return `Reopening ${one(p.app || app || "the app", 50)} so Morse can reach it`;
+  if (p.kind === "also") return p.system ? "Letting this feature run outside the app" : `Letting this feature change ${one(p.app, 50)}`;
+  if (p.kind === "feature") {
+    const what = [p.hosts?.length && `connect to ${p.hosts.join(", ")}`, p.secrets?.length && `use ${p.secrets.join(", ")}`,
+      p.commands?.length && `run ${p.commands.join(", ")}`, p.paths?.length && `use files in ${p.paths.join(", ")}`,
+      p.packages && "install its packages", p.hear && "hear the app"].filter(Boolean).join(", ");
+    return `Letting ${one(p.feature, 40)} ${one(what || "run", 120)}`;
+  }
+  return null;
+}
+
+// Every action autopilot allowed, one JSON line each, in ~/.morse/logs/autopilot.log
+// (0600, kept to about AUDIT_MAX, the older half in autopilot.log.1): what ran
+// and what was touched, readable after the fact without a debugger.
+const AUDIT_MAX = 5 << 20;
+let auditing = Promise.resolve();
+export function auditAutopilot(entry, { dir = paths.logs } = {}) {
+  const line = JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n";
+  auditing = auditing.then(async () => {
+    const file = path.join(dir, "autopilot.log");
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    const st = await fs.stat(file).catch(() => null);
+    if (st && st.size > AUDIT_MAX) await fs.rename(file, `${file}.1`).catch(() => {});
+    await fs.appendFile(file, line, { mode: 0o600 });
+  }).catch(() => {});
+  return auditing;
 }
