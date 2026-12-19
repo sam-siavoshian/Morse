@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse is in the Dock.** On a Mac, Morse now has a Dock icon and shows in
+  Cmd-Tab like any app. Clicking it, or opening Morse from Applications, opens
+  the Morse window, where **Pick an app** brings up the overlay to change an
+  app. The shortcut still opens Morse over the app you're in. Because Morse is
+  in the Dock, macOS no longer lets its overlay come up over apps in full
+  screen.
+
 - **New versions arrive sooner.** A running Morse looks for a new version
   every 10 minutes instead of every 4 hours, so it has the update ready soon
   after it's out. Releases build faster too: the two Mac versions (Apple
