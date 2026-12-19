@@ -85,7 +85,8 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
   const target = { id: "chromium", name: "Chromium", pid: proc.pid, platform: process.platform, kind: "browser", owner: { isCurrentUser: true }, window: null };
   let session;
   try {
-    session = await web.attach(target);
+    // (a closed tab is checked for every 10 ms instead of every 100 ms)
+    session = await web.attach(target, { closePollMs: 10 });
     const pageOf = async url => (await session.pages()).pages.find(p => p.url.startsWith(url));
     const ev = async (page, expression) => {
       const r = await session.inspect({ what: "eval", page, expression });

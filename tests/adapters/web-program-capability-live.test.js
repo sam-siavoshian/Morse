@@ -81,7 +81,8 @@ test("web program capability: a saved feature lists, opens, focuses and closes t
   const target = { id: "chromium", name: "Chromium", pid: proc.pid, platform: process.platform, kind: "browser", owner: { isCurrentUser: true }, window: null };
   let session;
   try {
-    session = await web.attach(target);
+    // (a closed tab is checked for every 10 ms instead of every 100 ms)
+    session = await web.attach(target, { closePollMs: 10 });
     const ev = async (page, expression) => {
       const r = await session.inspect({ what: "eval", page, expression });
       if (r.error) throw new Error(r.error);

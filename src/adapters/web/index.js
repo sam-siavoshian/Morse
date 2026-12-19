@@ -114,6 +114,8 @@ const PAUSE_BUDGET_MS = 1500; // how long a new page may be held while Morse set
 // opts.scriptsSettleMs: how long a script search waits after turning the
 //                debugger on, for the page's scripts to be listed (default
 //                250; tests pass less).
+// opts.closePollMs: how often closing a tab checks that it is gone (default
+//                100; tests pass less).
 export async function attach(target, opts = {}) {
   if (isFirefox(target) || opts.engine === "bidi") {
     return attachBidi(target, { endpoint: opts.endpoint || { port: 9222 }, fetchImpl: opts.fetchImpl, WebSocketImpl: opts.WebSocketImpl });
@@ -517,6 +519,7 @@ export async function attach(target, opts = {}) {
     pages: () => pageList().map(p => p.info),
     page: ref => pageByRef(ref).info,
     windowOf, sessionFor, waitForPage,
+    closePollMs: opts.closePollMs,
   });
 
   try {
