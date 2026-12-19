@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { refusal, rewrite, safeName, senderLabel, verified } from "../../infra/aws/mail/rewrite.mjs";
+import { checksLine, refusal, rewrite, safeName, senderLabel, verified } from "../../infra/aws/mail/rewrite.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const FROM = "support@trymorse.xyz";
@@ -91,18 +91,33 @@ test("spam, mail the virus scan didn't pass, and mail its own domain says to rej
   assert.equal(refusal({ ...clean, dmarcVerdict: { status: "FAIL" }, dmarcPolicy: "NONE" }), null, "a domain with no reject policy still gets through");
 });
 
-test("a sender whose address couldn't be checked is marked, and the checks stay readable", () => {
-  assert.equal(verified({ spfVerdict: { status: "PASS" }, dmarcVerdict: { status: "PASS" } }), true);
-  assert.equal(verified({ dkimVerdict: { status: "PASS" } }), true);
-  assert.equal(verified({ spfVerdict: { status: "FAIL" }, dkimVerdict: { status: "GRAY" } }), false);
-  assert.equal(verified({ spfVerdict: { status: "PASS" }, dmarcVerdict: { status: "FAIL" } }), false, "DMARC failing beats an SPF pass");
+test("only a DMARC pass counts as a checked sender; anything else is marked", () => {
+  assert.equal(verified({ dmarcVerdict: { status: "PASS" } }), true);
+  // SPF or DKIM can pass for a domain other than the one in From; only DMARC checks they match.
+  assert.equal(verified({ spfVerdict: { status: "PASS" }, dkimVerdict: { status: "PASS" }, dmarcVerdict: { status: "GRAY" } }), false);
+  assert.equal(verified({ spfVerdict: { status: "PASS" }, dmarcVerdict: { status: "FAIL" } }), false);
   assert.equal(verified(), false);
-  const msg = "Authentication-Results: amazonses.com;\r\n spf=fail smtp.mailfrom=ceo@bank.com\r\nFrom: CEO <ceo@bank.com>\r\n\r\npay now";
-  const { head } = split(rewrite(msg, { from: FROM, unverified: true }));
-  assert.match(head, /^From: "\[unverified\] CEO via Morse" <support@trymorse\.xyz>/);
-  assert.match(head, /\r\nX-Original-Authentication-Results: amazonses\.com;\r\n spf=fail/);
-  assert.doesNotMatch(head, /^Authentication-Results:/im, "the forwarded copy doesn't claim the old results");
+  const msg = "From: CEO <ceo@bank.com>\r\nSubject: pay\r\n\r\npay now";
+  assert.match(split(rewrite(msg, { from: FROM, unverified: true })).head, /^From: "\[unverified\] CEO via Morse" <support@trymorse\.xyz>/);
   assert.match(split(rewrite(msg, { from: FROM })).head, /^From: "CEO via Morse"/);
+});
+
+test("the checks shown come from SES, never from headers the sender wrote", () => {
+  const receipt = { spfVerdict: { status: "PASS" }, dkimVerdict: { status: "FAIL" }, dmarcVerdict: { status: "GRAY" }, spamVerdict: { status: "PASS" }, virusVerdict: { status: "PASS" } };
+  assert.equal(checksLine(receipt), "spf=PASS dkim=FAIL dmarc=GRAY spam=PASS virus=PASS");
+  assert.equal(checksLine({ spfVerdict: { status: "PASS\r\nBcc: x@y" } }), "spf=NONE dkim=NONE dmarc=NONE spam=NONE virus=NONE", "an odd verdict can't add a header");
+  const forged = [
+    "Authentication-Results: amazonses.com; spf=fail",
+    "Authentication-Results: mx.google.com; dmarc=pass header.from=bank.com",
+    "X-Original-Authentication-Results: trusted; dmarc=pass",
+    "X-Morse-Checks: spf=PASS dkim=PASS dmarc=PASS",
+    "From: CEO <ceo@bank.com>", "", "pay now",
+  ].join("\r\n");
+  const { head } = split(rewrite(forged, { from: FROM, unverified: true, checks: checksLine(receipt) }));
+  assert.doesNotMatch(head, /Authentication-Results/i, "no authentication header from the message survives");
+  assert.equal((head.match(/^X-Morse-Checks:/gim) || []).length, 1, "only Morse's own line");
+  assert.match(head, /\r\nX-Morse-Checks: spf=PASS dkim=FAIL dmarc=GRAY spam=PASS virus=PASS(\r\n|$)/);
+  assert.doesNotMatch(split(rewrite(forged, { from: FROM, checks: "dmarc=PASS\r\nBcc: x@y" })).head, /Bcc/, "a malformed checks line isn't written");
 });
 
 test("the mail stack forwards only to the owner, only mail SES got for Morse, and keeps the address out of the repo", () => {
@@ -111,7 +126,7 @@ test("the mail stack forwards only to the owner, only mail SES got for Morse, an
   const deploy = readFileSync(path.join(ROOT, "infra/aws/deploy.sh"), "utf8");
   assert.match(yaml, /ForwardTo:\n\s+Type: String\n\s+NoEcho: true/);
   assert.match(fwd, /Destination: \{ ToAddresses: \[FORWARD_TO\] \}/, "only ever to FORWARD_TO");
-  assert.match(fwd, /unverified: !verified\(receipt\)/, "the handler marks unchecked senders");
+  assert.match(fwd, /unverified: !verified\(receipt\), checks: checksLine\(receipt\)/, "the handler marks unchecked senders and writes the checks");
   assert.match(yaml, /Action: ses:SendRawEmail\n\s+Resource: !Sub "arn:aws:ses:\$\{AWS::Region\}:\$\{AWS::AccountId\}:identity\/\$\{Domain\}"/, "can send only as Morse's domain");
   assert.match(yaml, /Principal: ses\.amazonaws\.com\n\s+SourceAccount: !Ref AWS::AccountId/, "only this account's SES may call it");
   assert.match(yaml, /BlockPublicPolicy: true/);

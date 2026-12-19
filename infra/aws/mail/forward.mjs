@@ -10,12 +10,12 @@
 // It sends only to FORWARD_TO, and only for mail SES received for Morse's
 // own rule, so it can't be used to relay mail anywhere else. Spam, mail the
 // virus scan didn't pass, and mail failing the sender's DMARC reject policy are
-// dropped, not forwarded; a sender whose address couldn't be checked is marked
-// "[unverified]" in the name.
+// dropped, not forwarded; a sender whose address DMARC didn't confirm is marked
+// "[unverified]" in the name, and X-Morse-Checks says what SES found.
 
 import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
-import { refusal, rewrite, verified } from "./rewrite.mjs";
+import { checksLine, refusal, rewrite, verified } from "./rewrite.mjs";
 
 const s3 = new S3Client({});
 const ses = new SESv2Client({});
@@ -31,7 +31,7 @@ export async function handler(event) {
     if (why) { console.log(JSON.stringify({ mail: "dropped", id, why })); continue; }
     const obj = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: PREFIX + id }));
     const raw = Buffer.from(await obj.Body.transformToByteArray());
-    const data = rewrite(raw, { from: FROM_ADDRESS, unverified: !verified(receipt) });
+    const data = rewrite(raw, { from: FROM_ADDRESS, unverified: !verified(receipt), checks: checksLine(receipt) });
     await ses.send(new SendEmailCommand({
       FromEmailAddress: FROM_ADDRESS,
       Destination: { ToAddresses: [FORWARD_TO] },
