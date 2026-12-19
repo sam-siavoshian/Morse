@@ -57,6 +57,8 @@ export function createFakeHost({
     "app.openExternal": () => null,
     "app.pids": () => pids,
     "perm.accessibility": () => ({ trusted: true }),
+    // No app in front that the host can name (as on Linux): tests set answers["app.frontmost"].
+    "app.frontmost": () => null,
     "app.quit": () => { setImmediate(() => host.close()); return null; },
     "update.check": () => ({ available: false }),
     "update.download": () => null,

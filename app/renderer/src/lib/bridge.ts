@@ -3,7 +3,7 @@
 // the channels it allows (the list and each payload are in preload.cjs's header).
 
 export type FromMain =
-  | "morse:open" | "session.event" | "morse:mods" | "morse:credits" | "morse:show-mods" | "morse:hide" | "morse:parts"
+  | "morse:open" | "morse:session" | "session.event" | "morse:mods" | "morse:credits" | "morse:show-mods" | "morse:hide" | "morse:parts"
   | "morse:render" | "morse:state" | "tray:state" | "settings:state" | "parts:result" | "settings:page" | "account:state" | "update:state" | "keys:changed"
   | "morse:accessibility" | "perms:state";
 export type ToMain =

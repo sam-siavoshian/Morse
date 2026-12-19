@@ -247,6 +247,54 @@ test("Morse opened again (the dock, Start): the overlay comes up to choose an ap
   assert.equal(host.windows.get(overlay).visible, true);
 });
 
+test("the host knows the app in front: the bar is drawn at the shortcut, focused, and the session fills it in", async () => {
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  host.answers["app.frontmost"] = { pid: 4242, name: "Spotify", path: "/Applications/Spotify.app" };
+  const opens = sentTo(overlay, "morse:open").length, sessions = sentTo(overlay, "morse:session").length;
+  const from = host.calls.length;
+  host.emit("shortcut", { accelerator });
+  const session = await until(() => sentTo(overlay, "morse:session")[sessions], "the session for the bar");
+  const early = sentTo(overlay, "morse:open").slice(opens);
+  assert.equal(early.length, 1, "drawn once: the session fills it in, it isn't drawn again");
+  assert.equal(early[0].pending, true);
+  assert.equal(early[0].sessionId, null);
+  assert.equal(early[0].target.name, "Spotify", "the app's name from the host, at once");
+  assert.ok(session.sessionId);
+  assert.equal(session.target.name, "Spotify");
+  assert.equal(session.target.pid, 4242, "the session is on the app the host named");
+  const calls = host.calls.slice(from);
+  const at = (test) => calls.findIndex(test);
+  const asked = at((c) => c.m === "app.frontmost");
+  const shown = at((c) => c.m === "win.showInactive" && c.p.id === overlay);
+  const focused = at((c) => c.m === "win.focus" && c.p.id === overlay);
+  const drawn = at((c) => c.m === "win.send" && c.p.channel === "morse:open");
+  const filled = at((c) => c.m === "win.send" && c.p.channel === "morse:session");
+  assert.ok(asked >= 0 && asked < shown, "asked the host which app is in front before showing (so it's not Morse)");
+  assert.ok(shown < focused && focused < filled && drawn < filled, "shown, focused and drawn before the session came");
+  assert.ok(sentTo(overlay, "morse:mods").length >= 1);
+
+  // Again over the same app: the name the service gave last time, whatever the host calls it.
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  host.answers["app.frontmost"] = { pid: 4242, name: "Spotify Music", path: "/Applications/Spotify.app" };
+  const opens2 = sentTo(overlay, "morse:open").length;
+  host.emit("shortcut", { accelerator });
+  const again = await until(() => sentTo(overlay, "morse:open")[opens2], "the bar again");
+  assert.equal(again.target.name, "Spotify");
+
+  // The shortcut in Morse's own window: the app list, no session.
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  host.answers["app.frontmost"] = { pid: process.pid, name: "Morse", path: null };
+  const opens3 = sentTo(overlay, "morse:open").length;
+  host.emit("shortcut", { accelerator });
+  const pick = await until(() => sentTo(overlay, "morse:open")[opens3], "the app list");
+  assert.equal(pick.pick, true);
+  assert.notEqual(pick.pending, true);
+  delete host.answers["app.frontmost"];
+});
+
 test("the host goes away: the shell quits the way it always does, then exits", async () => {
   host.close();
   await until(() => host.exited !== null, "the shell to exit");

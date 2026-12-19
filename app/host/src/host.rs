@@ -161,6 +161,7 @@ pub fn dispatch(h: &'static Host, gen: u64, req: Request) {
         // Accessibility). With ask, when not: Morse is added to that list in
         // System Settings and the list opens; the person turns it on there.
         "perm.accessibility" => Ok(json!({ "trusted": platform::accessibility(&h.app, p.bool_or("ask", false)) })),
+        "app.frontmost" => Ok(platform::frontmost(&h.app).map(|f| f.json()).unwrap_or(Value::Null)),
         "app.quit" => {
             answer(Ok(Value::Null));
             shell::quit_requested(h);

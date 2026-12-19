@@ -19,15 +19,15 @@ import {
   ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
   ClipboardIcon, AppWindowIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
-import { useGrowToFit } from "../lib/grow";
+import { fit, useGrowToFit } from "../lib/grow";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
 import { SignInForm, type SignInAct } from "../lib/SignInForm";
-import { ideasFor, placeholderAt } from "./ideas";
-import { chosenModel, initial, lowOnCredits, reduce, type Mod, type ModelInfo, type ModPart, type Permission, type State } from "./model";
+import { ideasFor, nextChangeIn, placeholderAt } from "./ideas";
+import { chosenModel, initial, lowOnCredits, reduce, type AgentEvent, type Mod, type ModelInfo, type ModPart, type Permission, type Screen, type State, type Target } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
 
@@ -36,21 +36,51 @@ export function Overlay() {
   const [opened, setOpened] = useState(0);
 
   useEffect(() => {
+    // A run's events come one message at a time, sometimes dozens a second
+    // (each tool Morse calls). They're kept until the next frame and drawn
+    // once, together. Anything else from the shell draws what came before it
+    // first, so the order is the shell's.
+    let queued: { event: AgentEvent; now: number }[] = [];
+    let frame = 0;
+    const flush = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (!queued.length) return;
+      const events = queued;
+      queued = [];
+      dispatch({ type: "events", events });
+    };
+    const then = (fn: (p: any) => void) => (p: any) => { flush(); fn(p); };
     const offs = [
-      morse.on("morse:open", (p) => { dispatch({ type: "open", ...(p || {}) }); setOpened((n) => n + 1); }),
-      morse.on("session.event", (p) => p?.event && dispatch({ type: "event", event: p.event })),
-      morse.on("morse:mods", (p) => dispatch({ type: "mods", mods: p?.mods || [] })),
-      morse.on("morse:credits", (p) => p?.credits && dispatch({ type: "settings", patch: { credits: p.credits } })),
-      morse.on("morse:show-mods", (p) => dispatch({ type: "show-mods", mods: p?.mods })),
-      morse.on("morse:hide", () => dispatch({ type: "hide" })),
-      morse.on("morse:render", (p) => p?.state && dispatch({ type: "render", state: p.state, data: p.data })),
+      morse.on("morse:open", then((p) => { dispatch({ type: "open", ...(p || {}) }); setOpened((n) => n + 1); })),
+      // The session for a bar drawn at the shortcut: filled in where it is, not drawn anew.
+      morse.on("morse:session", then((p) => dispatch({ type: "session", ...(p || {}) }))),
+      morse.on("session.event", (p) => {
+        if (!p?.event) return;
+        queued.push({ event: p.event, now: Date.now() });
+        // A hidden page gets no frames: draw at once.
+        if (document.hidden) flush();
+        else if (!frame) frame = requestAnimationFrame(flush);
+      }),
+      morse.on("morse:mods", then((p) => dispatch({ type: "mods", mods: p?.mods || [] }))),
+      morse.on("morse:credits", then((p) => p?.credits && dispatch({ type: "settings", patch: { credits: p.credits } }))),
+      morse.on("morse:show-mods", then((p) => dispatch({ type: "show-mods", mods: p?.mods }))),
+      morse.on("morse:hide", then(() => dispatch({ type: "hide" }))),
+      morse.on("morse:render", then((p) => p?.state && dispatch({ type: "render", state: p.state, data: p.data }))),
     ];
     morse.send("morse:ready");
-    return () => offs.forEach((off) => off());
+    return () => { cancelAnimationFrame(frame); offs.forEach((off) => off()); };
   }, []);
 
   useEffect(() => { applyMotion(s.settings.reduceMotion === true); }, [s.settings.reduceMotion]);
-  useClickThrough();
+
+  // A request sent before the session was there goes once it is (or is dropped
+  // when it couldn't open: the shell then says why).
+  useEffect(() => {
+    if (s.pending || s.held === null) return;
+    if (!s.offline) morse.send("morse:submit", { text: s.held });
+    dispatch({ type: "sent" });
+  }, [s.pending, s.held, s.offline]);
 
   // Esc closes the overlay (the shell cancels the session, which undoes an unkept change),
   // unless a menu or dialog took it first.
@@ -65,6 +95,7 @@ export function Overlay() {
   }, [s.screen]);
 
   const box = useReportSize(s.screen !== "closed");
+  useClickThrough(box, s.screen !== "closed");
 
   if (s.screen === "closed") return null;
   return (
@@ -80,7 +111,7 @@ export function Overlay() {
         padding="none"
         className="motion-enter w-full"
       >
-        <Header s={s} dispatch={dispatch} />
+        <Header screen={s.screen} target={s.target} hasMods={s.mods !== null} dispatch={dispatch} />
         <Body key={s.screen} s={s} dispatch={dispatch} />
         <Announce s={s} />
       </Card>
@@ -96,7 +127,7 @@ function Body({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     case "pick": return <Pick s={s} dispatch={dispatch} />;
     case "signin": return <SignInHere s={s} dispatch={dispatch} />;
     case "bar": return <Bar s={s} dispatch={dispatch} />;
-    case "working": return <Working s={s} />;
+    case "working": return <Working s={s} dispatch={dispatch} />;
     case "question": return <Question s={s} dispatch={dispatch} />;
     // Keyed by the request: each one starts fresh, nothing (like "read to the end") carries over.
     case "permission": return s.permission?.kind === "accessibility"
@@ -116,22 +147,27 @@ function Settle({ children }: { children: ReactNode[] }) {
 
 // ---------------------------------------------------------------- header
 
-function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+/**
+ * The overlay's head: the app, what Morse is doing, and its buttons. It gets
+ * only what it draws, so a run's progress (a new line every few moments)
+ * doesn't draw it again.
+ */
+const Header = memo(function Header({ screen, target, hasMods, dispatch }: { screen: Screen; target: Target; hasMods: boolean; dispatch: Dispatch }) {
   const status: Record<string, ReactNode> = {
     working: <StatusLabel tone="live" variant="caption">Building</StatusLabel>,
     question: <StatusLabel tone="attention" variant="caption">Needs you</StatusLabel>,
     permission: <StatusLabel tone="attention" variant="caption">Needs you</StatusLabel>,
     preview: <StatusLabel tone="success" variant="caption">Try it</StatusLabel>,
   };
-  const canShowMods = s.mods !== null && (s.screen === "bar" || s.screen === "mods");
+  const canShowMods = hasMods && (screen === "bar" || screen === "mods");
   const drag = useDragWindow();
   return (
     <header className="flex h-12 cursor-grab touch-none items-center gap-2 pr-2 pl-4 select-none active:cursor-grabbing" {...drag}>
-      <AppName s={s} dispatch={dispatch} />
-      {status[s.screen] ?? null}
+      <AppName screen={screen} target={target} dispatch={dispatch} />
+      {status[screen] ?? null}
       <div className="ml-auto flex items-center gap-1">
-        {canShowMods && s.screen !== "mods" ? (
-          <IconButton label={`Features in ${appName(s)}`} onClick={() => dispatch({ type: "show-mods" })}>
+        {canShowMods && screen !== "mods" ? (
+          <IconButton label={`Features in ${target.name || "this app"}`} onClick={() => dispatch({ type: "show-mods" })}>
             <BlocksIcon />
           </IconButton>
         ) : null}
@@ -144,19 +180,19 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       </div>
     </header>
   );
-}
+});
 
 /**
  * Which app Morse works on, at the head of the overlay. Between runs it is a
  * button: press it to pick another app (no need to open Morse again in it).
  */
-function AppName({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+function AppName({ screen, target, dispatch }: { screen: Screen; target: Target; dispatch: Dispatch }) {
   const heading = "min-w-0 truncate text-body font-header tracking-header text-foreground";
-  if (s.screen === "pick") return <h1 className={heading}>Choose an app</h1>;
-  if (s.screen === "signin") return <h1 className={heading}>Sign in to Morse</h1>;
-  const name = s.target.name || "This app";
-  const icon = <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={s.target.icon} /></span>;
-  const canSwitch = s.screen === "bar" || s.screen === "error" || s.screen === "mods";
+  if (screen === "pick") return <h1 className={heading}>Choose an app</h1>;
+  if (screen === "signin") return <h1 className={heading}>Sign in to Morse</h1>;
+  const name = target.name || "This app";
+  const icon = <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={target.icon} /></span>;
+  const canSwitch = screen === "bar" || screen === "error" || screen === "mods";
   if (!canSwitch) return <>{icon}<h1 className={heading}>{name}</h1></>;
   return (
     <h1 className="-ml-2 min-w-0">
@@ -316,13 +352,14 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   useEffect(() => { prompt.current?.focus(); }, []);
   const usual = s.changing ? "What should change?" : `Add a feature to ${appName(s)}`;
   // While the box is empty, the placeholder types ideas for this app; Tab takes the one shown.
-  const shown = useIdeaPlaceholder(usual, s.target.name, !s.changing && !s.offline && !text);
-  useGrowToFit(prompt, text, shown.text);
+  const idea = useIdeaPlaceholder(prompt, usual, s.target.name, !s.changing && !s.offline && !text);
+  useGrowToFit(prompt, text, usual);
   const send = () => {
     const t = text.trim();
     if (!t || s.offline) return;
     dispatch({ type: "submit", text: t });
-    morse.send("morse:submit", { text: t });
+    // Before the session is there, the overlay holds it (above) and sends it then.
+    if (!s.pending) morse.send("morse:submit", { text: t });
   };
   return (
     <div className="flex flex-col gap-2">
@@ -348,12 +385,12 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
                 value={text}
                 disabled={s.offline}
                 aria-label={s.changing ? `What should change in ${s.changing.title}?` : `What do you want in ${appName(s)}?`}
-                placeholder={shown.text}
+                placeholder={usual}
                 className="py-3"
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
-                  else if (e.key === "Tab" && !e.shiftKey && !text && shown.idea) { e.preventDefault(); setText(shown.idea); }
+                  else if (e.key === "Tab" && !e.shiftKey && !text && idea.current) { e.preventDefault(); setText(idea.current); }
                 }}
               />
               <Button variant="send" shape="circle" size="icon-sm" className="mb-2.5" aria-label="Send" disabled={!text.trim() || s.offline} onClick={send}>
@@ -377,20 +414,41 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 
 /**
  * The placeholder while the composer is empty: the usual words, then ideas
- * for this app typed and deleted one after another (ideas.ts). It ticks only
+ * for this app typed and deleted one after another (ideas.ts). It runs only
  * while `on`; with reduced motion the ideas swap whole instead of typing.
+ * The words go straight onto the box, each at the moment they change, so
+ * typing an idea redraws the box's placeholder and nothing else: no render of
+ * the composer, and no timer while an idea is held. React's own placeholder
+ * (the usual words) is put back when it stops. Returns the idea on screen, for Tab.
  */
-function useIdeaPlaceholder(usual: string, app: string | undefined, on: boolean) {
+function useIdeaPlaceholder(ref: React.RefObject<HTMLTextAreaElement | null>, usual: string, app: string | undefined, on: boolean) {
   const ideas = useMemo(() => ideasFor(app), [app]);
   const reduced = useMemo(() => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches, []);
   const start = useRef(Date.now());
-  const [now, setNow] = useState(() => start.current);
+  const idea = useRef<string | null>(null);
+  // The usual words as React last drew them: what the box shows again when the ideas stop.
+  const drawn = useRef(usual);
+  useLayoutEffect(() => { drawn.current = usual; }, [usual]);
   useEffect(() => {
-    if (!on) return;
-    const t = setInterval(() => setNow(Date.now()), reduced ? 500 : 40);
-    return () => clearInterval(t);
-  }, [on, reduced]);
-  return on ? placeholderAt(usual, ideas, now - start.current, { reduced }) : { text: usual, idea: null };
+    const el = ref.current;
+    if (!on || !el) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const step = () => {
+      const ms = Date.now() - start.current;
+      const shown = placeholderAt(usual, ideas, ms, { reduced });
+      idea.current = shown.idea;
+      if (el.placeholder !== shown.text) { el.placeholder = shown.text; fit(el); }
+      timer = setTimeout(step, nextChangeIn(usual, ideas, ms, { reduced }));
+    };
+    step();
+    return () => {
+      clearTimeout(timer);
+      idea.current = null;
+      if (el.placeholder !== drawn.current) el.placeholder = drawn.current;
+      if (el.isConnected) fit(el);
+    };
+  }, [ref, on, usual, ideas, reduced]);
+  return idea;
 }
 
 // ---------------------------------------------------------------- the model menu
@@ -483,21 +541,31 @@ function ModelMenu({ s, dispatch }: { s: State; dispatch: Dispatch }) {
  * request (its plan), each ticked only when Morse says it is done. Until Morse
  * has said its steps, there is no list: no made-up steps.
  */
-function Working({ s }: { s: State }) {
-  const seen = new Map<string, number>();
-  const steps: StepTrailStep[] = s.plan.map((st) => {
-    const n = (seen.get(st.title) ?? 0) + 1;
-    seen.set(st.title, n);
-    return { id: n > 1 ? `${st.title} ${n}` : st.title, icon: <CircleDashedIcon />, title: st.title, state: st.state };
-  });
+function Working({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+  // The steps are built again only when the plan changes, and the radar
+  // (dozens of moving parts) is the same element each time, so a new line
+  // doesn't draw it again.
+  const steps = useMemo(() => {
+    const seen = new Map<string, number>();
+    return s.plan.map((st): StepTrailStep => {
+      const n = (seen.get(st.title) ?? 0) + 1;
+      seen.set(st.title, n);
+      return { id: n > 1 ? `${st.title} ${n}` : st.title, icon: <CircleDashedIcon />, title: st.title, state: st.state };
+    });
+  }, [s.plan]);
+  const radar = useMemo(() => <Radar size="lg" tone="live" label="Building" />, []);
   return <Settle>{[
     <div key="now" className="flex items-center gap-2.5">
-      <Radar size="lg" tone="live" label="Building" />
+      {radar}
       <p className="min-w-0 flex-1 truncate text-sm text-foreground">
         <Shimmer text={s.line || "Starting"} />
       </p>
       <Elapsed since={s.startedAt} />
-      <Button variant="outline" size="sm" onClick={() => morse.send("morse:cancel")}><SquareIcon /> Stop</Button>
+      <Button variant="outline" size="sm" onClick={() => {
+        // Not sent yet (the session is still opening): nothing to stop but the wait.
+        if (s.held !== null) { dispatch({ type: "sent" }); dispatch({ type: "event", event: { type: "cancelled" } }); }
+        else morse.send("morse:cancel");
+      }}><SquareIcon /> Stop</Button>
     </div>,
     s.request ? (
       <p key="asked" className="line-clamp-1 text-xs text-muted-foreground">“{s.request}”</p>
@@ -913,12 +981,14 @@ function useReportSize(open: boolean) {
  * dialog it opened) the window takes the pointer. While the window lets clicks
  * through, the host still tells the page where the pointer is: it dispatches
  * mousemove (and mouseout as the pointer leaves) into the page itself
- * (docs/dev/native-host.md). Those events aren't trusted, come with no pointer
- * events, and may not be aimed at the element under the pointer, so this
- * listens to mouse events and, for an untrusted one, looks up what is under
- * the pointer itself.
+ * (docs/dev/native-host.md), only when the pointer moves. Those events aren't
+ * trusted, come with no pointer events, and may not be aimed at the element
+ * under the pointer, so this listens to mouse events and, for an untrusted
+ * one, looks up what is under the pointer itself. The panel can also grow,
+ * shrink or open a menu under a pointer that stays still: then it looks again
+ * where the pointer last was, once a frame at most.
  */
-function useClickThrough() {
+function useClickThrough(box: React.RefObject<HTMLElement | null>, open: boolean) {
   const on = useRef(false);
   const set = useCallback((next: boolean) => {
     if (on.current === next) return;
@@ -926,18 +996,38 @@ function useClickThrough() {
     morse.send("morse:interactive", { on: next });
   }, []);
   useEffect(() => {
-    const move = (e: MouseEvent) => {
-      const at = e.isTrusted ? e.target : document.elementFromPoint(e.clientX, e.clientY);
-      const el = at instanceof Element ? at : null;
+    let at: { x: number; y: number } | null = null;
+    const over = (el: Element | null) => {
       const through = !el || el === document.documentElement || el === document.body || el.id === "root" || el.hasAttribute("data-passthrough");
       set(!through);
     };
+    const move = (e: MouseEvent) => {
+      at = { x: e.clientX, y: e.clientY };
+      const target = e.isTrusted ? e.target : document.elementFromPoint(e.clientX, e.clientY);
+      over(target instanceof Element ? target : null);
+    };
     // Out of the window altogether: nothing is under the pointer.
-    const out = (e: MouseEvent) => { if (!e.relatedTarget) set(false); };
+    const out = (e: MouseEvent) => { if (!e.relatedTarget) { at = null; set(false); } };
+    let frame = 0;
+    const again = () => {
+      if (!at || frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; if (at) over(document.elementFromPoint(at.x, at.y)); });
+    };
+    const ro = new ResizeObserver(again);
+    if (open && box.current) ro.observe(box.current);
+    // A menu, select or dialog opens beside the panel, in the page's own top layer.
+    const mo = new MutationObserver(again);
+    mo.observe(document.body, { childList: true });
     document.addEventListener("mousemove", move);
     document.addEventListener("mouseout", out);
-    return () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseout", out); };
-  }, [set]);
+    return () => {
+      cancelAnimationFrame(frame);
+      ro.disconnect();
+      mo.disconnect();
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseout", out);
+    };
+  }, [set, box, open]);
 }
 
 // ---------------------------------------------------------------- warm-up
@@ -953,9 +1043,9 @@ export function Warmup({ onDrawn }: { onDrawn: () => void }) {
   useEffect(() => { onDrawn(); }, [onDrawn]);
   return (
     <Card variant="solid" radius="panel" padding="none" className="motion-enter w-full">
-      <Header s={WARM_STATE} dispatch={noop} />
+      <Header screen={WARM_STATE.screen} target={WARM_STATE.target} hasMods={WARM_STATE.mods !== null} dispatch={noop} />
       <Body s={WARM_STATE} dispatch={noop} />
-      <Working s={{ ...WARM_STATE, screen: "working" }} />
+      <Working s={{ ...WARM_STATE, screen: "working" }} dispatch={noop} />
     </Card>
   );
 }

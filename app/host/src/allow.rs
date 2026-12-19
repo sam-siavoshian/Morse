@@ -5,7 +5,7 @@
 
 /// Channels the shell may send to a page (window.morse.on).
 pub const FROM_MAIN: &[&str] = &[
-    "morse:open", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
+    "morse:open", "morse:session", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
     "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state",
     "update:state", "keys:changed", "morse:accessibility", "perms:state",
 ];
