@@ -33,7 +33,7 @@ function browserPid(port) {
 
 async function waitFor(fn, ms = 3000) {
   const end = Date.now() + ms;
-  while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(50); }
+  while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(10); }
   return fn();
 }
 

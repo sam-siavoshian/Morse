@@ -40,7 +40,7 @@ function chromiumPath() {
   return null;
 }
 
-async function until(fn, ms = 5000, step = 50) {
+async function until(fn, ms = 5000, step = 10) {
   const end = Date.now() + ms;
   for (;;) {
     let v; try { v = await fn(); } catch {}
@@ -71,7 +71,7 @@ test("web program capability: a saved feature lists, opens, focuses and closes t
   const proc = spawn(exe, args, { stdio: "ignore" });
   let exited = false;
   proc.on("exit", () => { exited = true; });
-  const port = await until(() => !exited && readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0], 20000, 100);
+  const port = await until(() => !exited && readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0], 20000, 20);
   if (!port) {
     proc.kill("SIGKILL"); site.close();
     await fs.rm(profile, { recursive: true, force: true });
