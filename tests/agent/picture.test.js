@@ -58,7 +58,7 @@ function fakeTool(sizes, calls) {
     calls.push({ file, args, env: opts.env });
     const n = calls.length - 1;
     if (sizes[n] == null) return null;
-    const out = file === "powershell" ? opts.env.MORSE_PIC_OUT : args.at(-1);
+    const out = file === "powershell" ? opts.env.MORSE_PIC_OUT : String(args.at(-1)).replace(/^(png|jpeg):/, "");
     await fs.writeFile(out, Buffer.alloc(sizes[n], 7));
     return "ok";
   };
@@ -112,8 +112,26 @@ test("Windows: .NET drawing, the paths only in the environment; Linux: ImageMagi
   const lin = [];
   await fitImage(big, { platform: "linux", run: fakeTool([null, 400_000], lin) });
   assert.equal(lin[0].file, "convert");
-  assert.deepEqual(lin[0].args.slice(1, 3), ["-resize", "2048x2048>"]);
+  // Named decoder and encoder (never sniffed from the content), bounded memory.
+  const i = lin[0].args.findIndex((a) => /^png:.*in\.png$/.test(a));
+  assert.ok(i > 0, JSON.stringify(lin[0].args));
+  assert.deepEqual(lin[0].args.slice(i + 1, i + 3), ["-resize", "2048x2048>"]);
+  assert.match(lin[0].args.at(-1), /^png:/);
+  assert.ok(lin[0].args.includes("-limit"));
   assert.equal(lin[1].file, "magick", "ImageMagick 7's name when convert isn't there");
+});
+
+test("only a real PNG or JPEG goes to a tool, read as what its bytes are; anything else goes as it is", async () => {
+  let ran = 0;
+  const run = async () => { ran++; return ""; };
+  // An SVG (or anything) labelled PNG: no tool sees it.
+  const svg = { mime: "image/png", base64: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'><image href='file:///etc/passwd'/></svg>".repeat(30000)).toString("base64") };
+  assert.equal(await fitImage(svg, { platform: "linux", run }), svg);
+  assert.equal(ran, 0);
+  // A PNG labelled JPEG is read as a PNG.
+  const calls = [];
+  await fitImage({ mime: "image/jpeg", base64: png(3024, 1964).toString("base64") }, { platform: "linux", run: fakeTool([400_000], calls) });
+  assert.ok(calls[0].args.some((a) => /^png:.*in\.png$/.test(a)), JSON.stringify(calls[0].args));
 });
 
 test("the temporary folder is private and gone afterwards", async () => {
@@ -121,7 +139,8 @@ test("the temporary folder is private and gone afterwards", async () => {
   try {
     let seen = null;
     await fitImage(asPicture(png(3024, 1964)), { platform: "darwin", tmpdir: tmp, run: async (f, args) => { seen = path.dirname(args.at(-1)); seen = { dir: seen, mode: (await fs.stat(seen)).mode & 0o777 }; await fs.writeFile(args.at(-1), Buffer.alloc(100)); return ""; } });
-    assert.equal(seen.mode, 0o700);
+    // A folder only this user can open (Windows keeps no such mode bits).
+    if (process.platform !== "win32") assert.equal(seen.mode, 0o700);
     assert.deepEqual(await fs.readdir(tmp), []);
   } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 });

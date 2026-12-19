@@ -29,6 +29,14 @@ const run0 = (file, args, { timeout = 30000, env } = {}) => new Promise((resolve
   execFile(file, args, { encoding: "utf8", timeout, windowsHide: true, maxBuffer: 1 << 20, ...(env && { env }) }, (err, out) => resolve(err ? null : out));
 });
 
+/** "png" or "jpeg" from the bytes' own signature, or null (whatever the label says). */
+export function imageKind(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 8) return null;
+  if (buf.readUInt32BE(0) === 0x89504e47 && buf.readUInt32BE(4) === 0x0d0a1a0a) return "png";
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "jpeg";
+  return null;
+}
+
 /** { width, height } of a PNG or JPEG from its bytes, or null. */
 export function imageSize(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 24) return null;
@@ -62,12 +70,18 @@ export async function fitImage(picture, { platform = process.platform, run = run
   const base64 = picture?.base64;
   if (typeof base64 !== "string" || !/^image\/(png|jpeg)$/.test(mime)) return picture;
   const buf = Buffer.from(base64, "base64");
-  const size = imageSize(buf);
-  if (size && Math.max(size.width, size.height) <= maxSide && base64.length <= targetChars) return picture;
+  // The tools run only on bytes that are really a PNG or a JPEG, read as that
+  // (an attached file labelled PNG could be anything: ImageMagick would pick a
+  // decoder from its content). Anything else goes as it is, and the caller's
+  // limit decides.
+  const kind = imageKind(buf);
+  const size = kind ? imageSize(buf) : null;
+  if (!kind || !size) return picture;
+  if (Math.max(size.width, size.height) <= maxSide && base64.length <= targetChars) return picture;
 
   const dir = await fs.mkdtemp(path.join(tmpdir, "morse-picture-"));
   try {
-    const input = path.join(dir, mime === "image/png" ? "in.png" : "in.jpg");
+    const input = path.join(dir, kind === "png" ? "in.png" : "in.jpg");
     await fs.writeFile(input, buf, { mode: 0o600 });
     // Each try: a side and a format; the first one under the target wins,
     // else the smallest made.
@@ -79,9 +93,9 @@ export async function fitImage(picture, { platform = process.platform, run = run
     let best = null;
     for (const t0 of tries) {
       // Never larger than it is: a tool may scale a small picture up to the side asked for.
-      const t = size ? { ...t0, side: Math.min(t0.side, Math.max(size.width, size.height)) } : t0;
+      const t = { ...t0, side: Math.min(t0.side, Math.max(size.width, size.height)) };
       const out = path.join(dir, `out-${t.side}-${t.jpeg ? `q${t.quality}.jpg` : "png.png"}`);
-      if (!(await shrink(input, out, t, { platform, run }))) continue;
+      if (!(await shrink(input, out, { ...t, from: kind }, { platform, run }))) continue;
       const made = await fs.readFile(out).catch(() => null);
       if (!made || made.length < 8) continue;
       const cand = { mime: t.jpeg ? "image/jpeg" : "image/png", base64: made.toString("base64") };
@@ -97,7 +111,7 @@ export async function fitImage(picture, { platform = process.platform, run = run
 
 // Scales `input` to fit `side` px on its long side (never up) and writes `out`
 // as PNG or JPEG. true when the tool ran.
-async function shrink(input, out, { side, jpeg, quality }, { platform, run }) {
+async function shrink(input, out, { side, jpeg, quality, from }, { platform, run }) {
   if (platform === "darwin") {
     const args = ["-Z", String(side), ...(jpeg ? ["-s", "format", "jpeg", "-s", "formatOptions", String(quality)] : ["-s", "format", "png"]), input, "--out", out];
     return (await run("sips", args)) != null;
@@ -123,6 +137,9 @@ $g.Dispose(); $dst.Dispose(); $src.Dispose()
     return (await run("powershell", psArgs(script), { env: { ...process.env, MORSE_PIC_IN: input, MORSE_PIC_OUT: out } })) != null;
   }
   // Linux: ImageMagick ("convert", or "magick" in version 7). ">" scales down only.
-  const args = [input, "-resize", `${side}x${side}>`, ...(jpeg ? ["-quality", String(quality)] : []), out];
+  // The decoder and encoder are named ("png:", "jpeg:"), never guessed from the
+  // content, and its memory and size are bounded.
+  const args = ["-limit", "memory", "256MiB", "-limit", "map", "512MiB", "-limit", "width", "16KP", "-limit", "height", "16KP",
+    `${from}:${input}`, "-resize", `${side}x${side}>`, ...(jpeg ? ["-quality", String(quality)] : []), `${jpeg ? "jpeg" : "png"}:${out}`];
   return (await run("convert", args)) != null || (await run("magick", args)) != null;
 }
