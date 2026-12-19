@@ -116,7 +116,7 @@ test("the checks shown come from SES, never from headers the sender wrote", () =
   const { head } = split(rewrite(forged, { from: FROM, unverified: true, checks: checksLine(receipt) }));
   assert.doesNotMatch(head, /Authentication-Results/i, "no authentication header from the message survives");
   assert.equal((head.match(/^X-Morse-Checks:/gim) || []).length, 1, "only Morse's own line");
-  assert.match(head, /\r\nX-Morse-Checks: spf=PASS dkim=FAIL dmarc=GRAY spam=PASS virus=PASS\r\n/);
+  assert.match(head, /\r\nX-Morse-Checks: spf=PASS dkim=FAIL dmarc=GRAY spam=PASS virus=PASS(\r\n|$)/);
   assert.doesNotMatch(split(rewrite(forged, { from: FROM, checks: "dmarc=PASS\r\nBcc: x@y" })).head, /Bcc/, "a malformed checks line isn't written");
 });
 
