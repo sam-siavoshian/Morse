@@ -20,10 +20,64 @@ import { isSipProtected } from "./signing.js";
 const execFileAsync = promisify(execFile);
 
 // Electron's official fuse wire sentinel (from @electron/fuses).
-// Layout after the 32-byte sentinel: [versionByte, fuseCountByte, fuse0, fuse1, ...]
-// Fuse index 1 is EnableNodeCliInspectArguments ('1' = enabled, '0' = disabled).
+// Layout after the 32-byte sentinel: [versionByte, fuseCountByte, fuse0, fuse1, ...],
+// each fuse '1' (enabled), '0' (disabled) or 'r' (removed). The order is
+// @electron/fuses' FuseV1Options: 0 RunAsNode, 1 EnableCookieEncryption,
+// 2 EnableNodeOptionsEnvironmentVariable, 3 EnableNodeCliInspectArguments,
+// 4 EnableEmbeddedAsarIntegrityValidation, 5 OnlyLoadAppFromAsar, ...
+// (checked against a real app: OpenCode 2.4.3's wire "011000011").
 export const ELECTRON_FUSE_SENTINEL = "dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";
-export const FUSE_ENABLE_NODE_CLI_INSPECT = 1;
+export const FUSE_ENABLE_NODE_CLI_INSPECT = 3;
+export const FUSE_ASAR_INTEGRITY = 4;
+
+/** The fuse wire in an Electron binary: { version, fuses: "011..." } or null. */
+export function readElectronFuses(buf) {
+  const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+  const idx = data.indexOf(Buffer.from(ELECTRON_FUSE_SENTINEL, "ascii"));
+  if (idx < 0) return null;
+  const start = idx + ELECTRON_FUSE_SENTINEL.length;
+  const count = data[start + 1];
+  if (!Number.isInteger(count) || start + 2 + count > data.length) return null;
+  return { version: data[start], fuses: data.subarray(start + 2, start + 2 + count).toString("latin1") };
+}
+
+// What an Electron app's own code calls to take a command line switch away.
+const REMOVE_SWITCH = Buffer.from(".commandLine.removeSwitch", "latin1");
+// The switches that open (or point) the debugging port Morse reaches pages through.
+const DEBUG_SWITCHES = ["remote-debugging-port", "remote-debugging-address", "remote-debugging-pipe"];
+// How far from a removeSwitch call its switch names may sit (a loop's array
+// just before it, or the call's own argument just after).
+const NEAR = 240;
+
+/**
+ * Some Electron apps take the debugging port away themselves at startup
+ * (app.commandLine.removeSwitch("remote-debugging-port") unless it's a dev or
+ * beta build), so reopening them with one does nothing. In a shadow copy's
+ * app.asar, renames those switch names where they sit next to a removeSwitch
+ * call to names no one uses, the same length, so the archive's file offsets
+ * stay right and the app keeps the port Morse opened it with. Nothing else in
+ * the app changes. Returns { patched: count, buffer }.
+ */
+export function keepDebugSwitches(buf) {
+  const data = Buffer.from(Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []));
+  let patched = 0;
+  for (let at = data.indexOf(REMOVE_SWITCH); at >= 0; at = data.indexOf(REMOVE_SWITCH, at + 1)) {
+    const lo = Math.max(0, at - NEAR), hi = Math.min(data.length, at + REMOVE_SWITCH.length + NEAR);
+    for (const name of DEBUG_SWITCHES) {
+      const lit = Buffer.from(name, "latin1");
+      for (let i = data.indexOf(lit, lo); i >= 0 && i < hi; i = data.indexOf(lit, i + 1)) {
+        // Only a whole string literal: the name between quotes or backticks.
+        const before = data[i - 1], after = data[i + lit.length];
+        const quote = (c) => c === 0x22 || c === 0x27 || c === 0x60;
+        if (!quote(before) || after !== before) continue;
+        // "remote-debugging-port" -> "remote-debugging-p0rt": a switch no one sets.
+        data[i + lit.length - 3] = 0x30; // the third-to-last letter becomes "0"
+        patched++;
+      }
+    }
+  }
+  return { patched, buffer: data };
+}
 
 const TEAM_ENTITLEMENTS = [
   "keychain-access-groups",
@@ -103,6 +157,8 @@ function defaultRun(file, args, opts = {}) {
  */
 export async function prepareShadowClone(target, {
   platform = target?.platform || process.platform,
+  // The app takes the debugging port away itself: keep it in the copy (keepDebugSwitches).
+  keepDebugPort = false,
   cacheDir = path.join(os.tmpdir(), "morse-shadow"),
   run = defaultRun,
   fs = fsPromises,
@@ -159,6 +215,33 @@ export async function prepareShadowClone(target, {
     } catch {}
   }
 
+  // The app's own code took the debugging port away: the copy keeps it.
+  // Only where Electron doesn't check app.asar against hashes (the
+  // EnableEmbeddedAsarIntegrityValidation fuse is off): changed bytes would
+  // stop such an app from starting.
+  let debugPortKept = 0;
+  if (keepDebugPort) {
+    const asar = platform === "darwin" && target.bundle
+      ? path.join(dst, "Contents", "Resources", "app.asar")
+      : path.join(path.dirname(shadowExe), "resources", "app.asar");
+    let wire = null;
+    for (const cand of fuseCandidates) { try { wire = readElectronFuses(await fs.readFile(cand)); } catch {} if (wire) break; }
+    const checked = wire && wire.fuses[FUSE_ASAR_INTEGRITY] === "1";
+    let raw = null;
+    try { raw = await fs.readFile(asar); } catch {}
+    if (!raw || checked) {
+      await fs.rm(cloneRoot, { recursive: true, force: true }).catch(() => {});
+      return { ok: false, reason: checked ? `${target.name || "This app"} checks its own files, so even a copy of it can't keep the debugging port.` : `${target.name || "This app"} has no app.asar to change in a copy.`, warnings: elig.warnings };
+    }
+    const kept = keepDebugSwitches(raw);
+    if (!kept.patched) {
+      await fs.rm(cloneRoot, { recursive: true, force: true }).catch(() => {});
+      return { ok: false, reason: `Morse couldn't find where ${target.name || "this app"} turns the debugging port off.`, warnings: elig.warnings };
+    }
+    await fs.writeFile(asar, kept.buffer);
+    debugPortKept = kept.patched;
+  }
+
   // On macOS, ad-hoc re-sign the shadow copy with get-task-allow.
   let resigned = false;
   if (platform === "darwin") {
@@ -175,6 +258,7 @@ export async function prepareShadowClone(target, {
     shadowBundle: target.bundle ? dst : null,
     shadowExe,
     fusePatched,
+    debugPortKept,
     resigned,
     warnings: elig.warnings,
     async cleanup() {
@@ -186,6 +270,9 @@ export async function prepareShadowClone(target, {
 export default {
   ELECTRON_FUSE_SENTINEL,
   FUSE_ENABLE_NODE_CLI_INSPECT,
+  FUSE_ASAR_INTEGRITY,
+  readElectronFuses,
+  keepDebugSwitches,
   patchElectronFuses,
   isShadowEligible,
   prepareShadowClone,

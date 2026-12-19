@@ -26,4 +26,5 @@ export const paths = {
   account: path.join(HOME, "account.json"),     // the Morse account's session (0600)
   installId: path.join(HOME, "install-id"),   // anonymous, random; the only id usage reports carry before sign-in
   logs: path.join(HOME, "logs"),
+  backups: path.join(HOME, "backups"),        // files host_write changed, as they were before (0700, kept 30 days)
 };

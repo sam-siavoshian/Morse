@@ -56,85 +56,6 @@ export function validParts(input: unknown): Part[] {
     && (isWebOverlay(p.overlay) || (Array.isArray(p.overlay.elements) && p.overlay.elements.length > 0)));
 }
 
-/** Build the sandboxed iframe HTML document for an interactive web overlay part. */
-export function buildWebOverlayDoc(partId: string, overlay: Overlay, tokenCss = ""): string {
-  const safeId = JSON.stringify(partId);
-  const safeJs = String(overlay.js || "").replace(/<\/script/gi, "<\\/script");
-  const safeCss = String(overlay.css || "").replace(/<\/style/gi, "<\\/style");
-  const safeHtml = String(overlay.html || "");
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<style>
-:root { ${tokenCss} }
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; color: var(--foreground, inherit); font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; overflow: auto; }
-${safeCss}
-</style>
-</head>
-<body>
-${safeHtml}
-<script>
-(function () {
-  var PART_ID = ${safeId};
-  var seq = 0;
-  var pending = new Map();
-  window.addEventListener("message", function (ev) {
-    var d = ev.data;
-    if (!d || d.type !== "morse:bridge-res" || d.partId !== PART_ID) return;
-    var p = pending.get(d.rid);
-    if (!p) return;
-    pending.delete(d.rid);
-    if (d.error) p.reject(new Error(d.error));
-    else p.resolve(d.result);
-  });
-  function call(req) {
-    return new Promise(function (resolve, reject) {
-      var rid = "r" + (++seq);
-      pending.set(rid, { resolve: resolve, reject: reject });
-      window.parent.postMessage({ type: "morse:bridge-req", partId: PART_ID, rid: rid, req: req }, "*");
-    });
-  }
-  window.morse = {
-    backend: function (feature) {
-      return {
-        fetch: function (path, init) {
-          init = init || {};
-          return call({ op: "backend", feature: feature, path: path || "/", method: init.method || "GET", headers: init.headers, body: init.body });
-        },
-        get: function (path) { return call({ op: "backend", feature: feature, path: path || "/", method: "GET" }); },
-        post: function (path, body) { return call({ op: "backend", feature: feature, path: path || "/", method: "POST", body: body }); },
-      };
-    },
-    ui: {
-      act: function (step) { return call({ op: "ui.act", step: step }); },
-      tree: function (query) { return call({ op: "ui.tree", ...(query || {}) }); },
-    },
-    os: {
-      act: function (part) { return call({ op: "os.act", part: part }); },
-    },
-    audio: function (part) { return call({ op: "audio", part: part }); },
-    emit: function (name, data) { return call({ op: "event", name: name, data: data }); },
-    focus: function (on) { window.parent.postMessage({ type: "morse:focus", partId: PART_ID, on: !!on }, "*"); },
-  };
-  window.addEventListener("pointerdown", function () {
-    if (${overlay.interactive ? "true" : "false"}) window.morse.focus(true);
-  });
-  window.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") window.morse.focus(false);
-  });
-  try {
-    ${safeJs}
-  } catch (err) {
-    console.error("[morse overlay]", err);
-  }
-})();
-</script>
-</body>
-</html>`;
-}
-
 // ---------------------------------------------------------------- timers
 // A timer keeps its own time in the page: how much had run before the last
 // pause (`banked`) plus, while it runs, the time since it started (`since`).
@@ -179,6 +100,23 @@ export function stepCountdown(secs: number, dir: -1 | 1, floor: number): number 
   const low = Math.max(1, Math.min(60, Math.floor(floor) || 60));
   if (dir > 0) return Math.min(86400, (Math.floor(secs / 60) + 1) * 60);
   return Math.max(low, (Math.ceil(secs / 60) - 1) * 60);
+}
+
+/**
+ * How many ms from `now` until timerText changes (Infinity when it won't by
+ * itself: a stopwatch or countdown that isn't running), so a timer wakes once
+ * a second, as its seconds turn over, and not in between.
+ */
+export function nextTickIn(el: PartElement, run: TimerRun, now: number): number {
+  const mode = timerMode(el);
+  if (mode === "clock") return 1000 - (((now % 1000) + 1000) % 1000);
+  if (run.since === null) return Number.POSITIVE_INFINITY;
+  const ran = ranFor(run, now);
+  if (mode === "countdown") {
+    const left = countdownMs(el) - ran;
+    return left <= 0 ? Number.POSITIVE_INFINITY : left % 1000 || 1000;
+  }
+  return 1000 - (ran % 1000);
 }
 
 /** 0:05, 12:34, 1:02:03. */

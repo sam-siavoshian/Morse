@@ -212,9 +212,9 @@ test("no bridge in a sub-frame, or where Tauri's internals aren't there, and onl
 
 test("the three lists: as preload.cjs had them (the host's app/host/src/allow.rs checks the same ones)", () => {
   const list = (name) => new Set([...new RegExp(`const ${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`).exec(SRC)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]));
-  assert.equal(list("FROM_MAIN").size, 17);
-  assert.equal(list("TO_MAIN").size, 32);
-  assert.deepEqual([...list("INVOKE")].sort(), ["account:action", "keys:list", "keys:remove", "keys:set", "morse:apps", "morse:end", "parts:bridge", "settings:set"]);
+  assert.equal(list("FROM_MAIN").size, 22);
+  assert.equal(list("TO_MAIN").size, 36);
+  assert.deepEqual([...list("INVOKE")].sort(), ["account:action", "keys:list", "keys:remove", "keys:set", "morse:apps", "morse:end", "parts:bridge", "self:bridge", "settings:set"]);
   for (const c of list("INVOKE")) assert.ok(list("TO_MAIN").has(c), c);
   assert.ok(!list("TO_MAIN").has("bridge:ready"), "the host keeps bridge:ready to itself");
 });

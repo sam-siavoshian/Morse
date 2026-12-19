@@ -40,6 +40,36 @@ import { spawn } from "node:child_process";
 import { RpcError, RPC } from "./errors.js";
 import { grants, redactKeys } from "../keys/index.js";
 import { createAudio, audioGrants } from "../audio/index.js";
+import { selfTarget, isSelfTarget, isMorseProcess } from "../targets/self.js";
+import { surface as selfSurface, callPanel } from "../adapters/self/index.js";
+import { VERSION } from "./version.js";
+
+// ---------------------------------------------------------------- Morse itself
+// Morse is an app Morse can change (src/targets/self.js, src/adapters/self).
+// It is listed first among the apps, whether or not a window of it is open (it
+// always runs), and one of its own processes (the Morse window, the host, this
+// service) opens as Morse itself, never as an app of its own. Whatever the
+// composition: the service and its sessions ask here, the targets area never
+// lists Morse.
+export const self = {
+  target: () => selfTarget({ version: VERSION }),
+  is: isSelfTarget,
+  owns: (t) => isSelfTarget(t) || (!!t && isMorseProcess({ pid: t.pid, exe: t.exe })),
+  /** Morse first, then every other app, Morse's own processes left out. */
+  list: (apps) => [self.target(), ...(Array.isArray(apps) ? apps : []).filter((a) => !self.owns(a))],
+  /** The running service's surface (a composition may bring its own: comp.selfSurface). */
+  surface: selfSurface,
+  /** A Morse window page's call through its bridge (src/adapters/self callPanel). */
+  callPanel,
+  /** What Morse knows about itself, in the dossier's shape: REA doesn't read Morse. */
+  dossier: (target) => ({
+    target: { id: target.id, name: target.name, version: target.version },
+    createdAt: new Date().toISOString(),
+    summary: "Morse itself: the app that changes other apps. Its pages (the bar over apps and the Morse window) are Morse's own web pages; self parts change their look and add pages, bar buttons and menu items. Its processes stay as shipped.",
+    components: [{ type: "morse", version: target.version }],
+    js: null, native: null, evidence: [], limits: ["REA doesn't read Morse: Morse describes itself"],
+  }),
+};
 
 // ---------------------------------------------------------------- targets
 // The real functions answer a miss with { error, hint }; the daemon throws it
@@ -146,7 +176,8 @@ export function askToQuit(pid) {
 // Close a running app and start it again with new arguments (the web
 // adapter's one-time offer). Waits for the old process to go and for the new
 // one to be `ready`. The app's files are never touched.
-export async function relaunch(target, { exe, args = [] } = {}, { ready = async () => true, fromPid, closeMs = 10_000, helpersMs = 5_000, upMs = 20_000, log = () => {}, close = askToQuit } = {}) {
+// pollMs: how often each wait looks again (tests shorten it).
+export async function relaunch(target, { exe, args = [] } = {}, { ready = async () => true, fromPid, closeMs = 10_000, helpersMs = 5_000, upMs = 20_000, pollMs = 150, log = () => {}, close = askToQuit } = {}) {
   if (!exe) throw new RpcError("Morse doesn't know how to reopen this app", RPC.unsupported);
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
   const until = async (ms, fn) => {
@@ -156,7 +187,7 @@ export async function relaunch(target, { exe, args = [] } = {}, { ready = async 
       try { v = await fn(); } catch {}
       if (v) return v;
       if (Date.now() > end) return null;
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, pollMs));
     }
   };
   close(target.pid);

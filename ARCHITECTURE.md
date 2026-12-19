@@ -154,6 +154,21 @@ One interface, three implementations. An adapter is a *write path*.
 - **ui** — the OS accessibility tree (read and drive any app's UI) and overlay
   parts Morse draws over the target window. Works on everything; the fallback
   when neither of the others can attach.
+- **self** — Morse itself (`src/adapters/self`, `src/targets/self.js`).
+  Morse is always first in the app list (`targets.list`, `targets.windowed`)
+  as one fixed target, `{ id:"morse", kind:"morse" }`, and the shortcut over
+  the Morse window opens a session on it. Its parts add to Morse: `style`
+  (CSS on the bar or the Morse window), `panel` (a page of its own in the
+  Morse window, run in the sandboxed `frame.html`), `command` (a button in
+  the bar that asks for a request) and `tray` (a menu item). Every applied
+  part goes into one surface; the service broadcasts it as `self.state` and
+  the shell hands each page its share (`morse:self`). A panel's only way out
+  is `self.bridge`, to its own mod's Backend features. Web and native never
+  reach Morse's processes, and the accessibility layer never reads, presses
+  or captures Morse's windows (`ownWindows`): they hold the person's keys and
+  ask for every OK. Style comes off on the OK and sign-in screens and the
+  Keys and Account pages, and the "Changes to Morse" setting (a menu switch
+  no page draws) takes every change to Morse off at once.
 
 ### Mod v2 (`src/mods`)
 
@@ -218,14 +233,25 @@ agent CLI, no MCP server, no other provider.
   agent works *inside Morse*, the target (TargetContext + dossier summary,
   fenced as app data), the objective and the tools.
 - **Tools**: the `morse` tools (`tools.js`, handled by `bridge.js`
-  createToolHandlers) plus three file tools confined to a per-session
+  createToolHandlers) plus five file tools confined to a per-session
   workspace under `~/.morse/work/<session>/` (the Backend's contract and a
-  full example are copied into its `.reference/`). `target_info`, `dossier`, `web_inspect`, `web_eval`, `native_inspect`,
+  full example are copied into its `.reference/`): `workspace_list`,
+  `workspace_read` (with numbered line ranges), `workspace_write`,
+  `workspace_edit` (exact replacements, all or none) and `workspace_search`
+  (a pattern run in a worker with a time limit). Every write is checked
+  (`code-check.js`), and `code_check` checks parts, a feature folder or a file
+  without running anything; `mod_preview` and `backend_deploy_feature` run the
+  same check first and refuse code with errors. After a preview with web
+  parts, what their code threw while running comes back with the line
+  (`web_inspect what=errors`). `target_info`, `dossier`, `web_inspect`, `web_eval`, `native_inspect`,
   `native_hook`, `native_find_function`, `native_function_code`,
   `native_resolve`, `native_call`, `native_events`, `ui_tree`, `ui_act`,
   `screenshot`, `backend_deploy_feature`, `backend_call`, `backend_logs`,
-  `mod_preview` (apply live, unsaved), `mod_revert`, `mod_save`, `report`
-  (progress line shown in the overlay), `ask_user`. What a tool read from the
+  `code_check`, `mod_preview` (apply live, unsaved), `mod_revert`, `mod_save`,
+  `report` (progress line shown in the overlay), `ask_user`, and the host
+  tools `host_run`, `host_read`, `host_write`. On autopilot (the `autonomy`
+  setting, on by default) nothing waits for the person: see
+  `docs/dev/security.md`, "Autopilot". What a tool read from the
   app reaches the model fenced as data.
 - **The loop**: one model step, then the tool calls, in the person's
   computer, then the next step. It keeps the request's limits

@@ -15,8 +15,9 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 
 import { morse } from "../lib/bridge";
+import { SandboxFrame, pageKey } from "../lib/frame";
 import {
-  buildWebOverlayDoc, countdownMs, isPanel, isWebOverlay, outcomeKey, settleRun, startRun, stepCountdown, timerMode, timerText, toggleRun, validParts,
+  countdownMs, isPanel, isWebOverlay, nextTickIn, outcomeKey, settleRun, startRun, stepCountdown, timerMode, timerText, toggleRun, validParts,
   type Outcome, type Part, type PartElement, type TimerRun,
 } from "./model";
 
@@ -109,48 +110,10 @@ function PartView({ part, outcomes, onClick }: { part: Part; outcomes: Record<st
   );
 }
 
-function readDesignTokens(): string {
-  try {
-    const cs = getComputedStyle(document.documentElement);
-    const names = ["--background", "--foreground", "--card", "--card-foreground", "--muted", "--muted-foreground", "--border", "--primary", "--primary-foreground", "--accent", "--accent-foreground", "--radius", "--font-sans"];
-    const tokens = names.map((k) => { const v = cs.getPropertyValue(k).trim(); return v ? `${k}: ${v};` : ""; }).filter(Boolean);
-    // The part's page takes this page's light or dark. Chromium (WebView2's
-    // engine) paints an opaque white ground under a frame whose color scheme
-    // differs from the page's, under the dark theme's light text.
-    if (cs.colorScheme && /^[a-z ]+$/.test(cs.colorScheme)) tokens.push(`color-scheme: ${cs.colorScheme};`);
-    return tokens.join(" ");
-  } catch {
-    return "";
-  }
-}
-
+// An interactive web overlay part: its HTML, CSS and JS run in the sandboxed
+// frame (lib/frame.tsx), and its calls go through parts:bridge.
 function WebOverlayView({ part, drag }: { part: Part; drag: ReturnType<typeof useDrag> }) {
-  const frame = useRef<HTMLIFrameElement>(null);
-  const srcDoc = useMemo(() => buildWebOverlayDoc(part.id, part.overlay, readDesignTokens()), [part.id, part.overlay]);
-
-  useEffect(() => {
-    const onMessage = async (ev: MessageEvent) => {
-      if (ev.source !== frame.current?.contentWindow) return;
-      const d = ev.data;
-      if (!d || d.partId !== part.id) return;
-      if (d.type === "morse:focus") {
-        morse.send("parts:focus", { id: part.id, on: !!d.on });
-        return;
-      }
-      if (d.type === "morse:bridge-req" && typeof d.rid === "string") {
-        try {
-          const result = await morse.invoke("parts:bridge", { id: part.id, req: d.req });
-          frame.current?.contentWindow?.postMessage({ type: "morse:bridge-res", partId: part.id, rid: d.rid, result }, "*");
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          frame.current?.contentWindow?.postMessage({ type: "morse:bridge-res", partId: part.id, rid: d.rid, error: message }, "*");
-        }
-      }
-    };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [part.id]);
-
+  const page = useMemo(() => ({ html: part.overlay.html || "", css: part.overlay.css || "", js: part.overlay.js || "", interactive: !!part.overlay.interactive }), [part.overlay]);
   return (
     <GlassPanel data-part-body padding="sm" className="flex h-full w-full flex-col gap-1.5 overflow-hidden">
       {part.overlay.title ? (
@@ -158,12 +121,13 @@ function WebOverlayView({ part, drag }: { part: Part; drag: ReturnType<typeof us
           <CardTitle>{part.overlay.title}</CardTitle>
         </div>
       ) : null}
-      <iframe
-        ref={frame}
+      <SandboxFrame
+        key={`${part.id}:${pageKey(page)}`}
+        page={page}
         title={part.overlay.title || "Morse interactive overlay"}
-        sandbox="allow-scripts"
-        srcDoc={srcDoc}
         className="h-full w-full flex-1 border-0 bg-transparent"
+        onRequest={(req) => morse.invoke("parts:bridge", { id: part.id, req })}
+        onFocus={(on) => morse.send("parts:focus", { id: part.id, on })}
       />
     </GlassPanel>
   );
@@ -232,10 +196,13 @@ function TimerView({ el: given, partId }: { el: PartElement; partId: string }) {
   const ticking = mode === "clock" || run.since !== null;
   useEffect(() => {
     if (!ticking) return;
-    // A few ticks a second, so the seconds turn over on time.
-    const t = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(t);
-  }, [ticking]);
+    // Once a second, just after the seconds turn over (a timer stays on screen
+    // all day: waking more often only draws the same time again).
+    const wait = nextTickIn(el, run, now);
+    if (!Number.isFinite(wait)) return;
+    const t = setTimeout(() => setNow(Date.now()), wait + 1);
+    return () => clearTimeout(t);
+  }, [ticking, el, run, now]);
   useEffect(() => { setRun((r) => settleRun(r, el, now)); }, [now, el]);
 
   // A new length starts the countdown over, and is kept (the shell saves it

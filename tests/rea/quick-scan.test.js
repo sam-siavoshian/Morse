@@ -167,7 +167,8 @@ test("findRefs on compiler-like x86-64: the same hits as the old scan", () => {
 });
 
 test("findRefs is clearly faster than the old scan (timed side by side)", () => {
-  const { buf, img } = x64Code(24 << 20, [0x400500]);
+  // 8 MB of code (it was 24): what is compared is the ratio of the two scans over the same bytes.
+  const { buf, img } = x64Code(8 << 20, [0x400500]);
   // Old and new take turns, so a busy machine slows both alike; the middle of 7.
   const time = (fn) => { const t = performance.now(); fn(); return performance.now() - t; };
   const side = (kinds) => {

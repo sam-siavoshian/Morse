@@ -92,7 +92,7 @@
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.1", "", {}, "sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA=="],
 
-    "@sam/design-system": ["@sam/design-system@.kit/sam-design-system.tgz", { "dependencies": { "@base-ui/react": "1.9.0", "@fontsource-variable/inter": "5.3.0", "class-variance-authority": "0.7.1", "lucide": "1.66.0", "lucide-react": "1.66.0", "morphicons": "1.7.1", "tailwind-merge": "3.7.0" }, "peerDependencies": { "react": ">=19.0.0", "react-dom": ">=19.0.0", "tailwindcss": ">=4.3.0" }, "bin": { "sam-design-check": "./check/kit-check.mjs" } }, "sha512-n7ihRx43ak5UmnhIwUda9jF3AzM7KRwdPS77CYTIrRXPyxytJUNizidZUQtqQiPvEbM3/IEsnC/l4dWXhUbAiA=="],
+    "@sam/design-system": ["@sam/design-system@.kit/sam-design-system.tgz", { "dependencies": { "@base-ui/react": "1.9.0", "@fontsource-variable/inter": "5.3.0", "class-variance-authority": "0.7.1", "lucide": "1.66.0", "lucide-react": "1.66.0", "morphicons": "1.7.1", "tailwind-merge": "3.7.0" }, "peerDependencies": { "react": ">=19.0.0", "react-dom": ">=19.0.0", "tailwindcss": ">=4.3.0" }, "bin": { "sam-design-check": "./check/kit-check.mjs" } }, "sha512-dkYGA57Z3BILGRwFWXzE5DVFnY+5GNL9W0RLZ9HlbwK35isPXnXLlJPPUWM5UpjyEgeDXpPFScQ4OddKI4Xq8A=="],
 
     "@tailwindcss/node": ["@tailwindcss/node@4.3.3", "", { "dependencies": { "@jridgewell/remapping": "^2.3.5", "enhanced-resolve": "^5.24.1", "jiti": "^2.7.0", "lightningcss": "1.32.0", "magic-string": "^0.30.21", "source-map-js": "^1.2.1", "tailwindcss": "4.3.3" } }, "sha512-/T8IKEsf9VTU6tLjgC7+sv2mOPtQxzE2jMw7u4Tt40Tx+QSZxpzh95/H6cMKoja9XuW7iMdLJYBB0o9G1CaAgg=="],
 

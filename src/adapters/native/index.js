@@ -24,8 +24,7 @@
 // detach:  reverts every hook and leaves the process running, as found.
 
 import { EventEmitter } from "node:events";
-import path from "node:path";
-import { realpathSync } from "node:fs";
+import { isMorseItself, isMorseProcess, isSelfTarget } from "../../targets/self.js";
 import { NativeFridaSession, loadFrida, fridaMissingMessage } from "./session.js";
 import { fridaStatus } from "./frida.js";
 import { validateNativePart } from "./schema.js";
@@ -38,40 +37,17 @@ const fridaTarget = t => (t && t.kind === "signature" ? { ...t, pattern: toFrida
 
 export const name = "native";
 
-// In the built app every Morse process runs Morse's own executable or one
-// inside its install, and none of them is a target: they hold the keys and the
-// backend's token. In the Electron build that's the app itself. With the native
-// host it's the host (MORSE_HOST_EXE, the host's own path) and the Node.js
-// Morse downloaded (this process's own executable), which runs the window, the
-// service and the Morse Backend in process mode. MORSE_HOST_PID is set only
-// when the host started this service; in development (plain node) nothing is
-// excluded.
-const fromApp = () => !!process.versions.electron || !!process.env.MORSE_HOST_PID;
-function isMorseItself(exe, execPath = process.execPath, packaged = fromApp(), hostExe = process.env.MORSE_HOST_EXE || process.env.MORSE_NODE_LAUNCHER || "") {
-  if (!packaged || !exe) return false;
-  const norm = (p) => { try { return realpathSync(p); } catch { return path.resolve(p); } };
-  const it = norm(exe);
-  for (const p of [execPath, hostExe].filter(Boolean)) {
-    const own = norm(p);
-    if (it === own) return true;
-    // A Mac app is its whole bundle (helpers live inside it); elsewhere, the folder it's in.
-    const app = path.dirname(path.dirname(path.dirname(own)));
-    const home = /\.app$/i.test(app) ? app : path.dirname(own);
-    if (it.startsWith(home + path.sep)) return true;
-  }
-  return false;
-}
+// Which executables are Morse's own lives with Morse's TargetContext (src/targets/self.js).
 export { isMorseItself as _isMorseItselfForTests };
 
 // Never one of Morse's own processes (this service, the host, or anything
 // running Morse's executables): they hold the keys, the backend's token and
-// the grants. probe() says so; attach() refuses, since some callers attach
-// without probing first (a mod's extra targets).
-const ITSELF = "Morse doesn't look inside itself";
+// the grants, and they ask for and answer every OK. Morse itself is changed
+// through self parts instead (src/adapters/self). probe() says so; attach()
+// refuses, since some callers attach without probing first (a mod's extra targets).
+const ITSELF = "Morse doesn't look inside itself: its own processes keep your keys and your OKs. Change Morse with self parts";
 function isMorse(target) {
-  const pid = target?.pid != null ? Number(target.pid) : null;
-  const hostPid = Number(process.env.MORSE_HOST_PID) || null;
-  return pid === process.pid || (hostPid != null && pid === hostPid) || isMorseItself(target?.exe);
+  return isSelfTarget(target) || isMorseProcess({ pid: target?.pid, exe: target?.exe });
 }
 
 export async function probe(target) {

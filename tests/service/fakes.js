@@ -5,6 +5,8 @@
 //             fetch for OpenAI's Responses API that answers with tool calls).
 //   mods      the REAL src/mods, wrapped by the REAL compose.wrapMods, storing
 //             in a temp folder.
+//   self      the REAL self adapter (src/adapters/self), on a surface of the
+//             composition's own (selfSurface), so tests don't share Morse's.
 //   targets, rea, adapters, backend
 //             in-memory doubles with the exact shapes compose.js documents.
 //             The adapter double keeps a "page" per target so tests can assert
@@ -21,6 +23,7 @@ import { runAgent } from "../../src/agent/index.js";
 import { wrapMods } from "../../src/service/compose.js";
 import { RpcError, RPC } from "../../src/service/errors.js";
 import { vault } from "../../src/keys/index.js";
+import { bindSurface, createSelfSurface } from "../../src/adapters/self/index.js";
 
 // ---------------------------------------------------------------- targets
 export function fakeTarget(over = {}) {
@@ -86,7 +89,7 @@ const dossierFor = (target) => ({
 
 // ---------------------------------------------------------------- adapters
 // pages: targetId -> Map(partId -> part). What is "on screen" right now.
-function makeAdapters(opts) {
+function makeAdapters(opts, selfSurface) {
   const log = [];
   const pages = new Map();
   const page = (t) => pages.get(t.id) || pages.set(t.id, new Map()).get(t.id);
@@ -95,6 +98,11 @@ function makeAdapters(opts) {
   const mk = (name) => ({
     name,
     async probe(target) {
+      // ui on a Mac without the Accessibility permission (src/adapters/ui
+      // probe): uiAccessibility "off" (or a function that says), or
+      // MORSE_FAKE_AX=off for the shell's end-to-end test.
+      const ax = typeof opts.uiAccessibility === "function" ? opts.uiAccessibility() : (opts.uiAccessibility ?? process.env.MORSE_FAKE_AX);
+      if (name === "ui" && ax === "off") return { ok: true, reason: "", needsPermission: "accessibility" };
       if (name === "web" && opts.webNeedsRelaunch && !relaunched.has(target.pid)) {
         if (target.pid !== 4242) { relaunched.add(target.pid); return { ok: true, reason: "" }; }
         return { ok: false, needsRelaunch: true, reason: "This app isn't exposing a local debugging endpoint.", relaunch: { exe: target.exe, args: ["--remote-debugging-port=0"] } };
@@ -148,7 +156,8 @@ function makeAdapters(opts) {
       };
     },
   });
-  const map = { web: mk("web"), native: mk("native"), ui: mk("ui") };
+  // self: the REAL self adapter, on this composition's own surface (what Morse draws of itself).
+  const map = { web: mk("web"), native: mk("native"), ui: mk("ui"), self: bindSurface(selfSurface) };
   return {
     get: (n) => map[n] || null,
     _log: log,
@@ -245,7 +254,9 @@ export function appScript(opts = {}) {
     steps.push(() => reply(tool("plan", { steps: [{ title: "Find the sidebar", state: "now" }, { title: "Hide it", state: "next" }, { title: "\u0007", state: "done" }] }),
       tool("report", { message: "Found the sidebar" }), tool("web_inspect", { selector: ".sidebar", fields: ["styles"] })));
     if (r.includes("backend")) {
-      steps.push(() => reply(tool("workspace_write", { path: "csv-export/feature.json", content: JSON.stringify({ id: "csv-export", title: "CSV export", routes: [] }) })));
+      // A folder the real Morse Backend would take: a route and the handler that exports it.
+      steps.push(() => reply(tool("workspace_write", { path: "csv-export/feature.json", content: JSON.stringify({ id: "csv-export", title: "CSV export", routes: [{ method: "GET", path: "/csv", handler: "csv" }] }) }),
+        tool("workspace_write", { path: "csv-export/handler.js", content: "export function csv() { return \"a,b\\n\"; }\n" })));
       steps.push(() => reply(tool("backend_deploy_feature", { dir: "csv-export" })));
     }
     // A feature that asks for a site and a key ("weather"), and later one more site ("more"); "radar" asks for one site.
@@ -260,7 +271,10 @@ export function appScript(opts = {}) {
         : id === "convert" ? { capabilities: ["host_exec", "packages"], commands: ["ffmpeg", ...(r.includes("more") ? ["sox"] : [])], paths: ["/Users/x/Movies"] }
         : { hosts: ["radar.example"] };
       const title = { weather: "Weather", radar: "Radar", translate: "Translate", lyrics: "Synced lyrics", convert: "Convert" }[id];
-      steps.push(() => reply(tool("workspace_write", { path: `${id}/feature.json`, content: JSON.stringify({ id, title, routes: [], permissions }) })));
+      // lyrics hears the app: its "audio" names the POST route Morse sends the sound to.
+      const routes = id === "lyrics" ? [{ method: "POST", path: "/hear", handler: "get" }] : [{ method: "GET", path: "/get", handler: "get" }];
+      steps.push(() => reply(tool("workspace_write", { path: `${id}/feature.json`, content: JSON.stringify({ id, title, routes, ...(id === "lyrics" && { audio: "/hear" }), permissions }) }),
+        tool("workspace_write", { path: `${id}/handler.js`, content: "export function get() { return {}; }\n" })));
       steps.push(() => reply(tool("backend_deploy_feature", { dir: id })));
     }
     if (r.includes("twice")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "first{}" }] })));
@@ -295,10 +309,12 @@ export function fakeComposition(opts = {}) {
     },
     sdk,
   };
+  const selfSurface = createSelfSurface();
   return {
     targets: makeTargets(opts),
     rea: makeRea(opts),
-    adapters: makeAdapters(opts),
+    adapters: makeAdapters(opts, selfSurface),
+    selfSurface,
     mods: wrapMods(modsArea, { store: modsArea.createStore({ dir: path.join(dir, "mods") }) }),
     agent,
     backend: makeBackend(opts),

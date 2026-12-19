@@ -34,6 +34,7 @@ const ALLOWED = {
   credits_ran_out: [...APP, "runner", "model"],
   settings_changed: ["setting", "value"],
   key_saved: ["created", "known_service"],
+  accessibility_asked: ["from", "ok"],
   $exception: ["$exception_list", "$exception_level", "$exception_fingerprint", "handled", "crash_kind", "process_type", "reason", "exit_code", "error_category"],
   $create_alias: ["distinct_id", "alias"],
 };

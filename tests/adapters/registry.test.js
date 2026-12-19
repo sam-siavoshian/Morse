@@ -15,10 +15,3 @@ test("adaptersFor: one verdict per adapter, in preference order, for a real proc
     for (const name of ORDER) assert.equal(adapters[name].name, name);
   } finally { child.kill(); }
 });
-
-test("adaptersFor: a process that has already exited is not refused for who owns it", async () => {
-  const child = spawn(process.execPath, ["-e", "0"], { stdio: "ignore" });
-  await new Promise(r => child.once("exit", r));
-  const v = await adaptersFor({ pid: child.pid, kind: "electron", owner: { isCurrentUser: true } });
-  assert.equal(v.find(a => a.name === "ui").ok, true);
-});

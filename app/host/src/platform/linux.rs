@@ -116,6 +116,12 @@ pub fn open_url(_app: &AppHandle, url: &str) -> Result<(), String> {
 }
 
 /// The host and the shell (WebKitGTK's processes aren't named here).
+/// Linux has no one way to ask (X11 or Wayland): the service finds the app in
+/// front itself, as before.
+pub fn frontmost(_app: &AppHandle) -> Option<super::Front> {
+    None
+}
+
 pub fn pids(h: &crate::host::Host) -> Vec<u32> {
     let mut out = vec![std::process::id()];
     out.extend(h.shell.pid());

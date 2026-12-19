@@ -1,30 +1,33 @@
-// The Morse window (the tray's "Settings…"): your features and the server on
+// The Morse window (opening Morse, its Dock icon, the tray's "Settings…"): your features and the server on
 // this computer that runs them, your Morse account and its credits, and the
 // few settings Morse has. On the first
-// open it is the welcome instead: the shortcut, and starting at sign in.
+// open it is the welcome instead: the shortcut, letting Morse use your apps
+// (macOS), and starting at sign in.
 // Few words, an icon on every row.
 
 import {
   AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
-  Badge, Button, EmptyState, IconButton, ListGroup, ListRow, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
+  Badge, Button, Card, EmptyState, IconButton, ListGroup, ListRow, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
   Input, ScrollArea, SectionHeader, Segmented, ShortcutHint, StatusLabel, StatusLine, StatusNote, StepTrail, Switch, type StatusLineTone,
 } from "@sam/design-system";
 import { ScreenHeader, WorkspacePageContainer } from "@sam/design-system/patterns";
 import {
-  AccessibilityIcon, ActivityIcon, AppWindowIcon, BlocksIcon, CalendarSyncIcon, CheckIcon, CloudOffIcon, CoinsIcon, CpuIcon, DatabaseIcon,
+  AccessibilityIcon, ActivityIcon, AppWindowIcon, ArrowLeftIcon, PanelsTopLeftIcon, WandSparklesIcon, BlocksIcon, CalendarSyncIcon, CheckIcon, CloudOffIcon, CoinsIcon, CpuIcon, DatabaseIcon,
   DownloadIcon, EllipsisIcon, GlobeIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, LogOutIcon, MailIcon, MessageSquareTextIcon, MicIcon,
-  LockIcon, MicOffIcon, PlayIcon, PlusIcon, PowerIcon, RefreshCwIcon, RotateCwIcon, ServerIcon, ShieldAlertIcon, SparklesIcon, SquareIcon, Trash2Icon, UserRoundIcon,
+  LockIcon, MicOffIcon, MousePointerClickIcon, PlayIcon, PlusIcon, PowerIcon, RefreshCwIcon, RotateCwIcon, ServerIcon, ShieldAlertIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, Trash2Icon, UserRoundIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
+import { SandboxFrame, pageKey } from "../lib/frame";
+import { selfCss, useSelf, useSelfStyle, type SelfPanel, type SelfView } from "../lib/self";
 import { SignInForm } from "../lib/SignInForm";
 import { hotkeyKeys } from "../lib/keys";
 import { Brand, IconSelect, brandFor, type IconOption } from "../lib/marks";
 import {
   FEATURE_STATUS, KEY_NAME, WATCH_EVERY_MS, creditCount, dollars, invokeMessage, keepWatching, paidSignature, readAccount, readBackend, readKeys, readUpdate, shortDate, usedByLine,
-  type AccountView, type BackendView, type Feature, type KeysView, type Offer, type SavedKey, type Settings, type UpdateView,
+  readAccess, type Access, type AccountView, type BackendView, type Feature, type KeysView, type Offer, type SavedKey, type Settings, type UpdateView,
 } from "./model";
 
 type Page = "backend" | "keys" | "account" | "settings";
@@ -37,11 +40,22 @@ export function MorseWindow() {
   const [page, setPage] = useState<Page>(() => pageFrom(new URLSearchParams(location.search).get("page")));
   const [saved, setSaved] = useState<{ text: string; tone: StatusLineTone }>({ text: "", tone: "" });
   const [update, setUpdate] = useState<UpdateView | null>(null);
+  // A page a change to Morse added, open in place of the Features page.
+  const [panelId, setPanelId] = useState<string | null>(null);
+  const self = useSelf();
+  const welcome = !!settings && !settings.loginSet;
+  useSelfStyle(selfCss(self, welcome ? "welcome" : page, "window"));
+  const [access, setAccess] = useState<Access>(null);
 
   useEffect(() => {
     const offs = [
+      morse.on("perms:state", (p) => setAccess(readAccess(p?.accessibility))),
       morse.on("settings:state", (s) => setSettings(s || {})),
-      morse.on("settings:page", (p) => setPage(pageFrom(p?.page))),
+      morse.on("settings:page", (p) => {
+        if (p?.page === "panel" && typeof p.id === "string") { setPage("backend"); setPanelId(p.id.slice(0, 200)); return; }
+        setPanelId(null);
+        setPage(pageFrom(p?.page));
+      }),
       morse.on("update:state", (u) => { const v = readUpdate(u); if (v) setUpdate(v); }),
     ];
     morse.send("settings:ready");
@@ -61,28 +75,36 @@ export function MorseWindow() {
     }
   }, []);
 
-  if (settings && !settings.loginSet) return <Welcome settings={settings} save={save} />;
+  if (welcome) return <Welcome settings={settings} save={save} access={access} />;
+  const panel = panelId && self.on ? self.panels.find((x) => x.id === panelId) ?? null : null;
 
   return (
-    <div className="flex h-dvh flex-col bg-background">
+    <div data-morse="window" className="flex h-dvh flex-col bg-background">
+      <div data-morse="window-header">
       <ScreenHeader
         title="Morse"
         status={<StatusLine text={saved.text} tone={saved.tone} className="ml-2" />}
         actions={
-          <Segmented<Page>
-            label="Page"
-            value={page}
-            options={[{ value: "backend", label: "Features" }, { value: "keys", label: "Keys" }, { value: "account", label: "Account" }, { value: "settings", label: "Settings" }]}
-            onChange={setPage}
-          />
+          <div className="flex items-center gap-2">
+            {/* The overlay on the list of open apps: what the shortcut does over an app. */}
+            <Button variant="primary" size="sm" onClick={() => morse.send("morse:pick")}><AppWindowIcon /> Pick an app</Button>
+            <Segmented<Page>
+              label="Page"
+              value={page}
+              options={[{ value: "backend", label: "Features" }, { value: "keys", label: "Keys" }, { value: "account", label: "Account" }, { value: "settings", label: "Settings" }]}
+              onChange={(p) => { setPanelId(null); setPage(p); }}
+            />
+          </div>
         }
       />
+      </div>
       <ScrollArea className="min-h-0 flex-1">
         <WorkspacePageContainer>
-          {page === "backend" ? <FeaturesPage />
+          {panelId ? <PanelPage panel={panel} onBack={() => setPanelId(null)} />
+            : page === "backend" ? <div data-morse="page-features" className="contents"><AddedToMorse self={self} open={setPanelId} /><FeaturesPage /></div>
             : page === "keys" ? <KeysPage />
             : page === "account" ? <AccountPage />
-            : <SettingsPage settings={settings} save={save} update={update} />}
+            : <div data-morse="page-settings" className="contents"><SettingsPage settings={settings} save={save} update={update} access={access} /></div>}
         </WorkspacePageContainer>
       </ScrollArea>
     </div>
@@ -94,6 +116,88 @@ type Save = (patch: Partial<Settings>) => void;
 /** A row's icon, in the muted ink every row's icon wears. */
 const Icon = ({ children }: { children: ReactNode }) => <span className="flex text-muted-foreground [&_svg]:size-4">{children}</span>;
 
+// ---------------------------------------------------------------- added to Morse
+
+/**
+ * The pages changes to Morse itself added to this window, above your
+ * features. Nothing shows until there is one.
+ */
+function AddedToMorse({ self, open }: { self: SelfView; open: (id: string) => void }) {
+  if (!self.on || self.panels.length === 0) return null;
+  return (
+    <ListGroup data-morse="added" aria-label="Added to Morse">
+      {self.panels.map((p) => (
+        <ListRow
+          key={p.id}
+          media={<Icon><PanelsTopLeftIcon /></Icon>}
+          title={p.title}
+          description={p.tooBig ? "Too big to show with the others. Turn some changes to Morse off." : "Added to Morse"}
+          control={<Button variant="outline" size="sm" disabled={p.tooBig} onClick={() => open(p.id)}>Open</Button>}
+        />
+      ))}
+    </ListGroup>
+  );
+}
+
+/**
+ * A page a change to Morse added, open. Its code runs in a sandboxed frame
+ * (lib/frame.tsx): it can't reach this window, your keys or your account,
+ * and it reaches the network only through its own change's features.
+ */
+function PanelPage({ panel, onBack }: { panel: SelfPanel | null; onBack: () => void }) {
+  const [failed, setFailed] = useState("");
+  const back = <Button variant="ghost" size="sm" className="self-start" onClick={onBack}><ArrowLeftIcon /> Features</Button>;
+  if (!panel) {
+    return (
+      <>
+        {back}
+        <EmptyState size="compact" icon={<PanelsTopLeftIcon />} title="This page is gone" description="The change that added it was undone or turned off." />
+      </>
+    );
+  }
+  return (
+    <div data-morse="panel" className="flex min-h-0 flex-col gap-3">
+      {back}
+      <SectionHeader level="section" inset={false} title={panel.title} />
+      {failed ? <StatusNote>{`This page hit a problem: ${failed}`}</StatusNote> : null}
+      <Card variant="outline" radius="card" padding="none" className="overflow-hidden">
+        <SandboxFrame
+          key={`${panel.id}:${pageKey(panel)}`}
+          page={panel}
+          title={panel.title}
+          className="block h-96 w-full border-0 bg-transparent"
+          onRequest={(req) => morse.invoke("self:bridge", { panel: panel.id, req })}
+          onError={setFailed}
+        />
+      </Card>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- the Accessibility permission
+
+/**
+ * macOS's Accessibility permission: Morse needs it to click buttons and read
+ * menus in other apps. Allow asks macOS (Morse shows up in the Accessibility
+ * list, and the list opens); the row turns On by itself once the person turns
+ * Morse on there (the shell waits, app/accessibility.js). Not on this computer
+ * (null): no row.
+ */
+function AccessibilityRow({ access }: { access: Access }) {
+  if (!access) return null;
+  const allow = () => morse.send("perms:allow");
+  return (
+    <ListRow
+      media={<Icon><MousePointerClickIcon /></Icon>}
+      title="Let Morse use your apps"
+      description={access === "on" ? undefined : access === "waiting" ? "Turn on Morse in System Settings." : "So Morse can click buttons and read menus. macOS asks you once."}
+      status={access === "on" ? <StatusLabel tone="success" animate={false}>On</StatusLabel> : access === "waiting" ? <StatusNote tone="working">Waiting…</StatusNote> : undefined}
+      control={access === "off" ? <Button variant="primary" size="sm" onClick={allow}><ShieldCheckIcon /> Allow</Button>
+        : access === "waiting" ? <Button variant="outline" size="sm" onClick={allow}>Open Settings</Button> : undefined}
+    />
+  );
+}
+
 // ---------------------------------------------------------------- first run
 
 /**
@@ -102,7 +206,7 @@ const Icon = ({ children }: { children: ReactNode }) => <span className="flex te
  * can't be read in a few seconds, the sign-in step is left out: it is on the
  * Account page too.
  */
-function Welcome({ settings, save }: { settings: Settings; save: Save }) {
+function Welcome({ settings, save, access }: { settings: Settings; save: Save; access: Access }) {
   const [step, setStep] = useState<"wait" | "account" | "ready">("wait");
   const [providers, setProviders] = useState<string[]>([]);
   useEffect(() => {
@@ -118,7 +222,7 @@ function Welcome({ settings, save }: { settings: Settings; save: Save }) {
   }, []);
   if (step === "wait") return <div className="h-dvh bg-background"><LoadingState variant="rows" count={3} label="Loading" /></div>;
   if (step === "account") return <WelcomeSignIn providers={providers} onDone={() => setStep("ready")} />;
-  return <WelcomeReady settings={settings} save={save} />;
+  return <WelcomeReady settings={settings} save={save} access={access} />;
 }
 
 function WelcomeSignIn({ providers, onDone }: { providers: string[]; onDone: () => void }) {
@@ -133,7 +237,7 @@ function WelcomeSignIn({ providers, onDone }: { providers: string[]; onDone: () 
   );
 }
 
-function WelcomeReady({ settings, save }: { settings: Settings; save: Save }) {
+function WelcomeReady({ settings, save, access }: { settings: Settings; save: Save; access: Access }) {
   const keys = hotkeyKeys(settings.effectiveHotkey);
   const done = useRef<HTMLButtonElement>(null);
   useEffect(() => { done.current?.focus({ preventScroll: true }); }, []);
@@ -152,6 +256,7 @@ function WelcomeReady({ settings, save }: { settings: Settings; save: Save }) {
           ]}
         />
         <ListGroup>
+          <AccessibilityRow access={access} />
           <ListRow
             media={<Icon><PowerIcon /></Icon>}
             title="Start Morse when you sign in"
@@ -621,10 +726,11 @@ const RUN: readonly IconOption<string>[] = [
   { value: "off", label: "Off", icon: <PowerIcon /> },
 ];
 
-function SettingsPage({ settings, save, update }: { settings: Settings | null; save: Save; update: UpdateView | null }) {
+function SettingsPage({ settings, save, update, access }: { settings: Settings | null; save: Save; update: UpdateView | null; access: Access }) {
   if (!settings) return <LoadingState variant="rows" count={4} label="Loading" />;
   return (
     <>
+      {access ? <ListGroup><AccessibilityRow access={access} /></ListGroup> : null}
       <ListGroup>
         <ListRow media={<Icon><KeyboardIcon /></Icon>} title="Open Morse" control={<ShortcutHint keys={hotkeyKeys(settings.effectiveHotkey)} />} />
         <ListRow
@@ -654,6 +760,12 @@ function SettingsPage({ settings, save, update }: { settings: Settings | null; s
           title="Share usage and crash reports"
           description="Counts and crashes only. Never what you ask for or what’s in your apps."
           control={<Switch checked={settings.telemetry !== false} aria-label="Share usage and crash reports" onCheckedChange={(on) => save({ telemetry: on })} />}
+        />
+        <ListRow
+          media={<Icon><WandSparklesIcon /></Icon>}
+          title="Changes to Morse"
+          description="What you added to Morse itself. Turn off to see Morse as it shipped; the menu bar icon has this switch too."
+          control={<Switch checked={settings.selfChanges !== false} aria-label="Changes to Morse" onCheckedChange={(on) => save({ selfChanges: on })} />}
         />
       </ListGroup>
       {update ? <ListGroup><UpdateRow update={update} /></ListGroup> : null}

@@ -223,11 +223,24 @@ time it starts it, not once at install (`app/host/src/launch.rs`):
   downloads and permission prompts are all refused (as main.js does today).
 - A sandboxed iframe in a page can't reach the host: it has no
   `__TAURI_INTERNALS__` (Tauri's scripts and inject.js run in the main frame
-  only), and a hand-made IPC message from it is dropped twice over: it lacks
-  the per-launch invoke key, and its URL (`about:srcdoc`) isn't a local one the
-  capability allows. Checked on macOS with a forged message that carried the
-  real key: nothing reached the shell, while the same message from the main
-  frame did.
+  only), and a hand-made IPC message from it lacks the per-launch invoke key,
+  so Tauri drops it. An `about:srcdoc` frame is dropped a second time: its URL
+  isn't a local one the capability allows. Checked on macOS with a forged
+  message that carried the real key: nothing reached the shell, while the same
+  message from the main frame did.
+- Code a change added runs in `frame.html` (the Morse window's added pages,
+  interactive overlay parts), framed with `sandbox="allow-scripts"` and served
+  with its own CSP (`FRAME_CSP`: `sandbox allow-scripts`, `connect-src 'none'`,
+  `'unsafe-eval'` for the code, which arrives as a message). Its URL is under
+  `morse-app://localhost`, which Tauri counts as local, so for it the invoke
+  key is the one barrier at the host: the key lives only in the main frame's
+  scripts, and the frame is an opaque origin of its own that can't read them.
+  Its only way out is `postMessage` to the page that framed it, which sends
+  each call on through its own bridge (`parts:bridge`, `self:bridge`), where
+  the shell and the service decide what is allowed. Only the Morse window and
+  the parts page may frame it (`CSP_FRAMING`: `frame-src 'self'`; the bar's CSP
+  frames nothing), and only they may navigate a frame to it
+  (`scheme::navigation_allowed`).
 
 ## The host protocol (shell <-> host, one JSON object per line)
 
@@ -269,6 +282,8 @@ written there that isn't a request goes to stderr instead.
 | `app.setLoginItem` / `app.getLoginItem` | `{ openAtLogin, args }` / `{}` | `null` / `{ openAtLogin, wasOpenedAtLogin }` |
 | `app.openExternal` | `{ url }` | `null` (https only, checked again here) |
 | `app.pids` | `{}` | `[pid…]` (the host, its web view processes it can name) |
+| `perm.accessibility` | `{ ask? }` | `{ trusted }`: may Morse use other apps' controls (macOS's Accessibility; `true` elsewhere). With `ask`, when not: Morse is added to that list in System Settings and the list opens |
+| `app.frontmost` | `{}` | `{ pid, name?, path? }` of the app in front, or `null` (Linux, or none). macOS: `NSWorkspace.frontmostApplication`; Windows: the foreground window's process. Microseconds, where the service's own lookup runs `osascript` or PowerShell, so the shell draws the bar at the shortcut and opens the session behind it |
 | `app.quit` | `{}` | the host exits after replying |
 | `update.check` | `{ url? }` | `{ available, version? }` (`url`: a development build only; a release build checks the feed it was built with) |
 | `update.download` | `{}` | `null` (progress as events) |
@@ -295,10 +310,13 @@ Events (host -> shell):
 Electron's `setIgnoreMouseEvents(true, { forward: true })` passed clicks to the
 app below while still sending the page mouse moves, which the overlay's
 `useClickThrough` uses to turn input on as the pointer enters the card. The host
-does the same: while a window ignores the mouse with `forward`, it reads the OS
-pointer every 16 ms, and while it is inside the window it dispatches a
-`mousemove` (and `mouseover`/`mouseout` on change) at that spot into the page,
-and a `mouseout` with no `relatedTarget` when the pointer leaves the window.
+does the same: while a window ignores the mouse with `forward` and is shown (or
+the pointer was last inside it), it reads the OS pointer every 16 ms. When the
+pointer moves inside the window it dispatches a `mousemove` (and
+`mouseover`/`mouseout` on change) at that spot into the page, and a `mouseout`
+with no `relatedTarget` once when the pointer leaves the window. A pointer that
+rests is told nothing more: the page checks its last spot again itself when
+its own layout changes under it. A hidden window isn't read at all.
 Mouse events only, no pointer events, as Electron's. These are untrusted
 events, so the page finds its target with `elementFromPoint`. A window that
 stops ignoring the mouse gets no `mouseout`: the pointer is still over it, and

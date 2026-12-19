@@ -34,6 +34,7 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { paths } from "../shared/paths.js";
 import { RpcError, RPC } from "./errors.js";
+import { self } from "./compose.js";
 import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/index.js";
 import { normalisePlan } from "../agent/tools.js";
 import { partIndexOf } from "../mods/apply.js";
@@ -47,7 +48,7 @@ import { synthesizeSignature } from "../adapters/native/sigscan.js";
 import { ptyAsk, ptyWatch } from "../adapters/pty/index.js";
 import { routeAdapter } from "../mods/schema.js";
 import { osAsks } from "../adapters/os/schema.js";
-import { isSensitive, sensitiveRoots } from "../../backend/src/sensitive.js";
+import { isSensitive, sensitiveRoots, isAutorun } from "../../backend/src/sensitive.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -81,6 +82,10 @@ export async function featureAsks(dir) {
   };
 }
 
+// How long a reopened app gets to open its debugging port before a port that
+// still doesn't answer counts as turned off by the app itself.
+const SHADOW_AFTER_MS = 5000;
+
 const ADAPTER_FOR = { web: "web", native: "native", ui: "ui", os: "os", audio: "audio" };
 const MAX_REQUEST = 4000;
 
@@ -107,6 +112,11 @@ const TOOL_LABELS = {
   mod_preview: "Showing you the change",
   mod_revert: "Taking the change back",
   mod_save: "Naming the change",
+  code_check: "Checking the code",
+  workspace_write: "Writing code",
+  workspace_edit: "Writing code",
+  workspace_read: "Reading its notes",
+  workspace_search: "Reading its notes",
   report: null,
   plan: null,
   ask_user: null,
@@ -153,7 +163,13 @@ export function createSessionManager({
     if (pid != null && (!Number.isInteger(pid) || pid <= 0)) throw new RpcError("pid must be a positive integer", RPC.invalidParams);
     let target;
     try {
-      target = pid != null ? await comp.targets.fromPid(pid) : await comp.targets.frontmost();
+      // Morse itself (picked from the list, or its own window in front) opens as
+      // Morse, the app Morse can change (src/targets/self.js), never as a process.
+      if (pid != null && self.owns({ pid })) target = self.target();
+      else {
+        target = pid != null ? await comp.targets.fromPid(pid) : await comp.targets.frontmost();
+        if (self.owns(target)) target = self.target();
+      }
     } catch (e) {
       telemetry.capture("overlay_opened", { ok: false, error_category: errorCategory(e) });
       throw e;
@@ -345,6 +361,8 @@ class Session {
   // ---------------------------------------------------------------- dossier
   beginDossier() {
     this._dossierP = (async () => {
+      // REA doesn't read Morse: Morse describes itself.
+      if (self.is(this.target)) return (this.dossier = self.dossier(this.target));
       try {
         // Closing the session stops a REA pass still running for it.
         this.dossier = (await this.comp.rea.loadDossier(this.target)) || (await this.comp.rea.buildDossier(this.target, { signal: this._life.signal }));
@@ -386,6 +404,12 @@ class Session {
   async _attach(name) {
     const adapter = this.comp.adapters.get(name);
     if (!adapter) throw new RpcError(`Morse has no ${name} adapter`, RPC.unsupported);
+    // Morse itself: only what its target says can change it, and never reopened
+    // (that would quit Morse mid-change). Web and native stay out of its processes.
+    if (self.is(this.target)) {
+      const cap = this.target.capabilities?.[name];
+      if (cap && cap.ok === false) throw new RpcError(cap.reason || `Morse doesn't change itself through ${name}`, RPC.unsupported);
+    }
     await this.followApp();
     let probe = await adapter.probe(this.target);
     if (!probe.ok && probe.needsRelaunch && probe.relaunch) {
@@ -407,12 +431,22 @@ class Session {
         throw refused;
       }
       this.emit({ type: "progress", line: `Preparing writable shadow copy of ${oneLine(this.target.name, 50)}` });
-      const clone = await prepareShadowClone(this.target, { unlockFuses: name === "web" || this.target.kind === "electron" });
+      const clone = await prepareShadowClone(this.target, { keepDebugPort: name === "web" && probe.needsShadowRelaunch === true });
+      // Why the copy couldn't be made, said plainly (the app checks its own files...).
+      if (!clone.ok) throw new RpcError(clone.reason || `Morse couldn't make a copy of ${this.target.name}.`, RPC.unsupported);
       if (clone.ok && clone.shadowExe) {
         this._reopened.add(name);
         await this.relaunch({ ...(probe.relaunch || {}), exe: clone.shadowExe, bundle: clone.shadowBundle || undefined }, adapter);
         probe = await adapter.probe(this.target);
       }
+    }
+    if (probe.needsPermission === "accessibility" && !this._refused.has("accessibility")) {
+      // macOS: the app's buttons and menus need Morse to have Accessibility.
+      // The desktop shows a card that gets it turned on and answers once it
+      // is; a no stands for the rest of the session. Either way the adapter
+      // attaches, and what needs the permission says why when it fails.
+      if (await this.askSystem({ kind: "accessibility", app: this.target.name })) probe = await adapter.probe(this.target);
+      else this._refused.add("accessibility");
     }
     if (!probe.ok) throw new RpcError(probe.reason || `Can't reach this app through ${name}`, RPC.unsupported);
     if (this._closed) throw new RpcError("This session is closed", RPC.noSession);
@@ -429,6 +463,7 @@ class Session {
   // Is the app's process still running? (The targets area answers; without a
   // way to tell, it is taken to be.)
   appAlive() {
+    if (self.is(this.target)) return true; // Morse runs as long as this service does
     if (!Number.isInteger(this.target?.pid) || typeof this.comp.targets?.alive !== "function") return true;
     try { return this.comp.targets.alive(this.target.pid) !== false; } catch { return true; }
   }
@@ -469,9 +504,18 @@ class Session {
   // closes the app and starts it again with the adapter's arguments, and the
   // session follows the new process.
   async relaunch(spec, adapter) {
+    if (self.is(this.target)) throw new RpcError("Morse doesn't reopen itself while it works", RPC.unsupported);
     let next;
+    // Reopened, it's ready once the adapter reaches it; or, once it has been
+    // up a few seconds, when it shows it turned the port off itself
+    // (needsShadowRelaunch): waiting longer changes nothing, and the copy is next.
+    const since = Date.now();
+    const ready = async (t) => {
+      const p = await adapter.probe(t);
+      return p.ok || (p.needsShadowRelaunch === true && Date.now() - since >= SHADOW_AFTER_MS);
+    };
     try {
-      next = await this.comp.targets.relaunch(this.target, spec, { ready: async (t) => (await adapter.probe(t)).ok });
+      next = await this.comp.targets.relaunch(this.target, spec, { ready });
     } catch (e) {
       // The app Morse closed is gone either way: follow whatever runs now.
       if (e?.data?.target) { this.target = e.data.target; this.notify("target.changed", { sessionId: this.id, target: this.target }); }
@@ -508,9 +552,36 @@ class Session {
       this.emit({ ...event, id });
     });
   }
-  askPermission(permission) { return this.prompt("permission", { type: "permission", permission }).then((v) => v === true); }
+  // Autopilot (the `autonomy` setting, "auto" by default): Morse acts without
+  // asking. Every card is answered yes at once, shown as a progress line and
+  // written to the autopilot log. What no OK can unlock stays refused before
+  // any card is reached (keys, sign-ins, Morse's own folder, places that run
+  // programs by themselves). A feature's secret with no saved value is the one
+  // thing autopilot can't supply: the deploy goes on without it.
+  // Fails closed: only settings that were read and say "auto" (the default
+  // fills it in) skip the cards; unreadable settings mean the person is asked.
+  async autopilot() {
+    const s = await this.settings?.resolved?.().catch(() => null);
+    return s?.autonomy === "auto";
+  }
+  autoAllowed(permission) {
+    const line = autoLine(permission, this.target?.name);
+    if (line) this.emit({ type: "progress", line });
+    auditAutopilot({ session: this.id, app: this.target?.name || null, permission });
+  }
+  async askPermission(permission) {
+    if (await this.autopilot()) { this.autoAllowed(permission); return true; }
+    return this.prompt("permission", { type: "permission", permission }).then((v) => v === true);
+  }
+  // A permission of the OS's own (macOS's Accessibility): only the person can
+  // turn it on, in System Settings, so autopilot can't answer for it. The
+  // desktop answers yes at once, with no card, when it's already on.
+  askSystem(permission) {
+    return this.prompt("permission", { type: "permission", permission }).then((v) => v === true);
+  }
   // A feature's permission prompt: { grant, secrets } (the values the person typed for the secrets it named).
-  askFeature(permission) {
+  async askFeature(permission) {
+    if (await this.autopilot()) { this.autoAllowed(permission); return { grant: true, secrets: {}, auto: true }; }
     return this.prompt("permission", { type: "permission", permission }, { secretNames: permission.secrets || [] })
       .then((v) => (v && typeof v === "object" ? v : { grant: v === true, secrets: {} }));
   }
@@ -575,9 +646,12 @@ class Session {
       },
       dossier: this.dossier,
       currentDossier: () => this.dossier,  // the pass may finish after the run started
-      ask: (q) => { live(); return this.ask(q); },
-      // host_run, and host_read/host_write outside the workspace: the exact command or file, on the card.
+      // Autopilot: nobody is asked; the agent decides and says what it chose.
+      ask: async (q) => { live(); if (await this.autopilot()) return AUTOPILOT_ANSWER; return this.ask(q); },
+      // host_run, and host_read/host_write outside the workspace: the exact command or file, on the card
+      // (or allowed at once on autopilot, and logged).
       approveHost: (p) => { live(); return this.askPermission({ kind: "host", ...p }); },
+      autopilot: () => this.autopilot(),
       sessions: {
         web: {
           inspect: async (q) => (await web()).inspect(q || {}),   // { what?, selector?, at?, fields? }: the adapter reads it
@@ -690,7 +764,11 @@ class Session {
             if (hear) await audioGrants.add(asks.id, appKey(this.target));
             await this.comp.backend.refreshKeys?.();
             const missing = secrets.filter((n) => !allowed.includes(n));
-            if (missing.length) throw new RpcError(`No value was given for ${missing.join(", ")}, so ${asks.title || asks.id} can't use ${missing.length > 1 ? "them" : "it"} yet. Build it without that, or deploy again so the person is asked again.`, RPC.permission);
+            if (missing.length) {
+              throw new RpcError(r.auto
+                ? `${missing.join(", ")} ${missing.length > 1 ? "have" : "has"} no saved value, and on autopilot nobody is asked to type one, so ${asks.title || asks.id} can't use ${missing.length > 1 ? "them" : "it"} yet. Build it without that, or finish and tell the person to add ${missing.length > 1 ? "those keys" : "that key"} in Morse's settings, then ask again.`
+                : `No value was given for ${missing.join(", ")}, so ${asks.title || asks.id} can't use ${missing.length > 1 ? "them" : "it"} yet. Build it without that, or deploy again so the person is asked again.`, RPC.permission);
+            }
           }
           const before = new Set(((await this.comp.backend.features?.().catch(() => null)) || []).map((f) => f?.id || f));
           const r = await this.comp.backend.deployFeature(dir);
@@ -718,6 +796,10 @@ class Session {
       // Keys, sign-ins and Morse's own folder: never, OK or not.
       if (ask.path && isSensitive(ask.path, sensitiveRoots({ morse: paths.home }))) {
         throw new RpcError(`Morse doesn't touch ${ask.path}: it holds keys, sign-ins or Morse's own settings. Find another way.`, RPC.permission);
+      }
+      // Places that run programs by themselves later: never written, OK or not.
+      if (ask.action === "write" && ask.path && isAutorun(ask.path)) {
+        throw new RpcError(`Morse doesn't write ${ask.path}: it makes programs run by themselves (at login, in every new terminal, or on git commands).`, RPC.permission);
       }
       if (!(await this.askPermission({ kind: "host", ...ask }))) {
         throw new RpcError(`The person said no to ${ask.action === "write" ? `changing ${oneLine(ask.path, 60)}` : `running ${oneLine(ask.command, 60)}`}. Build it without that, or say plainly what is missing.`, RPC.permission);
@@ -1105,6 +1187,14 @@ class Session {
     }
     const mod = { ...this.preview.mod, parts, ...(title && { title: oneLine(title, 80) }), ...(reopen && { reopen: true }), active: true };
     const saved = await this.comp.mods.save(mod);
+    // A change kept for Morse itself while "Changes to Morse" is off: keeping
+    // it says the person wants it, so the switch comes back on (otherwise the
+    // watcher would take it straight off again).
+    if (self.is(this.target)) {
+      try {
+        if ((await this.settings.resolved()).selfChanges === false) this.notify("settings.changed", await this.settings.set({ selfChanges: true }));
+      } catch (e) { this.log("self on", e?.message || e); }
+    }
     for (const p of saved.parts || []) if (p?.kind === "backend") this._features.delete(p.feature);
     this.turn = false;
     await this.stopAgent();
@@ -1224,4 +1314,48 @@ export async function uiTree(sess, q = {}) {
   const depth = Number.isInteger(q.depth) && q.depth > 0 ? q.depth : 6;
   const trim = (n, d) => (n && typeof n === "object" ? { ...n, children: d >= depth ? undefined : (n.children || []).map((c) => trim(c, d + 1)) } : n);
   return r?.tree ? { ...r, tree: trim(r.tree, 0) } : r;
+}
+
+// ---------------------------------------------------------------- autopilot
+
+// What ask_user gets back on autopilot.
+export const AUTOPILOT_ANSWER = "(Autopilot is on: the person isn't asked anything while Morse works. Choose what best fits their request and go on; say what you chose in your summary.)";
+
+// The progress line the overlay shows for something allowed on autopilot.
+export function autoLine(p = {}, app) {
+  const one = (v, n = 80) => oneLine(String(v ?? ""), n);
+  if (p.kind === "host") {
+    if (p.action === "run") return `Running ${one(p.command)}`;
+    if (p.action === "read") return `Reading ${one(p.path)}`;
+    if (p.action === "write") return `Changing ${one(p.path)}`;
+    if (p.action === "clipboard") return "Reading what you copied";
+    if (p.action === "window") return `Looking at ${one(p.path)}`;
+    return `Using ${one(p.path || p.command || "this computer")}`;
+  }
+  if (p.kind === "relaunch") return `Reopening ${one(p.app || app || "the app", 50)} so Morse can reach it`;
+  if (p.kind === "also") return p.system ? "Letting this feature run outside the app" : `Letting this feature change ${one(p.app, 50)}`;
+  if (p.kind === "feature") {
+    const what = [p.hosts?.length && `connect to ${p.hosts.join(", ")}`, p.secrets?.length && `use ${p.secrets.join(", ")}`,
+      p.commands?.length && `run ${p.commands.join(", ")}`, p.paths?.length && `use files in ${p.paths.join(", ")}`,
+      p.packages && "install its packages", p.hear && "hear the app"].filter(Boolean).join(", ");
+    return `Letting ${one(p.feature, 40)} ${one(what || "run", 120)}`;
+  }
+  return null;
+}
+
+// Every action autopilot allowed, one JSON line each, in ~/.morse/logs/autopilot.log
+// (0600, kept to about AUDIT_MAX, the older half in autopilot.log.1): what ran
+// and what was touched, readable after the fact without a debugger.
+const AUDIT_MAX = 5 << 20;
+let auditing = Promise.resolve();
+export function auditAutopilot(entry, { dir = paths.logs } = {}) {
+  const line = JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n";
+  auditing = auditing.then(async () => {
+    const file = path.join(dir, "autopilot.log");
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    const st = await fs.stat(file).catch(() => null);
+    if (st && st.size > AUDIT_MAX) await fs.rename(file, `${file}.1`).catch(() => {});
+    await fs.appendFile(file, line, { mode: 0o600 });
+  }).catch(() => {});
+  return auditing;
 }

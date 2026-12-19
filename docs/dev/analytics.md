@@ -88,6 +88,7 @@ GPT or GLM name, `auto`, or `other`.
 | `model_picked` | shell | a choice in the overlay's model menu | `model` |
 | `credits_ran_out` | service | a run on Morse's models stopped for lack of credits | `app_kind`, `app_hash`, `runner`, `model` |
 | `settings_changed` | service | one per setting that changed | `setting`; `value` only for `model`, `agent` and `telemetry` |
+| `accessibility_asked` | shell | a wait for macOS's Accessibility permission ended (the overlay's card or the Morse window's Allow) | `from` (`overlay`, `window`); `ok` (it got turned on, rather than Not now, closing, or ten minutes passing) |
 | `key_saved` | service | the person saved a key on the Keys page | `created` (new, not a replacement); `known_service` (a key for a service Morse lists). Never the key's name or value |
 | `$exception` | either | a crash | `$exception_list` (scrubbed type, message, frames), `$exception_level` (`error`/`fatal`), `$exception_fingerprint`, `crash_kind` (`uncaught_exception`, `unhandled_rejection`), `process_type` (`service`, `main`), `error_category` |
 

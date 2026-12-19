@@ -17,6 +17,11 @@
 // Password fields are never read or typed into, on any OS: the tree marks
 // them `secret` with no value, and setValue / type / key refuse them.
 //
+// Morse's own windows are never read, pressed or captured (ownWindows): they
+// ask for the person's OK and show their account, and a change that could
+// press "Allow" itself would take that say away. Overlays may still be drawn
+// over them (windowBounds stays open).
+//
 // Everything is async and takes an injectable `run(file, args)` -> stdout|null,
 // so the parsers and the flow are tested against recorded output on any
 // machine. Only the Linux tools can be exercised on Linux CI; the macOS and
@@ -33,6 +38,7 @@ import { psArgs } from "../../shared/powershell.js";
 import { WIN_UIA_CS } from "./win-uia.js";
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
+import { isMorseProcess, isSelfTarget } from "../../targets/self.js";
 
 const MAX_DEPTH = 6, MAX_KIDS = 40;            // macOS / Windows scripts (each step is slow there)
 const LINUX_LIMITS = { depth: 40, kids: 200, nodes: 5000 };   // AT-SPI is fast; browsers nest deep
@@ -42,6 +48,29 @@ export const defaultRun = (file, args, { timeout = 15000, env } = {}) => new Pro
 });
 
 const unavailable = reason => ({ ok: false, unavailable: true, reason });
+
+/** Is `target` Morse itself (or one of its processes)? Then nothing here reads, presses or captures it. */
+export function ownWindows(target) {
+  if (!target || typeof target !== "object") return false;
+  if (isSelfTarget(target)) return true;
+  const pids = [target.pid, ...(Array.isArray(target.pids) ? target.pids : [])].filter((p) => p != null);
+  return pids.some((pid) => isMorseProcess({ pid })) || isMorseProcess({ exe: target.exe });
+}
+export const OWN_WINDOWS = "Morse doesn't read or press its own windows: they ask for your OK. Change Morse with self parts";
+
+// macOS: does the OS let Morse use other apps' controls (the Accessibility
+// permission)? Asked of the OS for the app this process runs for (Morse.app;
+// app/host/src/launch.rs), with no prompt. true / false, or null when it
+// couldn't tell. A yes is kept for a minute: every attach asks.
+const JXA_TRUSTED = `ObjC.import("ApplicationServices"); $.AXIsProcessTrusted() ? "yes" : "no"`;
+const TRUSTED_FOR_MS = 60_000;
+let trustedAt = 0;
+export async function macAccessibility({ run = defaultRun, now = Date.now } = {}) {
+  if (run === defaultRun && now() - trustedAt < TRUSTED_FOR_MS) return true;
+  const out = String((await run("osascript", ["-l", "JavaScript", "-e", JXA_TRUSTED], { timeout: 5000 })) ?? "").trim();
+  if (out === "yes" && run === defaultRun) trustedAt = now();
+  return out === "yes" ? true : out === "no" ? false : null;
+}
 
 
 // ---- normalisers (pure) ----------------------------------------------------
@@ -139,12 +168,13 @@ export function parseXdotoolShell(out) {
 
 // { ok, tree, source } | { ok:false, unavailable, reason }
 export async function readTree(target, { platform = target?.platform || process.platform, run = defaultRun, helper = null } = {}) {
+  if (ownWindows(target)) return unavailable(OWN_WINDOWS);
   const pid = String(target.pid);
   if (platform === "darwin") {
     const out = helper ? await run(helper, ["tree", pid]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_TREE, pid]);
     const tree = out ? parseMacAx(out) : null;
     return tree ? { ok: true, tree, source: helper ? "mac-ax-helper" : "mac-system-events" }
-      : unavailable("couldn't read this app's accessibility tree; Morse needs the Accessibility permission (System Settings > Privacy & Security > Accessibility), and the app needs a window");
+      : unavailable("couldn't read this app's accessibility tree: it has no window open, or Morse doesn't have macOS's Accessibility permission (Morse asks the person for that itself; don't ask them to change settings)");
   }
   if (platform === "win32") {
     const out = await run("powershell", psArgs(winUiaTreeScript(target.pid)), { timeout: 30000 });
@@ -219,6 +249,7 @@ export function nodeAtPosition(tree, pos, { includeRoot = false } = {}) {
 // Click directly at a window-relative (default) or screen-absolute position { x, y }.
 // Used for unnamed controls or canvas/nib items that do not expose AXPress.
 export async function clickAtPosition(target, pos, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null } = {}) {
+  if (ownWindows(target)) return unavailable(OWN_WINDOWS);
   if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
     return { ok: false, reason: "clickAtPosition needs finite numeric { x, y }" };
   }
@@ -239,7 +270,7 @@ $.CGEventPost($.kCGHIDEventTap, down);
 $.CGEventPost($.kCGHIDEventTap, up);
 "ok";`;
     const out = await run("osascript", ["-l", "JavaScript", "-e", jxa]);
-    return out && String(out).trim().endsWith("ok") ? { ok: true, position: { x, y } } : unavailable("CoreGraphics mouse click failed (needs Accessibility permission)");
+    return out && String(out).trim().endsWith("ok") ? { ok: true, position: { x, y } } : unavailable("CoreGraphics mouse click failed (Morse doesn't have macOS's Accessibility permission; Morse asks the person for it itself)");
   }
   if (platform === "win32") {
     const ps = `Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, int dwExtraInfo);' -Name Mouse -Namespace Morse
@@ -437,6 +468,7 @@ const KEY_COMBO = /^[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*( [A-Za-z0-9_]+(\+[A-Za-z0-9_
 // action refuses instead of pressing something else. Succeeds only when the
 // platform reports it did it.  { ok } | { ok:false, reason, unavailable? }
 export async function performAction(target, action, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null } = {}) {
+  if (ownWindows(target)) return unavailable(OWN_WINDOWS);
   if (!ACTION_KINDS.includes(action?.kind)) return { ok: false, reason: `ui action must be one of ${ACTION_KINDS.join(", ")}` };
   const pathless = PATHLESS.has(action.kind) && action.path == null;
   if (!pathless && (!Array.isArray(action.path) || !action.path.every(i => Number.isInteger(i) && i >= 0))) return { ok: false, reason: "ui action needs the element's path" };
@@ -485,6 +517,7 @@ export async function performAction(target, action, { platform = target?.platfor
 
 // { mime, base64 } of the target window, or { ok:false, unavailable, reason }.
 export async function captureWindow(target, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null, readFile = fs.readFile, tmpdir = os.tmpdir() } = {}) {
+  if (ownWindows(target)) return unavailable(OWN_WINDOWS);
   const file = path.join(tmpdir, `morse-shot-${process.pid}-${Date.now().toString(36)}.png`);
   try {
     let out = null;

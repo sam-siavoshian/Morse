@@ -206,9 +206,13 @@ export async function discoverEndpoint(target, opts = {}) {
   if (!argv && platform === "darwin" && cmd) argv = darwinArgv(cmd, target?.exe, opts.exists);
 
   const cmdPort = portFromCommandLine(cmd);
+  // Running with a port that nothing answers on: the app took it away itself
+  // (some Electron apps keep it only in their dev or beta builds).
+  let portIgnored = null;
   if (cmdPort) {
     const v = await version(cmdPort);
     if (v) return { ok: true, port: cmdPort, wsUrl: v.wsUrl, how: "the --remote-debugging-port the app is running with" };
+    portIgnored = cmdPort;
   }
 
   const dirs = opts.dirs || [userDataDirFromCommandLine(cmd), ...defaultUserDataDirs(target?.name, platform)].filter(Boolean);
@@ -225,6 +229,7 @@ export async function discoverEndpoint(target, opts = {}) {
   return {
     ok: false,
     needsRelaunch: true,
+    ...(portIgnored && { portIgnored }),
     relaunch: buildRelaunch(target, { cmd, argv, port: opts.relaunchPort || await pickFreePort() }),
     reason: "This app isn't exposing a local debugging endpoint. Morse can reopen it once with a local debugging port; that's your choice.",
   };

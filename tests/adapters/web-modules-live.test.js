@@ -24,7 +24,7 @@ function loadChromium() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn, ms = 3000) {
   const end = Date.now() + ms;
-  while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(50); }
+  while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(10); }
   return fn();
 }
 function browserPid(port) {
@@ -63,7 +63,9 @@ test("web_modules: finds the app's modules and reads one, read-only; falls back 
   const target = { id: "app", name: "App", pid, platform: process.platform, kind: "browser", owner: { isCurrentUser: true }, window: { title: "App - Chromium" } };
   let session;
   try {
-    session = await web.attach(target);
+    // The script search's 250 ms wait after turning the debugger on is cut to
+    // 0: Chromium lists a page's scripts before it answers Debugger.enable.
+    session = await web.attach(target, { scriptsSettleMs: 0 });
 
     // Search: the lyrics host constant and the query key, with excerpts.
     const found = await session.inspect({ what: "modules", query: "color-lyrics/v2" });
@@ -111,7 +113,8 @@ test("web_modules: finds the app's modules and reads one, read-only; falls back 
 
     // Not webpack: script by script, with a debugger statement in the page that must not stop it.
     await page.goto(`${base}/plain`);
-    await sleep(300);
+    // (up to 300 ms for the page's own timer to hit its debugger statement)
+    await waitFor(() => page.evaluate(() => window.__alive === true), 300);
     const plain = await session.inspect({ what: "modules", query: "example.test/lyrics" });
     assert.equal(plain.webpack, false);
     assert.equal(plain.matches.length, 1);
@@ -121,7 +124,7 @@ test("web_modules: finds the app's modules and reads one, read-only; falls back 
     // A pattern on plain scripts is matched by Morse too, with the same limit.
     assert.match((await session.inspect({ what: "modules", query: "example\\.test/lyrics/v\\d", regex: true })).matches[0].excerpts[0], /lyricsHost/);
     await page.evaluate(() => { window.__alive = false; setTimeout(() => { (function later() { debugger; })(); window.__alive = true; }, 0); });
-    await sleep(300);
+    await waitFor(() => page.evaluate(() => window.__alive), 300);
     assert.equal(await page.evaluate(() => window.__alive), true, "the page keeps running: the debugger was turned off after");
   } finally {
     await session?.detach?.().catch(() => {});
@@ -132,7 +135,8 @@ test("web_modules: finds the app's modules and reads one, read-only; falls back 
 
 test("a pattern runs only in Morse's vm, with a time limit; a catastrophic one is stopped", () => {
   const t0 = Date.now();
-  assert.throws(() => web.regexScan(`${"a".repeat(30000)}b`, { query: "(a+)+$", excerpt: 10 }), (e) => e.code === "too_slow" && e.message === web.TOO_SLOW);
+  // A 250 ms limit instead of the default 1 s; the first test runs the default, in Morse's worker.
+  assert.throws(() => web.regexScan(`${"a".repeat(30000)}b`, { query: "(a+)+$", excerpt: 10 }, { timeoutMs: 250 }), (e) => e.code === "too_slow" && e.message === web.TOO_SLOW);
   assert.ok(Date.now() - t0 < 2500);
   assert.deepEqual(web.regexScan("x color-lyrics/v2 y", { query: "color-lyrics/v\\d", excerpt: 2 }), { out: ["x color-lyrics/v2 y"], total: 1 });
   // A source longer than the scan limit is searched only up to it.

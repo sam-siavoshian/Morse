@@ -27,8 +27,42 @@ export interface ModelInfo {
   credits: { input: number; output: number } | null;
 }
 export interface Catalog { models: ModelInfo[]; defaultModel: string }
-/** needsSignIn: accounts are set up but the person is signed out, so this balance can't be spent: ask them to sign in. */
-export interface Credits { balance: number; spent?: number; needsSignIn?: boolean }
+/** Today's use of Morse's models against the day's limit, from Morse's server, and when that day (UTC) starts again. */
+export interface Today { used: number; limit: number; resetsAt: string }
+/**
+ * needsSignIn: accounts are set up but the person is signed out, so this balance can't be spent: ask them to sign in.
+ * today: missing when Morse's server couldn't say (the usage meter hides).
+ */
+export interface Credits { balance: number; spent?: number; needsSignIn?: boolean; today?: Today }
+
+/**
+ * What the usage meter shows: how much of what can be used today is used, in
+ * percent, and when more comes. What can be used today is the day's limit, or
+ * less when the account runs out first; then waiting won't bring more
+ * (resetsAt null) and the way on is adding more.
+ */
+export interface Usage { percent: number; resetsAt: string | null }
+export function usageOf(c?: Credits | null, now = Date.now()): Usage | null {
+  const t = c?.today;
+  if (!c || c.needsSignIn || !Number.isFinite(c.balance) || !t) return null;
+  if (!(Number.isFinite(t.used) && t.used >= 0 && Number.isFinite(t.limit) && t.limit > 0 && Date.parse(t.resetsAt) > now)) return null;
+  const leftToday = Math.max(0, t.limit - t.used);
+  const balance = Math.max(0, c.balance);
+  const runsOutFirst = balance <= 0 || balance < leftToday;
+  const left = Math.min(leftToday, balance);
+  const whole = t.used + left;
+  // 100 only when nothing is left; a little use shows as 1, not 0.
+  const percent = left <= 0 ? 100 : t.used <= 0 ? 0 : Math.min(99, Math.max(1, Math.round((t.used / whole) * 100)));
+  return { percent, resetsAt: runsOutFirst ? null : t.resetsAt };
+}
+
+/** "Resets in 5 hr 12 min": when the day's limit starts again, from now. */
+export function resetsIn(resetsAt: string, now = Date.now()): string {
+  const min = Math.max(0, Math.ceil((Date.parse(resetsAt) - now) / 60_000));
+  if (min < 1) return "Resets in under a minute";
+  const h = Math.floor(min / 60), m = min % 60;
+  return `Resets in ${h ? `${h} hr${m ? ` ${m} min` : ""}` : `${m} min`}`;
+}
 
 /** Below this many credits the composer's credits label becomes "Add credits". */
 export const LOW_CREDITS = 10;
@@ -135,6 +169,13 @@ export interface State {
   screen: Screen;
   /** The session could not be opened: Morse's service didn't answer. */
   offline: boolean;
+  /**
+   * The bar was drawn at the shortcut, before its session (morse:open with
+   * pending); morse:session brings it. A request sent before then is `held`,
+   * shown as working, and sent once the session is there.
+   */
+  pending: boolean;
+  held: string | null;
   /** Shrunk to the small bar while Morse works (the shell sends morse:mini). */
   mini: boolean;
   /** Under pick, sign in or the features list: the session's own screen, where Back goes. */
@@ -167,18 +208,24 @@ export interface State {
 }
 
 export const initial: State = {
-  screen: "closed", offline: false, mini: false, returnTo: null, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
+  screen: "closed", offline: false, pending: false, held: null, mini: false, returnTo: null, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
   line: "", plan: [], startedAt: 0, question: null, permission: null, preview: null, error: null, mods: null, busy: null, notice: null,
 };
 
 export type AgentEvent = { type: string; [k: string]: any };
 
 export type Action =
-  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean; view?: SessionView | null; mini?: boolean }
+  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean; pending?: boolean; view?: SessionView | null; mini?: boolean }
   | { type: "mini"; on: boolean }
+  /** The session for a bar drawn pending: what the service knows of the app, and the session (null: it couldn't open), with its view when it was open already. */
+  | { type: "session"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; view?: SessionView | null }
+  /** A held request went to the shell (or was dropped: no session). */
+  | { type: "sent" }
   | { type: "pick" }
   | { type: "signin" }
   | { type: "event"; event: AgentEvent; now?: number }
+  /** Several events that came within one frame, in order, each with the time it came. */
+  | { type: "events"; events: { event: AgentEvent; now: number }[] }
   | { type: "submit"; text: string; now?: number }
   | { type: "answered" }
   | { type: "change" }
@@ -234,6 +281,9 @@ function working(s: State, now: number): State {
 }
 
 /** A session drawn again from its view: its request, then its events, as they came. */
+// A view with something in it: a request, or what came of one.
+const hasWork = (view?: SessionView | null): boolean => !!view && (!!view.request || (Array.isArray(view.events) && view.events.length > 0));
+
 function resumed(s: State, view: SessionView): State {
   const events = Array.isArray(view.events) ? view.events.filter((e) => e && typeof e.type === "string").slice(0, 32) : [];
   if (typeof view.request === "string" && view.request) {
@@ -249,7 +299,8 @@ export function reduce(s: State, a: Action): State {
       const opened: State = {
         ...initial,
         screen: a.pick ? "pick" : "bar",
-        offline: !a.sessionId,
+        pending: !!a.pending && !a.pick,
+        offline: !a.sessionId && !(a.pending && !a.pick),
         mini: !a.pick && a.mini === true,
         target: a.target || {},
         caps: a.capabilities || {},
@@ -259,8 +310,28 @@ export function reduce(s: State, a: Action): State {
     }
     case "mini":
       return s.screen === "closed" ? s : { ...s, mini: a.on };
+    case "session": {
+      // Only for the bar it was opened for: closed or opened again since, it's not this one's.
+      if (!s.pending) return s;
+      const next: State = {
+        ...s,
+        pending: false,
+        offline: !a.sessionId,
+        target: { ...s.target, ...(a.target || {}) },
+        caps: a.capabilities || {},
+        settings: { ...s.settings, ...(a.settings || {}) },
+      };
+      if (!a.sessionId || !hasWork(a.view)) return next;
+      // The app had a session going: drawn where it was. A request typed in the
+      // meantime isn't sent over it; it waits in the box for later.
+      const back = resumed({ ...initial, screen: "bar", target: next.target, caps: next.caps, settings: next.settings, mods: s.mods }, a.view!);
+      return { ...back, draft: s.held ?? s.draft };
+    }
+    case "sent":
+      return { ...s, held: null };
     case "submit":
-      return { ...s, screen: "working", request: a.text, draft: "", line: "", plan: [], startedAt: a.now ?? Date.now(), error: null, question: null, permission: null, preview: null, notice: null };
+      // Before the session is there, the request waits in `held` (the overlay sends it once it is).
+      return { ...s, screen: "working", request: a.text, draft: "", line: "", plan: [], startedAt: a.now ?? Date.now(), error: null, question: null, permission: null, preview: null, notice: null, held: s.pending ? a.text : null };
     case "answered":
       return { ...s, screen: "working", question: null, permission: null };
     case "change":
@@ -291,6 +362,8 @@ export function reduce(s: State, a: Action): State {
       return { ...s, screen: "closed", busy: null, mini: false, returnTo: null };
     case "render":
       return { ...s, ...(a.data || {}), screen: a.state };
+    case "events":
+      return a.events.reduce((st, { event, now }) => reduce(st, { type: "event", event, now }), s);
     case "event": {
       // Under a screen the person opened, the session's own screen follows its
       // events out of sight; that screen stays until they go back (kept closes all).
@@ -304,8 +377,9 @@ export function reduce(s: State, a: Action): State {
         case "progress":
         case "tool": {
           const line = String(e.type === "tool" ? e.label || e.name || "" : e.line || "");
-          if (holds(s)) return { ...s, line: line || s.line };
-          return { ...working(s, now), line: line || s.line };
+          // The same state back when nothing on screen changes, so nothing is drawn again.
+          const at = holds(s) ? s : working(s, now);
+          return line && line !== at.line ? { ...at, line } : at;
         }
         case "plan": {
           const plan = planFrom(e.steps);
@@ -320,10 +394,12 @@ export function reduce(s: State, a: Action): State {
         case "preview":
           return { ...s, screen: "preview", preview: previewFrom(e), changing: null, busy: null };
         case "done": {
-          // A run on Morse's models says what it cost; the balance shown follows.
+          // A run on Morse's models says what it cost; the balance and today's usage follow.
           const spent = Number(e.usage?.credits);
           if (Number.isFinite(spent) && spent > 0 && s.settings.credits) {
-            s = { ...s, settings: { ...s.settings, credits: { ...s.settings.credits, balance: Math.round((s.settings.credits.balance - spent) * 100) / 100 } } };
+            const c = s.settings.credits;
+            const today = c.today ? { ...c.today, used: Math.round((c.today.used + spent) * 100) / 100 } : undefined;
+            s = { ...s, settings: { ...s.settings, credits: { ...c, balance: Math.round((c.balance - spent) * 100) / 100, ...(today && { today }) } } };
           }
           return e.mod
             ? { ...s, screen: "preview", preview: previewFrom(e), busy: null, changing: null }

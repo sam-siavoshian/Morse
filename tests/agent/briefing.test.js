@@ -39,7 +39,7 @@ test("walks through building, deploying, wiring and verifying all three pieces",
     assert.ok(b.includes(s), `missing ${s}`);
   }
   // The steps come in build order.
-  const order = ["**Understand.**", "**Design the three pieces**", "**Build the backend first.**", "**Build the client part**", "**Preview all of it together**", "**Verify every piece", "**Finish.**"].map((s) => b.indexOf(s));
+  const order = ["**Understand.**", "**Design the three pieces**", "**Build the backend first.**", "**Build the client part**", "**Check, then preview all of it together.**", "**Verify every piece", "**Finish.**"].map((s) => b.indexOf(s));
   assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), `steps out of order: ${order}`);
   // No contradiction: the person keeps the preview; mod_save only on request.
   assert.match(b, /Call `mod_save` only if they asked you to save/);
@@ -147,4 +147,34 @@ test("bounds app data and stays a prompt-sized message", () => {
   assert.equal(found.filter((x) => x.label === "saved mod title").length, 20);
   const plain = buildBriefing({ target: spotify, dossier: { summary: "short" } });
   assert.ok(plain.length < 12_000, `briefing is ${plain.length} chars`);
+});
+
+// ---------------------------------------------------------------- Morse itself
+import { SELF_LANDMARKS } from "../../src/agent/briefing.js";
+import { selfTarget } from "../../src/targets/self.js";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+test("Morse itself: the briefing says so, gives the self parts, and says where it stops", () => {
+  const b = buildBriefing({ target: selfTarget({ version: "2.1.0" }), dossier: { summary: "Morse itself" }, mods: [] });
+  assert.match(b, /## This app is Morse itself/);
+  for (const s of ['surface:"style"', 'surface:"panel"', 'surface:"command"', 'surface:"tray"', "Changes to Morse", "--primary", "sandboxed frame", "Keys and Account pages"]) assert.ok(b.includes(s), s);
+  assert.match(b, /Morse's processes stay as shipped/);
+  assert.match(b, /don't read or press Morse's own windows/);
+  // The web and native guides are for other apps.
+  assert.doesNotMatch(b, /\*\*web part\*\*/);
+  assert.doesNotMatch(b, /\*\*native part\*\*/);
+  // Another app's briefing doesn't mention it.
+  assert.doesNotMatch(buildBriefing({ target: spotify, dossier: null, mods: [] }), /This app is Morse itself|surface:"panel"/);
+});
+
+test("every landmark the briefing names is on Morse's pages (data-morse in app/renderer/src)", () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../app/renderer/src");
+  const files = [];
+  const walk = (d) => { for (const f of readdirSync(d)) { const p = path.join(d, f); if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(f)) files.push(p); } };
+  walk(root);
+  const src = files.map((f) => readFileSync(f, "utf8")).join("\n");
+  const found = new Set([...src.matchAll(/data-morse="([a-z-]+)"/g)].map((m) => m[1]));
+  for (const m of [...SELF_LANDMARKS.overlay, ...SELF_LANDMARKS.window]) assert.ok(found.has(m), `data-morse="${m}" is on a page`);
 });

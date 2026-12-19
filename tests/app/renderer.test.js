@@ -8,7 +8,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import http from "node:http";
 import path from "node:path";
 import { promises as fs, readFileSync, existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,7 +17,9 @@ const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", 
 const UI = path.join(APP, "ui");
 const SRC = path.join(APP, "renderer", "src");
 const PAGES = ["overlay", "settings", "parts"];
-const SERVED = PAGES.flatMap((p) => [`${p}.html`, `${p}.js`, `${p}.css`]);
+// The sandboxed frame added code runs in: two plain files, copied by the build.
+const FRAME = ["frame.html", "frame.js"];
+const SERVED = [...PAGES.flatMap((p) => [`${p}.html`, `${p}.js`, `${p}.css`]), ...FRAME];
 
 function loadChromium() {
   for (const spec of ["playwright", "playwright-core", "/opt/node-tools/node_modules/playwright/index.js"]) {
@@ -40,6 +41,11 @@ test("app/ui holds exactly the files the shell serves, built from app/renderer",
     const js = readFileSync(path.join(UI, `${page}.js`), "utf8");
     assert.doesNotMatch(js, /import\(|from"\.\/|from "\.\//, "no chunks to fetch");
   }
+  // The frame: a classic script (a module is fetched with CORS, which its opaque origin can't pass), nothing inline.
+  const frame = readFileSync(path.join(UI, "frame.html"), "utf8");
+  assert.match(frame, /<script src="\/frame\.js"><\/script>/);
+  assert.doesNotMatch(frame, /type="module"|<script>|<style>/);
+  assert.equal(readFileSync(path.join(UI, "frame.js"), "utf8"), readFileSync(path.join(APP, "renderer", "frame", "frame.js"), "utf8"));
   // The kit's tokens and its reduced motion come with the stylesheet.
   const css = readFileSync(path.join(UI, "overlay.css"), "utf8");
   assert.match(css, /data-theme/);
@@ -70,7 +76,7 @@ test("the renderer's source passes the design system's check, and speaks plain w
 });
 
 test("billing in the models: out of credits is kept as a code, a signed-out balance isn't low, paying is watched for a while", async () => {
-  const { initial, reduce, lowOnCredits } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  const { initial, reduce, lowOnCredits, usageOf, resetsIn } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
   const { paidSignature, keepWatching, WATCH_FOR_MS } = await import(pathToFileURL(path.join(SRC, "settings", "model.ts")).href);
   let s = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s1", settings: {} });
   s = reduce(s, { type: "submit", text: "x", now: 0 });
@@ -78,6 +84,38 @@ test("billing in the models: out of credits is kept as a code, a signed-out bala
   assert.equal(reduce(s, { type: "event", event: { type: "error", message: "boom", code: "something_else" } }).error.code, undefined, "no other code is kept");
   assert.equal(lowOnCredits({ balance: 0, needsSignIn: true }), false, "a signed-out balance is not \"low\": the way out is signing in");
   assert.equal(lowOnCredits({ balance: 3 }), true);
+
+  // The usage meter: percent of what can be used today, never credits.
+  const now = Date.parse("2026-12-18T21:00:00Z");
+  const day = (used, limit = 200) => ({ used, limit, resetsAt: "2026-12-19T00:00:00.000Z" });
+  assert.deepEqual(usageOf({ balance: 1000, today: day(0) }, now), { percent: 0, resetsAt: "2026-12-19T00:00:00.000Z" });
+  assert.deepEqual(usageOf({ balance: 1000, today: day(50) }, now), { percent: 25, resetsAt: "2026-12-19T00:00:00.000Z" });
+  assert.equal(usageOf({ balance: 1000, today: day(0.2) }, now).percent, 1, "a little use isn't 0");
+  assert.equal(usageOf({ balance: 1000, today: day(199.9) }, now).percent, 99, "not 100 while some is left");
+  assert.deepEqual(usageOf({ balance: 1000, today: day(200) }, now), { percent: 100, resetsAt: "2026-12-19T00:00:00.000Z" }, "the day's limit: it resets");
+  assert.deepEqual(usageOf({ balance: 1000, today: day(250) }, now), { percent: 100, resetsAt: "2026-12-19T00:00:00.000Z" }, "past the limit (steps in flight)");
+  // The account runs out before the day's limit: waiting won't bring more.
+  assert.deepEqual(usageOf({ balance: 50, today: day(50) }, now), { percent: 50, resetsAt: null });
+  assert.deepEqual(usageOf({ balance: 0, today: day(10) }, now), { percent: 100, resetsAt: null });
+  assert.deepEqual(usageOf({ balance: -0.4, today: day(0) }, now), { percent: 100, resetsAt: null });
+  // Nothing to show: no usage from the server, a day that's over, signed out, nonsense.
+  assert.equal(usageOf({ balance: 1000 }, now), null);
+  assert.equal(usageOf({ balance: 1000, today: day(10) }, Date.parse("2026-12-19T00:00:00Z")), null);
+  assert.equal(usageOf({ balance: 1000, needsSignIn: true, today: day(10) }, now), null);
+  assert.equal(usageOf({ balance: 1000, today: day(10, 0) }, now), null);
+  assert.equal(usageOf({ balance: 1000, today: { used: 1, limit: 200, resetsAt: "soon" } }, now), null);
+  assert.equal(usageOf(null, now), null);
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", now), "Resets in 3 hr");
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", now + 48 * 60_000 + 30_000), "Resets in 2 hr 12 min");
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-18T23:47:10Z")), "Resets in 13 min");
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-18T23:59:30Z")), "Resets in 1 min");
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-19T00:00:00Z")), "Resets in under a minute");
+
+  // A run's cost moves the balance and today's use together.
+  let r = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s2", settings: { credits: { balance: 100, today: day(10) } } });
+  r = reduce(r, { type: "submit", text: "x", now: 0 });
+  r = reduce(r, { type: "event", event: { type: "done", summary: "", usage: { credits: 2.5 } } });
+  assert.deepEqual(r.settings.credits, { balance: 97.5, today: day(12.5) });
   const a = { configured: true, signedIn: true, balance: 46, plan: null, renews: null, cancelAtPeriodEnd: false };
   const w = { since: 1000, before: paidSignature(a) };
   assert.equal(keepWatching(w, 2000, a), true, "nothing changed yet");
@@ -121,6 +159,97 @@ test("the placeholder's ideas: the app's own first, typed, held, deleted, round 
   assert.deepEqual(placeholderAt(first, [], 99_999), { text: first, idea: null });
   assert.deepEqual(placeholderAt(first, ideas, 10, { reduced: true }), { text: first, idea: null });
   assert.deepEqual(placeholderAt(first, ideas, TIMING.first + TIMING.swap + 1, { reduced: true }), { text: "Cde", idea: "Cde" }, "reduced motion: whole ideas, no typing");
+});
+
+test("the placeholder wakes only when its words change, and never misses a change", async () => {
+  const { placeholderAt, nextChangeIn, TIMING } = await import(pathToFileURL(path.join(SRC, "overlay", "ideas.ts")).href);
+  const first = "Add a feature to Ghostty", ideas = ["Ab", "Cde", "Fghij klm"];
+  const round = ideas.reduce((sum, i) => sum + TIMING.gap + i.length * (TIMING.type + TIMING.erase) + TIMING.hold, 0);
+  for (const reduced of [false, true]) {
+    const end = TIMING.first + first.length * TIMING.erase + 2 * round + 500;
+    // Every ms where the words change, found by looking at each ms.
+    const changes = [];
+    for (let t = 1; t < end; t++) if (placeholderAt(first, ideas, t, { reduced }).text !== placeholderAt(first, ideas, t - 1, { reduced }).text) changes.push(t);
+    // Where a composer that sleeps nextChangeIn ms at a time wakes.
+    const wakes = new Set();
+    for (let t = 0; t < end;) {
+      const wait = nextChangeIn(first, ideas, t, { reduced });
+      assert.ok(Number.isInteger(wait) && wait >= 1, `wait ${wait} at ${t}`);
+      t += wait;
+      wakes.add(t);
+    }
+    for (const c of changes) assert.ok(wakes.has(c), `${reduced ? "reduced: " : ""}the change at ${c} ms is seen when it happens`);
+    // A wake for each change, and few others (one per phase at most): not 25 a second.
+    assert.ok(wakes.size <= changes.length + 4 * ideas.length * 3 + 8, `${wakes.size} wakes for ${changes.length} changes`);
+  }
+  const held = TIMING.first + first.length * TIMING.erase + TIMING.gap + 2 * TIMING.type + 10;
+  assert.equal(placeholderAt(first, ideas, held).text, "Ab");
+  assert.equal(nextChangeIn(first, ideas, held), TIMING.hold - 10, "an idea held whole: one wake when it starts going");
+  assert.equal(nextChangeIn(first, [], 5), Infinity, "no ideas: the words never change");
+});
+
+test("a timer part wakes as its seconds turn over, not four times a second", async () => {
+  const { nextTickIn, startRun, timerText, toggleRun } = await import(pathToFileURL(path.join(SRC, "parts", "model.ts")).href);
+  const sw = { type: "timer", key: "s" }, tea = { type: "timer", key: "t", mode: "countdown", seconds: 10, autostart: true }, clock = { type: "timer", key: "c", mode: "clock" };
+  assert.equal(nextTickIn(sw, startRun(sw, 0), 5_000), Infinity, "a stopwatch not started doesn't tick");
+  const running = toggleRun(startRun(sw, 0), sw, 1_000);
+  assert.equal(nextTickIn(sw, running, 3_300), 700);
+  assert.equal(nextTickIn(tea, startRun(tea, 0), 2_300), 700);
+  assert.equal(nextTickIn(tea, startRun(tea, 0), 9_000), 1_000);
+  assert.equal(nextTickIn(tea, startRun(tea, 0), 10_000), Infinity, "over: the countdown stops by itself");
+  assert.equal(nextTickIn(clock, startRun(clock, 0), 1_700_000_000_250), 750);
+  // The text changes exactly at the wake, never between wakes.
+  for (const [el, run] of [[sw, running], [tea, startRun(tea, 0)], [clock, startRun(clock, 0)]]) {
+    const base = el === clock ? 1_700_000_000_000 : 0;
+    for (let now = base + 1_000; now < base + 12_000; now += 137) {
+      const wait = nextTickIn(el, run, now);
+      if (!Number.isFinite(wait)) continue;
+      assert.equal(timerText(el, run, now + wait - 1), timerText(el, run, now), `${el.key} steady until ${now + wait}`);
+      assert.notEqual(timerText(el, run, now + wait), timerText(el, run, now), `${el.key} changes at ${now + wait}`);
+    }
+  }
+});
+
+test("the overlay's model: a bar drawn at the shortcut, its session after; a request sent before then waits for it", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: null, pending: true, settings: { effectiveHotkey: "Alt+Space" } });
+  assert.equal(s.screen, "bar");
+  assert.equal(s.pending, true);
+  assert.equal(s.offline, false, "pending isn't offline: the box takes typing at once");
+  const waiting = reduce(s, { type: "submit", text: "Add lyrics", now: 5 });
+  assert.equal(waiting.screen, "working");
+  assert.equal(waiting.held, "Add lyrics", "held until the session is there");
+  const ready = reduce(waiting, { type: "session", target: { name: "Spotify", icon: "data:image/png;base64,x", pid: 4242 }, capabilities: { web: { ok: true } }, settings: { model: "a" }, sessionId: "s1" });
+  assert.equal(ready.pending, false);
+  assert.equal(ready.offline, false);
+  assert.equal(ready.screen, "working", "the session doesn't take the screen away");
+  assert.equal(ready.held, "Add lyrics", "still held: the overlay sends it now");
+  assert.equal(ready.target.icon, "data:image/png;base64,x");
+  assert.deepEqual(ready.settings, { effectiveHotkey: "Alt+Space", model: "a" });
+  assert.equal(reduce(ready, { type: "sent" }).held, null);
+  assert.equal(reduce(s, { type: "session", sessionId: null }).offline, true, "the session couldn't open: offline");
+  assert.equal(reduce(ready, { type: "session", sessionId: "s2", target: { name: "Slack" } }), ready, "a second session for the same bar is ignored");
+  assert.equal(reduce(reduce(s, { type: "hide" }), { type: "session", sessionId: "s1" }).screen, "closed", "closed before it came: not drawn");
+  assert.equal(reduce(reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1" }), { type: "submit", text: "x" }).held, null, "with a session, nothing is held");
+  assert.equal(reduce(initial, { type: "open", target: {}, sessionId: null, pick: true, pending: true }).pending, false, "the app list is never pending");
+});
+
+test("the overlay's model: events that came within one frame are drawn together, and nothing new draws nothing", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  let s = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s1" });
+  s = reduce(s, { type: "submit", text: "x", now: 0 });
+  const events = [
+    { event: { type: "plan", steps: [{ title: "Look", state: "now" }] }, now: 1 },
+    { event: { type: "tool", label: "Reading" }, now: 2 },
+    { event: { type: "progress", line: "Writing" }, now: 3 },
+  ];
+  const together = reduce(s, { type: "events", events });
+  const oneByOne = events.reduce((st, { event, now }) => reduce(st, { type: "event", event, now }), s);
+  assert.deepEqual(together, oneByOne);
+  assert.equal(together.line, "Writing");
+  assert.equal(reduce(together, { type: "event", event: { type: "progress", line: "Writing" }, now: 4 }), together, "the same line again: the same state, so nothing is drawn");
+  assert.equal(reduce(together, { type: "event", event: { type: "tool" }, now: 4 }), together, "an empty line keeps the last one");
+  assert.equal(reduce(together, { type: "events", events: [] }), together);
 });
 
 test("the parts model: a timer's time comes from the clock, pauses, stops at zero and reads plainly", async () => {
@@ -216,19 +345,25 @@ test("the overlay's model: Morse's own steps, done with and without a change, un
 
 // ---------------------------------------------------------------- in Chromium
 
-function serve() {
-  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
-  const server = http.createServer((req, res) => {
-    const name = new URL(req.url, "http://x").pathname.replace(/^\//, "");
-    if (!SERVED.includes(name)) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { "content-type": types[path.extname(name)], "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" });
-    res.end(readFileSync(path.join(UI, name)));
+// Each file with the CSP the host gives it (app/shell.js cspFor = app/host/src/scheme.rs csp_for),
+// answered inside the browser (Playwright routes every request, the frames'
+// too): no TCP port, so a busy machine's port pool can't fail the page load.
+const { cspFor } = await import(pathToFileURL(path.join(APP, "shell.js")).href);
+const ORIGIN = "http://morse.test";
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+async function serve(context) {
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const name = url.pathname.replace(/^\//, "");
+    if (url.origin !== ORIGIN || !SERVED.includes(name)) return route.fulfill({ status: 404, body: "" });
+    return route.fulfill({ status: 200, contentType: TYPES[path.extname(name)], headers: { "content-security-policy": cspFor(`/${name}`) }, body: readFileSync(path.join(UI, name)) });
   });
-  return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server)));
 }
 
 // window.morse as preload.cjs exposes it: on, send, invoke, platform. It records what the page sends.
 function bridge() {
+  // The main frame only, as the host injects it: a sandboxed frame gets nothing.
+  if (window.top !== window) return;
   const ls = {};
   window.__sent = [];
   window.morse = {
@@ -251,13 +386,14 @@ async function withPage(t, page, fn) {
   if (!chromium) return t.skip("playwright/Chromium not available");
   let browser;
   try { browser = await chromium.launch(); } catch (e) { return t.skip(`Chromium won't start: ${e.message.split("\n")[0]}`); }
-  const server = await serve();
   try {
-    const p = await browser.newPage({ viewport: page === "overlay" ? { width: 760, height: 640 } : { width: 720, height: 600 } });
+    const context = await browser.newContext({ viewport: page === "overlay" ? { width: 760, height: 640 } : { width: 720, height: 600 } });
+    await serve(context);
+    const p = await context.newPage();
     const errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
     await p.addInitScript(bridge);
-    await p.goto(`http://127.0.0.1:${server.address().port}/${page}.html?theme=light`);
+    await p.goto(`${ORIGIN}/${page}.html?theme=light`);
     const api = {
       p,
       emit: (c, x) => p.evaluate(([c, x]) => window.__emit(c, x), [c, x]),
@@ -270,7 +406,6 @@ async function withPage(t, page, fn) {
     assert.deepEqual(errors, [], "no errors on the page");
   } finally {
     await browser.close();
-    server.close();
   }
 }
 
@@ -742,6 +877,119 @@ test("overlay: when the open apps can't be listed, it says what to do instead", 
   });
 });
 
+test("overlay: an open bar nobody touches writes nothing to the page but its placeholder's next letter", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { target: { name: "Ghostty" } });
+    await o.p.getByRole("textbox").waitFor();
+    await o.p.waitForTimeout(300);
+    const writes = await o.p.evaluate(async () => {
+      const seen = [];
+      const mo = new MutationObserver((rs) => {
+        for (const r of rs) seen.push(r.type === "attributes" ? `${r.attributeName}@${(r.target instanceof Element && r.target.getAttribute("data-slot")) || r.target.nodeName}` : `${r.type}@${r.target.nodeName}`);
+      });
+      mo.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+      await new Promise((r) => setTimeout(r, 2500));
+      mo.disconnect();
+      return seen;
+    });
+    assert.ok(writes.filter((w) => w === "placeholder@composer-prompt").length >= 10, `it types its ideas: ${writes.length} writes`);
+    // Each letter used to draw the composer again and restyle a hidden copy of the box: ~480 writes a second.
+    const other = writes.filter((w) => !/^(placeholder|style)@composer-prompt$/.test(w));
+    assert.deepEqual(other.slice(0, 10), [], `${other.length} other writes`);
+    assert.ok(writes.length < 2.5 * 40, `${writes.length} writes in 2.5 s`);
+  });
+});
+
+test("overlay: a run being worked on, left alone, doesn't keep the page redrawing (the radar and the shimmer run on the compositor)", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o);
+    await o.p.getByRole("textbox").waitFor();
+    await o.p.keyboard.type("Add synced lyrics");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "plan", steps: [{ title: "Look", state: "done" }, { title: "Build", state: "now" }, { title: "Check", state: "next" }] });
+    await o.event({ type: "progress", line: "Reading how Spotify draws its lyrics" });
+    await o.p.getByRole("status", { name: "Building" }).waitFor();
+    await o.p.waitForTimeout(1500); // the step enters and settles
+    const cdp = await o.p.context().newCDPSession(o.p);
+    await cdp.send("Performance.enable");
+    const count = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "RecalcStyleCount").value;
+    const before = await count();
+    await o.p.waitForTimeout(3000);
+    const perSecond = ((await count()) - before) / 3;
+    // The radar's dots fading as SVG rects and the shimmer's moving background restyled the page 60 times a second.
+    // Each loop's end still wakes it (React listens for animationiteration): about 8 a second.
+    assert.ok(perSecond < 25, `${perSecond.toFixed(1)} restyles a second`);
+    assert.ok(await o.p.evaluate(() => document.getAnimations().some((a) => /spinner-radar/.test(a.animationName))), "the radar runs");
+    assert.ok(await o.p.evaluate(() => document.getAnimations().some((a) => /text-shimmer/.test(a.animationName))), "the shimmer runs");
+  });
+});
+
+test("overlay: drawn at the shortcut before its session; Enter waits for the session, then sends once", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: { effectiveHotkey: "Ctrl+Shift+Space" }, sessionId: null, pending: true });
+    const prompt = o.p.getByRole("textbox", { name: "What do you want in Spotify?" });
+    await prompt.waitFor();
+    assert.ok(await prompt.evaluate((el) => el === document.activeElement), "the prompt has the focus at once");
+    assert.ok(!(await prompt.isDisabled()), "it takes typing at once");
+    assert.doesNotMatch(await o.text(), /Morse is starting/, "pending isn't offline");
+    await o.p.keyboard.type("Add synced lyrics");
+    await o.p.keyboard.press("Enter");
+    await o.p.getByRole("button", { name: "Stop" }).waitFor();
+    assert.equal(await o.last("morse:submit"), undefined, "not sent before there is a session to send it to");
+    await o.emit("morse:session", { target: { name: "Spotify", icon: undefined }, capabilities: {}, settings: {}, sessionId: "s1" });
+    await o.p.waitForFunction(() => window.__sent.some(([c]) => c === "morse:submit"));
+    assert.deepEqual(await o.last("morse:submit"), { text: "Add synced lyrics" });
+    await o.p.waitForTimeout(100);
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:submit").length, 1, "sent once");
+    assert.equal(await o.p.getByRole("button", { name: "Stop" }).count(), 1, "still working on it");
+
+    // Stop before the session: nothing was sent, so nothing is.
+    await o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: {}, sessionId: null, pending: true });
+    await prompt.waitFor();
+    await o.p.keyboard.type("Add a timer");
+    await o.p.keyboard.press("Enter");
+    await o.p.getByRole("button", { name: "Stop" }).click();
+    await o.p.getByText("Stopped. Nothing changed.").waitFor();
+    await o.emit("morse:session", { target: { name: "Spotify" }, capabilities: {}, settings: {}, sessionId: "s2" });
+    await o.p.waitForTimeout(150);
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:submit").length, 1, "the stopped request never goes");
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:cancel").length, 0, "nothing to cancel in the shell");
+
+    // The session couldn't open: the held request is dropped (the shell says why).
+    await o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: {}, sessionId: null, pending: true });
+    await prompt.waitFor();
+    await o.p.keyboard.type("Add a timer");
+    await o.p.keyboard.press("Enter");
+    await o.emit("morse:session", { sessionId: null });
+    await o.p.waitForTimeout(150);
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:submit").length, 1);
+  });
+});
+
+test("overlay: a pointer resting over the app is seen again when the panel grows under it, without moving", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    const mods = Array.from({ length: 6 }, (_, i) => ({ id: `m${i}`, title: `Feature ${i}`, active: true }));
+    await open(o);
+    await o.emit("morse:mods", { mods });
+    const dialog = o.p.getByRole("dialog");
+    await dialog.waitFor();
+    await o.p.waitForTimeout(400); // settled
+    const top = await dialog.evaluate((el) => el.getBoundingClientRect().top);
+    const y = Math.max(10, top - 80);
+    // The host forwards the pointer as an untrusted mousemove, once: it rests over the app above the panel.
+    await o.p.evaluate((y) => document.dispatchEvent(new MouseEvent("mousemove", { clientX: 380, clientY: y, bubbles: true })), y);
+    await o.p.waitForTimeout(100);
+    assert.notEqual((await o.last("morse:interactive"))?.on, true, "over the app: clicks go through");
+    // The features list makes the panel taller, under the still pointer.
+    await o.emit("morse:show-mods", { mods });
+    await o.p.waitForFunction(() => window.__sent.filter(([c]) => c === "morse:interactive").at(-1)?.[1]?.on === true, null, { timeout: 5000 });
+    assert.ok(await dialog.evaluate((el, y) => el.getBoundingClientRect().top < y, y), "the panel is under the pointer now");
+    // Back to the bar: it shrinks away from under the pointer, and clicks go through again.
+    await o.p.getByRole("button", { name: "Back" }).evaluate((b) => b.click());
+    await o.p.waitForFunction(() => window.__sent.filter(([c]) => c === "morse:interactive").at(-1)?.[1]?.on === false, null, { timeout: 5000 });
+  });
+});
+
 test("overlay: offline, and this app's mods", async (t) => {
   await withPage(t, "overlay", async (o) => {
     await open(o, { sessionId: null });
@@ -1148,18 +1396,47 @@ test("overlay: the model menu is the only model choice: Morse's models only, and
   });
 });
 
-test("overlay: low on credits, the credits label becomes Add credits, which opens the account page", async (t) => {
+test("overlay: today's usage is a small bar at the composer's foot; pressed, the percent used, when it resets, and Get more usage", async (t) => {
   await withPage(t, "overlay", async (o) => {
     const catalog = { models: [{ id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } }], defaultModel: "gpt-6.2-sol" };
-    const settings = (balance) => ({ effectiveHotkey: "Ctrl+Shift+Space", model: "gpt-6.2-sol", catalog, credits: { balance } });
-    await open(o, { settings: settings(87) });
-    await o.p.getByText("87 credits").waitFor();
-    assert.equal(await o.p.getByRole("button", { name: /Add credits/ }).count(), 0);
-    await open(o, { settings: settings(4.2) });
-    await o.p.getByRole("button", { name: /Add credits/ }).click();
+    const resetsAt = new Date(Date.now() + (3 * 60 + 12) * 60_000 + 30_000).toISOString();
+    const settings = (balance, used, limit = 200) => ({ effectiveHotkey: "Ctrl+Shift+Space", model: "gpt-6.2-sol", catalog, credits: { balance, ...(used == null ? {} : { today: { used, limit, resetsAt } }) } });
+
+    await open(o, { settings: settings(1000, 50) });
+    const meter = o.p.getByRole("button", { name: "Usage today: 25% used" });
+    await meter.waitFor();
+    assert.doesNotMatch(await o.text(), /credit/i, "usage, never credits");
+    await meter.click();
+    await o.p.getByRole("meter", { name: "Usage today" }).waitFor();
+    assert.equal(await o.p.getByRole("meter", { name: "Usage today" }).getAttribute("aria-valuetext"), "25% used");
+    await o.p.getByText("25% used", { exact: true }).waitFor();
+    await o.p.getByText("Resets in 3 hr 13 min").waitFor();
+    assert.doesNotMatch(await o.text(), /credit/i, "the popup says usage too");
+    await o.p.getByRole("menuitem", { name: "Get more usage" }).click();
     assert.deepEqual(await o.last("morse:settings"), { page: "account" });
-    await open(o, { settings: settings(-0.4) });
-    await o.p.getByRole("button", { name: "Out of credits. Add credits" }).waitFor();
+
+    // The account runs out before the day's limit: no reset to wait for, the way to add more.
+    await open(o, { settings: settings(30, 90) });
+    await o.p.getByRole("button", { name: "Usage today: 75% used" }).click();
+    await o.p.getByText("Add more before this runs out.").waitFor();
+    assert.equal(await o.p.getByText(/Resets in/).count(), 0);
+    await o.p.keyboard.press("Escape");
+
+    // Used up for today.
+    await open(o, { settings: settings(1000, 200) });
+    await o.p.getByRole("button", { name: "Usage today: 100% used" }).click();
+    await o.p.getByText(/^Resets in /).waitFor();
+    await o.p.keyboard.press("Escape");
+
+    // The server couldn't say: no bar. Nearly out, still the way to get more.
+    await open(o, { settings: settings(87, null) });
+    await o.p.getByRole("button", { name: "Model" }).waitFor();
+    // The bar from before goes once these settings are drawn ("Model" was already there).
+    await o.p.getByRole("button", { name: /Usage today|Get more usage/ }).waitFor({ state: "detached" });
+    assert.equal(await o.p.getByRole("button", { name: /Usage today|Get more usage/ }).count(), 0);
+    await open(o, { settings: settings(4.2, null) });
+    await o.p.getByRole("button", { name: "Get more usage" }).click();
+    assert.deepEqual(await o.last("morse:settings"), { page: "account" });
   });
 });
 
@@ -1188,7 +1465,7 @@ test("the Morse window: Morse's version and its update, Restart to update, Check
   });
 });
 
-test("overlay: out of credits offers Add credits (the Account page); signed out, the label asks to sign in", async (t) => {
+test("overlay: out of usage offers Get more usage (the Account page); signed out, the label asks to sign in", async (t) => {
   await withPage(t, "overlay", async (o) => {
     const m = { id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } };
     await open(o, { settings: { effectiveHotkey: "Ctrl+Shift+Space", catalog: { models: [m], defaultModel: m.id }, credits: { balance: 250, needsSignIn: true } } });
@@ -1208,8 +1485,8 @@ test("overlay: out of credits offers Add credits (the Account page); signed out,
     await o.p.getByRole("textbox").fill("Add a word count");
     await o.p.keyboard.press("Enter");
     await o.event({ type: "error", message: "You're out of credits. Add credits in Morse's settings to keep going.", code: "out_of_credits" });
-    await o.p.getByText("You’re out of credits.").waitFor();
-    const add = o.p.getByRole("button", { name: "Add credits" });
+    await o.p.getByText("You’re out of usage.").waitFor();
+    const add = o.p.getByRole("button", { name: "Get more usage" });
     await add.waitFor();
     assert.equal(await o.p.getByRole("button", { name: "Try again" }).count(), 0, "trying again won't help");
     const before = (await o.sent()).length;
@@ -1344,6 +1621,63 @@ test("overlay: a feature that wants to hear the app says so in the prompt, befor
   });
 });
 
+test("overlay: macOS Accessibility: Open Settings, then a wait the person can see, and Not now", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { target: { name: "Ghostty" } });
+    await o.p.getByRole("textbox").fill("Add a tea timer");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "permission", id: "a1", permission: { kind: "accessibility", app: "Ghostty" } });
+    await o.p.getByText("Let Morse click in Ghostty?").waitFor();
+    assert.match(await o.text(), /macOS asks you once\. Turn on Morse in the list that opens\./);
+    const settings = o.p.getByRole("button", { name: /Open Settings/ });
+    assert.ok(await settings.evaluate((el) => el === document.activeElement), "Enter opens Settings");
+    await o.p.keyboard.press("Enter");
+    assert.ok((await o.sent()).some(([c]) => c === "morse:accessibility"));
+    await o.p.getByText("Waiting for you to turn on Morse…").waitFor();
+    assert.match(await o.text(), /Morse goes on by itself/);
+    // The person closed System Settings: Open Settings opens it again.
+    await o.p.getByRole("button", { name: /Open Settings/ }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:accessibility").length, 2);
+    // The wait ran out: back to the first words.
+    await o.emit("morse:accessibility", { state: "off" });
+    await o.p.getByText("Waiting for you to turn on Morse…").waitFor({ state: "detached" });
+    // The page never says yes itself: the shell does, once it's on.
+    assert.ok(!(await o.sent()).some(([c, p]) => c === "morse:answer" && p?.grant === true));
+    await o.p.getByRole("button", { name: "Not now" }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "a1", grant: false });
+  });
+});
+
+test("the Morse window: on a Mac, one row lets Morse use your apps: Allow, a wait, then On; elsewhere no row", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    // Sent before the window drew anything: kept, and shown when the welcome is.
+    await o.emit("perms:state", { accessibility: "off" });
+    await o.emit("settings:state", { ...SETTINGS, loginSet: false });
+    await o.emit("account:state", { account: { configured: false, signedIn: false }, offers: null });
+    await o.p.getByText("Morse is ready").waitFor();
+    await o.p.getByText("Let Morse use your apps").waitFor();
+    assert.match(await o.text(), /So Morse can click buttons and read menus\. macOS asks you once\./);
+    await o.p.getByRole("button", { name: /^Allow/ }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "perms:allow").length, 1);
+    await o.emit("perms:state", { accessibility: "waiting" });
+    await o.p.getByText("Turn on Morse in System Settings.").waitFor();
+    await o.p.getByRole("button", { name: "Open Settings" }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "perms:allow").length, 2, "opens the list again");
+    await o.emit("perms:state", { accessibility: "on" });
+    await o.p.getByText("On", { exact: true }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /^Allow|Open Settings/ }).count(), 0);
+    // After the welcome, the same row heads Settings.
+    await o.p.getByRole("button", { name: /^Done/ }).click();
+    await o.p.getByRole("radio", { name: "Settings" }).click();
+    await o.p.getByText("Let Morse use your apps").waitFor();
+    // Not a Mac (or not known): no row.
+    await o.emit("perms:state", { accessibility: null });
+    await o.p.getByText("Let Morse use your apps").waitFor({ state: "detached" });
+    await o.emit("perms:state", { accessibility: "sure" });
+    assert.equal(await o.p.getByText("Let Morse use your apps").count(), 0, "anything else is no row");
+  });
+});
+
 test("parts: draws a mod's overlay parts at their rects, reports clicks and where it drew", async (t) => {
   await withPage(t, "parts", async (o) => {
     assert.ok((await o.sent()).some(([c]) => c === "parts:ready"));
@@ -1418,7 +1752,9 @@ test("parts: a stopped countdown's time is set with − and +, a minute at a tim
     const more = o.p.getByRole("button", { name: "More time on tea" }), less = o.p.getByRole("button", { name: "Less time on tea" });
     await more.waitFor();
     assert.equal(await shown("Tea"), "2:00");
-    await more.click(); await more.click();
+    // Two quick clicks, in the page itself: a busy machine can put more than the
+    // 600 ms the clicks settle in between two clicks sent from here.
+    await more.evaluate(async (b) => { b.click(); await new Promise(requestAnimationFrame); b.click(); });
     assert.equal(await shown("Tea"), "4:00");
     await o.p.waitForFunction(() => window.__sent.some(([c]) => c === "parts:set"), null, { timeout: 3000 });
     assert.deepEqual(await sets(), [{ id: "t1", key: "tea", seconds: 240 }], "kept once the clicks settle, not on every click");
@@ -1502,4 +1838,123 @@ test("overlay: the first open after loading is about as quick as later ones, and
   t.diagnostic(`first/later open: ${times.join(", ")}`);
   const ratio = ratios.sort((a, b) => a - b)[1];
   assert.ok(ratio <= 2, `the first open took ${ratio.toFixed(2)}x as long as later ones (runs: ${ratios.map((r) => r.toFixed(2)).join(", ")}; first/later: ${times.join(", ")})`);
+});
+
+// ---------------------------------------------------------------- changes to Morse itself
+
+const selfStyle = (o) => o.p.evaluate(() => [...document.querySelectorAll("style[data-morse-self]")].map((s) => s.textContent).join("\n"));
+
+test("overlay: Morse is first in the app list, marked as Morse itself, and picking it switches to it", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await o.p.evaluate(() => { window.__answers = { "morse:apps": () => ({ apps: [{ pid: 9, name: "Morse", self: true }, { pid: 101, name: "Spotify" }] }) }; });
+    await o.emit("morse:open", { target: {}, capabilities: {}, settings: {}, sessionId: null, pick: true });
+    const first = o.p.getByRole("option").first();
+    await first.waitFor();
+    assert.match(await first.innerText(), /Morse[\s\S]*Change Morse itself/);
+    assert.equal(await o.p.locator("[data-morse=apps]").count(), 1, "the landmark is on the page");
+    await first.click();
+    assert.deepEqual(await o.last("morse:switch"), { pid: 9 });
+  });
+});
+
+test("overlay: a change to Morse adds buttons to the bar and restyles it, never the OK or sign-in screens", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    const css = "[data-morse=bar]{outline:3px solid rgb(255, 0, 0)}";
+    await o.emit("morse:self", { on: true, css, commands: [{ id: "m:sum", label: "Summarize", request: "summarize this page" }] });
+    await open(o);
+    await o.emit("morse:mods", { mods: [] });
+    for (const m of ["bar", "bar-header", "composer", "commands"]) assert.equal(await o.p.locator(`[data-morse=${m}]`).count(), 1, m);
+    assert.equal(await selfStyle(o), css);
+    assert.equal(await o.p.locator("[data-morse=bar]").evaluate((el) => getComputedStyle(el).outlineColor), "rgb(255, 0, 0)");
+    // The button asks for its request, as if typed.
+    await o.p.getByRole("button", { name: "Summarize" }).click();
+    assert.deepEqual(await o.last("morse:submit"), { text: "summarize this page" });
+    // An OK screen: the CSS comes off, so a change can't hide or restyle it.
+    await o.event({ type: "permission", id: "p1", permission: { kind: "feature", feature: "Notes", storage: true, hosts: ["api.example.com"] } });
+    await o.p.locator("[data-screen=permission]").waitFor();
+    assert.equal(await selfStyle(o), "");
+    assert.notEqual(await o.p.locator("[data-morse=bar]").evaluate((el) => getComputedStyle(el).outlineColor), "rgb(255, 0, 0)");
+    // Switched off from the menu: nothing of it is left.
+    await open(o);
+    await o.emit("morse:self", { on: false, css, commands: [{ id: "m:sum", label: "Summarize", request: "x" }] });
+    await o.p.locator("[data-screen=bar]").waitFor();
+    assert.equal(await selfStyle(o), "");
+    assert.equal(await o.p.getByRole("button", { name: "Summarize" }).count(), 0);
+    // A request from Morse's menu runs only on the bar, ready.
+    await o.emit("morse:run", { text: "make it blue" });
+    assert.deepEqual(await o.last("morse:submit"), { text: "make it blue" });
+  });
+});
+
+test("the Morse window: a page a change added runs in its sandboxed frame, reaching only its bridge", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.p.evaluate(() => {
+      window.__answers = { "self:bridge": (p) => ({ ok: true, status: 200, body: { n: 3, asked: p.req.path } }) };
+    });
+    await o.emit("settings:state", SETTINGS);
+    const js = `
+      const out = (k, v) => { const el = document.createElement("i"); el.id = k; el.textContent = v; document.body.appendChild(el); };
+      try { out("parent", String(parent.document.title)); } catch { out("parent", "blocked"); }
+      fetch("/settings.html").then(() => out("fetch", "reached"), () => out("fetch", "blocked"));
+      out("bridge", typeof window.__sent === "undefined" && typeof morse.backend === "function" ? "kit only" : "leaked");
+      morse.backend("notes").get("/list").then((r) => out("got", "got " + r.body.n + " " + r.body.asked));
+    `;
+    await o.emit("morse:self", { on: true, css: "[data-morse=added]{outline:2px solid rgb(0, 0, 255)}", panels: [{ id: "m1:notes", title: "Notes", html: "<p id=hi>Hello</p>", css: "#hi{color:rgb(1, 2, 3)}", js }] });
+    const added = o.p.locator("[data-morse=added]");
+    await added.waitFor();
+    assert.equal(await added.evaluate((el) => getComputedStyle(el).outlineColor), "rgb(0, 0, 255)");
+    await o.p.getByRole("button", { name: "Open" }).click();
+    await o.p.locator("[data-morse=panel]").waitFor();
+    const f = o.p.frameLocator("iframe[title=Notes]");
+    await f.locator("#got").waitFor();
+    assert.equal(await f.locator("#hi").evaluate((el) => getComputedStyle(el).color), "rgb(1, 2, 3)");
+    assert.equal(await f.locator("#got").innerText(), "got 3 /list");
+    assert.equal(await f.locator("#parent").innerText(), "blocked", "no reach into the Morse window");
+    assert.equal(await f.locator("#bridge").innerText(), "kit only", "no window.morse bridge in the frame");
+    await f.locator("#fetch").waitFor();
+    assert.equal(await f.locator("#fetch").innerText(), "blocked", "no network");
+    assert.deepEqual(await o.last("self:bridge"), { panel: "m1:notes", req: { op: "backend", feature: "notes", path: "/list", method: "GET" } });
+    // The Keys page: the CSS comes off.
+    assert.notEqual(await selfStyle(o), "");
+    await o.p.getByRole("radio", { name: "Keys" }).click();
+    await o.p.waitForFunction(() => !document.querySelector("style[data-morse-self]"));
+    // Back on Features, a menu item can open the page straight away; a page that went away says so.
+    await o.emit("settings:page", { page: "panel", id: "m1:gone" });
+    await o.p.getByText("This page is gone").waitFor();
+    await o.p.getByRole("button", { name: "Features" }).click();
+    await added.waitFor();
+  });
+});
+
+test("the Morse window: the Changes to Morse switch is in Settings", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    await o.emit("settings:state", SETTINGS);
+    await o.p.getByRole("radio", { name: "Settings" }).click();
+    const sw = o.p.getByRole("switch", { name: "Changes to Morse" });
+    await sw.waitFor();
+    assert.equal(await sw.getAttribute("aria-checked"), "true");
+    await sw.click();
+    assert.deepEqual(await o.last("settings:set"), { selfChanges: false });
+  });
+});
+
+test("parts: an interactive web overlay runs its code in the sandboxed frame, and calls through parts:bridge", async (t) => {
+  await withPage(t, "parts", async (o) => {
+    await o.p.evaluate(() => { window.__answers = { "parts:bridge": ({ req }) => ({ ok: true, json: { n: 5, path: req.path } }) }; });
+    await o.emit("morse:parts", { parts: [{ id: "w1", rect: { x: 20, y: 20, width: 320, height: 200 }, overlay: {
+      mode: "web", title: "Palette", interactive: true, html: "<b id=x>waiting</b>", elements: [],
+      js: "morse.backend('f').get('/a').then((r) => { document.getElementById('x').textContent = 'got ' + r.json.n + ' ' + r.json.path; });",
+    } }] });
+    const f = o.p.frameLocator("iframe[title=Palette]");
+    await f.locator("text=got 5 /a").waitFor();
+    assert.deepEqual(await o.last("parts:bridge"), { id: "w1", req: { op: "backend", feature: "f", path: "/a", method: "GET" } });
+    // A press in it asks for the keyboard (interactive), Esc gives it back.
+    const focus = (on) => o.p.waitForFunction((on) => window.__sent.filter(([c]) => c === "parts:focus").at(-1)?.[1]?.on === on, on);
+    await f.locator("#x").click();
+    await focus(true);
+    assert.deepEqual(await o.last("parts:focus"), { id: "w1", on: true });
+    await f.locator("#x").press("Escape");
+    await focus(false);
+    assert.deepEqual(await o.last("parts:focus"), { id: "w1", on: false });
+  });
 });

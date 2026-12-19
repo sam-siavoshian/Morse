@@ -74,7 +74,12 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
         applied = { ...part, programToken: grant.token };
         tx.program.push({ index, actions: [...part.program] });
       }
-      const { handle } = await session.apply(applied);
+      // A self part learns which mod it belongs to, and that mod's Backend
+      // features (applied above): its page in the Morse window may call those
+      // and no other. From here, never from the part (src/adapters/self).
+      const { handle } = part.kind === "self"
+        ? await session.apply(applied, { mod: { id: mod.id, title: mod.title, features: tx.backend.map((b) => b.feature) } })
+        : await session.apply(applied);
       tx.parts.push({ index, adapter, handle, ...(targetKey ? { targetKey } : {}) });
     } catch (e) {
       await revertTransaction(tx);

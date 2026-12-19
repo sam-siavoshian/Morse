@@ -50,13 +50,16 @@ const PART = {
     "{kind:'replace',retType?,argTypes?,body} | {kind:'call',retType?,argTypes?,args,thread?,when?,every?,times?,undo?} | {kind:'webview',engine?,css?,js?} }. ui: { kind:'ui', overlay:{ anchor?, elements:[{type:'button'|'panel'|'text'|'label'|'toggle'|'group'|'timer',…}] } }; a timer is { type:'timer', mode?:'stopwatch'|'countdown'|'clock', seconds? (countdown, 1-86400), label?, autostart? } and Morse keeps it ticking itself. The person can drag any ui part to another spot, and set a stopped countdown's time with − and +; Morse keeps both. " +
     "os: { kind:'os', surface:'scripting'|'document'|'device'|'ui-action', verb, args?, undo? }. " +
     "audio: { kind:'audio', where?:'auto'|'inside'|'outside', device?:'playback'|'mic', filter:{ gain?, mute?, muteRanges?, eq?, pitch?, route? } }. " +
-    "backend: { kind:'backend', feature:'<id>', dir?:'<folder in your workspace>' }.",
+    "backend: { kind:'backend', feature:'<id>', dir?:'<folder in your workspace>' }. " +
+    "self (only when the app is Morse itself): { kind:'self', surface:'style', page?:'overlay'|'window'|'all', css } | " +
+    "{ kind:'self', surface:'panel', key, title, html?, css?, js? } | { kind:'self', surface:'command', key, label, request } | " +
+    "{ kind:'self', surface:'tray', key, label, request? | panel? }.",
   properties: {
-    kind: { type: "string", enum: ["web", "native", "ui", "backend", "os", "audio", "system", "network", "video", "gpu", "pty"] },
+    kind: { type: "string", enum: ["web", "native", "ui", "backend", "os", "audio", "system", "network", "video", "gpu", "pty", "self"] },
     targetKey: str("Optional target key referencing an entry in mod `targets` for multi-app mods."),
     via: str("web: 'cdp' (Chromium DevTools, default), 'bidi' (Firefox WebDriver BiDi), or 'webview' (WKWebView/WebView2/WebKitGTK script API after native attach).", { enum: ["cdp", "bidi", "webview"] }),
     engine: str("web (via:'webview'): webview engine.", { enum: ["auto", "webview2", "wkwebview", "webkit2gtk"] }),
-    css: str("web: CSS added to the page."),
+    css: str("web: CSS added to the page. self: CSS for Morse's own pages (style), or for a panel's own page."),
     deep: { type: "boolean", description: "web: also apply the CSS inside every shadow root (web components, e.g. a browser's own settings and new-tab pages)." },
     network: { type: "array", items: { type: "object", additionalProperties: true }, description: "web: declarative network interception rules [{ urlPattern, status?, headers?, body?, block? }]." },
     where: {
@@ -78,12 +81,19 @@ const PART = {
         { type: "string", enum: ["auto", "inside", "outside"], description: "audio: where to filter playback ('inside' render hook, 'outside' muted tap/loopback, or 'auto')." },
       ],
     },
-    js: str("web: the body of a function that receives the tracked kit as its parameter `morse` (there is no global); everything made through it is undone on revert. Call your backend with morse.backend('<id>').get(path) / .post(path, json) / .call(path, init), each resolving { ok, status, contentType, body } (a JSON body is already parsed: don't JSON.parse it; binary bodies are Uint8Array); receive pushes by long-polling get('/_morse/events?since=<next>&wait=25000'). If the part declared program, morse.program.tabs is also available (list/open/close/focus the program's own tabs)."),
+    js: str("web: the body of a function that receives the tracked kit as its parameter `morse` (there is no global); everything made through it is undone on revert. Call your backend with morse.backend('<id>').get(path) / .post(path, json) / .call(path, init), each resolving { ok, status, contentType, body } (a JSON body is already parsed: don't JSON.parse it; binary bodies are Uint8Array); receive pushes by long-polling get('/_morse/events?since=<next>&wait=25000'). If the part declared program, morse.program.tabs is also available (list/open/close/focus the program's own tabs). self panel: the page's script, run in its sandboxed frame with a global `morse` (morse.backend(id)); read the briefing's section on changing Morse."),
     program: { type: "array", items: { type: "string", enum: ["tabs.list", "tabs.open", "tabs.close", "tabs.focus"] }, description: "web: the runtime tab capability this SAVED feature needs — list and open the program's own tabs through Morse at run time (what web_pages/web_open give you while building, but for the kept feature). Declare only the actions it uses; the feature's js calls morse.program.tabs.list() / .open(url) / .close(id) / .focus(id). It sees only id/title/url/windowId of the program's own tabs (never page content), and may close only tabs it opened. Read the morse-program skill before using it." },
     target: { type: "object", description: "native: the function or runtime method to hook.", additionalProperties: true },
     action: { type: "object", description: "native: observe, replace, call, webview or advanced. The injected body receives Morse's kit as a trailing `morse` parameter and can call this mod's backend feature with morse.backend('<id>').get/post/call (async, resolving { ok, status, contentType, body }; the token stays in Node, only this mod's granted features are reachable). A replace body runs on the caller's thread and returns synchronously, so it can start a backend call but not await it; an observe or advanced body can await the result. See the morse-backend skill §8. The kit also has fn/call (an app or library function by export name), cstr, str, main(fn) (run on the main thread), state, and overlay.set(id, text) (live text in this mod's ui overlay part): see the morse-native skill.", additionalProperties: true },
     overlay: { type: "object", description: "ui: an overlay Morse draws over the app window.", additionalProperties: true },
-    surface: str("os: outside surface ('scripting', 'document', 'device', 'ui-action').", { enum: ["scripting", "document", "device", "ui-action"] }),
+    surface: str("os: outside surface ('scripting', 'document', 'device', 'ui-action'). self: what it adds to Morse ('style', 'panel', 'command', 'tray').", { enum: ["scripting", "document", "device", "ui-action", "style", "panel", "command", "tray"] }),
+    page: str("self style: which of Morse's pages get the CSS: 'overlay' (the bar over apps), 'window' (the Morse window) or 'all' (default).", { enum: ["overlay", "window", "all"] }),
+    key: str("self panel, command, tray: a short id, lowercase letters, digits and '-', unique in the mod."),
+    title: str("self panel: its title in the Morse window."),
+    html: str("self panel: the page's HTML (shown in a sandboxed frame; scripts go in js)."),
+    label: str("self command, tray: the words on the button or menu item, at most 40 characters."),
+    request: str("self command, tray: what Morse is asked, over the app in front, when the person presses it."),
+    panel: str("self tray: the key of a panel part in this mod that the menu item opens."),
     verb: str("os: operation on that outside surface (e.g. 'run', 'dictionary', 'import', 'write-document', 'midi-send', 'virtual-mic')."),
     args: { type: "object", description: "os: arguments for the outside surface verb.", additionalProperties: true },
     undo: { type: "object", description: "os: optional undo verb/args run on revert.", additionalProperties: true },
@@ -126,10 +136,11 @@ export const TOOL_DEFS = [
       "(default): a DOM outline with a selector per node, from `root`, `depth` levels deep (max 6). what=element: the " +
       "elements matching `selector` with their text, box, attributes and main styles; `deep` looks inside shadow roots. " +
       "what=computed: computed styles of `selector` (`props` to choose). what=listeners: event listeners on `selector`. " +
-      "what=globals: the page's own global names. Read-only.",
+      "what=globals: the page's own global names. what=errors: what your previewed web parts threw while running (in a " +
+      "watch callback, a listener, a timer, a promise), with the line in your part's js, on every page they run in. Read-only.",
     inputSchema: obj({
       page: PAGE,
-      what: str("Which view.", { enum: ["outline", "element", "computed", "listeners", "globals"] }),
+      what: str("Which view.", { enum: ["outline", "element", "computed", "listeners", "globals", "errors"] }),
       deep: { type: "boolean", description: "element: also search inside shadow roots." },
       selector: str("CSS selector (computed, listeners)."),
       root: str("CSS selector to start the outline from (default body)."),
@@ -383,6 +394,23 @@ export const TOOL_DEFS = [
     inputSchema: obj({ title: str("A short plain title.") }, ["title"]),
   },
   {
+    name: "code_check",
+    label: "Checking the code",
+    description:
+      "Check code before it runs, without running it: the `parts` you are about to give mod_preview (web js and css, " +
+      "native bodies, a web overlay's js and css: syntax with the exact line, and the mistakes that run but misbehave, " +
+      "like a listener or timer Undo can't take away, or JSON.parse on a body Morse already parsed), a backend feature " +
+      "folder `dir` (feature.json, every module's syntax, imports the backend refuses, each route's export, and the " +
+      "migrations run in order against an empty database), or one workspace file `path`. Returns { ok, problems: " +
+      "[{ where, line?, severity, message, excerpt? }] }: fix every error. mod_preview and backend_deploy_feature run " +
+      "the same check first and refuse code with errors, so this is for checking as you go.",
+    inputSchema: obj({
+      parts: { type: "array", minItems: 1, items: PART, description: "Mod parts, as for mod_preview." },
+      dir: str("A backend feature folder in your workspace."),
+      path: str("One file in your workspace (.js, .mjs, .json, .css, .sql)."),
+    }),
+  },
+  {
     name: "report",
     label: null,
     description: "Show the person one short progress line in the overlay, e.g. 'Found where the playlist is drawn'.",
@@ -415,7 +443,8 @@ export const TOOL_DEFS = [
     label: "Asking you a question",
     description:
       "Ask the person a question and wait for the answer. Only for a choice only they can make or a fact no tool " +
-      "can find; never to confirm a step.",
+      "can find; never to confirm a step, and never to have them change a setting or a permission (System " +
+      "Settings, Accessibility, Screen Recording): Morse's tools ask for those themselves.",
     inputSchema: obj({
       question: str("A short, specific question."),
       choices: { type: "array", items: { type: "string" }, description: "Optional answers to pick from." },
@@ -661,13 +690,59 @@ export const FILE_TOOLS = [
   },
   {
     name: "workspace_read",
-    description: "Read a text file from your workspace.",
-    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
+    description: "Read a text file from your workspace: all of it, or with offset/limit just those lines, each with its line number (for a long file, or to copy exact text for workspace_edit).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        offset: { type: "integer", description: "First line to return, from 1." },
+        limit: { type: "integer", description: "How many lines to return." },
+      },
+      required: ["path"], additionalProperties: false,
+    },
   },
   {
     name: "workspace_write",
-    description: "Create or replace a text file in your workspace (folders are created). Use it to write backend feature folders.",
+    description: "Create or replace a whole text file in your workspace (folders are created). Use it for new files; change an existing file with workspace_edit. A .js, .mjs, .json or .css file is checked as it is written: any problem (a syntax error with its line) comes back in `check`.",
     inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"], additionalProperties: false },
+  },
+  {
+    name: "workspace_edit",
+    description: "Change an existing file in your workspace by exact replacement, without writing it all again: each edit's `old` text must be in the file exactly once (copy it exactly, spaces and line breaks included, with enough lines around it to be unique) or set `all` to replace every place. Edits apply in order, all or none. The file is checked afterwards like workspace_write.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        edits: {
+          type: "array", minItems: 1, maxItems: 64,
+          items: {
+            type: "object",
+            properties: {
+              old: { type: "string", description: "The exact text to replace." },
+              new: { type: "string", description: "What to put in its place (empty to delete it)." },
+              all: { type: "boolean", description: "Replace every place it appears, not just the one." },
+            },
+            required: ["old", "new"], additionalProperties: false,
+          },
+        },
+      },
+      required: ["path", "edits"], additionalProperties: false,
+    },
+  },
+  {
+    name: "workspace_search",
+    description: "Find lines in the files of your workspace (your feature folders and .reference/): text, or a regular expression with regex:true. Returns { matches: [{ file, line, text }], total }. Use it to find where something is defined or used before you change it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", description: "Text (or a regex with regex:true) to find in each line." },
+        regex: { type: "boolean" },
+        caseSensitive: { type: "boolean", description: "Match case (default: no)." },
+        dir: { type: "string", description: "Only this folder of the workspace (default: all of it)." },
+        limit: { type: "integer", description: "Most lines to return, 1-200 (default 50)." },
+      },
+      required: ["pattern"], additionalProperties: false,
+    },
   },
 ];
 
@@ -714,7 +789,10 @@ export const APP_DATA_TOOLS = new Set([
   "target_info", "dossier", "web_inspect", "web_modules", "web_eval", "web_pages", "web_open", "web_close", "web_program",
   "native_inspect", "native_hook", "native_find_function", "native_function_code", "native_resolve",
   "native_call", "native_events", "ui_tree", "ui_act", "os_act", "host_run", "host_read", "backend_call", "backend_logs",
-  "workspace_read", "workspace_list",
+  "workspace_read", "workspace_list", "workspace_search",
+  // A preview's result carries what the page threw (web.errors) and how the
+  // app took native hooks: text the app can shape.
+  "mod_preview",
 ]);
 
 export function fenceAppData(label, text) {

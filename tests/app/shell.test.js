@@ -242,4 +242,19 @@ test("the pages: only the UI's own files and tokens.css, under a CSP that allows
   assert.match(fileFor("/tokens.css")[0], /design[\\/]tokens\.css$/);
   for (const bad of ["/../main.js", "/main.js", "/preload.cjs", "/overlay.html/../../package.json", "/OVERLAY.HTML", "/ui/overlay.html", "/tokens.css.map", "/"]) assert.equal(fileFor(bad), null, bad);
   assert.equal(CSP, "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'");
+  // The sandboxed frame added code runs in: its own CSP; only the Morse window and the parts page may frame it.
+  const { cspFor, CSP_FRAMING, FRAME_CSP } = await import("../../app/shell.js");
+  assert.ok(fileFor("/frame.html") && fileFor("/frame.js"));
+  assert.equal(fileFor("/frame.css"), null);
+  assert.equal(cspFor("/overlay.html"), CSP);
+  assert.equal(cspFor("/settings.html"), CSP_FRAMING);
+  assert.equal(cspFor("/parts.html"), CSP_FRAMING);
+  assert.equal(CSP_FRAMING, `${CSP}; frame-src 'self'`);
+  assert.equal(cspFor("/frame.html"), FRAME_CSP);
+  for (const d of ["sandbox allow-scripts", "connect-src 'none'", "default-src 'none'"]) assert.ok(FRAME_CSP.includes(d), d);
+  assert.doesNotMatch(FRAME_CSP, /allow-same-origin|unsafe-inline'[^;]*script|script-src[^;]*unsafe-inline/);
+  // The same strings as the host's (app/host/src/scheme.rs).
+  const rs = await fs.readFile(path.join(APP, "host", "src", "scheme.rs"), "utf8");
+  assert.ok(rs.includes(`pub const FRAME_CSP: &str = "${FRAME_CSP}";`), "scheme.rs FRAME_CSP matches");
+  assert.ok(rs.includes(`pub const CSP_FRAMING: &str = "${CSP_FRAMING}";`), "scheme.rs CSP_FRAMING matches");
 });

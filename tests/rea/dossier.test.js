@@ -273,8 +273,10 @@ test("a cancelled pass stops, says so, and isn't cached", async () => {
 });
 
 test("the time budget skips what's left instead of running long", async () => {
-  const client = fakeClient({ ...elfNative, inspect_binary_hardening: async () => { await new Promise(r => setTimeout(r, 1200)); return elfNative.inspect_binary_hardening; } });
-  const d = await buildDossier(ELF_TARGET, { client, host: hostWith(), cache: false, budgetMs: 1500 });
+  // A call starts only with at least 1 s of the budget left: the first one starts with 1.3 s and
+  // leaves at most 0.95 s (as 1.2 s of 1.5 s left 0.3 s).
+  const client = fakeClient({ ...elfNative, inspect_binary_hardening: async () => { await new Promise(r => setTimeout(r, 350)); return elfNative.inspect_binary_hardening; } });
+  const d = await buildDossier(ELF_TARGET, { client, host: hostWith(), cache: false, budgetMs: 1300 });
   assert.equal(client.calls.length, 1, "nothing after the budget ran out");
   assert.ok(d.limits.some(l => /time budget/.test(l)));
 });
