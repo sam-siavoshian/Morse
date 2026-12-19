@@ -717,11 +717,14 @@ test("watcher: a mod turned off comes off at once, even while listing processes 
   const targets = [fakeTarget()];
   const comp = fakeComposition({ targets });
   await comp.mods.save({ morse: 2, id: "mt", title: "Hide ads", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: ".ad{display:none}" }] });
+  // Listing processes (below) doesn't end until this test has seen the mod come off (it ended after 3 s).
+  let endListing;
+  const listingEnds = new Promise((r) => { endListing = r; });
   const { service, client, stop } = await startTestService({ composition: comp, watchInterval: 60_000 });
-  t.after(stop);
+  t.after(() => { endListing(); return stop(); });
   await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2000, "applied on start");
   const base = comp.targets.processes;
-  comp.targets.processes = async () => { await new Promise((r) => setTimeout(r, 3000)); return base(); };
+  comp.targets.processes = async () => { await listingEnds; return base(); };
   const t0 = Date.now();
   await client.call("mods.toggle", { id: "mt", active: false });
   await waitUntil(() => comp.adapters._page("app:spotify").length === 0, 2000, "off before the slow listing ends");
@@ -732,21 +735,25 @@ test("watcher: a mod turned off while a pass is busy listing apps comes off at o
   const targets = [fakeTarget()];
   const comp = fakeComposition({ targets });
   await comp.mods.save({ morse: 2, id: "mb", title: "Hide ads", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:spotify" }, parts: [{ kind: "web", css: ".ad{display:none}" }] });
+  // The listing (below) ends when this test says so, once the mod is off (it ended after 2.5 s).
+  let endListing;
+  const listingEnds = new Promise((r) => { endListing = r; });
   const { service, client, stop } = await startTestService({ composition: comp, watchInterval: 60_000 });
-  t.after(stop);
+  t.after(() => { endListing(); return stop(); });
   await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2000, "applied on start");
   // A new program starts, so the next pass lists the apps again, slowly.
   const baseProcesses = comp.targets.processes;
   comp.targets.processes = async () => [...(await baseProcesses()), { pid: 7000, ppid: 1, exe: "/usr/bin/new-app", cmd: "/usr/bin/new-app" }];
   const baseList = comp.targets.list;
   let listing = false;
-  comp.targets.list = async () => { listing = true; await new Promise((r) => setTimeout(r, 2500)); return baseList(); };
+  comp.targets.list = async () => { listing = true; await listingEnds; return baseList(); };
   const busy = service.watcher.tick();
   await waitUntil(() => listing, 2000, "the pass is listing apps");
   const t0 = Date.now();
   await client.call("mods.toggle", { id: "mb", active: false });
   await waitUntil(() => comp.adapters._page("app:spotify").length === 0, 1000, "off while the pass is still listing");
   assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+  endListing();
   await busy;
   assert.equal(comp.adapters._page("app:spotify").length, 0, "the busy pass didn't apply it again");
   await service.watcher.tick();
@@ -780,15 +787,17 @@ test("watcher: passes that take longer than the interval don't pile up", async (
   const comp = fakeComposition();
   await comp.mods.save({ morse: 2, id: "m", title: "M", request: "", createdAt: "2026-01-01", active: true, match: { id: "app:nobody" }, parts: [{ kind: "web", css: "b{}" }] });
   const base = comp.targets.processes;
-  comp.targets.processes = async () => { await new Promise((r) => setTimeout(r, 100)); return base(); };
-  const watcher = createWatcher({ comp, attachments: { acquire: async () => ({}) }, interval: 10 });
+  // 20 ms passes every 2 ms for 200 ms (the same ratios as 100 ms passes every 10 ms for 1 s):
+  // piled up, about 100 passes would be waiting and a kick would wait 2 s behind them.
+  comp.targets.processes = async () => { await new Promise((r) => setTimeout(r, 20)); return base(); };
+  const watcher = createWatcher({ comp, attachments: { acquire: async () => ({}) }, interval: 2 });
   await watcher.start();
-  await new Promise((r) => setTimeout(r, 1000));
+  await new Promise((r) => setTimeout(r, 200));
   const t0 = Date.now();
   await watcher.kick();
   const waited = Date.now() - t0;
   await watcher.stop();
-  assert.ok(watcher.ticks <= 15, `${watcher.ticks} passes in about 1.1 s of 100 ms passes`);
+  assert.ok(watcher.ticks <= 15, `${watcher.ticks} passes in about 0.22 s of 20 ms passes`);
   assert.ok(waited < 400, `a kick waited ${waited} ms`);
 });
 
