@@ -91,14 +91,14 @@
     "morse:open", "morse:session", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
     "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state", "keys:changed",
     "morse:accessibility", "perms:state",
-    "morse:self", "morse:run",
+    "morse:self", "morse:run", "parts:pulse",
   ]);
   const TO_MAIN = new Set([
     "morse:submit", "morse:cancel", "morse:answer", "morse:keep", "morse:undo",
     "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size", "morse:drag",
     "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set", "parts:focus", "parts:bridge", "account:action",
     "update:restart", "update:check", "keys:list", "keys:set", "keys:remove", "morse:apps", "morse:switch",
-    "morse:accessibility", "perms:allow", "morse:pick", "self:bridge",
+    "morse:accessibility", "perms:allow", "morse:pick", "morse:show", "self:bridge",
   ]);
   const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "parts:bridge", "morse:apps", "self:bridge"]);
   const MAX = 1 << 20; // a message, serialized (the host and the shell refuse bigger ones too)

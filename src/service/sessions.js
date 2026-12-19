@@ -43,6 +43,7 @@ import { ptyAsk, ptyWatch } from "../adapters/pty/index.js";
 import { routeAdapter } from "../mods/schema.js";
 import { osAsks } from "../adapters/os/schema.js";
 import { isSensitive, sensitiveRoots, isAutorun } from "../../backend/src/sensitive.js";
+import { showMod } from "./find.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -746,7 +747,7 @@ class Session {
   }
 
   // Apply parts as THE live preview, replacing any earlier one.
-  async applyPreview(parts, { request, gen, scope, targets, routes } = {}) {
+  async applyPreview(parts, { request, gen, scope, targets, routes, find } = {}) {
     if (!Array.isArray(parts) || !parts.length) throw new RpcError("A preview needs at least one part", RPC.invalidParams);
     // Parts that act outside the app (run a command, type into a terminal, read
     // what was copied, watch another window): the person reads each one and
@@ -832,6 +833,7 @@ class Session {
       ...(scope ? { scope } : {}),
       ...(approvedTargets.length ? { targets: approvedTargets } : {}),
       ...(Array.isArray(routes) ? { routes } : {}),
+      ...(find ? { find } : {}),
     });
     // Exploratory hooks were for finding the change; the preview is the change.
     await this.revertProbes();
@@ -846,7 +848,25 @@ class Session {
     }
     this.preview = { id: `${this.id}.${++this._previews}`, mod, tx, sessions, extraLeases };
     this.emit({ type: "preview", mod });
-    return { handle: this.preview.id, mod: { id: mod.id, title: mod.title, parts: mod.parts } };
+    // Take the person to it at once: they shouldn't have to hunt for what was added.
+    // What was found goes back to the agent, so a wrong selector gets fixed.
+    const shown = await this.show().catch((e) => { this.log("show", e?.message || e); return null; });
+    return { handle: this.preview.id, mod: { id: mod.id, title: mod.title, parts: mod.parts }, ...(shown && { find: shown }) };
+  }
+
+  // "Show me": point at a change in the app (src/service/find.js). No modId:
+  // the preview. A modId: that change, the preview's or one kept and running.
+  async show({ modId } = {}) {
+    if (modId != null && typeof modId !== "string") throw new RpcError("modId must be a string", RPC.invalidParams);
+    let mod, tx, sessions;
+    if (this.preview && (!modId || this.preview.mod.id === modId)) ({ mod, tx, sessions } = this.preview);
+    else if (modId) {
+      const applied = typeof this.watcher?.applied === "function" ? this.watcher.applied(modId) : null;
+      mod = applied && ((await this.comp.mods.list().catch(() => [])) || []).find((m) => m.id === modId);
+      if (mod) ({ tx, sessions } = applied);
+    }
+    if (!mod) return { shown: null };
+    return showMod({ mod, tx, sessions, pulse: (overlayIds) => this.emit({ type: "locate", overlayIds }) });
   }
 
   // The person moved one of this session's overlay parts on screen, or set a
