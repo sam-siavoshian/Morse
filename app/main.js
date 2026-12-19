@@ -154,8 +154,9 @@ async function toggleOverlay() {
   if (overlay && !overlay.isDestroyed()) await overlay.syncState().catch((e) => log("overlay", e?.message || e));
   const visible = !!(current && overlay && !overlay.isDestroyed() && overlay.isVisible());
   const focused = visible && overlay.isFocused();
-  // Only when it matters: which app the person is in now.
-  const frontPid = visible && !focused ? (await quiet("targets.frontmost"))?.pid : undefined;
+  // Only when it matters: which app the person is in now (the host knows at
+  // once; on Linux the service finds it).
+  const frontPid = visible && !focused ? ((await app.frontmost())?.pid ?? (await quiet("targets.frontmost"))?.pid) : undefined;
   const action = shortcutAction({ visible, focused, frontPid, session: current && { pid: current.target?.pid, busy: BUSY.has(current.state) } });
   if (action === "hide") return hideOverlay();
   if (action === "focus") { overlay.showInactive(); overlay.focus(); return; }
@@ -194,6 +195,7 @@ async function showMorse() {
 
 async function openPicker() {
   log("overlay", "choose an app");
+  opening++; // an open still waiting on its session gives it back
   const win = ensureOverlay();
   if (current) await closeSession();
   await screen.update().catch((e) => log("screen", e?.message || e));
@@ -208,17 +210,54 @@ async function openPicker() {
 // Morse's own processes (the shell, the host, its pages): never an app to change.
 const ownPids = async () => new Set(await app.pids());
 
+// Each open of the overlay, counted: an open that finishes after the overlay
+// was closed, or opened again, gives its session back instead of drawing it.
+let opening = 0;
+// The settings the bar was last drawn with, so the next one can be drawn
+// before the service answers. Each app's name and icon as the service last
+// named them, by the program the host reports, so the early bar shows the
+// same ones (at most 64 apps).
+let lastSettings = null;
+const seenApps = new Map();
+const remember = (path, target) => {
+  if (!path || !target?.name) return;
+  seenApps.delete(path);
+  seenApps.set(path, { name: target.name, ...(target.icon ? { icon: target.icon } : {}) });
+  if (seenApps.size > 64) seenApps.delete(seenApps.keys().next().value);
+};
+
 async function openOverlay({ pid = null } = {}) {
   const t0 = performance.now();
+  const seq = ++opening;
   const win = ensureOverlay();
   if (current) await closeSession();
-  // Show at once on the display the person is working on; anchor to the app's
-  // window as soon as the service says where it is. Shown inactive so the app
-  // stays frontmost while the service reads which app that is.
+  // The app in front, from the host, read before the overlay shows (so it's
+  // the person's app, not Morse). With it the bar is drawn at once, and the
+  // session opens behind it while the person types: the service's own
+  // lookup (osascript, PowerShell) took from a quarter of a second to
+  // seconds. Linux has no such answer: there the service finds the app, and
+  // the bar waits for it, as before.
+  const front = pid ? null : await app.frontmost();
+  if (seq !== opening) return;
+  // The shortcut pressed in Morse's own window: nothing to change there, so pick an app.
+  if (front && (await ownPids()).has(front.pid)) return openPicker();
   await screen.update().catch((e) => log("screen", e?.message || e));
+  if (seq !== opening) return;
   win.setBounds(overlayBoundsFor({ screen }, null).bounds);
   setClickThrough(win, true);
   if (!win.isVisible()) win.showInactive();
+  const early = !!front;
+  if (early) {
+    const known = (front.path && seenApps.get(front.path)) || null;
+    win.focus(); // so the person can type straight away
+    win.webContents.send("morse:open", {
+      target: { name: known?.name || front.name || "", ...(known?.icon ? { icon: known.icon } : {}) },
+      capabilities: {},
+      settings: { ...(lastSettings || {}), ...(lastCredits ? { credits: lastCredits } : {}) },
+      sessionId: null,
+      pending: true,
+    });
+  }
   const tShown = performance.now();
   let settings = {};
   try {
@@ -227,7 +266,7 @@ async function openOverlay({ pid = null } = {}) {
     // up the bar.
     let opened = null;
     const got = await openSession({
-      call, quiet, lastCredits, pid,
+      call, quiet, lastCredits, pid: pid ?? front?.pid ?? null,
       onCredits: (credits) => {
         lastCredits = credits;
         if (opened && current?.sessionId === opened) win.webContents.send("morse:credits", { credits });
@@ -235,20 +274,31 @@ async function openOverlay({ pid = null } = {}) {
     });
     settings = got.settings;
     const open = got.open;
+    // Closed (Esc, the shortcut again) or opened again while the session came: give it back.
+    if (seq !== opening) { quiet("session.close", { sessionId: open.sessionId }); return; }
+    lastSettings = { ...settings };
+    delete lastSettings.credits;
     // The shortcut pressed in Morse's own window: nothing to change there, so pick an app.
-    if (!pid && (await ownPids()).has(open.target?.pid)) {
+    if (!pid && !early && (await ownPids()).has(open.target?.pid)) {
       quiet("session.close", { sessionId: open.sessionId });
       return openPicker();
     }
     open.target = { ...open.target, icon: await appIcon(open.target) };
+    if (seq !== opening) { quiet("session.close", { sessionId: open.sessionId }); return; }
+    remember(front?.path, open.target);
     current = { sessionId: open.sessionId, target: open.target, state: "idle" };
     win.setBounds(overlayBoundsFor({ screen }, open.target.window?.bounds ? open.target.window : null).bounds);
-    win.focus(); // so the person can type straight away
-    win.webContents.send("morse:open", { target: open.target, capabilities: open.capabilities, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: open.sessionId });
+    const payload = { target: open.target, capabilities: open.capabilities, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: open.sessionId };
+    if (early) win.webContents.send("morse:session", payload);
+    else {
+      win.focus(); // so the person can type straight away
+      win.webContents.send("morse:open", payload);
+    }
     opened = open.sessionId;
     win.webContents.send("morse:mods", { mods: open.mods || [] });
-    log("shortcut→overlay", `${(tShown - t0).toFixed(1)}ms`, "· session open", `${(performance.now() - t0).toFixed(1)}ms`);
+    log("shortcut→overlay", `${(tShown - t0).toFixed(1)}ms`, early ? "(bar drawn)" : "", "· session open", `${(performance.now() - t0).toFixed(1)}ms`);
   } catch (e) {
+    if (seq !== opening) return;
     // Say why, in the overlay, rather than showing a bar that can't do anything.
     if (e?.settings) settings = e.settings;
     current = null;
@@ -268,6 +318,7 @@ async function closeSession() {
 }
 
 function hideOverlay() {
+  opening++; // an open still waiting on its session gives it back
   closeSession();
   if (!overlay || overlay.isDestroyed()) return;
   overlay.webContents.send("morse:hide");

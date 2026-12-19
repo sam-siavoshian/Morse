@@ -7,6 +7,16 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **The bar opens the moment you press the shortcut.** On macOS and Windows,
+  Morse used to find the app in front before it drew anything, which took a
+  third of a second or more. Now the bar is there at once, with the app's name,
+  and you can start typing. If you press Enter before Morse is ready, your
+  request waits and goes as soon as it is.
+- **Less work while the bar sits open.** The idea typed into the empty box no
+  longer redraws the whole bar for each letter, a timer redraws once a second,
+  and a busy run draws its updates once per frame. Morse stops checking the
+  pointer while the bar is hidden or the pointer rests.
+
 ## 2.0.10 (2026-12-18)
 
 - **Windows scripts ask first too.** On Windows, a feature could run a
