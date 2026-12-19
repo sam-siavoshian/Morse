@@ -62,7 +62,8 @@ function checkOrigin(origin) {
 
 // ctx.closePollMs: how often closing a tab checks that it is gone (default 100).
 export function createProgram(ctx) {
-  const { root, closePollMs = 100 } = ctx;
+  const { root } = ctx;
+  const closePollMs = ctx.closePollMs > 0 ? ctx.closePollMs : 100;
   const done = new Map(); // handle id -> { kind, undo }
   let seq = 0;
   const overrides = new Map(); // handle id -> { origin, name, setting }
