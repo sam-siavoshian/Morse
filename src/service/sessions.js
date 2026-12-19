@@ -75,6 +75,10 @@ export async function featureAsks(dir) {
   };
 }
 
+// How long a reopened app gets to open its debugging port before a port that
+// still doesn't answer counts as turned off by the app itself.
+const SHADOW_AFTER_MS = 5000;
+
 const ADAPTER_FOR = { web: "web", native: "native", ui: "ui", os: "os", audio: "audio" };
 const MAX_REQUEST = 4000;
 
@@ -332,7 +336,9 @@ class Session {
         throw refused;
       }
       this.emit({ type: "progress", line: `Preparing writable shadow copy of ${oneLine(this.target.name, 50)}` });
-      const clone = await prepareShadowClone(this.target, { unlockFuses: name === "web" || this.target.kind === "electron" });
+      const clone = await prepareShadowClone(this.target, { keepDebugPort: name === "web" && probe.needsShadowRelaunch === true });
+      // Why the copy couldn't be made, said plainly (the app checks its own files...).
+      if (!clone.ok) throw new RpcError(clone.reason || `Morse couldn't make a copy of ${this.target.name}.`, RPC.unsupported);
       if (clone.ok && clone.shadowExe) {
         this._reopened.add(name);
         await this.relaunch({ ...(probe.relaunch || {}), exe: clone.shadowExe, bundle: clone.shadowBundle || undefined }, adapter);
@@ -403,8 +409,16 @@ class Session {
   // session follows the new process.
   async relaunch(spec, adapter) {
     let next;
+    // Reopened, it's ready once the adapter reaches it; or, once it has been
+    // up a few seconds, when it shows it turned the port off itself
+    // (needsShadowRelaunch): waiting longer changes nothing, and the copy is next.
+    const since = Date.now();
+    const ready = async (t) => {
+      const p = await adapter.probe(t);
+      return p.ok || (p.needsShadowRelaunch === true && Date.now() - since >= SHADOW_AFTER_MS);
+    };
     try {
-      next = await this.comp.targets.relaunch(this.target, spec, { ready: async (t) => (await adapter.probe(t)).ok });
+      next = await this.comp.targets.relaunch(this.target, spec, { ready });
     } catch (e) {
       // The app Morse closed is gone either way: follow whatever runs now.
       if (e?.data?.target) { this.target = e.data.target; this.notify("target.changed", { sessionId: this.id, target: this.target }); }

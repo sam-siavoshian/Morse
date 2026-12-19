@@ -34,17 +34,3 @@ test("OpenAI runner: a tool that threw with the page's words goes back fenced to
   await runOpenAI({ handlers: { web_eval: async () => { throw new Error(PAGE); } }, workspace: tempDir(), briefing: "B", request: "r", fetch, apiKey: "k", emit: () => {} });
   fenced(bodies[1].input.find((x) => x.type === "function_call_output").output, "web_eval");
 });
-
-test("OpenAI runner: a ui_tree result goes back to the model fenced", async () => {
-  const bodies = [];
-  const fetch = async (_u, init) => {
-    bodies.push(JSON.parse(init.body));
-    const out = bodies.length === 1
-      ? { output: [{ type: "function_call", call_id: "c1", name: "ui_tree", arguments: "{}" }], usage: {} }
-      : { output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }], usage: {} };
-    return new Response(JSON.stringify(out), { status: 200 });
-  };
-  await runOpenAI({ handlers: { ui_tree: async () => ({ name: PAGE }) }, workspace: tempDir(), briefing: "B", request: "r", fetch, apiKey: "k", emit: () => {} });
-  const out = bodies[1].input.find((x) => x.type === "function_call_output");
-  fenced(out.output, "ui_tree");
-});

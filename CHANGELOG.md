@@ -7,11 +7,30 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-- **The screen you watch while Morse works costs your Mac almost nothing.**
+- **Watching Morse work costs your computer almost nothing.**
   The dots that sweep while it works and the light that runs along the line
   it's on used to make the bar redraw itself about 60 times a second. They
   look the same, but your computer's graphics chip moves them now, and the bar
   does about a seventh of the work while you wait.
+
+- **Morse works on Electron apps that turn off its debugging port.** Some
+  apps (OpenCode, for one) take the port away themselves unless they're a
+  beta, so reopening them with one did nothing and Morse said it couldn't
+  connect. Now Morse notices, and offers to open a copy of the app that keeps
+  the port. The app on your computer isn't changed; macOS may ask once
+  whether the copy can use the app's saved passwords.
+
+- **Morse is in the Dock.** On a Mac, Morse now has a Dock icon and shows in
+  Cmd-Tab like any app. Clicking it, or opening Morse from Applications, opens
+  the Morse window, where **Pick an app** brings up the overlay to change an
+  app. The shortcut still opens Morse over the app you're in. Because Morse is
+  in the Dock, macOS no longer lets its overlay come up over apps in full
+  screen.
+
+- **New versions arrive sooner.** A running Morse looks for a new version
+  every 10 minutes instead of every 4 hours, so it has the update ready soon
+  after it's out. Releases build faster too: the two Mac versions (Apple
+  chips and Intel) build at the same time instead of one after the other.
 
 ## 2.0.13 (2026-12-18)
 

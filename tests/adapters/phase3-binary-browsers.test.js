@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { EventEmitter } from "node:events";
-import { ELECTRON_FUSE_SENTINEL, patchElectronFuses, isShadowEligible, prepareShadowClone } from "../../src/targets/shadow.js";
+import { ELECTRON_FUSE_SENTINEL, patchElectronFuses, readElectronFuses, keepDebugSwitches, isShadowEligible, prepareShadowClone } from "../../src/targets/shadow.js";
 import { compileWebViewPayload, WEBVIEW_AGENT_SOURCE, WEBVIEW_BACKEND_SHIM } from "../../src/adapters/native/webview.js";
 import { METHOD_BRIDGES_SOURCE } from "../../src/adapters/native/bridges.js";
 import { parseNmOutput, detectSymbolLanguage, inspectBinaryLocally } from "../../src/rea/local-bin.js";
@@ -25,12 +25,14 @@ test("shadow.js: refuses SIP, warns on Team-ID entitlements, patches Electron fu
   assert.equal(warn.ok, true);
   assert.equal(warn.warnings.length, 1);
 
-  const fusePayload = Buffer.concat([Buffer.from("hdr"), Buffer.from(ELECTRON_FUSE_SENTINEL, "ascii"), Buffer.from([1, 4]), Buffer.from("0011"), Buffer.from("tail")]);
+  // A real app's wire (OpenCode 2.4.3): RunAsNode off, cookie encryption on,
+  // NODE_OPTIONS on, inspect arguments off, asar integrity off, ...
+  const fusePayload = Buffer.concat([Buffer.from("hdr"), Buffer.from(ELECTRON_FUSE_SENTINEL, "ascii"), Buffer.from([1, 9]), Buffer.from("011000011"), Buffer.from("tail")]);
   const patched = patchElectronFuses(fusePayload);
   assert.equal(patched.patched, true);
   assert.equal(patched.previous, "0");
-  const idx = patched.buffer.indexOf(ELECTRON_FUSE_SENTINEL) + ELECTRON_FUSE_SENTINEL.length + 2;
-  assert.equal(String.fromCharCode(patched.buffer[idx + 1]), "1");
+  // Only EnableNodeCliInspectArguments (index 3) turns on; cookie encryption (index 1) is left as it was.
+  assert.equal(readElectronFuses(patched.buffer).fuses, "011100011");
 
   // Full clone flow on a temp bundle using injected run.
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "morse-shadow-test-"));
@@ -64,6 +66,63 @@ test("shadow.js: refuses SIP, warns on Team-ID entitlements, patches Electron fu
   assert.deepEqual(await fs.readFile(origExe), fusePayload);
   await res.cleanup();
   await fs.rm(tmp, { recursive: true, force: true });
+});
+
+// How OpenCode 2.4.3 (Electron) takes the debugging port away at startup, from its app.asar.
+const STRIPS_PORT = "let t={packaged:g.isPackaged},n=me(t,process.env.X,g.commandLine.hasSwitch(`remote-debugging-port`)?g.commandLine.getSwitchValue(`remote-debugging-port`):void 0,g.commandLine.hasSwitch(`remote-debugging-pipe`));"
+  + "for(let e of[`remote-debugging-port`,`remote-debugging-pipe`,`remote-debugging-address`])g.commandLine.removeSwitch(e);";
+
+test("keepDebugSwitches: an app's own removeSwitch can't take the debugging port away; same length, nothing else changes", () => {
+  const far = "x".repeat(400) + "puppeteer.flags.push(`--remote-debugging-port=${port}`); const s = \"remote-debugging-port\";";
+  const buf = Buffer.from("HEADER" + STRIPS_PORT + far, "latin1");
+  const r = keepDebugSwitches(buf);
+  const out = r.buffer.toString("latin1");
+  assert.equal(r.buffer.length, buf.length, "the archive's offsets stay right");
+  assert.ok(r.patched >= 3);
+  // The loop now removes switches no one sets, so the real one stays.
+  assert.match(out, /for\(let e of\[`remote-debugging-p0rt`,`remote-debugging-p0pe`,`remote-debugging-addr0ss`\]\)g\.commandLine\.removeSwitch\(e\)/);
+  // Code far from any removeSwitch, and names that aren't a whole string, are untouched.
+  assert.ok(out.endsWith(far));
+  // Only those letters changed.
+  let changed = 0; for (let i = 0; i < buf.length; i++) if (buf[i] !== r.buffer[i]) changed++;
+  assert.equal(changed, r.patched);
+  // An app that never removes the switch: nothing to do.
+  assert.equal(keepDebugSwitches(Buffer.from("app.commandLine.appendSwitch(`remote-debugging-port`, 1)")).patched, 0);
+});
+
+test("prepareShadowClone keepDebugPort: the copy's app.asar keeps the port, the original is untouched; an app that checks its files is refused", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "morse-shadow-port-"));
+  const make = async (name, wire) => {
+    const app = path.join(tmp, `${name}.app`);
+    const exe = path.join(app, "Contents", "MacOS", name);
+    const fw = path.join(app, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework");
+    const asar = path.join(app, "Contents", "Resources", "app.asar");
+    for (const f of [exe, fw, asar]) await fs.mkdir(path.dirname(f), { recursive: true });
+    await fs.writeFile(exe, "exe");
+    await fs.writeFile(fw, Buffer.concat([Buffer.from(ELECTRON_FUSE_SENTINEL, "ascii"), Buffer.from([1, 9]), Buffer.from(wire)]));
+    await fs.writeFile(asar, "HEADER" + STRIPS_PORT + "TAIL");
+    return { exe, bundle: app, asar, name, version: "1.0", platform: "darwin" };
+  };
+  const run = async (file, args) => { if (file === "cp") await fs.cp(args.at(-2), args.at(-1), { recursive: true }); return { stdout: "" }; };
+  try {
+    const open = await make("Open", "011000011");
+    const res = await prepareShadowClone(open, { platform: "darwin", cacheDir: path.join(tmp, "cache"), run, keepDebugPort: true });
+    assert.equal(res.ok, true, res.reason);
+    assert.ok(res.debugPortKept >= 3);
+    const copied = await fs.readFile(path.join(res.shadowBundle, "Contents", "Resources", "app.asar"), "latin1");
+    assert.match(copied, /`remote-debugging-p0rt`,`remote-debugging-p0pe`,`remote-debugging-addr0ss`\]\)g\.commandLine\.removeSwitch/);
+    assert.equal(await fs.readFile(open.asar, "latin1"), "HEADER" + STRIPS_PORT + "TAIL", "the app on the computer isn't changed");
+    await res.cleanup();
+
+    // Asar integrity on (fuse 4): a changed byte would stop it starting, so no copy.
+    const checked = await make("Checked", "011010011");
+    const no = await prepareShadowClone(checked, { platform: "darwin", cacheDir: path.join(tmp, "cache"), run, keepDebugPort: true });
+    assert.equal(no.ok, false);
+    assert.match(no.reason, /checks its own files/);
+    assert.deepEqual(await fs.readdir(path.join(tmp, "cache")), [], "no half-made copy is left behind");
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 });
 
 test("native webview and runtime bridges use pure C-ABI and include morse.backend shim", () => {

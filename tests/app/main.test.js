@@ -240,11 +240,25 @@ test("the person closes the Morse window: its channels stop answering", async ()
   assert.equal((await host.invoke(settings, "keys:list")).error, "blocked");
 });
 
-test("Morse opened again (the dock, Start): the overlay comes up to choose an app", async () => {
+test("Morse opened again (the Dock, Start): the Morse window comes up, and its Pick an app opens the overlay", async () => {
+  const before = host.callsOf("win.create").filter((p) => p.page === "settings").length;
   host.emit("app.second-instance", { argv: ["Morse"] });
+  await until(() => host.callsOf("win.create").filter((p) => p.page === "settings").length === before + 1, "the Morse window opened");
+  const win = host.callsOf("win.create").filter((p) => p.page === "settings").at(-1).id;
+  // macOS's Dock icon (activate) brings the same window forward, not a second one.
+  host.emit("app.activate", {});
+  await until(() => host.callsOf("win.focus").some((p) => p.id === win), "the Morse window focused");
+  assert.equal(host.callsOf("win.create").filter((p) => p.page === "settings").length, before + 1);
+  // Its Pick an app: the overlay, on the list of open apps.
+  host.ipc(win, "morse:pick");
   const pick = await until(() => sentTo(overlay, "morse:open").find((o) => o.pick), "the app picker");
   assert.equal(pick.sessionId, null);
   assert.equal(host.windows.get(overlay).visible, true);
+  // The overlay can't ask for it: only the Morse window's button.
+  const picks = sentTo(overlay, "morse:open").filter((o) => o.pick).length;
+  host.ipc(overlay, "morse:pick");
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(sentTo(overlay, "morse:open").filter((o) => o.pick).length, picks);
 });
 
 test("the host knows the app in front: the bar is drawn at the shortcut, focused, and the session fills it in", async () => {

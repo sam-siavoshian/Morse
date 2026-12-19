@@ -327,7 +327,9 @@ secrets:
   changed on that branch.
 - **Required reviewers**: add yourself to approve each release before it's
   signed. GitHub asks for each job that runs in the environment as it starts:
-  `mac` and `windows` together, then `sign`, then `publish`.
+  `mac` and `windows` together, then `sign`, then `publish`. The approval stays
+  on the environment that holds the secrets: a step in the workflow file
+  can't stand in for it, since whoever pushes the tag controls that file.
 
 Run by hand, the same names are environment variables, with the Mac ones
 spelled `CSC_LINK` and `CSC_KEY_PASSWORD`. Publishing needs the GitHub CLI

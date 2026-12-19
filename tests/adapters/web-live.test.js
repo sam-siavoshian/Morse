@@ -33,7 +33,7 @@ function browserPid(port) {
 
 async function waitFor(fn, ms = 3000) {
   const end = Date.now() + ms;
-  while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(50); }
+  while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(10); }
   return fn();
 }
 
@@ -51,8 +51,9 @@ test("web adapter: live attach, parts, revert, reload, backend, screenshot, deta
     req.on("end", () => {
       const u = new URL(req.url, "http://x");
       if (u.pathname === "/f/f/_morse/events") {
-        // a long-poll: hold the request, then answer with what was asked
-        return setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ since: u.searchParams.get("since"), wait: u.searchParams.get("wait"), events: [{ n: 1 }] })); }, 1200);
+        // a long-poll: hold the request a moment (the bridge waits up to 60 s),
+        // then answer with what was asked
+        return setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ since: u.searchParams.get("since"), wait: u.searchParams.get("wait"), events: [{ n: 1 }] })); }, 200);
       }
       if (u.pathname === "/f/f/bytes") {
         res.writeHead(200, { "content-type": "application/octet-stream" });
@@ -171,7 +172,10 @@ test("web adapter: live attach, parts, revert, reload, backend, screenshot, deta
       const detached = new Promise(r => fresh.on("detached", r));
       await ctx.close();
       ctx = null;
-      const e = await Promise.race([detached, sleep(5000).then(() => null)]);
+      // The 5 s limit is cleared once the event comes: left running, it kept
+      // the test process open 5 s after the last test.
+      let limit;
+      const e = await Promise.race([detached, new Promise(r => { limit = setTimeout(() => r(null), 5000); })]).finally(() => clearTimeout(limit));
       assert.ok(e, "detached fired when the app went away");
     } finally { await fresh.detach().catch(() => {}); }
   } finally {

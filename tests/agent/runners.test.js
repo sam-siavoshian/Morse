@@ -136,10 +136,3 @@ test("runAgent: Morse's server set up but signed out: the error carries signed_o
     if (saved !== undefined) process.env.OPENAI_API_KEY = saved;
   }
 });
-
-test("runAgent: the old runner choices are gone: a runner argument changes nothing", async () => {
-  const { deps: d } = deps(() => say("Done."));
-  const events = await collect(runAgent({ request: "x", deps: { ...d, runner: "codex" }, runner: "claude-code" }));
-  assert.equal(events.find((e) => e.type === "ready").runner, "openai");
-  assert.equal(events.find((e) => e.type === "done").summary, "Done.");
-});

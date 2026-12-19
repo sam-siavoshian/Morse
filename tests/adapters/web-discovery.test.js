@@ -261,3 +261,27 @@ test("discoverEndpoint on Windows: the relaunch keeps every argument exactly", a
   assert.equal(r.needsRelaunch, true);
   assert.deepEqual(r.relaunch.args, [`--user-data-dir=C:${B}Users${B}A B${B}chat`, `C:${B}Users${B}A${B}notes.txt`, "--remote-debugging-port=9555"]);
 });
+
+test("discoverEndpoint: running with a port nothing answers on says so (portIgnored); the web probe offers a copy for an Electron app", async () => {
+  const ep = await discoverEndpoint({ pid: 1, name: "OpenCode", exe: "/Applications/OpenCode.app/Contents/MacOS/OpenCode", platform: "darwin" },
+    { platform: "darwin", commandLine: "/Applications/OpenCode.app/Contents/MacOS/OpenCode --remote-debugging-port=56388", version: async () => null, dirs: [], relaunchPort: 4000, exists: () => true });
+  assert.equal(ep.ok, false);
+  assert.equal(ep.portIgnored, 56388);
+  const { probe } = await import("../../src/adapters/web/index.js");
+  const electron = { pid: 1, name: "OpenCode", kind: "electron", exe: "/Applications/OpenCode.app/Contents/MacOS/OpenCode", platform: "darwin" };
+  const opts = { platform: "darwin", commandLine: "/Applications/OpenCode.app/Contents/MacOS/OpenCode --remote-debugging-port=56388", version: async () => null, dirs: [], relaunchPort: 4000, exists: () => true };
+  const p = await probe(electron, opts);
+  assert.equal(p.ok, false);
+  assert.equal(p.needsShadowRelaunch, true);
+  assert.notEqual(p.needsRelaunch, true, "reopening it again would change nothing");
+  assert.match(p.reason, /OpenCode turns off the debugging port/);
+  assert.match(p.shadowWarning, /isn't changed/);
+  // Not an Electron app (a browser that ignores the switch on its default profile): the plain answer, as before.
+  const chrome = await probe({ ...electron, kind: "browser", name: "Google Chrome" }, opts);
+  assert.equal(chrome.needsShadowRelaunch, undefined);
+  assert.equal(chrome.needsRelaunch, true);
+  // No port on its command line: the usual one-time reopen.
+  const plain = await probe(electron, { ...opts, commandLine: "/Applications/OpenCode.app/Contents/MacOS/OpenCode" });
+  assert.equal(plain.needsRelaunch, true);
+  assert.equal(plain.needsShadowRelaunch, undefined);
+});

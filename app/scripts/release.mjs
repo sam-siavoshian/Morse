@@ -334,7 +334,9 @@ async function main(argv) {
   if (argv[0] && !argv[0].startsWith("--") && !step) throw new Error(`no step "${argv[0]}": ${STEPS.join(", ")}`);
   const publish = argv.includes("--publish");
   const archAt = argv.indexOf("--arch");
-  const archs = archAt >= 0 ? [argv[archAt + 1]] : ["arm64", "x64"];
+  // MORSE_BUILD_ARCH: the release workflow builds each Mac chip on its own
+  // machine, at the same time (arm64 or x64); --arch says the same by hand.
+  const archs = archAt >= 0 ? [argv[archAt + 1]] : process.env.MORSE_BUILD_ARCH ? [process.env.MORSE_BUILD_ARCH] : ["arm64", "x64"];
   if (archs.some((a) => !MAC_TARGETS[a])) throw new Error(`--arch is arm64 or x64, got ${archs.join(", ")}`);
   const dirAt = argv.indexOf("--dir");
   const dir = dirAt >= 0 ? path.resolve(argv[dirAt + 1]) : OUT;
