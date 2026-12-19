@@ -21,7 +21,9 @@ const SELF_PARTS = [
 function selfScript() {
   return async ({ request, step, results }) => {
     const steps = [
-      () => reply(tool("workspace_write", { path: "notes/feature.json", content: JSON.stringify({ id: "notes", title: "Notes", routes: [] }) })),
+      // A feature the code checks pass: a route, and the handler that exports it.
+      () => reply(tool("workspace_write", { path: "notes/feature.json", content: JSON.stringify({ id: "notes", title: "Notes", routes: [{ method: "GET", path: "/list", handler: "list" }] }) }),
+        tool("workspace_write", { path: "notes/handler.js", content: "export function list() { return []; }\n" })),
       () => reply(tool("backend_deploy_feature", { dir: "notes" })),
       () => reply(tool("mod_preview", { parts: [...SELF_PARTS, { kind: "backend", feature: "notes" }] })),
       () => say(results.some((x) => x.error) ? `I couldn't: ${results.find((x) => x.error).text}` : "Morse has a notes page now."),
