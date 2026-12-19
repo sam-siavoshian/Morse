@@ -46,6 +46,12 @@ let lastCredits = null;      // the last credits balance the service gave, shown
 let hotkey = "", hotkeyOk = true, quitting = false, quitStarted = false, quitDone = false;
 let started = false;         // startup is done: from here, opening Morse again shows the overlay
 let telemetry = noopTelemetry();
+// What the person's changes to Morse itself add (the service's self.state;
+// src/adapters/self): CSS for each page, pages of their own in the Morse
+// window, buttons in the bar, items in the menu, and whether they are on.
+const NO_SELF = Object.freeze({ on: true, styles: { overlay: "", window: "" }, panels: [], commands: [], tray: [] });
+let selfView = NO_SELF;
+let settingsPending = null;  // a page to show once the Morse window is ready (a menu item's panel)
 
 // Crash reports. The monitor sees an uncaught exception without changing what
 // Node does with it (the shell ends; the host starts it again). An unhandled
@@ -93,6 +99,8 @@ async function connectService() {
   client.onClose = () => { if (!quitting) reconnect(); };
   // The overlay parts already on screen (a mod applied before the shell started).
   parts?.reset(await quiet("ui.overlays") || []);
+  // And what the changes to Morse itself add, already on.
+  applySelf(await quiet("self.state"));
 }
 
 // The daemon went away (it crashed, or was restarted): start it again and pick
@@ -126,12 +134,55 @@ function onNotification(method, params) {
     sendOverlayCredits();
   } else if (method === "keys.changed") {
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("keys:changed");
+  } else if (method === "self.state") {
+    applySelf(params);
   } else if (method === "ui.overlay") {
     // An overlay part the ui adapter wants drawn over an app, moved, or removed:
     // the parts layer draws it in a window of its own over that app (parts.js).
     parts?.update(params);
   }
 }
+
+// ---- changes to Morse itself ---------------------------------------------------
+// The service says what they add; the shell hands each page its share (the bar
+// its CSS and buttons, the Morse window its CSS and pages) and puts the menu
+// items in the tray. Shapes are checked here: a page gets strings and lists.
+const selfText = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+const selfList = (v, n) => (Array.isArray(v) ? v.slice(0, n).filter((x) => x && typeof x === "object" && typeof x.id === "string") : []);
+function applySelf(st) {
+  if (!st || typeof st !== "object") return;
+  selfView = {
+    on: st.on !== false,
+    styles: { overlay: selfText(st.styles?.overlay, 1 << 19), window: selfText(st.styles?.window, 1 << 19) },
+    panels: selfList(st.panels, 24).map((p) => ({ id: selfText(p.id, 200), title: selfText(p.title, 60), html: selfText(p.html, 128 * 1024), css: selfText(p.css, 64 * 1024), js: selfText(p.js, 256 * 1024) })),
+    commands: selfList(st.commands, 8).map((c) => ({ id: selfText(c.id, 200), label: selfText(c.label, 40), request: selfText(c.request, 2000) })).filter((c) => c.label && c.request),
+    tray: selfList(st.tray, 12).map((t) => ({ id: selfText(t.id, 200), label: selfText(t.label, 40), ...(typeof t.request === "string" ? { request: selfText(t.request, 2000) } : { panel: selfText(t.panel, 200) }) })).filter((t) => t.label),
+  };
+  // One message carries every page: past ~768 KB, the later pages wait (their
+  // row says so) rather than the whole message being refused on its way.
+  let budget = 768 * 1024;
+  selfView.panels = selfView.panels.map((p) => {
+    const size = p.html.length + p.css.length + p.js.length;
+    if (size <= budget) { budget -= size; return p; }
+    return { id: p.id, title: p.title, html: "", css: "", js: "", tooBig: true };
+  });
+  sendSelf();
+  refreshTray();
+}
+function sendSelf() {
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send("morse:self", { on: selfView.on, css: selfView.styles.overlay, commands: selfView.commands });
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("morse:self", { on: selfView.on, css: selfView.styles.window, panels: selfView.panels });
+}
+// A menu item a change to Morse added: open its page in the Morse window, or
+// open the bar over the app in front and ask for its request there.
+async function runSelfItem(item) {
+  if (item.panel) return openSettings("panel", { id: item.panel });
+  if (!item.request) return;
+  await openOverlay();
+  if (current?.sessionId && overlay && !overlay.isDestroyed()) overlay.webContents.send("morse:run", { text: item.request });
+}
+// Is the Morse window the window in front? Then the shortcut opens Morse on Morse itself.
+const morseWindowInFront = () => !!(settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible() && settingsWin.isFocused());
 
 // One call on a connection of its own (the shell's may be closing, or not open yet).
 async function requestOnce(method, params) {
@@ -205,7 +256,8 @@ async function openPicker() {
   win.webContents.send("morse:open", { target: {}, capabilities: {}, settings: { ...settings, ...(lastCredits ? { credits: lastCredits } : {}) }, sessionId: null, pick: true });
 }
 
-// Morse's own processes (the shell, the host, its pages): never an app to change.
+// Morse's own processes (the shell, the host, its pages): never an app of their
+// own. Morse itself is one, listed as Morse (the service's self target).
 const ownPids = async () => new Set(await app.pids());
 
 async function openOverlay({ pid = null } = {}) {
@@ -235,8 +287,12 @@ async function openOverlay({ pid = null } = {}) {
     });
     settings = got.settings;
     const open = got.open;
-    // The shortcut pressed in Morse's own window: nothing to change there, so pick an app.
-    if (!pid && (await ownPids()).has(open.target?.pid)) {
+    // The shortcut pressed over Morse with the Morse window in front: change
+    // Morse itself. Over Morse with none of its windows in front (it was just
+    // opened, or the bar was closed a moment ago), there is nothing in front
+    // to change, so pick an app; Morse is first on that list.
+    const overMorse = open.target?.kind === "morse" || (await ownPids()).has(open.target?.pid);
+    if (!pid && overMorse && !(open.target?.kind === "morse" && morseWindowInFront())) {
       quiet("session.close", { sessionId: open.sessionId });
       return openPicker();
     }
@@ -294,15 +350,17 @@ function wireIpc() {
   const sid = () => current?.sessionId;
   const onOverlayHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromOverlay(e)) throw new Error("blocked"); return fn(p || {}); });
 
-  // The open apps the overlay can switch to (each with a window on screen), Morse itself left out.
+  // The open apps the overlay can switch to (each with a window on screen),
+  // Morse itself first (the service lists it so); its processes aren't apps of their own.
   onOverlayHandle("morse:apps", async () => {
     const own = await ownPids();
     const listed = (await quiet("targets.windowed")) || [];
-    const apps = listed.filter((a) => !(a.pids?.length ? a.pids : [a.pid]).some((p) => own.has(p))).slice(0, 60);
+    const apps = listed.filter((a) => a.kind === "morse" || !(a.pids?.length ? a.pids : [a.pid]).some((p) => own.has(p))).slice(0, 60);
     return {
       apps: await Promise.all(apps.map(async (a) => ({
         pid: a.pid,
         name: String(a.name || "").slice(0, 120),
+        ...(a.kind === "morse" && { self: true }),
         icon: await Promise.resolve().then(() => appIcon(a)).catch(() => undefined),
       }))),
     };
@@ -334,7 +392,7 @@ function wireIpc() {
   onOverlay("morse:close", () => hideOverlay());
   onOverlay("morse:settings", ({ page }) => openSettings(page === "account" ? "account" : undefined));
   onOverlay("morse:interactive", ({ on }) => setClickThrough(overlay, !on));
-  onOverlay("morse:ready", () => {});
+  onOverlay("morse:ready", () => sendSelf());
   // The parts windows: a click on a part goes to the service, which does what
   // the part says on the app; what happened goes back to the part.
   ipcMain.on("parts:click", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.click(e.sender, p || {}); });
@@ -397,7 +455,18 @@ function wireIpc() {
     if (fromOverlay(e) && typeof p.model === "string") telemetry.capture("model_picked", { model: p.model });
     quiet("settings.set", p);
   });
-  onSettings("settings:ready", () => { refreshSettings(); sendAccount(); sendUpdate(); });
+  onSettings("settings:ready", (e) => {
+    refreshSettings(); sendAccount(); sendUpdate(); sendSelf();
+    if (settingsPending) { e.sender.send("settings:page", settingsPending); settingsPending = null; }
+  });
+  // A page a change to Morse added to the Morse window calls its own change's
+  // Backend features (the service checks which; src/adapters/self callPanel).
+  onSettingsHandle("self:bridge", (_e, p = {}) => {
+    const panel = str(p?.panel, 200);
+    if (!panel) throw new Error("Which page?");
+    const req = p?.req && typeof p.req === "object" && !Array.isArray(p.req) ? p.req : {};
+    return call("self.bridge", { panel, req });
+  });
   // Updates: the Morse window's row (Restart to update, Check now).
   onSettings("update:restart", () => { updater?.restart(); });
   onSettings("update:check", () => { updater?.check(); });
@@ -509,6 +578,13 @@ async function buildTrayMenu() {
   const backend = up ? (await quiet("backend.status") || { running: false }) : { running: false };
   const byApp = new Map();
   for (const m of mods) { const k = m.match?.name || "Other"; (byApp.get(k) || byApp.set(k, []).get(k)).push(m); }
+  // What changes to Morse itself added to this menu, and their one switch:
+  // drawn by the menu, never by a page, so a change that spoiled Morse's own
+  // pages can always be turned off here.
+  const selfMods = mods.filter((m) => m.match?.id === "morse");
+  const selfItems = selfView.tray.map((t) => ({ label: t.label, enabled: up, click: () => runSelfItem(t).catch((e) => log("menu item", e?.message || e)) }));
+  const selfSwitch = selfMods.length ? [{ label: "Changes to Morse", type: "checkbox", checked: selfView.on !== false, enabled: up,
+    click: () => quiet("settings.set", { selfChanges: selfView.on === false }).then(refreshTray) }] : [];
   const modItems = byApp.size ? [...byApp.entries()].map(([appName, list]) => ({
     label: appName,
     submenu: list.map((m) => ({ label: m.title, type: "checkbox", checked: m.active !== false,
@@ -520,7 +596,9 @@ async function buildTrayMenu() {
     ...(up && !hotkeyOk ? [{ label: "Choose another shortcut…", click: () => openSettings("settings") }] : []),
     { label: "Open Morse here", enabled: up, click: () => openOverlay() },
     { type: "separator" },
+    ...(selfItems.length ? [...selfItems, { type: "separator" }] : []),
     { label: "Your mods", submenu: modItems },
+    ...selfSwitch,
     { label: backend.running ? "Morse Backend: on" : "Morse Backend: off", enabled: up, click: () => quiet(backend.running ? "backend.stop" : "backend.start").then(refreshTray) },
     { type: "separator" },
     ...updateItems(),
@@ -532,11 +610,13 @@ async function buildTrayMenu() {
 const refreshTray = coalesce(async () => { if (tray && !tray.isDestroyed()) tray.setContextMenu(await buildTrayMenu()); });
 
 // ---- the Morse window --------------------------------------------------------
-function openSettings(page) {
+// page: "settings", "account", or "panel" with { id } (a page a change to Morse added).
+function openSettings(page, extra = {}) {
   if (settingsWin && !settingsWin.isDestroyed()) {
-    if (page) settingsWin.webContents.send("settings:page", { page });
+    if (page) settingsWin.webContents.send("settings:page", { page, ...extra });
     settingsWin.show(); settingsWin.focus(); return;
   }
+  settingsPending = page === "panel" ? { page, ...extra } : null;
   settingsWin = new BrowserWindow({ width: 720, height: 600, resizable: false, title: "Morse", show: false, backgroundColor: "#0b0b0c" });
   settingsWin.loadURL(page === "settings" || page === "account" ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
   settingsWin.once("ready-to-show", () => settingsWin.show());

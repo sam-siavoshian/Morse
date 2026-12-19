@@ -17,7 +17,7 @@ import {
   ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, CircleDashedIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ServerIcon, SettingsIcon,
   ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
-  ClipboardIcon, AppWindowIcon,
+  ClipboardIcon, AppWindowIcon, SparklesIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
@@ -25,6 +25,7 @@ import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { useGrowToFit } from "../lib/grow";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
+import { selfCss, useSelf, useSelfStyle, type SelfCommand } from "../lib/self";
 import { SignInForm, type SignInAct } from "../lib/SignInForm";
 import { ideasFor, placeholderAt } from "./ideas";
 import { chosenModel, initial, lowOnCredits, reduce, type Mod, type ModelInfo, type ModPart, type Permission, type State } from "./model";
@@ -34,6 +35,19 @@ const appName = (s: State) => s.target.name || "this app";
 export function Overlay() {
   const [s, dispatch] = useReducer(reduce, initial);
   const [opened, setOpened] = useState(0);
+  // What changes to Morse itself add to the bar: its CSS (off on the OK and sign-in screens) and buttons.
+  const self = useSelf();
+  useSelfStyle(selfCss(self, s.screen, "overlay"));
+  // A request from Morse's menu (a change to Morse added it): sent as if typed, once the bar is ready for it.
+  const now = useRef(s);
+  now.current = s;
+  const run = useCallback((text: string) => {
+    const t = text.trim().slice(0, 2000);
+    const cur = now.current;
+    if (!t || cur.screen !== "bar" || cur.offline) return;
+    dispatch({ type: "submit", text: t });
+    morse.send("morse:submit", { text: t });
+  }, []);
 
   useEffect(() => {
     const offs = [
@@ -44,6 +58,7 @@ export function Overlay() {
       morse.on("morse:show-mods", (p) => dispatch({ type: "show-mods", mods: p?.mods })),
       morse.on("morse:hide", () => dispatch({ type: "hide" })),
       morse.on("morse:render", (p) => p?.state && dispatch({ type: "render", state: p.state, data: p.data })),
+      morse.on("morse:run", (p) => typeof p?.text === "string" && run(p.text)),
     ];
     morse.send("morse:ready");
     return () => offs.forEach((off) => off());
@@ -77,11 +92,12 @@ export function Overlay() {
         role="dialog"
         aria-label={s.screen === "pick" ? "Morse: choose an app" : s.screen === "signin" ? "Morse: sign in" : `Morse in ${appName(s)}`}
         data-screen={s.screen}
+        data-morse="bar"
         padding="none"
         className="motion-enter w-full"
       >
         <Header s={s} dispatch={dispatch} />
-        <Body key={s.screen} s={s} dispatch={dispatch} />
+        <Body key={s.screen} s={s} dispatch={dispatch} commands={self.on ? self.commands : []} run={run} />
         <Announce s={s} />
       </Card>
       </div>
@@ -91,11 +107,11 @@ export function Overlay() {
 
 type Dispatch = React.Dispatch<Parameters<typeof reduce>[1]>;
 
-function Body({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+function Body({ s, dispatch, commands, run }: { s: State; dispatch: Dispatch; commands: SelfCommand[]; run: (text: string) => void }) {
   switch (s.screen) {
     case "pick": return <Pick s={s} dispatch={dispatch} />;
     case "signin": return <SignInHere s={s} dispatch={dispatch} />;
-    case "bar": return <Bar s={s} dispatch={dispatch} />;
+    case "bar": return <Bar s={s} dispatch={dispatch} commands={commands} run={run} />;
     case "working": return <Working s={s} />;
     case "question": return <Question s={s} dispatch={dispatch} />;
     // Keyed by the request: each one starts fresh, nothing (like "read to the end") carries over.
@@ -124,7 +140,7 @@ function Header({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const canShowMods = s.mods !== null && (s.screen === "bar" || s.screen === "mods");
   const drag = useDragWindow();
   return (
-    <header className="flex h-12 cursor-grab touch-none items-center gap-2 pr-2 pl-4 select-none active:cursor-grabbing" {...drag}>
+    <header data-morse="bar-header" className="flex h-12 cursor-grab touch-none items-center gap-2 pr-2 pl-4 select-none active:cursor-grabbing" {...drag}>
       <AppName s={s} dispatch={dispatch} />
       {status[s.screen] ?? null}
       <div className="ml-auto flex items-center gap-1">
@@ -167,8 +183,8 @@ function AppName({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   );
 }
 
-/** An app the overlay offers: the shell lists those with a window on screen. */
-interface AppChoice { pid: number; name: string; icon?: string }
+/** An app the overlay offers: the shell lists those with a window on screen, and Morse itself first (`self`). */
+interface AppChoice { pid: number; name: string; icon?: string; self?: boolean }
 
 /**
  * Pick the app to work on: type to narrow the list, arrows and Enter, or a
@@ -193,8 +209,8 @@ function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       : failed
         ? <StatusNote key="failed" className="px-1">Morse couldn't list your open apps. Open the app you want, then press the shortcut in it.</StatusNote>
         : (
+          <div key="list" data-morse="apps">
           <Command
-            key="list"
             items={apps}
             itemToStringValue={(a: unknown) => (a as AppChoice).name}
           >
@@ -203,14 +219,16 @@ function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
               {(item: unknown) => {
                 const a = item as AppChoice;
                 return (
-                  <CommandItem key={a.pid} value={a} onClick={() => morse.send("morse:switch", { pid: a.pid })}>
+                  <CommandItem key={a.self ? "morse" : a.pid} value={a} onClick={() => morse.send("morse:switch", { pid: a.pid })}>
                     <span className="flex items-center gap-2"><AppIcon icon={a.icon} />{a.name}</span>
+                    {a.self ? <span className="ml-auto text-caption text-muted-foreground">Change Morse itself</span> : null}
                   </CommandItem>
                 );
               }}
             </CommandList>
             <AutocompleteEmpty>No open app by that name.</AutocompleteEmpty>
           </Command>
+          </div>
         ),
     hotkey ? (
       <p key="hint" className="flex items-center gap-1.5 px-1 text-caption text-muted-foreground">
@@ -304,8 +322,24 @@ function Announce({ s }: { s: State }) {
 
 // ---------------------------------------------------------------- the bar
 
-function Bar({ s, dispatch }: { s: State; dispatch: Dispatch }) {
-  return <Settle>{[<Composer key="composer" s={s} dispatch={dispatch} />]}</Settle>;
+function Bar({ s, dispatch, commands, run }: { s: State; dispatch: Dispatch; commands: SelfCommand[]; run: (text: string) => void }) {
+  return <Settle>{[
+    <Composer key="composer" s={s} dispatch={dispatch} />,
+    commands.length && !s.changing ? <Commands key="commands" commands={commands} disabled={s.offline} run={run} /> : null,
+  ]}</Settle>;
+}
+
+/** Buttons a change to Morse added to the bar: each sends its request, as if typed. */
+function Commands({ commands, disabled, run }: { commands: SelfCommand[]; disabled: boolean; run: (text: string) => void }) {
+  return (
+    <div data-morse="commands" role="group" aria-label="Your requests" className="flex flex-wrap gap-1.5 px-1">
+      {commands.map((c) => (
+        <Button key={c.id} variant="outline" size="xs" shape="capsule" disabled={disabled} title={c.request} onClick={() => run(c.request)}>
+          <SparklesIcon /> {c.label}
+        </Button>
+      ))}
+    </div>
+  );
 }
 
 function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
@@ -323,7 +357,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     morse.send("morse:submit", { text: t });
   };
   return (
-    <div className="flex flex-col gap-2">
+    <div data-morse="composer" className="flex flex-col gap-2">
       {s.offline ? <NoticeBar title="Morse is starting" ask="Try again in a moment." /> : null}
       {s.notice?.tone === "reply" ? (
         // Morse's reply when nothing was added: an answer, or why it couldn't. A
@@ -925,7 +959,7 @@ export function Warmup({ onDrawn }: { onDrawn: () => void }) {
   return (
     <Card variant="solid" radius="panel" padding="none" className="motion-enter w-full">
       <Header s={WARM_STATE} dispatch={noop} />
-      <Body s={WARM_STATE} dispatch={noop} />
+      <Body s={WARM_STATE} dispatch={noop} commands={[]} run={() => {}} />
       <Working s={{ ...WARM_STATE, screen: "working" }} />
     </Card>
   );

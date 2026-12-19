@@ -25,12 +25,21 @@ export function fileFor(pathname) {
     "overlay.html": "text/html", "overlay.css": "text/css", "overlay.js": "text/javascript",
     "settings.html": "text/html", "settings.css": "text/css", "settings.js": "text/javascript",
     "parts.html": "text/html", "parts.css": "text/css", "parts.js": "text/javascript",
+    // The sandboxed frame the Morse window and the parts windows run added code in.
+    "frame.html": "text/html", "frame.js": "text/javascript",
   };
   if (allow[name]) return [path.join(HERE, "ui", name), allow[name]];
   return null;
 }
 
 export const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'";
+// The Morse window and the parts page may frame frame.html, and nothing else.
+export const CSP_FRAMING = `${CSP}; frame-src 'self'`;
+// frame.html: its own opaque origin (sandbox), no network, and eval, because
+// the code a change added arrives as a message (app/renderer/src/frame).
+export const FRAME_CSP = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
+/** The CSP the host sends with `pathname` (app/host/src/scheme.rs csp_for). */
+export const cspFor = (pathname) => (pathname === "/frame.html" ? FRAME_CSP : pathname === "/settings.html" || pathname === "/parts.html" ? CSP_FRAMING : CSP);
 
 // A frameless, transparent, always-on-top overlay window, pre-created hidden so
 // the bar paints in well under 100 ms on the hotkey. Its page gets only the

@@ -1,8 +1,9 @@
 //! The private scheme that serves Morse's pages, with the same allowlist and
-//! CSP as app/shell.js (`fileFor`, `CSP`): the overlay, settings and parts
-//! pages (html, css, js) from app/ui, and /tokens.css from design/. Nothing
-//! else exists under it. The first-run window gets its own three files, built
-//! into the host, and the same tokens.
+//! CSPs as app/shell.js (`fileFor`, `cspFor`): the overlay, settings and parts
+//! pages (html, css, js) from app/ui, the sandboxed frame (frame.html, .js)
+//! the Morse window and the parts windows run added code in, and /tokens.css
+//! from design/. Nothing else exists under it. The first-run window gets its
+//! own three files, built into the host, and the same tokens.
 //!
 //! A page's URL is `morse-app://localhost/<file>` on macOS and Linux. WebView2
 //! serves custom schemes only as `http://morse-app.localhost/<file>`; wry hands
@@ -15,8 +16,26 @@ use url::Url;
 pub const SCHEME: &str = "morse-app";
 pub const HOST: &str = "localhost";
 
-/// app/shell.js's CSP, unchanged.
+/// app/shell.js's CSP, unchanged: every page but the two below.
 pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// The Morse window and the parts page: the same, and they may frame frame.html (only that: 'self').
+pub const CSP_FRAMING: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'self'";
+
+/// frame.html, where code a change added runs (a Morse window page, an
+/// interactive overlay part): its own opaque origin (sandbox), so it can't
+/// reach the page that framed it or that page's window.morse; no network;
+/// and eval, because the code arrives as a message, not a file.
+pub const FRAME_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
+
+/// The CSP a response to `path` carries.
+pub fn csp_for(path: &str) -> &'static str {
+    match path {
+        "/frame.html" => FRAME_CSP,
+        "/settings.html" | "/parts.html" => CSP_FRAMING,
+        _ => CSP,
+    }
+}
 
 /// Who asked: a Morse page or the first-run window. Each sees only its files.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,6 +75,8 @@ pub fn file_for(path: &str, who: Who) -> Option<(Source, &'static str)> {
         (Who::Page, "/parts.html") => (Resource(&["app", "ui", "parts.html"]), HTML),
         (Who::Page, "/parts.css") => (Resource(&["app", "ui", "parts.css"]), CSS),
         (Who::Page, "/parts.js") => (Resource(&["app", "ui", "parts.js"]), JS),
+        (Who::Page, "/frame.html") => (Resource(&["app", "ui", "frame.html"]), HTML),
+        (Who::Page, "/frame.js") => (Resource(&["app", "ui", "frame.js"]), JS),
         (Who::Setup, "/setup.html") => (Embedded(SETUP_HTML), HTML),
         (Who::Setup, "/setup.js") => (Embedded(SETUP_JS), JS),
         (Who::Setup, "/setup.css") => (Embedded(SETUP_CSS), CSS),
@@ -112,9 +133,10 @@ pub fn clean_query(q: &str) -> String {
 }
 
 /// Whether a navigation may go ahead in a window that loaded `start`: only to
-/// that page again (a reload) and, for the parts page's sandboxed frames,
-/// about:srcdoc and about:blank. Anything else is refused, as Electron's
-/// will-navigate handler did.
+/// that page again (a reload) and, for the sandboxed frames in the Morse
+/// window and the parts page, about:srcdoc, about:blank and frame.html (which
+/// runs nothing when it is a window's page itself: app/renderer/src/frame).
+/// Anything else is refused, as Electron's will-navigate handler did.
 pub fn navigation_allowed(start: &Url, to: &Url) -> bool {
     if matches!(to.as_str(), "about:srcdoc" | "about:blank") {
         return true;
@@ -123,7 +145,8 @@ pub fn navigation_allowed(start: &Url, to: &Url) -> bool {
         Ok(u) => u,
         Err(_) => return false,
     };
-    seen.scheme() == to.scheme() && seen.host_str() == to.host_str() && seen.port() == to.port() && seen.path() == to.path()
+    let framing = matches!(seen.path(), "/settings.html" | "/parts.html") && to.path() == "/frame.html" && to.query().is_none();
+    seen.scheme() == to.scheme() && seen.host_str() == to.host_str() && seen.port() == to.port() && (seen.path() == to.path() || framing)
 }
 
 /// The response to one request from a web view. `who` is None for a web view
@@ -158,7 +181,7 @@ pub fn respond(req: &Request<Vec<u8>>, who: Option<Who>, resources: &Path) -> Re
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, format!("{mime}; charset=utf-8"))
-        .header("Content-Security-Policy", CSP)
+        .header("Content-Security-Policy", csp_for(uri.path()))
         .header(header::CACHE_CONTROL, "no-store")
         .header("X-Content-Type-Options", "nosniff")
         .body(body)
@@ -185,6 +208,11 @@ mod tests {
                 assert!(file_for(&format!("/{f}.{ext}"), Who::Page).is_some(), "{f}.{ext}");
             }
         }
+        for f in ["/frame.html", "/frame.js"] {
+            assert!(file_for(f, Who::Page).is_some(), "{f}");
+            assert!(file_for(f, Who::Setup).is_none(), "{f}");
+        }
+        assert!(file_for("/frame.css", Who::Page).is_none());
         assert_eq!(file_for("/tokens.css", Who::Page), Some((Source::Resource(&["design", "tokens.css"]), "text/css")));
         for bad in [
             "/", "", "/overlay.htm", "/OVERLAY.html", "overlay.html", "/../app/main.js", "/..%2fmain.js", "/app/ui/overlay.html",
@@ -216,6 +244,27 @@ mod tests {
         let t = respond(&get("morse-app://localhost/tokens.css"), Some(Who::Page), &root());
         assert_eq!(t.status(), 200);
         assert_eq!(t.headers()["content-type"], "text/css; charset=utf-8");
+    }
+
+    #[test]
+    fn each_page_gets_its_csp_and_only_two_may_frame() {
+        assert_eq!(csp_for("/overlay.html"), CSP);
+        assert_eq!(csp_for("/settings.html"), CSP_FRAMING);
+        assert_eq!(csp_for("/parts.html"), CSP_FRAMING);
+        assert_eq!(csp_for("/frame.html"), FRAME_CSP);
+        assert!(!CSP.contains("frame-src"), "the bar frames nothing (default-src 'none')");
+        assert!(CSP_FRAMING.ends_with("; frame-src 'self'") && CSP_FRAMING.starts_with(CSP));
+        // The frame: its own origin, no network, no inline script, no framing of its own.
+        for d in ["sandbox allow-scripts", "connect-src 'none'", "default-src 'none'", "form-action 'none'", "base-uri 'none'"] {
+            assert!(FRAME_CSP.contains(d), "{d}");
+        }
+        assert!(!FRAME_CSP.contains("allow-same-origin") && !FRAME_CSP.contains("'unsafe-inline' ;") && !FRAME_CSP.contains("script-src 'self' 'unsafe-inline'"));
+        let r = respond(&get("morse-app://localhost/frame.html"), Some(Who::Page), &root());
+        if r.status() == 200 {
+            assert_eq!(r.headers()["content-security-policy"], FRAME_CSP);
+        }
+        let r = respond(&get("morse-app://localhost/settings.html"), Some(Who::Page), &root());
+        assert_eq!(r.headers()["content-security-policy"], CSP_FRAMING);
     }
 
     #[test]
@@ -259,6 +308,14 @@ mod tests {
             assert!(!ok("http://morse-app.localhost/parts.html"));
         }
         assert!(!ok("morse-app://localhost/settings.html"));
+        // The parts page and the Morse window may load frame.html in their frames; the bar may not.
+        let frame = if cfg!(windows) { "http://morse-app.localhost/frame.html" } else { "morse-app://localhost/frame.html" };
+        assert!(ok(frame));
+        assert!(!ok(&format!("{frame}?x=1")));
+        let settings = url_for("settings.html", None);
+        assert!(navigation_allowed(&settings, &Url::parse(frame).unwrap()));
+        let bar = url_for("overlay.html", None);
+        assert!(!navigation_allowed(&bar, &Url::parse(frame).unwrap()));
         assert!(!ok("https://example.com/"));
         assert!(!ok("http://morse-app.localhost/settings.html"));
         assert!(!ok("file:///etc/passwd"));

@@ -17,6 +17,8 @@ export interface Settings {
   reduceMotion?: boolean;
   /** "Share usage and crash reports": on unless set to false. */
   telemetry?: boolean;
+  /** "Changes to Morse": the changes the person made to Morse itself, on unless set to false. */
+  selfChanges?: boolean;
 }
 
 /** A feature's state, as the Morse Backend's supervisor names it (backend/src/supervisor.js). */

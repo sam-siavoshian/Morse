@@ -135,6 +135,70 @@ test("the Morse window: opened from the tray menu, shown when ready, and only it
   assert.equal(host.callsOf("win.create").filter((p) => p.page === "settings").length, 1);
 });
 
+test("changes to Morse itself: Morse first among the apps; its menu items, bar buttons and pages; one switch for all", async () => {
+  // The picker lists Morse first, marked as Morse itself.
+  const apps = (await host.invoke(overlay, "morse:apps")).value.apps;
+  assert.equal(apps[0].name, "Morse");
+  assert.equal(apps[0].self, true);
+  assert.equal(apps.filter((a) => a.self).length, 1);
+
+  // A kept change to Morse, as the service's watcher puts it back.
+  const { createClient } = await import("../../src/service/client.js");
+  const c = createClient();
+  await c.open();
+  const mod = await c.call("mods.save", { mod: {
+    morse: 2, id: "self-notes", title: "Notes in Morse", request: "", createdAt: "2026-01-01T00:00:00Z", active: true,
+    match: { id: "morse", name: "Morse", kind: "morse" },
+    parts: [
+      { kind: "self", surface: "style", page: "window", css: "[data-morse=added]{outline:1px solid red}" },
+      { kind: "self", surface: "panel", key: "notes", title: "Notes", html: "<p>hi</p>" },
+      { kind: "self", surface: "command", key: "sum", label: "Summarize", request: "summarize this" },
+      { kind: "self", surface: "tray", key: "open", label: "Open notes", panel: "notes" },
+    ],
+  } });
+  const panelId = `${mod.id}:notes`;
+  // A menu item's id belongs to the menu last set, so each click reads the latest menu.
+  const lastMenu = () => host.callsOf("tray.setMenu").at(-1)?.items || [];
+  const menu = await until(() => menuItem(lastMenu(), "Open notes") && menuItem(lastMenu(), "Changes to Morse") && lastMenu(), "the change's item and the switch in the menu");
+  assert.equal(menuItem(menu, "Changes to Morse").type, "checkbox");
+  assert.equal(menuItem(menu, "Changes to Morse").checked, true);
+  // Each page gets its own share, and only it.
+  const toWindow = await until(() => sentTo(settings, "morse:self").find((p) => p.panels.length === 1), "the Morse window's share");
+  assert.deepEqual(toWindow.panels.map((p) => [p.id, p.title, p.html]), [[panelId, "Notes", "<p>hi</p>"]]);
+  assert.match(toWindow.css, /outline/);
+  assert.equal(toWindow.commands, undefined, "the window doesn't get the bar's buttons");
+  const toBar = await until(() => sentTo(overlay, "morse:self").find((p) => p.commands.length === 1), "the bar's share");
+  assert.deepEqual(toBar.commands.map((x) => [x.label, x.request]), [["Summarize", "summarize this"]]);
+  assert.equal(toBar.css, "", "window-only CSS stays out of the bar");
+  assert.equal(toBar.panels, undefined, "the bar never gets a page's code");
+
+  // The menu item opens its page in the Morse window.
+  host.emit("tray.item", { id: menuItem(lastMenu(), "Open notes").id });
+  await until(() => sentTo(settings, "settings:page").some((p) => p.page === "panel" && p.id === panelId), "the page opened");
+
+  // Its bridge: the Morse window only, and only its own change's features (this one has none).
+  assert.equal((await host.invoke(overlay, "self:bridge", { panel: panelId, req: {} })).error, "blocked");
+  assert.equal((await host.invoke(parts, "self:bridge", { panel: panelId, req: {} })).error, "blocked");
+  const r = await host.invoke(settings, "self:bridge", { panel: panelId, req: { op: "backend", feature: "notes", path: "/" } });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /isn't part of this page's change/);
+  assert.equal((await host.invoke(settings, "self:bridge", { req: {} })).error, "Which page?");
+
+  // The switch: everything off (each page told), and back on.
+  host.emit("tray.item", { id: menuItem(lastMenu(), "Changes to Morse").id });
+  await until(() => sentTo(overlay, "morse:self").at(-1)?.on === false && sentTo(settings, "morse:self").at(-1)?.on === false, "both pages told it's off");
+  await until(() => menuItem(lastMenu(), "Changes to Morse")?.checked === false, "the switch unchecked");
+  assert.equal(menuItem(lastMenu(), "Open notes"), null, "its menu item went with it");
+  host.emit("tray.item", { id: menuItem(lastMenu(), "Changes to Morse").id });
+  await until(() => sentTo(overlay, "morse:self").at(-1)?.on === true && sentTo(overlay, "morse:self").at(-1)?.commands.length === 1, "back on");
+
+  // Removed: gone from every page and the menu, and the switch with it.
+  await c.call("mods.remove", { id: mod.id });
+  await until(() => sentTo(settings, "morse:self").at(-1)?.panels.length === 0, "the page gone");
+  await until(() => !menuItem(lastMenu(), "Changes to Morse"), "no switch without a change to Morse");
+  c.close();
+});
+
 test("the person closes the Morse window: its channels stop answering", async () => {
   host.emit("win.event", { win: settings, type: "closed" });
   await new Promise((r) => setTimeout(r, 50));

@@ -37,6 +37,10 @@
 //   update:state    { version, state, next, percent, restartPending }   Morse's own updates (Morse window;
 //                                    app/updater.js): state off|idle|checking|downloading|up-to-date|ready
 //   tray:state      reserved
+//   morse:self      what the person's changes to Morse itself add (src/adapters/self):
+//                   to the bar { on, css, commands:[{ id, label, request }] },
+//                   to the Morse window { on, css, panels:[{ id, title, html, css, js }] }
+//   morse:run       { text }  the bar opened for a request from Morse's menu: send it as if typed
 // To the shell (window.morse.send):
 //   morse:submit { text } · morse:answer { id, answer } | { id, grant } · morse:keep { title? }
 //   morse:undo · morse:cancel · morse:close · morse:settings { page? } · morse:interactive { on }
@@ -61,6 +65,8 @@
 // keys:changed (from the shell, no payload): the saved keys changed; list them again.
 // window.morse.invoke("morse:apps") → { apps:[{ pid, name, icon }] }: the open apps the overlay can switch to.
 // morse:switch { pid }: open the overlay on that app instead (between runs only).
+// window.morse.invoke("self:bridge", { panel, req }) → what the Backend answered: a page added to
+//   the Morse window calls its own change's Backend features (Morse window only).
 // window.morse.platform: "darwin", "win32" or "linux".
 
 (() => {
@@ -76,14 +82,15 @@
   const FROM_MAIN = new Set([
     "morse:open", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
     "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state", "keys:changed",
+    "morse:self", "morse:run",
   ]);
   const TO_MAIN = new Set([
     "morse:submit", "morse:cancel", "morse:answer", "morse:keep", "morse:undo",
     "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size", "morse:drag",
     "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set", "parts:focus", "parts:bridge", "account:action",
-    "update:restart", "update:check", "keys:list", "keys:set", "keys:remove", "morse:apps", "morse:switch",
+    "update:restart", "update:check", "keys:list", "keys:set", "keys:remove", "morse:apps", "morse:switch", "self:bridge",
   ]);
-  const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "parts:bridge", "morse:apps"]);
+  const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "parts:bridge", "morse:apps", "self:bridge"]);
   const MAX = 1 << 20; // a message, serialized (the host and the shell refuse bigger ones too)
 
   // The host writes the platform in place of this token; without it, the web view's user agent says.
