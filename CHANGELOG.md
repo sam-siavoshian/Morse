@@ -12,6 +12,58 @@ version number with the date when you cut a release.
   after it's out. Releases build faster too: the two Mac versions (Apple
   chips and Intel) build at the same time instead of one after the other.
 
+## 2.0.13 (2026-12-18)
+
+- **Morse asks for Accessibility itself.** On a Mac, Morse needs
+  Accessibility to click buttons and read menus in other apps. Before, Morse
+  wasn't in that list in System Settings, so you couldn't turn it on. Now
+  Morse shows "Open Settings", adds itself to the list and opens it. Turn
+  Morse on there and it carries on by itself. You can also allow it from the
+  first-run screen or from Settings, under "Let Morse use your apps".
+
+- **See how much you've used today.** A small bar at the foot of the
+  overlay shows today's use of Morse's models. Press it to see the percent
+  used, when it resets, and a way to get more. It replaces the credits
+  count, and running out now says "out of usage".
+
+- **A real contact address.** The terms, the privacy policy and the site now
+  give support@trymorse.xyz, which reaches a person, and the empty slots that
+  were left in them are gone. They also say that accounts run on Morse's own
+  servers.
+
+- **Morse builds without stopping to ask.** It runs the commands and changes
+  the files a feature needs by itself, and the bar shows each one as it
+  happens. Each one is also written to `~/.morse/logs/autopilot.log`, so you
+  can see later what ran. It doesn't stop to ask you questions either: it
+  picks what fits your request and says what it chose.
+- **Some places are always off limits.** Morse never reads or changes your
+  keys and sign-ins, and never changes what starts programs by itself: shell
+  startup files, login items, autostart, scheduled jobs and git hooks. Before
+  it changes one of your files, it keeps a copy in `~/.morse/backups` for 30
+  days, so the change can be put back.
+- **Fewer features that don't work.** Morse checks the code it writes before
+  anything reaches your app or the Morse server: a typo, a missing piece or a
+  database change that fails is found and fixed first, with the exact line.
+  When a change breaks while it runs, Morse sees where and fixes it, instead
+  of telling you it works.
+- **Faster changes to bigger features.** Morse changes the lines that need
+  changing instead of writing whole files again, and finds its way around its
+  own code faster.
+- **Buying plans and credits works.** Plans and credit packs are sold through
+  Link, Stripe's reseller service, which works out and collects sales tax and
+  VAT where you live. You can pay in your own currency. Before this, the
+  payment page didn't open.
+
+- **The bar opens the moment you press the shortcut.** On macOS and Windows,
+  Morse used to find the app in front before it drew anything, which took a
+  third of a second or more. Now the bar is there at once, with the app's name,
+  and you can start typing. If you press Enter before Morse is ready, your
+  request waits and goes as soon as it is.
+- **Less work while the bar sits open.** The idea typed into the empty box no
+  longer redraws the whole bar for each letter, a timer redraws once a second,
+  and a busy run draws its updates once per frame. Morse stops checking the
+  pointer while the bar is hidden or the pointer rests.
+
 ## 2.0.10 (2026-12-18)
 
 - **Windows scripts ask first too.** On Windows, a feature could run a

@@ -77,5 +77,5 @@ allow this step.
 
 ## Still stuck
 
-Email [CONTACT EMAIL]. Say what you did, what Morse said, and paste what
+Email support@trymorse.xyz. Say what you did, what Morse said, and paste what
 `morse doctor` printed. Leave out any keys.
