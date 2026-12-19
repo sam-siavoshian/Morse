@@ -101,8 +101,23 @@ export async function probe(target, opts = {}) {
   if (!isChromium(target)) return { ok: false, reason: "not a Chromium or Firefox browser (no renderer to reach)" };
   const ep = await discoverEndpoint(target, opts);
   if (ep.ok) return { ok: true, reason: `reachable via ${ep.how}` };
+  // An Electron app running with a port nothing answers on turned it off in its
+  // own code: reopening it again changes nothing. A copy of it can keep the port
+  // (targets/shadow.js keepDebugSwitches); the original stays as it is.
+  if (ep.portIgnored && isElectron(target)) {
+    const app = target?.name || "This app";
+    return {
+      ok: false,
+      reason: `${app} turns off the debugging port Morse opened it with, so Morse can't reach its pages that way.`,
+      needsShadowRelaunch: true,
+      shadowWarning: `Morse can open a copy of ${app} that keeps the port instead. The app on your computer isn't changed; macOS may ask once whether the copy can use ${app}'s saved passwords.`,
+      relaunch: ep.relaunch,
+    };
+  }
   return { ok: false, reason: ep.reason, needsRelaunch: true, relaunch: ep.relaunch };
 }
+
+const isElectron = (target) => target?.kind === "electron" || (target?.runtimes || []).some((r) => r?.type === "electron");
 
 const PAUSE_BUDGET_MS = 1500; // how long a new page may be held while Morse sets it up
 
