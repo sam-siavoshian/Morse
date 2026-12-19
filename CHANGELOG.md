@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.0 (2026-12-18)
+
 - **Change Morse itself.** Morse is now always first in the list of apps, and
   pressing the shortcut in the Morse window opens Morse on Morse. Ask for a
   new look, a button in the bar that runs a request you use often, an item in
