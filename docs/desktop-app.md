@@ -66,8 +66,29 @@ Click the menu bar or tray icon to open it. It has three pages:
 - **Features:** the server, every feature it runs, and the data each one keeps.
   See [The Morse server](morse-backend.md).
 - **Settings:** which AI tool and model to use, how the server runs,
-  voice to text, starting Morse when you sign in, and less motion. At the
-  bottom: the version of Morse, and its update.
+  voice to text, starting Morse when you sign in, less motion, and your
+  changes to Morse. At the bottom: the version of Morse, and its update.
+
+## Changing Morse itself
+
+Morse is always first in the list of apps the bar offers. Pick it, or press
+the shortcut while the Morse window is in front, and ask for a change to Morse
+the way you would for any app:
+
+- **A new look** for the bar or the Morse window: colors, sizes, corners.
+- **A button in the bar** that asks for something you ask for often, in
+  whatever app the bar is over.
+- **An item in Morse's menu** that asks for something, or opens a page.
+- **A page of your own** in the Morse window, listed under "Added to Morse",
+  with its own data on your computer.
+
+Morse never restyles the screens where you give an OK or sign in, or the Keys
+and Account pages, and it never presses its own buttons. A page you add runs
+closed off from the rest of Morse: it can't see your keys or your account,
+and it reaches only its own feature on your computer.
+
+To see Morse as it shipped, turn off **Changes to Morse** in Morse's menu, or
+in Settings. Turn it back on to get your changes back.
 
 ## Updates
 

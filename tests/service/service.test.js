@@ -25,7 +25,7 @@ test("status over the socket", async (t) => {
   const { client, stop } = await startTestService();
   t.after(stop);
   const s = await client.call("status");
-  assert.equal(s.version, "2.0.10");
+  assert.equal(s.version, "2.1.0");
   assert.ok(s.hotkey);
   assert.equal(s.sessions, 0);
 });
@@ -60,7 +60,7 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   const closed = new Promise((r) => raw.once("close", r));
   raw.write("x".repeat(9 * 1024 * 1024));
   await closed;
-  assert.equal((await client.call("status")).version, "2.0.10");
+  assert.equal((await client.call("status")).version, "2.1.0");
 });
 
 test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
@@ -603,7 +603,7 @@ test("a second daemon on the same socket refuses to start; the first keeps servi
   const { createService } = await import("../../src/service/service.js");
   const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
   await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
-  assert.equal((await s.client.call("status")).version, "2.0.10");
+  assert.equal((await s.client.call("status")).version, "2.1.0");
   assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
 });
 
@@ -888,9 +888,15 @@ test("targets.windowed: the apps the overlay offers to switch to; every app wher
   comp.targets.windowed = async () => [b];
   const { client, stop } = await startTestService({ composition: comp });
   t.after(stop);
-  assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [200]);
+  // Morse itself always leads (tests/service/self.test.js covers it); then the apps.
+  const apps = async () => {
+    const list = await client.call("targets.windowed");
+    assert.equal(list[0].kind, "morse", "Morse is first");
+    return list.slice(1).map((x) => x.pid);
+  };
+  assert.deepEqual(await apps(), [200]);
   delete comp.targets.windowed;
-  assert.deepEqual((await client.call("targets.windowed")).map((x) => x.pid), [100, 200], "no windowed(): the whole list");
+  assert.deepEqual(await apps(), [100, 200], "no windowed(): the whole list");
 });
 
 test("a part that runs a command in a terminal: the person reads the exact command first, and a no stops it", async (t) => {

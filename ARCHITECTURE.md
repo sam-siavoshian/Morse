@@ -154,6 +154,21 @@ One interface, three implementations. An adapter is a *write path*.
 - **ui** — the OS accessibility tree (read and drive any app's UI) and overlay
   parts Morse draws over the target window. Works on everything; the fallback
   when neither of the others can attach.
+- **self** — Morse itself (`src/adapters/self`, `src/targets/self.js`).
+  Morse is always first in the app list (`targets.list`, `targets.windowed`)
+  as one fixed target, `{ id:"morse", kind:"morse" }`, and the shortcut over
+  the Morse window opens a session on it. Its parts add to Morse: `style`
+  (CSS on the bar or the Morse window), `panel` (a page of its own in the
+  Morse window, run in the sandboxed `frame.html`), `command` (a button in
+  the bar that asks for a request) and `tray` (a menu item). Every applied
+  part goes into one surface; the service broadcasts it as `self.state` and
+  the shell hands each page its share (`morse:self`). A panel's only way out
+  is `self.bridge`, to its own mod's Backend features. Web and native never
+  reach Morse's processes, and the accessibility layer never reads, presses
+  or captures Morse's windows (`ownWindows`): they hold the person's keys and
+  ask for every OK. Style comes off on the OK and sign-in screens and the
+  Keys and Account pages, and the "Changes to Morse" setting (a menu switch
+  no page draws) takes every change to Morse off at once.
 
 ### Mod v2 (`src/mods`)
 

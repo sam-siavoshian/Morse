@@ -7,6 +7,17 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Change Morse itself.** Morse is now always first in the list of apps, and
+  pressing the shortcut in the Morse window opens Morse on Morse. Ask for a
+  new look, a button in the bar that runs a request you use often, an item in
+  Morse's menu, or a page of your own in the Morse window, with its own data.
+  Morse never changes the screens where you give an OK or sign in, or the
+  Keys and Account pages. To see Morse as it shipped, turn off "Changes to
+  Morse" in Morse's menu or in Settings.
+- **Buttons and pages that features add to an app work.** Their code didn't
+  run before. It now runs in a closed-off frame, and it reaches only its own
+  feature on your computer.
+
 - **A real contact address.** The terms, the privacy policy and the site now
   give support@trymorse.xyz, which reaches a person, and the empty slots that
   were left in them are gone. They also say that accounts run on Morse's own
