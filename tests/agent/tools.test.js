@@ -361,6 +361,7 @@ test("host tools: each command, and each file outside the workspace, needs the p
     assert.ok(APP_DATA_TOOLS.has("host_run"));
     assert.ok(APP_DATA_TOOLS.has("host_read"));
     assert.ok(APP_DATA_TOOLS.has("os_act"));
+    assert.ok(APP_DATA_TOOLS.has("mod_preview"), "a preview's result carries what the page threw: a page can shape that text");
   } finally {
     await fs.rm(outsideDir, { recursive: true, force: true });
     await fs.rm(wsDir, { recursive: true, force: true });

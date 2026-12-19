@@ -439,9 +439,11 @@ class Session {
   // any card is reached (keys, sign-ins, Morse's own folder, places that run
   // programs by themselves). A feature's secret with no saved value is the one
   // thing autopilot can't supply: the deploy goes on without it.
+  // Fails closed: only settings that were read and say "auto" (the default
+  // fills it in) skip the cards; unreadable settings mean the person is asked.
   async autopilot() {
     const s = await this.settings?.resolved?.().catch(() => null);
-    return (s?.autonomy ?? "auto") === "auto";
+    return s?.autonomy === "auto";
   }
   autoAllowed(permission) {
     const line = autoLine(permission, this.target?.name);

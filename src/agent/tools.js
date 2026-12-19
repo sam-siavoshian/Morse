@@ -779,6 +779,9 @@ export const APP_DATA_TOOLS = new Set([
   "native_inspect", "native_hook", "native_find_function", "native_function_code", "native_resolve",
   "native_call", "native_events", "ui_tree", "ui_act", "os_act", "host_run", "host_read", "backend_call", "backend_logs",
   "workspace_read", "workspace_list", "workspace_search",
+  // A preview's result carries what the page threw (web.errors) and how the
+  // app took native hooks: text the app can shape.
+  "mod_preview",
 ]);
 
 export function fenceAppData(label, text) {

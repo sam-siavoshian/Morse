@@ -79,6 +79,16 @@ test("with autonomy ask, the cards and questions come back", async () => {
   assert.equal(await s.agentDeps("x").autopilot(), false);
 });
 
+test("autopilot fails closed: settings that can't be read mean the person is asked", async () => {
+  const app = fakeTarget({ name: "Notes", id: "exe:notes", pid: 702, exe: "/usr/bin/notes", kind: "native" });
+  const comp = fakeComposition({ targets: [app] });
+  for (const settings of [{ resolved: async () => { throw new Error("disk gone"); } }, { resolved: async () => ({}) }, undefined]) {
+    const sessions = createSessionManager({ comp, settings, workRoot: tempDir("morse-work-"), attachments: createAttachments({ comp }), emit: () => {}, notify: () => {} });
+    const { sessionId } = await sessions.open({ pid: 702 });
+    assert.equal(await sessions.get(sessionId).autopilot(), false);
+  }
+});
+
 test("autoLine says each kind of permission in plain words", () => {
   assert.equal(autoLine({ kind: "host", action: "read", path: "/a/b" }), "Reading /a/b");
   assert.equal(autoLine({ kind: "host", action: "write", path: "/a/b" }), "Changing /a/b");
