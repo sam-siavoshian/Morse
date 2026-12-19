@@ -10,7 +10,7 @@ import {
   Alert, AlertAction, AlertDescription, AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
   Badge, Button, ComposerPrompt, ComposerSurface, Card, Chip, EmptyState, Field, IconButton, Input,
   ListGroup, ListRow, Menu, StatusNote, MenuItem, MenuPopup, MenuTrigger, NoticeBar, ProblemCard, Radar, SectionHeader,
-  MenuGroup, MenuGroupLabel, MenuRadioGroup, MenuRadioItem, MenuRadioItemIndicator,
+  MenuGroup, MenuGroupLabel, MenuRadioGroup, MenuRadioItem, MenuRadioItemIndicator, MenuSeparator, ProgressMeter,
   Shimmer, Stagger, StatusLabel, StepTrail, Switch, type StepTrailStep,
 } from "@sam/design-system";
 import {
@@ -27,7 +27,7 @@ import { fit, useGrowToFit } from "../lib/grow";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
 import { SignInForm, type SignInAct } from "../lib/SignInForm";
 import { ideasFor, nextChangeIn, placeholderAt } from "./ideas";
-import { chosenModel, initial, lowOnCredits, reduce, type AgentEvent, type Mod, type ModelInfo, type ModPart, type Permission, type Screen, type State, type Target } from "./model";
+import { chosenModel, initial, lowOnCredits, reduce, resetsIn, usageOf, type AgentEvent, type Credits, type Mod, type ModelInfo, type ModPart, type Permission, type Screen, type State, type Target } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
 
@@ -402,7 +402,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
             <ComposerSurface.ContextStrip className="flex items-center gap-2 pr-3 pb-2 pl-2.5">
               <ModelMenu s={s} dispatch={dispatch} />
               {s.changing ? <Chip variant="soft" tone="sky" icon={<PencilIcon className="size-3" />}>{s.changing.title}</Chip> : null}
-              {s.settings.credits?.needsSignIn ? <SignInForCredits dispatch={dispatch} /> : s.settings.credits ? <CreditsLeft balance={s.settings.credits.balance} /> : null}
+              {s.settings.credits?.needsSignIn ? <SignInForCredits dispatch={dispatch} /> : s.settings.credits ? <UsageMeter credits={s.settings.credits} /> : null}
             </ComposerSurface.ContextStrip>
           ) : null}
         </ComposerSurface.Host>
@@ -453,8 +453,6 @@ function useIdeaPlaceholder(ref: React.RefObject<HTMLTextAreaElement | null>, us
 
 // ---------------------------------------------------------------- the model menu
 
-const credits = (n: number) => `${new Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 2 : 0 }).format(n)} credits`;
-
 /** Signed out of an account Morse can use: no balance to show, the way to sign in (and get the free credits). */
 function SignInForCredits({ dispatch }: { dispatch: Dispatch }) {
   return (
@@ -464,14 +462,46 @@ function SignInForCredits({ dispatch }: { dispatch: Dispatch }) {
   );
 }
 
-/** The credits left, at the composer's foot; when they're low or gone, the way to add more (Settings, Account). */
-function CreditsLeft({ balance }: { balance: number }) {
-  if (!lowOnCredits({ balance })) return <span className="ml-auto text-xs text-muted-foreground">{credits(balance)}</span>;
+const openAccount = () => morse.send("morse:settings", { page: "account" });
+
+/**
+ * Today's usage, at the composer's foot: a small bar, and on a press how much
+ * is used, when it resets, and the way to get more (Settings, Account). In
+ * percent of the day's limit, never in credits. When the server can't say,
+ * nothing, unless the account is nearly out: then the way to get more.
+ */
+function UsageMeter({ credits }: { credits: Credits }) {
+  const u = usageOf(credits);
+  if (!u) {
+    if (!lowOnCredits(credits)) return null;
+    return (
+      <Button variant="ghost" size="xs" className="ml-auto" onClick={openAccount}>
+        <PlusIcon /> Get more usage
+      </Button>
+    );
+  }
+  const tone = u.percent >= 100 ? "danger" : u.percent >= 80 ? "warning" : "sky";
+  const used = `${u.percent}% used`;
   return (
-    <Button variant="ghost" size="xs" className="ml-auto" aria-label={balance > 0 ? `${credits(balance)} left. Add credits` : "Out of credits. Add credits"}
-      onClick={() => morse.send("morse:settings", { page: "account" })}>
-      <PlusIcon /> Add credits
-    </Button>
+    <Menu>
+      <MenuTrigger render={<Button variant="ghost" size="xs" className="ml-auto" aria-label={`Usage today: ${used}`} />}>
+        <ProgressMeter value={u.percent} max={100} size="sm" tone={tone} className="w-8" />
+      </MenuTrigger>
+      <MenuPopup side="top" align="end" className="w-64">
+        <div className="flex flex-col gap-2 px-2 pt-1.5 pb-2">
+          <div className="flex items-baseline justify-between gap-3 text-sm">
+            <span className="text-foreground">Today</span>
+            <span className={u.percent >= 100 ? "text-destructive-foreground" : "text-muted-foreground"}>{used}</span>
+          </div>
+          <ProgressMeter value={u.percent} max={100} tone={tone} label="Usage today" valueText={used} />
+          <span className="text-xs text-muted-foreground">
+            {u.resetsAt ? resetsIn(u.resetsAt) : u.percent >= 100 ? "Add more to keep going." : "Add more before this runs out."}
+          </span>
+        </div>
+        <MenuSeparator />
+        <MenuItem onClick={openAccount}><PlusIcon /> Get more usage</MenuItem>
+      </MenuPopup>
+    </Menu>
   );
 }
 
@@ -848,19 +878,19 @@ function Failed({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   useEffect(() => { ref.current?.querySelector<HTMLButtonElement>("[data-slot=problem-action]")?.focus(); }, []);
   const e = s.error;
   if (!e) return null;
-  // Out of credits: trying again won't help, adding credits will (the Account page).
+  // Out of usage (the account has no credits left): trying again won’t help, getting more will (the Account page).
   // Signed out: signing in will, right here.
   const noCredits = e.code === "out_of_credits";
   const signedOut = e.code === "signed_out";
   return <Settle>{[
     <div key="card" ref={ref}>
       <ProblemCard
-        eyebrow={noCredits ? "Out of credits" : signedOut ? "Sign in" : "Didn’t work"}
-        title={noCredits ? "You’re out of credits." : signedOut ? "Sign in to use Morse’s models." : e.message || "Morse couldn’t finish."}
-        ask={noCredits ? "Add credits or choose a plan, then send it again." : signedOut ? "It’s free, and new accounts start with credits. Then send it again." : e.hint || "Try saying it another way."}
-        actionLabel={noCredits ? "Add credits" : signedOut ? "Sign in" : "Try again"}
+        eyebrow={noCredits ? "Out of usage" : signedOut ? "Sign in" : "Didn’t work"}
+        title={noCredits ? "You’re out of usage." : signedOut ? "Sign in to use Morse’s models." : e.message || "Morse couldn’t finish."}
+        ask={noCredits ? "Get more usage or choose a plan, then send it again." : signedOut ? "It’s free, and new accounts start with credits. Then send it again." : e.hint || "Try saying it another way."}
+        actionLabel={noCredits ? "Get more usage" : signedOut ? "Sign in" : "Try again"}
         actionIcon={noCredits ? <PlusIcon /> : signedOut ? <LogInIcon /> : undefined}
-        onAction={() => (noCredits ? morse.send("morse:settings", { page: "account" }) : signedOut ? dispatch({ type: "signin" }) : dispatch({ type: "retry" }))}
+        onAction={() => (noCredits ? openAccount() : signedOut ? dispatch({ type: "signin" }) : dispatch({ type: "retry" }))}
         {...(e.details ? { details: e.details } : {})}
       />
     </div>,

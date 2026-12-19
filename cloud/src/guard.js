@@ -11,10 +11,11 @@
 //                                               early, alongside other reads, and pass in
 //   await guard.release(userId, runId)          give the slot back
 //   await guard.record({ userId, runId, credits, usd })   after a step: add what it cost
+//   await guard.usage(userId, getAccount)       today's credits against the day limit, and when it resets
 //   steps: peek(key) / claim(key) / finish(key, bytes) / abandon(key)
 //
 // Each refusal is a Refusal from errors.js. Keys:
-//   ip#<ip>#<minute>  rq#<user>#<minute>  st#<user>#<minute>   rate counters (field n)
+//   ip#<ip>#<minute>  rq#<user>#<minute>  st#<user>#<minute>  us#<user>#<minute>   rate counters (field n)
 //   day#<user>#<date> credits used today (credits)
 //   all#<date>        what OpenAI billed today, everyone (usd)
 //   run#<user>#<run>  this request's steps, summaries and credits
@@ -74,11 +75,24 @@ export function createGuard({ store, limits, now = () => Date.now() }) {
       const [all, today, run] = await (reads || this.spendReads(userId, runId));
       if ((all?.usd || 0) >= limits.global.dailyUsd) throw refuse.busy();
       const { limit, kind } = dailyLimit(account);
-      if ((today?.credits || 0) >= limit) throw refuse.daily(limit, kind);
+      if ((today?.credits || 0) >= limit) throw refuse.daily(kind);
       if (summary) { if ((run?.summaries || 0) >= limits.user.maxSummariesPerRequest) throw refuse.maxSummaries(limits.user.maxSummariesPerRequest); }
       else if ((run?.steps || 0) >= limits.user.maxStepsPerRequest) throw refuse.maxSteps(limits.user.maxStepsPerRequest);
       if ((run?.credits || 0) >= limits.user.maxCreditsPerRequest) throw refuse.maxRunCredits(limits.user.maxCreditsPerRequest);
       return { usedToday: today?.credits || 0, dailyLimit: limit };
+    },
+
+    // What the app's usage meter shows: today's credits against the day limit
+    // that applies to this account, and when the day (UTC) starts again. It
+    // only reads, so it can't move a limit. Its own rate comes first, so a
+    // flood of calls never reaches the account lookup (getAccount).
+    async usage(userId, getAccount) {
+      if (!(await counter(`us#${userId}#${minute()}`, limits.user.usagePerMinute))) throw refuse.usageRate();
+      const [today, account] = await Promise.all([store.get(`day#${userId}#${day()}`), getAccount()]);
+      const { limit, kind } = dailyLimit(account);
+      const d = new Date(now());
+      const resetsAt = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
+      return { used: Math.round((Number(today?.credits) || 0) * 100) / 100, limit, kind, resetsAt };
     },
 
     slotReads(userId) { return Promise.all(slotKeys(userId).map((k) => store.get(k))); },

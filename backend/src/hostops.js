@@ -8,7 +8,7 @@ import { promises as fs, constants as fsc } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { isSensitive, sensitiveRoots } from "./sensitive.js";
+import { isSensitive, sensitiveRoots, isAutorun } from "./sensitive.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -98,6 +98,8 @@ export async function fileOp(op, target, a = {}) {
     return a.encoding === "base64" ? buf.toString("base64") : buf.toString("utf8");
   }
   if (op === "fs.write") {
+    // Never a place that runs a program by itself later (sensitive.js isAutorun).
+    if (isAutorun(target)) throw new Error(`${target} runs programs by itself (a shell startup file, a login item, git hooks…): a feature can't write it`);
     const buf = a.encoding === "base64" ? Buffer.from(String(a.data || ""), "base64") : Buffer.from(String(a.data || ""), "utf8");
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.writeFile(target, buf);
