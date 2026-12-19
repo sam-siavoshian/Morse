@@ -108,7 +108,7 @@ const MAX_REDIRECTS = 5;
 const BLOCKED_REQ_HEADERS = new Set(["host", "content-length", "connection", "transfer-encoding", "proxy-authorization"]);
 
 export class Registry {
-  constructor({ featuresDir, dataDir, db, secrets, transcribeCfg, env, log, onPush, onJobsChanged, lookup }) {
+  constructor({ featuresDir, dataDir, db, secrets, transcribeCfg, env, log, onPush, onJobsChanged, lookup, restartBackoffMs }) {
     this.lookup = lookup || ((host) => dns.lookup(host, { all: true, verbatim: true }));
     this.featuresDir = featuresDir;
     this.dataDir = dataDir;
@@ -127,6 +127,7 @@ export class Registry {
     this.sockets = new Map(); // featureId -> Map<wsId, { ws, queue, waiters }>
     this.wsSeq = 0;
     this.daemons = new DaemonManager({ env: this.env, log: this.log });
+    this.restartBackoffMs = restartBackoffMs; // the waits before restarting a crashed worker (tests shorten them); default supervisor.js BACKOFF
   }
 
   // Deploys and removes of one feature run one after another.
@@ -385,6 +386,7 @@ export class Registry {
       log: (line) => this.log(line),
       redact: (text) => this.redact(text),
       hostOp: (op, args) => this.#hostOp(manifest, op, args),
+      backoffMs: this.restartBackoffMs,
     });
   }
 
