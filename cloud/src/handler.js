@@ -21,6 +21,8 @@
 //                     role a helper's (src/agent/instructions.js ROLES), whose instructions
 //                     and tools the server picks. Helpers share the run's id and slot.
 //   POST /v1/run/end  { runId }: the request is over; give back its slot
+//   GET  /v1/usage    { today: { used, limit, kind, resetsAt } }: today's credits against
+//                     the day limit and when it resets (sign-in required), for the app's meter
 //   GET  /v1/health   { ok: true }                   (no sign-in; per-IP limited)
 //
 // A step's answer: { runId, step, output, status, usage, charged, balance }
@@ -213,6 +215,16 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
     return json(200, { ok: true });
   }
 
+  async function usageToday(event, ip) {
+    const { userId } = await signedIn(event, ip);
+    const today = await guard.usage(userId, async () => {
+      const account = await accounts.state(userId);
+      if (!account.exists) throw refuse.noAccount();
+      return account;
+    });
+    return json(200, { today });
+  }
+
   return async function handle(event = {}) {
     const method = event.requestContext?.http?.method || "GET";
     const path = event.rawPath || "/";
@@ -225,6 +237,7 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
       }
       if (path === "/v1/step") { if (method !== "POST") throw refuse.method(); return await step(event, ip); }
       if (path === "/v1/run/end") { if (method !== "POST") throw refuse.method(); return await endRun(event, ip); }
+      if (path === "/v1/usage") { if (method !== "GET") throw refuse.method(); return await usageToday(event, ip); }
       await guard.ip(ip);
       throw refuse.notFound();
     } catch (e) {
