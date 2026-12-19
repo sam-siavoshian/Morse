@@ -126,10 +126,11 @@ export const TOOL_DEFS = [
       "(default): a DOM outline with a selector per node, from `root`, `depth` levels deep (max 6). what=element: the " +
       "elements matching `selector` with their text, box, attributes and main styles; `deep` looks inside shadow roots. " +
       "what=computed: computed styles of `selector` (`props` to choose). what=listeners: event listeners on `selector`. " +
-      "what=globals: the page's own global names. Read-only.",
+      "what=globals: the page's own global names. what=errors: what your previewed web parts threw while running (in a " +
+      "watch callback, a listener, a timer, a promise), with the line in your part's js, on every page they run in. Read-only.",
     inputSchema: obj({
       page: PAGE,
-      what: str("Which view.", { enum: ["outline", "element", "computed", "listeners", "globals"] }),
+      what: str("Which view.", { enum: ["outline", "element", "computed", "listeners", "globals", "errors"] }),
       deep: { type: "boolean", description: "element: also search inside shadow roots." },
       selector: str("CSS selector (computed, listeners)."),
       root: str("CSS selector to start the outline from (default body)."),
@@ -381,6 +382,23 @@ export const TOOL_DEFS = [
       "Save the live preview as a mod that comes back whenever this app runs. Call it only when the person asked " +
       "you to save; otherwise they keep the preview from the overlay.",
     inputSchema: obj({ title: str("A short plain title.") }, ["title"]),
+  },
+  {
+    name: "code_check",
+    label: "Checking the code",
+    description:
+      "Check code before it runs, without running it: the `parts` you are about to give mod_preview (web js and css, " +
+      "native bodies, a web overlay's js and css: syntax with the exact line, and the mistakes that run but misbehave, " +
+      "like a listener or timer Undo can't take away, or JSON.parse on a body Morse already parsed), a backend feature " +
+      "folder `dir` (feature.json, every module's syntax, imports the backend refuses, each route's export, and the " +
+      "migrations run in order against an empty database), or one workspace file `path`. Returns { ok, problems: " +
+      "[{ where, line?, severity, message, excerpt? }] }: fix every error. mod_preview and backend_deploy_feature run " +
+      "the same check first and refuse code with errors, so this is for checking as you go.",
+    inputSchema: obj({
+      parts: { type: "array", minItems: 1, items: PART, description: "Mod parts, as for mod_preview." },
+      dir: str("A backend feature folder in your workspace."),
+      path: str("One file in your workspace (.js, .mjs, .json, .css, .sql)."),
+    }),
   },
   {
     name: "report",
@@ -661,13 +679,59 @@ export const FILE_TOOLS = [
   },
   {
     name: "workspace_read",
-    description: "Read a text file from your workspace.",
-    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
+    description: "Read a text file from your workspace: all of it, or with offset/limit just those lines, each with its line number (for a long file, or to copy exact text for workspace_edit).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        offset: { type: "integer", description: "First line to return, from 1." },
+        limit: { type: "integer", description: "How many lines to return." },
+      },
+      required: ["path"], additionalProperties: false,
+    },
   },
   {
     name: "workspace_write",
-    description: "Create or replace a text file in your workspace (folders are created). Use it to write backend feature folders.",
+    description: "Create or replace a whole text file in your workspace (folders are created). Use it for new files; change an existing file with workspace_edit. A .js, .mjs, .json or .css file is checked as it is written: any problem (a syntax error with its line) comes back in `check`.",
     inputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"], additionalProperties: false },
+  },
+  {
+    name: "workspace_edit",
+    description: "Change an existing file in your workspace by exact replacement, without writing it all again: each edit's `old` text must be in the file exactly once (copy it exactly, spaces and line breaks included, with enough lines around it to be unique) or set `all` to replace every place. Edits apply in order, all or none. The file is checked afterwards like workspace_write.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        edits: {
+          type: "array", minItems: 1, maxItems: 64,
+          items: {
+            type: "object",
+            properties: {
+              old: { type: "string", description: "The exact text to replace." },
+              new: { type: "string", description: "What to put in its place (empty to delete it)." },
+              all: { type: "boolean", description: "Replace every place it appears, not just the one." },
+            },
+            required: ["old", "new"], additionalProperties: false,
+          },
+        },
+      },
+      required: ["path", "edits"], additionalProperties: false,
+    },
+  },
+  {
+    name: "workspace_search",
+    description: "Find lines in the files of your workspace (your feature folders and .reference/): text, or a regular expression with regex:true. Returns { matches: [{ file, line, text }], total }. Use it to find where something is defined or used before you change it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", description: "Text (or a regex with regex:true) to find in each line." },
+        regex: { type: "boolean" },
+        caseSensitive: { type: "boolean", description: "Match case (default: no)." },
+        dir: { type: "string", description: "Only this folder of the workspace (default: all of it)." },
+        limit: { type: "integer", description: "Most lines to return, 1-200 (default 50)." },
+      },
+      required: ["pattern"], additionalProperties: false,
+    },
   },
 ];
 
@@ -714,7 +778,10 @@ export const APP_DATA_TOOLS = new Set([
   "target_info", "dossier", "web_inspect", "web_modules", "web_eval", "web_pages", "web_open", "web_close", "web_program",
   "native_inspect", "native_hook", "native_find_function", "native_function_code", "native_resolve",
   "native_call", "native_events", "ui_tree", "ui_act", "os_act", "host_run", "host_read", "backend_call", "backend_logs",
-  "workspace_read", "workspace_list",
+  "workspace_read", "workspace_list", "workspace_search",
+  // A preview's result carries what the page threw (web.errors) and how the
+  // app took native hooks: text the app can shape.
+  "mod_preview",
 ]);
 
 export function fenceAppData(label, text) {

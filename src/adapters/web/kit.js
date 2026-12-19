@@ -20,11 +20,41 @@ function installKit() {
   // The document is looked up per part run, never kept: when a window's first,
   // empty document is replaced by a same-origin page (a popup, a new window),
   // the browser keeps the window — and this kit — but swaps the document.
-  const parts = new Map(); // id -> { cleanups: [fn], errors: [string], doc }
+  const parts = new Map(); // id -> { cleanups: [fn], errors: [{ message, line?, column? }], count, line0, doc }
 
-  const record = id => { let r = parts.get(id); if (!r) parts.set(id, r = { cleanups: [], errors: [], doc: W.document }); return r; };
+  const record = id => { let r = parts.get(id); if (!r) parts.set(id, r = { cleanups: [], errors: [], count: 0, line0: 0, doc: W.document }); return r; };
   const track = (id, fn) => { record(id).cleanups.push(fn); };
-  const fail = (id, e) => { record(id).errors.push(String((e && e.message) || e)); };
+  // Where in a part's own js an error was thrown: each part's code is
+  // evaluated under "//# sourceURL=morse-part-<id>.js", so its frames name it;
+  // line0 is how many lines of Morse's wrapper come before the part's first.
+  const PART_FRAME = /morse-part-([^\s:()]+)\.js:(\d+)(?::(\d+))?/;
+  const frameOf = (stack) => { const m = PART_FRAME.exec(String(stack || "")); if (!m) return null; let id = m[1]; try { id = decodeURIComponent(id); } catch {} return { id, line: +m[2], column: m[3] ? +m[3] : null }; };
+  const MAX_ERRORS = 20;
+  const note = (id, e, frame) => {
+    const r = parts.get(id);
+    if (!r) return;
+    r.count++;
+    if (r.errors.length >= MAX_ERRORS) return;
+    const f = frame || frameOf(e && e.stack);
+    const line = f && f.id === id ? f.line - r.line0 : null;
+    r.errors.push({ message: String((e && e.message) || e).slice(0, 500), ...(line > 0 ? { line, ...(f.column ? { column: f.column } : {}) } : {}) });
+  };
+  const fail = (id, e) => { record(id); note(id, e); };
+  // Anything a part's code throws later (a listener, a timer, an observer, a
+  // promise nobody caught) reaches the page as an uncaught error; the part
+  // whose frame is on its stack gets it recorded. The page's own errors don't
+  // name a part and are left alone.
+  const onError = ev => {
+    const f = frameOf(ev && ev.error && ev.error.stack) || (ev && /morse-part-/.test(String(ev.filename)) ? frameOf(`${ev.filename}:${ev.lineno}:${ev.colno}`) : null);
+    if (f && parts.has(f.id)) note(f.id, ev.error || ev.message, f);
+  };
+  const onRejection = ev => {
+    const reason = ev && ev.reason;
+    const f = frameOf(reason && reason.stack);
+    if (f && parts.has(f.id)) note(f.id, reason, f);
+  };
+  W.addEventListener("error", onError, true);
+  W.addEventListener("unhandledrejection", onRejection, true);
 
   function api(id) {
     const D = W.document;
@@ -239,13 +269,20 @@ function installKit() {
     off(id);
     const r = record(id);
     if (opts && opts.program) r.program = String(opts.program);
+    if (opts && opts.line0 > 0) r.line0 = opts.line0;
     let out;
     try { out = fn(api(id)); }
-    catch (e) { off(id); return { ok: false, error: String((e && e.message) || e) }; }
+    catch (e) { const at = lineIn(r, e); off(id); return { ok: false, error: String((e && e.message) || e), ...(at && { line: at }) }; }
     if (out && typeof out.then === "function") {
-      return Promise.resolve(out).then(() => ({ ok: true }), e => { off(id); return { ok: false, error: String((e && e.message) || e) }; });
+      return Promise.resolve(out).then(() => ({ ok: true }), e => { const at = lineIn(r, e); off(id); return { ok: false, error: String((e && e.message) || e), ...(at && { line: at }) }; });
     }
     return { ok: true };
+  }
+  // The line in a part's own js that threw, when its frame is on the stack.
+  function lineIn(r, e) {
+    const f = frameOf(e && e.stack);
+    const line = f ? f.line - r.line0 : 0;
+    return line > 0 ? line : null;
   }
 
   // Run when the DOM exists: a part re-run on a fresh document is evaluated
@@ -258,6 +295,8 @@ function installKit() {
 
   function dispose() {
     for (const id of Array.from(parts.keys())) off(id);
+    W.removeEventListener("error", onError, true);
+    W.removeEventListener("unhandledrejection", onRejection, true);
     delete W.__morseKit;
     delete W.__morseBackendCall;
     delete W.__morseBackendResolve;
@@ -272,7 +311,7 @@ function installKit() {
     value: Object.freeze({ run, off, whenReady, dispose, ids: () => Array.from(parts.keys()),
       // whether part id is running in the current document
       has: id => { const r = parts.get(id); return !!r && r.doc === W.document; },
-      status: id => { const r = parts.get(id); return r ? { errors: r.errors.slice(), tracked: r.cleanups.length } : null; } }),
+      status: id => { const r = parts.get(id); return r ? { errors: r.errors.map(e => ({ ...e })), count: r.count, tracked: r.cleanups.length } : null; } }),
   });
 }
 
@@ -289,14 +328,26 @@ function partFunction(part) {
 }
 
 // The third argument to run(): the part's options, carrying its program token
-// when it has one. The token is Node-built and reaches the page only inside
-// these evaluate/new-document sources (never readable by page scripts).
-const runOpts = programToken => (programToken ? `, { program: ${q(programToken)} }` : "");
+// when it has one, and line0: the lines of the source before the part's own
+// first line (the function's opening line included), so an error's line in the
+// evaluated source maps back to the agent's js. The token is Node-built and
+// reaches the page only inside these evaluate/new-document sources (never
+// readable by page scripts).
+const runOpts = (programToken, line0) => {
+  const o = [programToken ? `program: ${q(programToken)}` : null, line0 > 0 ? `line0: ${line0}` : null].filter(Boolean);
+  return o.length ? `, { ${o.join(", ")} }` : "";
+};
+const linesIn = (text) => text.split("\n").length - 1;
+// Frames of a part's code name this file, which is how the kit tells which
+// part an uncaught error came from (installKit, frameOf).
+export const partSourceUrl = (id) => `morse-part-${encodeURIComponent(String(id))}.js`;
+const sourceUrl = (id) => `\n//# sourceURL=${partSourceUrl(id)}`;
 
 // Source to run a part in the CURRENT document now. Evaluates to {ok,error?}
 // (or a promise of it for an async body).
 export function runNowSource(id, part, programToken) {
-  return `${KIT_SOURCE}\nglobalThis.__morseKit.run(${q(id)}, ${partFunction(part)}${runOpts(programToken)});`;
+  const head = `${KIT_SOURCE}\nglobalThis.__morseKit.run(${q(id)}, `;
+  return `${head}${partFunction(part)}${runOpts(programToken, linesIn(head) + 1)});${sourceUrl(id)}`;
 }
 
 // Source registered for every NEW document (reloads, navigations): top frame
@@ -313,20 +364,21 @@ export function runNowSource(id, part, programToken) {
 // new-document scripts once for both; so on about:blank the source also waits
 // for the next document's DOMContentLoaded (a window listener survives the swap).
 export function onNewDocumentSource(id, part, guard = {}, programToken) {
-  const body = `globalThis.__morseKit.run(${q(id)}, ${partFunction(part)}${runOpts(programToken)})`;
-  const start = part.kind === "css" ? `${body};` : `globalThis.__morseKit.whenReady(() => ${body});`;
   const tests = ["!(globalThis.__morseKit && globalThis.__morseKit.has(" + q(id) + "))"];
   if (guard.url) tests.push(`new RegExp(${q(guard.url)}, "i").test(location.href)`);
   if (guard.block) tests.push(`!new RegExp(${q(guard.block)}, "i").test(location.href)`);
-  return `if (globalThis.top === globalThis) {
+  const call = `globalThis.__morseKit.run(${q(id)}, `;
+  const head = `if (globalThis.top === globalThis) {
   const go = () => {
     if (!(${tests.join(" && ")})) return;
     ${KIT_SOURCE}
-    ${start}
+    ${part.kind === "css" ? call : `globalThis.__morseKit.whenReady(() => ${call}`}`;
+  const body = `${partFunction(part)}${runOpts(programToken, linesIn(head) + 1)})`;
+  return `${head}${body}${part.kind === "css" ? ";" : ");"}
   };
   if (location.href === "about:blank") addEventListener("DOMContentLoaded", go, { capture: true, once: true });
   go();
-}`;
+}${sourceUrl(id)}`;
 }
 
 // Remove one part's effects in the current document.

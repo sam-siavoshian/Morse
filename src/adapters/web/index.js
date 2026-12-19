@@ -325,9 +325,28 @@ export async function attach(target, opts = {}) {
       if (runNow) {
         const r = await evaluate(s, runNowSource(id, body, rec.programToken), true);
         if (r.exceptionDetails) throw new Error(describeException(r.exceptionDetails));
-        if (r.result?.value?.ok === false) throw new Error(`mod code threw: ${r.result.value.error}`);
+        if (r.result?.value?.ok === false) throw new Error(`mod code threw${r.result.value.line ? ` at line ${r.result.value.line} of its js` : ""}: ${r.result.value.error}`);
       } else if (inDocument) await evaluate(s, source).catch(() => {});
     }
+  }
+
+  // What each applied part's code threw while running (the kit's status), on
+  // every page it runs in: { errors: [{ part, page, url, count, errors:[{ message, line?, column? }] }] }.
+  // A page that went away or can't be asked is skipped.
+  async function partErrors() {
+    const out = [];
+    for (const rec of parts.values()) {
+      for (const [pageId, regs] of rec.on) {
+        const p = pages.get(pageId);
+        if (!p?.session) continue;
+        for (const bodyId of new Set(regs.map((r) => r.bodyId))) {
+          const r = await evaluate(p.session, `globalThis.__morseKit ? globalThis.__morseKit.status(${JSON.stringify(bodyId)}) : null`).catch(() => null);
+          const st = r?.result?.value;
+          if (st && st.count > 0) out.push({ part: bodyId, page: pageId, url: p.info?.url || null, count: st.count, errors: Array.isArray(st.errors) ? st.errors : [] });
+        }
+      }
+    }
+    return { errors: out };
   }
 
   async function removePart(partId) {
@@ -555,6 +574,7 @@ export async function attach(target, opts = {}) {
       const what = query.what;
       if (what === "pages" || what === "windows") return listPages();
       if (what === "program") return program.act(query.action || {});
+      if (what === "errors") return partErrors();
       const p = pageByRef(query.page);
       const c = classify(p.info);
       if (c.access === "none") throw new Error(c.why);

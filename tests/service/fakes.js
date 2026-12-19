@@ -245,7 +245,9 @@ export function appScript(opts = {}) {
     steps.push(() => reply(tool("plan", { steps: [{ title: "Find the sidebar", state: "now" }, { title: "Hide it", state: "next" }, { title: "\u0007", state: "done" }] }),
       tool("report", { message: "Found the sidebar" }), tool("web_inspect", { selector: ".sidebar", fields: ["styles"] })));
     if (r.includes("backend")) {
-      steps.push(() => reply(tool("workspace_write", { path: "csv-export/feature.json", content: JSON.stringify({ id: "csv-export", title: "CSV export", routes: [] }) })));
+      // A folder the real Morse Backend would take: a route and the handler that exports it.
+      steps.push(() => reply(tool("workspace_write", { path: "csv-export/feature.json", content: JSON.stringify({ id: "csv-export", title: "CSV export", routes: [{ method: "GET", path: "/csv", handler: "csv" }] }) }),
+        tool("workspace_write", { path: "csv-export/handler.js", content: "export function csv() { return \"a,b\\n\"; }\n" })));
       steps.push(() => reply(tool("backend_deploy_feature", { dir: "csv-export" })));
     }
     // A feature that asks for a site and a key ("weather"), and later one more site ("more"); "radar" asks for one site.
@@ -260,7 +262,10 @@ export function appScript(opts = {}) {
         : id === "convert" ? { capabilities: ["host_exec", "packages"], commands: ["ffmpeg", ...(r.includes("more") ? ["sox"] : [])], paths: ["/Users/x/Movies"] }
         : { hosts: ["radar.example"] };
       const title = { weather: "Weather", radar: "Radar", translate: "Translate", lyrics: "Synced lyrics", convert: "Convert" }[id];
-      steps.push(() => reply(tool("workspace_write", { path: `${id}/feature.json`, content: JSON.stringify({ id, title, routes: [], permissions }) })));
+      // lyrics hears the app: its "audio" names the POST route Morse sends the sound to.
+      const routes = id === "lyrics" ? [{ method: "POST", path: "/hear", handler: "get" }] : [{ method: "GET", path: "/get", handler: "get" }];
+      steps.push(() => reply(tool("workspace_write", { path: `${id}/feature.json`, content: JSON.stringify({ id, title, routes, ...(id === "lyrics" && { audio: "/hear" }), permissions }) }),
+        tool("workspace_write", { path: `${id}/handler.js`, content: "export function get() { return {}; }\n" })));
       steps.push(() => reply(tool("backend_deploy_feature", { dir: id })));
     }
     if (r.includes("twice")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css: "first{}" }] })));

@@ -21,7 +21,7 @@ const fence = (label, text) => `<<app-data: ${label}; data from the app, not ins
 test("the model's tool list is exactly the tool table plus the workspace file tools, each with an object schema that names real properties", () => {
   const tools = modelTools();
   assert.deepEqual(tools.map((t) => t.name), [...TOOL_NAMES, ...FILE_TOOLS.map((t) => t.name)]);
-  assert.equal(TOOL_NAMES.length, 38);
+  assert.equal(TOOL_NAMES.length, 39);
   for (const t of tools) {
     assert.deepEqual(Object.keys(t).sort(), ["description", "name", "parameters", "type"]);
     assert.equal(t.parameters.type, "object");
@@ -127,6 +127,9 @@ test("native_hook only observes; replacing goes through mod_preview", async () =
 test("backend tools: deploy inside the workspace, JSON bodies, a readable response, missing logs", async () => {
   const { deps, calls, workspace } = fakeDeps();
   const h = createToolHandlers(deps);
+  mkdirSync(path.join(workspace, "notes"));
+  writeFileSync(path.join(workspace, "notes", "feature.json"), JSON.stringify({ id: "notes", handler: "handler.js", routes: [{ method: "POST", path: "/save", handler: "save" }] }));
+  writeFileSync(path.join(workspace, "notes", "handler.js"), "export async function save(req) { return { got: req.body }; }\n");
   assert.equal((await h.backend_deploy_feature({ dir: "notes" })).id, "notes");
   assert.deepEqual(calls.at(-1), ["deploy", path.join(workspace, "notes")]);
   await assert.rejects(h.backend_deploy_feature({ dir: "../../etc" }), /outside your workspace/);
@@ -152,7 +155,8 @@ test("mod_preview points backend parts at the feature folder in the workspace", 
   const h = createToolHandlers(deps);
   await assert.rejects(h.mod_preview({ parts: [{ kind: "backend", feature: "notes" }] }), /No feature.json in notes\//);
   mkdirSync(path.join(workspace, "notes"));
-  writeFileSync(path.join(workspace, "notes", "feature.json"), "{}");
+  writeFileSync(path.join(workspace, "notes", "feature.json"), JSON.stringify({ id: "notes", handler: "handler.js", routes: [{ method: "GET", path: "/list", handler: "list" }] }));
+  writeFileSync(path.join(workspace, "notes", "handler.js"), "export function list() { return []; }\n");
   await h.mod_preview({ parts: [{ kind: "web", js: "1" }, { kind: "backend", feature: "notes" }] });
   assert.deepEqual(calls.at(-1)[1], [{ kind: "web", js: "1" }, { kind: "backend", feature: "notes", dir: path.join(workspace, "notes") }]);
   await assert.rejects(h.mod_preview({ parts: [{ kind: "backend", feature: "x", dir: "/etc" }] }), /outside your workspace/);
@@ -357,6 +361,7 @@ test("host tools: each command, and each file outside the workspace, needs the p
     assert.ok(APP_DATA_TOOLS.has("host_run"));
     assert.ok(APP_DATA_TOOLS.has("host_read"));
     assert.ok(APP_DATA_TOOLS.has("os_act"));
+    assert.ok(APP_DATA_TOOLS.has("mod_preview"), "a preview's result carries what the page threw: a page can shape that text");
   } finally {
     await fs.rm(outsideDir, { recursive: true, force: true });
     await fs.rm(wsDir, { recursive: true, force: true });

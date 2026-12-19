@@ -10,7 +10,11 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fakeComposition, fakeTarget } from "./fakes.js";
 import { RPC } from "../../src/service/errors.js";
+import { paths } from "../../src/shared/paths.js";
 import { connectAuthed } from "../../src/service/transport.js";
+
+// The tests of the person's cards and questions turn autopilot off.
+const ASK = { autonomy: "ask" };
 
 async function openSession(t, opts) {
   const ctx = await startTestService(opts);
@@ -25,7 +29,7 @@ test("status over the socket", async (t) => {
   const { client, stop } = await startTestService();
   t.after(stop);
   const s = await client.call("status");
-  assert.equal(s.version, "2.0.11");
+  assert.equal(s.version, "2.0.12");
   assert.ok(s.hotkey);
   assert.equal(s.sessions, 0);
 });
@@ -60,7 +64,7 @@ test("bad input gets the JSON-RPC error it deserves, and the daemon keeps going"
   const closed = new Promise((r) => raw.once("close", r));
   raw.write("x".repeat(9 * 1024 * 1024));
   await closed;
-  assert.equal((await client.call("status")).version, "2.0.11");
+  assert.equal((await client.call("status")).version, "2.0.12");
 });
 
 test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
@@ -151,7 +155,7 @@ test("a second preview replaces the first instead of stacking on it", async (t) 
 });
 
 test("the agent asks; the answer reaches the agent and the work goes on", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "ask, then hide the sidebar" });
   const q = await s.c.waitFor("question");
   assert.match(q.question, /sidebar/);
@@ -164,7 +168,7 @@ test("the agent asks; the answer reaches the agent and the work goes on", async 
 });
 
 test("the one-time reopen: asked, granted, the app reopened, the change applied to the new process", async (t) => {
-  const s = await openSession(t, { fakes: { webNeedsRelaunch: true } });
+  const s = await openSession(t, { ...ASK, fakes: { webNeedsRelaunch: true } });
   await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
   const perm = await s.c.waitFor("permission");
   assert.equal(perm.permission.kind, "relaunch");
@@ -179,7 +183,7 @@ test("the one-time reopen: asked, granted, the app reopened, the change applied 
 });
 
 test("a refused reopen reaches the agent as a tool error and nothing changes", async (t) => {
-  const s = await openSession(t, { fakes: { webNeedsRelaunch: true } });
+  const s = await openSession(t, { ...ASK, fakes: { webNeedsRelaunch: true } });
   await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
   const perm = await s.c.waitFor("permission");
   await s.client.call("session.answer", { sessionId: s.sessionId, id: perm.id, grant: false });
@@ -248,7 +252,7 @@ test("a backend part needs its feature deployed, then applies with the mod", asy
 });
 
 test("a feature's sites and secrets: the first deploy asks the person, the same again doesn't, more asks for the new ones", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   // First time: the overlay's permission prompt, with what the feature asks for.
   await s.client.call("session.request", { sessionId: s.sessionId, text: "weather in the sidebar" });
   const ask = await s.c.waitFor("permission");
@@ -275,7 +279,7 @@ test("a feature's sites and secrets: the first deploy asks the person, the same 
 });
 
 test("a feature's commands, folders and npm packages are on the person's card; allowed once, a new command asks again", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "convert videos" });
   const ask = await s.c.waitFor("permission");
   assert.equal(ask.permission.kind, "feature");
@@ -306,7 +310,7 @@ test("a feature's commands, folders and npm packages are on the person's card; a
 });
 
 test("hearing the app: a feature that asks for app_audio is allowed by the person once, for this app only", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "lyrics for songs without any" });
   const ask = await s.c.waitFor("permission");
   assert.deepEqual(ask.permission.hear, { app: s.target.name, words: `Hear ${s.target.name}'s sound while this feature is on` });
@@ -328,7 +332,7 @@ test("hearing the app: a feature that asks for app_audio is allowed by the perso
 });
 
 test("hearing the app refused: nothing is deployed, nothing is allowed, and the model is told", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "lyrics please" });
   const ask = await s.c.waitFor("permission");
   await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
@@ -389,7 +393,7 @@ test("out of credits reaches the overlay with its code (it offers Add credits); 
 });
 
 test("a feature's sites refused: it isn't deployed, and the model is told why", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "radar" });
   const ask = await s.c.waitFor("permission");
   assert.deepEqual(ask.permission.hosts, ["radar.example"]);
@@ -542,7 +546,7 @@ test("watcher: without that consent the app is never reopened, and the mod waits
 });
 
 test("keep records the person's reopen consent on the mod; export leaves it out", async (t) => {
-  const s = await openSession(t, { fakes: { webNeedsRelaunch: true } });
+  const s = await openSession(t, { ...ASK, fakes: { webNeedsRelaunch: true } });
   await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
   const perm = await s.c.waitFor("permission");
   assert.equal(perm.permission.again, true, "the prompt says a kept change reopens the app again");
@@ -603,7 +607,7 @@ test("a second daemon on the same socket refuses to start; the first keeps servi
   const { createService } = await import("../../src/service/service.js");
   const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
   await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
-  assert.equal((await s.client.call("status")).version, "2.0.11");
+  assert.equal((await s.client.call("status")).version, "2.0.12");
   assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
 });
 
@@ -894,7 +898,7 @@ test("targets.windowed: the apps the overlay offers to switch to; every app wher
 });
 
 test("a part that runs a command in a terminal: the person reads the exact command first, and a no stops it", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "terminal tests" });
   const ask = await s.c.waitFor("permission");
   assert.deepEqual(ask.permission, { kind: "host", action: "run", command: "make test 'a b'", env: ["NO_COLOR=1"] });
@@ -905,7 +909,7 @@ test("a part that runs a command in a terminal: the person reads the exact comma
 });
 
 test("a terminal command inside a mod's routes is asked about before the preview applies", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "routed click" });
   const ask = await s.c.waitFor("permission");
   assert.deepEqual(ask.permission, { kind: "host", action: "run", command: "curl x" });
@@ -923,7 +927,7 @@ test("a terminal command inside a mod's routes is asked about before the preview
 });
 
 test("a script through the os surface: the person reads the whole script first, and a no stops it", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "applescript id" });
   const ask = await s.c.waitFor("permission");
   assert.deepEqual(ask.permission, { kind: "host", action: "run", command: 'do shell script "id"', cwd: "AppleScript" });
@@ -933,7 +937,7 @@ test("a script through the os surface: the person reads the whole script first, 
 });
 
 test("a feature that runs outside the app asks first; another app must be running to be named", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "hotkey everywhere" });
   const ask = await s.c.waitFor("permission");
   assert.equal(ask.permission.kind, "also");
@@ -947,4 +951,83 @@ test("a feature that runs outside the app asks first; another app must be runnin
   const done2 = await s.c.waitFor("done", { from: mark });
   assert.ok(!done2.mod?.targets, "an app that isn't running is never saved as a target");
   assert.equal(s.c.byType("permission").length, 1, "no card for an app that isn't there");
+});
+
+// ---------------------------------------------------------------- autopilot
+// Morse's default ("autonomy": "auto"): the same requests as the card tests
+// above go through with no card and no question. Each allowed action is a
+// progress line the person sees and a line in ~/.morse/logs/autopilot.log.
+
+const autopilotLog = async () => {
+  const text = await fs.readFile(path.join(paths.logs, "autopilot.log"), "utf8").catch(() => "");
+  return text.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+};
+
+test("autopilot: a terminal part runs with no card; the person sees the command, and it is logged", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "terminal tests" });
+  await s.c.waitFor("done");
+  assert.equal(s.c.byType("permission").length, 0, "no card");
+  // Past the permission: the preview went on to look for the terminal adapter,
+  // which this fake app doesn't have. On "ask" with a no it stops at the card
+  // with "The person said no" instead (the card test above).
+  const after = s.composition.agent.sdk.calls.find((c) => {
+    const call = c.messages.filter((m) => m.type === "function_call").at(-1);
+    return call?.name === "mod_preview" && /"pty"/.test(call.arguments);
+  });
+  assert.ok(after, "the model previewed the terminal part");
+  assert.match(after.results[0].text, /no pty adapter/);
+  assert.doesNotMatch(after.results[0].text, /said no/);
+  assert.ok(s.c.byType("progress").some((e) => e.line === "Running make test 'a b'"), "shown as it happens");
+  let entry;
+  await waitUntil(async () => (entry = (await autopilotLog()).find((e) => e.session === s.sessionId && e.permission?.command === "make test 'a b'")), 2000, "the autopilot log line");
+  assert.ok(entry.at && entry.app, "with when and which app");
+});
+
+test("autopilot: the one-time reopen happens with no card, and the change lands on the new process", async (t) => {
+  const s = await openSession(t, { fakes: { webNeedsRelaunch: true } });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
+  await s.c.waitFor("done");
+  assert.equal(s.c.byType("permission").length, 0);
+  assert.equal(s.composition.targets._calls.relaunch.length, 1);
+  assert.equal(s.service.sessions.get(s.sessionId).target.pid, 4342);
+  assert.deepEqual(s.page(), [".sidebar{display:none}"]);
+  assert.ok(s.c.byType("progress").some((e) => /^Reopening Spotify/.test(e.line)));
+});
+
+test("autopilot: a feature gets its sites with no card; a key nobody saved is never invented", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "radar in the sidebar" });
+  await s.c.waitFor("done");
+  assert.equal(s.c.byType("permission").length, 0);
+  assert.deepEqual((await s.client.call("backend.status")).features, ["radar"]);
+
+  // weather needs weather_key, which isn't saved: not deployed, and the model is told how the person adds it.
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "weather in the sidebar" });
+  await s.c.waitFor("done", { from: mark });
+  assert.equal(s.c.byType("permission").length, 0);
+  assert.deepEqual((await s.client.call("backend.status")).features, ["radar"], "weather isn't deployed");
+  assert.deepEqual(s.composition.backend._secrets ?? {}, {}, "no secret was made up");
+  const told = s.composition.agent.sdk.calls.some((c) => c.results.some((r) => /weather_key has no saved value, and on autopilot nobody is asked/.test(r.text)));
+  assert.ok(told, "the model heard why");
+});
+
+test("autopilot: ask_user is answered for the agent, which decides and goes on", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "ask, then hide the sidebar" });
+  await s.c.waitFor("done");
+  assert.equal(s.c.byType("question").length, 0, "the person isn't asked");
+  const after = s.composition.agent.sdk.calls.find((c) => c.results.some((r) => /Autopilot is on: the person isn't asked anything/.test(r.text)));
+  assert.ok(after, "the model got the autopilot answer as the ask_user result");
+});
+
+test("autopilot: turning it off brings the cards back at once, mid-session", async (t) => {
+  const s = await openSession(t);
+  await s.client.call("settings.set", { autonomy: "ask" });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "applescript id" });
+  const ask = await s.c.waitFor("permission");
+  assert.equal(ask.permission.cwd, "AppleScript");
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: ask.id, grant: false });
+  await s.c.waitFor("done");
 });

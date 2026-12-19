@@ -17,6 +17,24 @@ version number with the date when you cut a release.
   were left in them are gone. They also say that accounts run on Morse's own
   servers.
 
+- **Morse builds without stopping to ask.** It runs the commands and changes
+  the files a feature needs by itself, and the bar shows each one as it
+  happens. Each one is also written to `~/.morse/logs/autopilot.log`, so you
+  can see later what ran. It doesn't stop to ask you questions either: it
+  picks what fits your request and says what it chose.
+- **Some places are always off limits.** Morse never reads or changes your
+  keys and sign-ins, and never changes what starts programs by itself: shell
+  startup files, login items, autostart, scheduled jobs and git hooks. Before
+  it changes one of your files, it keeps a copy in `~/.morse/backups` for 30
+  days, so the change can be put back.
+- **Fewer features that don't work.** Morse checks the code it writes before
+  anything reaches your app or the Morse server: a typo, a missing piece or a
+  database change that fails is found and fixed first, with the exact line.
+  When a change breaks while it runs, Morse sees where and fixes it, instead
+  of telling you it works.
+- **Faster changes to bigger features.** Morse changes the lines that need
+  changing instead of writing whole files again, and finds its way around its
+  own code faster.
 - **Buying plans and credits works.** Plans and credit packs are sold through
   Link, Stripe's reseller service, which works out and collects sales tax and
   VAT where you live. You can pay in your own currency. Before this, the
