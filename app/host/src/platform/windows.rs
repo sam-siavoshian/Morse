@@ -282,6 +282,39 @@ pub fn open_url(_app: &AppHandle, url: &str) -> Result<(), String> {
 }
 
 /// The host, the shell and each window's WebView2 browser process.
+/// The app in front: the process of the foreground window, its program and
+/// the program's name. Microseconds, where the service's PowerShell (which
+/// compiles a C# class on every start) took seconds on every press of the shortcut.
+pub fn frontmost(_app: &AppHandle) -> Option<super::Front> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    // SAFETY: plain Win32 calls on values they return; the process handle is closed below.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let mut path = None;
+        if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let mut buf = vec![0u16; 32768];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+                path = Some(String::from_utf16_lossy(&buf[..len as usize]));
+            }
+            let _ = CloseHandle(process);
+        }
+        let name = path.as_deref().and_then(|p| std::path::Path::new(p).file_stem()).map(|s| s.to_string_lossy().into_owned());
+        Some(super::Front { pid, name, path })
+    }
+}
+
 pub fn pids(h: &crate::host::Host) -> Vec<u32> {
     let mut out = vec![std::process::id()];
     out.extend(h.shell.pid());

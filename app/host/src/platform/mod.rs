@@ -34,6 +34,22 @@ pub fn is_main_thread() -> bool {
 
 /// Run `f` on the main thread and wait for its result (run directly when
 /// already there). None if the main thread didn't get to it in time.
+/// The app in front (app.frontmost), for the shell to open the overlay on at once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Front {
+    pub pid: u32,
+    /// Its name as the OS shows it (macOS), or its program's (Windows).
+    pub name: Option<String>,
+    /// Its bundle (macOS) or program (Windows).
+    pub path: Option<String>,
+}
+
+impl Front {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "pid": self.pid, "name": self.name, "path": self.path })
+    }
+}
+
 pub fn on_main<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     if is_main_thread() {
         return Some(f());
@@ -80,6 +96,13 @@ pub fn keep_window(_w: &WebviewWindow) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn window_gone(_label: &str) {}
+
+/// The Accessibility permission is macOS's: elsewhere nothing stands between
+/// Morse and other apps' controls, so the answer is yes (macos::accessibility).
+#[cfg(not(target_os = "macos"))]
+pub fn accessibility(_app: &AppHandle, _ask: bool) -> bool {
+    true
+}
 
 /// "screen-saver", "floating" or not on top.
 #[derive(Clone, Copy, Debug, PartialEq)]

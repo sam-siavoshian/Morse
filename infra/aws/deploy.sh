@@ -4,6 +4,8 @@
 #   bash infra/aws/deploy.sh backend    the accounts backend (bucket.yaml + backend.yaml)
 #   bash infra/aws/deploy.sh cloud      Morse's model server (cloud/template.yaml),
 #                                        pointed at the backend
+#   bash infra/aws/deploy.sh mail       the support inbox (mail.yaml): support@<domain>,
+#                                        forwarded to /morse/mail/forward-to
 #   bash infra/aws/deploy.sh status     where things stand, and what's still to do
 #
 # Settings (environment): REGION (us-west-2), API_DOMAIN (api.trymorse.xyz),
@@ -214,6 +216,26 @@ deploy_cloud() {
   echo "MORSE_CLOUD_URL         $cloud"
 }
 
+deploy_mail() {
+  stack_exists morse-backend-bucket || { echo "deploy the backend first (its bucket holds the function's code)" >&2; exit 1; }
+  local domain=${MAIL_FROM#*@} bucket forward
+  bucket=$(output morse-backend-bucket BucketName)
+  # The owner's own inbox: kept in Parameter Store, never in the repo.
+  forward=$(aws ssm get-parameter --name /morse/mail/forward-to --query Parameter.Value --output text 2>/dev/null) || {
+    echo "put the address to forward to in /morse/mail/forward-to first (README)" >&2; exit 1; }
+  say "mail stack"
+  local packaged; packaged=$(mktemp)
+  aws cloudformation package --template-file "$HERE/mail.yaml" --s3-bucket "$bucket" --s3-prefix mail --output-template-file "$packaged" >/dev/null
+  aws cloudformation deploy --stack-name morse-mail --template-file "$packaged" --capabilities CAPABILITY_IAM \
+    --no-fail-on-empty-changeset --parameter-overrides Domain="$domain" ForwardTo="$forward"
+  rm -f "$packaged"
+  # One rule set is active per region; make Morse's the one.
+  aws ses set-active-receipt-rule-set --rule-set-name morse-mail
+  local mx; mx=$(output morse-mail MxRecord)
+  echo "mail: $(output morse-mail Address) is forwarded"
+  if ! dig +short MX "$domain" | grep -q "$mx"; then echo "dns: add an MX record for $domain: 10 $mx"; fi
+}
+
 status() {
   stack_exists morse-backend && echo "backend: $(output morse-backend PublicUrl)" || echo "backend: not deployed"
   stack_exists morse-cloud && echo "cloud:   $(output morse-cloud MorseCloudUrl)" || echo "cloud:   not deployed"
@@ -223,6 +245,7 @@ status() {
 case "${1:-}" in
   backend) deploy_backend ;;
   cloud) deploy_cloud ;;
+  mail) deploy_mail ;;
   status) status ;;
-  *) echo "usage: deploy.sh backend | cloud | status" >&2; exit 2 ;;
+  *) echo "usage: deploy.sh backend | cloud | mail | status" >&2; exit 2 ;;
 esac

@@ -54,11 +54,13 @@ Deno.serve(async (req) => {
       line_items: [{ price, quantity: 1 }],
       metadata,
       ...(kind === "plan" ? { subscription_data: { metadata } } : { payment_intent_data: { metadata } }),
-      // Sales tax where it is owed (Stripe Tax must be on), from the address the
-      // person gives; and the terms accepted before paying (the terms URL is set
-      // in Stripe's public details). Both are required in the dashboard: see supabase/README.md.
-      automatic_tax: { enabled: true },
-      customer_update: { address: "auto", name: "auto" },
+      // Managed Payments: Stripe is the merchant of record, and works out, collects
+      // and pays the sales tax and VAT itself, so automatic_tax and customer_update
+      // must not be sent (Stripe refuses them). Needs API version 2025-03-31.basil
+      // or later; stripe@18.5.0 doesn't type the field yet. The terms are accepted
+      // before paying (the terms URL is set in Stripe's public details, or every
+      // checkout fails): see supabase/README.md.
+      ...({ managed_payments: { enabled: true } } as Record<string, unknown>),
       billing_address_collection: "auto",
       consent_collection: { terms_of_service: "required" },
       // A page left open is no use to anyone after half an hour (Stripe's minimum).

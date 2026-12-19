@@ -16,7 +16,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 
 import { morse } from "../lib/bridge";
 import {
-  buildWebOverlayDoc, countdownMs, isPanel, isWebOverlay, outcomeKey, settleRun, startRun, stepCountdown, timerMode, timerText, toggleRun, validParts,
+  buildWebOverlayDoc, countdownMs, isPanel, isWebOverlay, nextTickIn, outcomeKey, settleRun, startRun, stepCountdown, timerMode, timerText, toggleRun, validParts,
   type Outcome, type Part, type PartElement, type TimerRun,
 } from "./model";
 
@@ -232,10 +232,13 @@ function TimerView({ el: given, partId }: { el: PartElement; partId: string }) {
   const ticking = mode === "clock" || run.since !== null;
   useEffect(() => {
     if (!ticking) return;
-    // A few ticks a second, so the seconds turn over on time.
-    const t = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(t);
-  }, [ticking]);
+    // Once a second, just after the seconds turn over (a timer stays on screen
+    // all day: waking more often only draws the same time again).
+    const wait = nextTickIn(el, run, now);
+    if (!Number.isFinite(wait)) return;
+    const t = setTimeout(() => setNow(Date.now()), wait + 1);
+    return () => clearTimeout(t);
+  }, [ticking, el, run, now]);
   useEffect(() => { setRun((r) => settleRun(r, el, now)); }, [now, el]);
 
   // A new length starts the countdown over, and is kept (the shell saves it

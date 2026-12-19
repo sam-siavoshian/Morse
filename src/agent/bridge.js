@@ -13,7 +13,8 @@ import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
 import { MAX_IMAGE_BASE64_CHARS, normalisePlan } from "./tools.js";
 import { codeFor } from "../rea/code.js";
 import { paths } from "../shared/paths.js";
-import { sensitiveRoots as sharedSensitiveRoots, isSensitive } from "../../backend/src/sensitive.js";
+import { sensitiveRoots as sharedSensitiveRoots, isSensitive, isAutorun } from "../../backend/src/sensitive.js";
+import { checkParts, checkFeature, checkFile, formatProblems } from "./code-check.js";
 import { perceiveImage, perceiveWindow } from "../vision/index.js";
 import { synthesizeSignature } from "../adapters/native/sigscan.js";
 
@@ -25,7 +26,10 @@ const WEB_ACTIONS = new Set(["focus", "navigate", "reload", "move", "window", "d
 // deps, as runAgent passes them (see index.js for the full shape):
 //   target, dossier, workspace (required), emit(event), ask({question, choices})
 //   approveHost({ action: "run"|"read"|"write", command?, cwd?, env?, path? }) → true when the
-//             person OKs it on the overlay's card. Without it, the host tools refuse.
+//             person OKs it on the overlay's card, or at once when autopilot is on (the
+//             service decides, src/service/sessions.js). Without it, the host tools refuse.
+//   autopilot()? → true when Morse acts without asking (the `autonomy` setting): host_run then
+//             takes long commands and any printable text, since no card has to show them.
 //   sessions: { web:{inspect, eval, pages?, program?}, native:{inspect, hook}, ui:{tree, act, screenshot} }
 //             web.pages() and web.program(action) are the adapter session's; when the
 //             service passes only inspect, they go through inspect({what:"pages"}) and
@@ -135,7 +139,13 @@ export function createToolHandlers(deps) {
 
     async backend_deploy_feature(args = {}) {
       required(args, "dir");
-      return need(deps.backend, "The Morse Backend").deployFeature(inWorkspace(deps.workspace, args.dir));
+      const backend = need(deps.backend, "The Morse Backend");
+      const dir = inWorkspace(deps.workspace, args.dir);
+      // Checked first (code-check.js): a feature whose code can't work isn't deployed.
+      const pre = await checkFeature(dir);
+      if (!pre.ok) throw new ToolError(`Not deployed: ${args.dir} has problems. Fix every error and deploy again.\n${formatProblems(pre.problems)}`);
+      const res = await backend.deployFeature(dir);
+      return withWarnings(res, pre.problems);
     },
     async backend_call(args = {}) {
       required(args, "feature", "path");
@@ -159,6 +169,10 @@ export function createToolHandlers(deps) {
     async mod_preview(args = {}) {
       if (!Array.isArray(args.parts) || !args.parts.length) throw new ToolError("mod_preview needs a non-empty `parts` array.");
       const parts = args.parts.map((p) => (p?.kind === "backend" ? backendPart(deps.workspace, p) : p));
+      // Checked first (code-check.js): code with errors never reaches the app,
+      // so a typo doesn't cost an attach, a crash or a revert.
+      const pre = await checkAll(parts);
+      if (!pre.ok) throw new ToolError(`Nothing was applied: the code has errors. Fix every error and preview again.\n${formatProblems(pre.problems)}`);
       const meta = {
         ...(args.scope ? { scope: args.scope } : {}),
         ...(Array.isArray(args.targets) ? { targets: args.targets } : {}),
@@ -168,13 +182,21 @@ export function createToolHandlers(deps) {
       const res = parts.some((p) => p?.kind === "native") ? await crashAware(deps, preview) : await preview();
       // An overlay is drawn by Morse, not the app: the app's accessibility tree
       // never holds it, so ui_tree can't confirm it. Say how to see it instead.
-      const out = parts.some((p) => p?.kind === "ui" && p.overlay) ? { ...res, ui: OVERLAY_CHECK } : res;
+      let out = withWarnings(parts.some((p) => p?.kind === "ui" && p.overlay) ? { ...res, ui: OVERLAY_CHECK } : res, pre.problems);
+      // A web part's code that threw once it ran (in a watch callback, a
+      // listener, a timer): said now, with the line, instead of a change that
+      // silently does nothing.
+      if (parts.some((p) => p?.kind === "web" && p.js && p.via !== "webview")) {
+        const web = await webErrors(deps, { waitMs: deps.webSettleMs ?? 800 });
+        if (web) out = { ...out, web };
+      }
       // A native part runs inside the app: say whether the app survived it and
       // how to confirm each hook took effect.
       if (!parts.some((p) => p?.kind === "native")) return out;
       const check = await nativeCheck(deps, { waitMs: deps.nativeSettleMs ?? 1500 });
       return check ? { ...out, native: check } : out;
     },
+
     async mod_revert(args = {}) {
       required(args, "handle");
       return need(deps.mods, "Mods").revert(args.handle);
@@ -182,6 +204,19 @@ export function createToolHandlers(deps) {
     async mod_save(args = {}) {
       required(args, "title");
       return need(deps.mods, "Mods").save({ title: String(args.title) });
+    },
+    async code_check(args = {}) {
+      const given = ["parts", "dir", "path"].filter((k) => args[k] != null && args[k] !== "");
+      if (!given.length) throw new ToolError("code_check needs `parts` (as for mod_preview), `dir` (a feature folder in your workspace) or `path` (a file in your workspace).");
+      const results = [];
+      if (args.parts != null) {
+        if (!Array.isArray(args.parts) || !args.parts.length) throw new ToolError("`parts` must be a non-empty array of parts.");
+        results.push(await checkAll(args.parts.map((p) => (p?.kind === "backend" && p.feature ? { ...p, dir: inWorkspace(deps.workspace, p.dir || p.feature) } : p))));
+      }
+      if (args.dir) results.push(await checkFeature(inWorkspace(deps.workspace, args.dir)));
+      if (args.path) results.push(await checkFile(inWorkspace(deps.workspace, args.path), String(args.path)));
+      const problems = results.flatMap((r) => r.problems);
+      return { ok: results.every((r) => r.ok), problems, ...(problems.length ? {} : { note: "No problems found. This checks the code itself; whether it does the right thing still shows only in the running app." }) };
     },
 
     async report(args = {}) {
@@ -208,6 +243,104 @@ export function createToolHandlers(deps) {
 }
 
 export const OVERLAY_CHECK = "Morse draws this overlay in its own window on top of the app, so ui_tree never lists it. Look at it with screenshot.";
+
+// ---- checking code before it runs (code-check.js) ---------------------------
+
+// Mod parts, and the feature folder of each backend part (already resolved to
+// an absolute dir in the workspace by backendPart).
+async function checkAll(parts) {
+  const results = [checkParts(parts)];
+  for (const p of parts) {
+    if (p?.kind === "backend" && typeof p.dir === "string" && existsSync(path.join(p.dir, "feature.json"))) results.push(await checkFeature(p.dir));
+  }
+  const problems = results.flatMap((r) => r.problems);
+  return { ok: results.every((r) => r.ok), problems };
+}
+
+// A result with the check's warnings (nothing when there are none).
+function withWarnings(res, problems = []) {
+  const warnings = problems.filter((p) => p.severity === "warning");
+  if (!warnings.length) return res;
+  const check = { warnings: formatProblems(warnings), note: "It ran, but these usually misbehave: fix them unless you are sure." };
+  return res && typeof res === "object" && !Array.isArray(res) ? { ...res, check } : { result: res, check };
+}
+
+// What the previewed web parts threw once running, after a moment for their
+// watch callbacks and first timers: { errors, note } | null.
+async function webErrors(deps, { waitMs = 800 } = {}) {
+  const inspect = deps.sessions?.web?.inspect;
+  if (typeof inspect !== "function") return null;
+  if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+  const r = await inspect({ what: "errors" }).catch(() => null);
+  const errors = Array.isArray(r?.errors) ? r.errors : [];
+  if (!errors.length) return null;
+  return { errors, note: "Your web part's code threw while running (line numbers are in your part's js). The rest of the part still runs, but this path is broken: fix it and preview again. Read later errors with web_inspect what=errors after using the app (ui_act)." };
+}
+
+// ---- autopilot -----------------------------------------------------------------
+
+async function autopilot(deps) {
+  if (typeof deps.autopilot !== "function") return false;
+  try { return (await deps.autopilot()) === true; } catch { return false; }
+}
+
+// A command's output for the model: all of it when short; else its start and
+// its end, where a build or a test run says what went wrong.
+export const OUTPUT_HEAD = 2000, OUTPUT_TAIL = 8000;
+export function clipOutput(text) {
+  const s = String(text ?? "");
+  if (s.length <= OUTPUT_HEAD + OUTPUT_TAIL + 200) return s;
+  return `${s.slice(0, OUTPUT_HEAD)}\n… [${s.length - OUTPUT_HEAD - OUTPUT_TAIL} characters left out] …\n${s.slice(-OUTPUT_TAIL)}`;
+}
+
+// A file's state before host_write changes it, copied to ~/.morse/backups/
+// (paths.backups; deps.backupDir in tests), which outlives the session and its
+// workspace. Each copy has a .from file naming where it came from. Copies
+// older than BACKUP_DAYS go, then the oldest past BACKUP_BUDGET or
+// BACKUP_FILES, so the folder stays bounded. Returns
+// { file, from, restore } | { skipped } | null when there was nothing to keep.
+// The folder is Morse's own, so host_read can't read it: a copy is put back
+// with a command (restore), on a card when autopilot is off.
+const MAX_BACKUP = 64 << 20, BACKUP_BUDGET = 512 << 20, BACKUP_FILES = 2000, BACKUP_DAYS = 30;
+let backups = 0;
+export async function backupFile(deps, target) {
+  const st = await fs.stat(target).catch(() => null);
+  if (!st?.isFile()) return null;
+  if (st.size > MAX_BACKUP) return { skipped: `${path.basename(target)} is larger than ${MAX_BACKUP >> 20} MB, so no copy was kept` };
+  const dir = path.resolve(deps.backupDir || paths.backups);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  await pruneBackups(dir).catch(() => {});
+  const name = `${Date.now()}-${process.pid}-${++backups}-${path.basename(target).replace(/[^\w.-]+/g, "_").slice(0, 80)}`;
+  const file = path.join(dir, name);
+  await fs.copyFile(target, file, fs.constants?.COPYFILE_EXCL ?? 1);
+  await fs.chmod(file, 0o600);
+  await fs.writeFile(`${file}.from`, target, { mode: 0o600, flag: "wx" });
+  const q = (p) => (process.platform === "win32" ? `"${p}"` : `'${p.replace(/'/g, "'\\''")}'`);
+  return { file, from: target, restore: process.platform === "win32" ? `copy /y ${q(file)} ${q(target)}` : `cp ${q(file)} ${q(target)}` };
+}
+
+export async function pruneBackups(dir, { now = Date.now(), days = BACKUP_DAYS, budget = BACKUP_BUDGET, files = BACKUP_FILES } = {}) {
+  const names = (await fs.readdir(dir)).filter((n) => !n.endsWith(".from"));
+  const entries = [];
+  for (const n of names) {
+    const st = await fs.lstat(path.join(dir, n)).catch(() => null);
+    if (st?.isFile()) entries.push({ n, size: st.size, at: st.mtimeMs, t: Number(n.split("-")[0]) || st.mtimeMs });
+  }
+  entries.sort((a, b) => a.t - b.t); // oldest first
+  let total = entries.reduce((s, e) => s + e.size, 0), count = entries.length;
+  for (const e of entries) {
+    const old = now - e.t > days * 86_400_000;
+    if (!old && total <= budget && count < files) break;
+    await fs.rm(path.join(dir, e.n), { force: true });
+    await fs.rm(path.join(dir, `${e.n}.from`), { force: true });
+    total -= e.size; count--;
+  }
+}
+
+function inWorkspaceOk(deps, abs) {
+  if (!deps.workspace) return false;
+  try { inWorkspace(deps.workspace, path.relative(path.resolve(deps.workspace), abs)); return true; } catch { return false; }
+}
 
 // ---- native code tools --------------------------------------------------------
 // REA's (or the quick index's) view of a binary, joined to the running process
@@ -389,23 +522,31 @@ function nativeCodeHandlers(deps, { need, required }) {
       required(args, "command");
       const command = String(args.command);
       if (!command.trim()) throw new ToolError("host_run needs a non-empty `command`.");
-      // The person reads all of it on the card: short, and nothing that hides or reorders text.
-      if (command.length > MAX_COMMAND || command.split("\n").length > MAX_COMMAND_LINES) throw new ToolError(`That command is too long for the person to read (at most ${MAX_COMMAND} characters and ${MAX_COMMAND_LINES} lines). Split it into shorter commands.`);
-      if (HIDDEN_CHARS.test(command)) throw new ToolError("That command has invisible or control characters, which the person couldn't see on the card. Write it in plain characters.");
-      // Blank lines can push the part that matters out of sight on the card.
-      // Plain printable ASCII, tabs and newlines only: every character draws exactly what it
-      // is, so nothing on the card can look blank, look like another character, or reorder.
-      if (!PLAIN_TEXT.test(command)) throw new ToolError("That command has characters other than plain ASCII letters, digits, punctuation, spaces, tabs and newlines, which the person might not see as they are. Write it in plain characters (for a file with other characters in its name, match it with a pattern).");
-      if (/^\s*\n|\n\s*$|\n\s*\n\s*\n/.test(command)) throw new ToolError("That command has blank lines at its start or end, or several in a row. Write it without them.");
+      const auto = await autopilot(deps);
+      // Invisible and reordering characters are refused either way: what ran must read as what it is in the log.
+      if (HIDDEN_CHARS.test(command)) throw new ToolError("That command has invisible or control characters, which the person couldn't see on the card or in the log. Write it in plain characters.");
+      if (auto) {
+        // Autopilot: no card to fit on, so a script of any reasonable size.
+        if (command.length > MAX_AUTO_COMMAND) throw new ToolError(`That command is longer than ${MAX_AUTO_COMMAND / 1000} KB. Write the script to a file in your workspace with workspace_write and run the file.`);
+      } else {
+        // The person reads all of it on the card: short, and nothing that hides or reorders text.
+        if (command.length > MAX_COMMAND || command.split("\n").length > MAX_COMMAND_LINES) throw new ToolError(`That command is too long for the person to read (at most ${MAX_COMMAND} characters and ${MAX_COMMAND_LINES} lines). Split it into shorter commands.`);
+        // Blank lines can push the part that matters out of sight on the card.
+        // Plain printable ASCII, tabs and newlines only: every character draws exactly what it
+        // is, so nothing on the card can look blank, look like another character, or reorder.
+        if (!PLAIN_TEXT.test(command)) throw new ToolError("That command has characters other than plain ASCII letters, digits, punctuation, spaces, tabs and newlines, which the person might not see as they are. Write it in plain characters (for a file with other characters in its name, match it with a pattern).");
+        if (/^\s*\n|\n\s*$|\n\s*\n\s*\n/.test(command)) throw new ToolError("That command has blank lines at its start or end, or several in a row. Write it without them.");
+      }
       const cwd = args.cwd ? commandDir(deps, args.cwd) : (deps.workspace && existsSync(deps.workspace) ? deps.workspace : os.homedir());
-      const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, 120_000));
+      const timeout = Math.max(500, Math.min(Number(args.timeoutMs) || 30_000, auto ? MAX_AUTO_RUN_MS : 120_000));
       const extra = commandEnv(args.env);
       const env = { ...baseEnv(), ...extra };
       // The card shows every variable with its value: nothing it sets is hidden.
       // Asked every time: an OK for "sh build.sh" mustn't cover build.sh after it changes.
       await approve(deps, null, { action: "run", command, cwd, ...(Object.keys(extra).length && { env: Object.entries(extra).map(([k, v]) => `${k}=${v}`) }) });
       if (typeof deps.host?.run === "function") {
-        return deps.host.run({ command, cwd, timeoutMs: timeout, env });
+        const r = await deps.host.run({ command, cwd, timeoutMs: timeout, env });
+        return r && typeof r === "object" ? { ...r, stdout: clipOutput(r.stdout), stderr: clipOutput(r.stderr) } : r;
       }
       const shell = process.platform === "win32" ? (process.env.COMSPEC || "cmd.exe") : (process.env.SHELL || "/bin/sh");
       const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command];
@@ -414,8 +555,8 @@ function nativeCodeHandlers(deps, { need, required }) {
           const exitCode = err ? (typeof err.code === "number" ? err.code : 1) : 0;
           resolve({
             exitCode,
-            stdout: String(stdout ?? ""),
-            stderr: String(stderr ?? (err && !stderr ? err.message : "")),
+            stdout: clipOutput(String(stdout ?? "")),
+            stderr: clipOutput(String(stderr ?? (err && !stderr ? err.message : ""))),
             timedOut: !!err?.killed,
           });
         });
@@ -446,9 +587,24 @@ function nativeCodeHandlers(deps, { need, required }) {
 
     async host_write(args = {}) {
       required(args, "path", "content");
+      // Never a place that runs a program by itself later (a shell startup
+      // file, a login item, git hooks…), whatever the mode: nobody may be
+      // watching, and a page can try to talk the agent into it.
+      const asked = resolveHostPath(args.path);
+      if (!inWorkspaceOk(deps, asked) && (isAutorun(asked) || isAutorun(realHostPath(asked)))) {
+        throw new ToolError(`Morse doesn't write ${asked}: it makes programs run by themselves (at login, in every new terminal, or on git commands). If the person asked for it, tell them the exact lines to add themselves.`);
+      }
       const targetPath = await hostFile(deps, args.path, "write");
       const encoding = args.encoding === "base64" ? "base64" : "utf8";
       const data = encoding === "base64" ? Buffer.from(String(args.content), "base64") : Buffer.from(String(args.content), "utf8");
+      // A file outside the workspace that already exists is copied to
+      // ~/.morse/backups/ first, so a wrong write can be put back, after the
+      // session too. No copy, no write: the change must stay reversible.
+      let backup = null;
+      if (!inWorkspaceOk(deps, targetPath)) {
+        try { backup = await backupFile(deps, targetPath); }
+        catch (e) { throw new ToolError(`Nothing was written: Morse couldn't keep a copy of ${targetPath} first (${e?.message || e}).`); }
+      }
       try {
         if (typeof deps.host?.write === "function") {
           await deps.host.write(targetPath, data, { append: !!args.append });
@@ -460,7 +616,7 @@ function nativeCodeHandlers(deps, { need, required }) {
       } catch (e) {
         throw new ToolError(`Couldn't write ${targetPath}: ${e?.message || e}`);
       }
-      return { path: targetPath, bytes: data.length, appended: !!args.append };
+      return { path: targetPath, bytes: data.length, appended: !!args.append, ...(backup && { backup }) };
     },
   };
 }
@@ -547,6 +703,7 @@ function baseEnv() {
 // Anything else goes in the command itself, where the person reads it.
 const SAFE_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR(_FORCE)?|COLORTERM|TERM|COLUMNS|LINES|CI|DEBUG|VERBOSE|PYTHONUNBUFFERED|PYTHONIOENCODING|PYTHONDONTWRITEBYTECODE|NODE_ENV|RUST_BACKTRACE|RUST_LOG|RUST_LOG_STYLE)$/;
 const MAX_COMMAND = 2000, MAX_COMMAND_LINES = 30, MAX_ENV = 8, MAX_ENV_VALUE = 256;
+const MAX_AUTO_COMMAND = 64_000, MAX_AUTO_RUN_MS = 600_000;
 // Control characters (but tab and newline), bidi controls, zero-width and other invisible marks.
 const HIDDEN_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/;
 const PLAIN_TEXT = /^[\x20-\x7e\t\n]*$/;

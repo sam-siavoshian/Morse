@@ -45,9 +45,15 @@ functions/_shared/plans.js             a copy of src/billing/plans.js (a test ke
    cancel and switch plans. Set "Proration behavior" to prorate and charge
    at once ("Always invoice"), so a plan change is paid when it is made and
    the new plan's credits for the rest of the month come with it.
-3. Turn on Stripe Tax (Tax, Get started: add your business address and where
-   you're registered to collect). Checkout asks for tax with
-   `automatic_tax`, so **without Stripe Tax on, every checkout fails**.
+3. Keep **Managed Payments** on (Settings, Managed Payments). Stripe is then
+   the merchant of record: it works out, collects and pays sales tax and VAT
+   in every country it sells to, and answers payment questions through Link.
+   Checkout asks for it with `managed_payments`, so **with it off, every
+   checkout fails**. Each product needs a tax code Managed Payments accepts
+   (`txcd_10000000`, "electronically supplied services", or a SaaS code).
+   People may pay in their own currency (Adaptive Pricing); Stripe still
+   reports every session, invoice and refund in USD, which is what the
+   webhook checks.
 4. Settings, Public details: set "Terms of service" to the URL of
    `docs/legal/terms.md` as published (e.g. https://trymorse.xyz/terms).
    Checkout asks people to accept it (`consent_collection`), so **without that
@@ -77,7 +83,9 @@ supabase functions deploy stripe-webhook --no-verify-jwt
 ## 4. Point Stripe at the webhook
 
 In Stripe, Developers, Webhooks, add an endpoint:
-`https://<your-project-ref>.supabase.co/functions/v1/stripe-webhook`, sending
+`https://<your-project-ref>.supabase.co/functions/v1/stripe-webhook`, on API
+version `2025-08-27.basil` (the one `stripe@18.5.0` in the functions uses),
+sending
 
 - `checkout.session.completed`, `checkout.session.async_payment_succeeded`
 - `invoice.paid`
@@ -169,7 +177,7 @@ money moves. Needs Docker Desktop running, the Supabase CLI and the Stripe CLI.
    ```
 
    Each prints an `id` (`price_...`). Give each of the four products a tax
-   code, or Stripe Tax can't price them (`txcd_10000000` is "electronically
+   code Managed Payments accepts (`txcd_10000000` is "electronically
    supplied services"; check it fits before going live):
 
    ```sh
@@ -177,12 +185,8 @@ money moves. Needs Docker Desktop running, the Supabase CLI and the Stripe CLI.
    ```
 
    Then, in the test-mode dashboard, before the first checkout:
-   - **Settings, Managed Payments: off.** New Stripe accounts have it on, and
-     it doesn't work with the API version the functions pin
-     (`2025-02-24.acacia`): every checkout fails with a 500.
-   - **Settings, Tax:** add the head office address and turn Stripe Tax on.
-     Without it: "You must have a valid head office address to enable
-     automatic tax calculation".
+   - **Settings, Managed Payments: on.** Checkout asks for it; with it off,
+     every checkout fails with a 500.
    - **Settings, Public details:** the terms of service URL. Without it
      checkout refuses `consent_collection`.
    - **Settings, Billing, Customer portal:** on, with plan switching between

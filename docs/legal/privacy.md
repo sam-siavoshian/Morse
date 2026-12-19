@@ -1,8 +1,6 @@
-> Draft for the owner to review with a lawyer. Not yet in effect.
-
 # Morse privacy policy
 
-Effective date: [EFFECTIVE DATE]
+Effective date: 18 December 2026
 
 This policy says what information Morse collects, what stays on your computer, where information goes, and the choices you have. It covers the Morse desktop app, the Morse website, your Morse account, and the online services Morse runs for them ("the service"). The [terms of service](terms.md) use the same words.
 
@@ -16,12 +14,9 @@ This policy says what information Morse collects, what stays on your computer, w
 
 ## 1. Who Morse is
 
-[COMPANY LEGAL NAME] ("Morse") is responsible for your information. For the EU and UK GDPR, Morse is the controller.
+Morse is responsible for your information. For the EU and UK GDPR, Morse is the controller.
 
-Address: [COMPANY POSTAL ADDRESS]
-Email: [CONTACT EMAIL]
-
-[EU/UK REPRESENTATIVE: name and address, if the company has no office in the EU or UK and one is required. Remove this line if not needed.]
+Email: support@trymorse.xyz
 
 ## 2. What Morse collects
 
@@ -30,7 +25,7 @@ Email: [CONTACT EMAIL]
 - Your email address, and the one-time sign-in codes sent to it.
 - Account details such as when you signed up and last signed in, and whether your account is suspended.
 
-Accounts and sign-in run on Supabase. The app keeps your signed-in session in `~/.morse/account.json` on your computer, readable only by your user account.
+Accounts and sign-in run on Morse's own servers at Amazon Web Services. The app keeps your signed-in session in `~/.morse/account.json` on your computer, readable only by your user account.
 
 ### Payments
 
@@ -131,13 +126,11 @@ These companies process information for Morse, only to provide the service:
 
 | Company | What they do | What they receive |
 |---|---|---|
-| Supabase | Accounts and sign-in | Account |
 | Stripe | Payments | Payments, and your full card details |
 | OpenAI | Morse's models | Request content (section 4), and a one-way code made from your account ID, which OpenAI uses to spot abuse |
-| Amazon Web Services | Morse's server, which runs Morse's models for you | Request content on its way to OpenAI, your account ID, usage and credits |
+| Amazon Web Services | Morse's servers: accounts and sign-in, credits, the server that runs Morse's models, and email (sign-in codes and support email) | Account, request content on its way to OpenAI, usage and credits, support emails |
 | PostHog | Usage analytics and crash reports | Analytics and crash reports |
-| [WEBSITE HOST, for example Vercel] | The website | Website logs |
-| [EMAIL PROVIDER] | Sign-in codes and support email | Email address, support emails |
+| Vercel | The website | Website logs |
 
 Morse may also share information:
 
@@ -147,7 +140,7 @@ Morse may also share information:
 
 ## 7. Where information is stored
 
-Morse's online services and its processors store information in [DATA LOCATION: for example "the United States" or "the EU"]. Processors may handle it in other countries too.
+Morse's online services and its processors store information in the United States. Processors may handle it in other countries too.
 
 When information from the EU, the UK or Switzerland goes to a country without an adequacy decision, Morse uses the European Commission's standard contractual clauses (with the UK addendum), or another transfer method the law allows. You can ask Morse for a copy.
 
@@ -188,7 +181,7 @@ Wherever you live, you can:
 - **turn off** usage analytics and crash reports in Settings;
 - **stop** marketing email.
 
-To use these rights, email [CONTACT EMAIL] from your account's email address. Morse may need to confirm it's you. Morse answers within one month, or sooner where the law requires. It's free.
+To use these rights, email support@trymorse.xyz from your account's email address. Morse may need to confirm it's you. Morse answers within one month, or sooner where the law requires. It's free.
 
 To delete what's on your computer, remove Morse and the `~/.morse/` folder. Morse can't reach it.
 
@@ -215,7 +208,7 @@ Other US states give similar rights. Morse offers them to everyone in the US.
 
 ## 11. Children
 
-Morse isn't made for children. It isn't for anyone under 13, or under 16 in the EEA, and Morse doesn't knowingly collect information from them. The terms also require account holders to be adults. If you think a child has given Morse information, email [CONTACT EMAIL] and Morse will delete it.
+Morse isn't made for children. It isn't for anyone under 13, or under 16 in the EEA, and Morse doesn't knowingly collect information from them. The terms also require account holders to be adults. If you think a child has given Morse information, email support@trymorse.xyz and Morse will delete it.
 
 ## 12. Security
 
@@ -233,6 +226,5 @@ Morse may change this policy. For a change that matters, Morse will tell you at 
 
 ## 14. Contact
 
-[COMPANY LEGAL NAME]
-[COMPANY POSTAL ADDRESS]
-Email: [CONTACT EMAIL]
+Morse
+Email: support@trymorse.xyz
