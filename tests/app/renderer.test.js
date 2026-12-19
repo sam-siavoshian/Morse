@@ -155,6 +155,97 @@ test("the placeholder's ideas: the app's own first, typed, held, deleted, round 
   assert.deepEqual(placeholderAt(first, ideas, TIMING.first + TIMING.swap + 1, { reduced: true }), { text: "Cde", idea: "Cde" }, "reduced motion: whole ideas, no typing");
 });
 
+test("the placeholder wakes only when its words change, and never misses a change", async () => {
+  const { placeholderAt, nextChangeIn, TIMING } = await import(pathToFileURL(path.join(SRC, "overlay", "ideas.ts")).href);
+  const first = "Add a feature to Ghostty", ideas = ["Ab", "Cde", "Fghij klm"];
+  const round = ideas.reduce((sum, i) => sum + TIMING.gap + i.length * (TIMING.type + TIMING.erase) + TIMING.hold, 0);
+  for (const reduced of [false, true]) {
+    const end = TIMING.first + first.length * TIMING.erase + 2 * round + 500;
+    // Every ms where the words change, found by looking at each ms.
+    const changes = [];
+    for (let t = 1; t < end; t++) if (placeholderAt(first, ideas, t, { reduced }).text !== placeholderAt(first, ideas, t - 1, { reduced }).text) changes.push(t);
+    // Where a composer that sleeps nextChangeIn ms at a time wakes.
+    const wakes = new Set();
+    for (let t = 0; t < end;) {
+      const wait = nextChangeIn(first, ideas, t, { reduced });
+      assert.ok(Number.isInteger(wait) && wait >= 1, `wait ${wait} at ${t}`);
+      t += wait;
+      wakes.add(t);
+    }
+    for (const c of changes) assert.ok(wakes.has(c), `${reduced ? "reduced: " : ""}the change at ${c} ms is seen when it happens`);
+    // A wake for each change, and few others (one per phase at most): not 25 a second.
+    assert.ok(wakes.size <= changes.length + 4 * ideas.length * 3 + 8, `${wakes.size} wakes for ${changes.length} changes`);
+  }
+  const held = TIMING.first + first.length * TIMING.erase + TIMING.gap + 2 * TIMING.type + 10;
+  assert.equal(placeholderAt(first, ideas, held).text, "Ab");
+  assert.equal(nextChangeIn(first, ideas, held), TIMING.hold - 10, "an idea held whole: one wake when it starts going");
+  assert.equal(nextChangeIn(first, [], 5), Infinity, "no ideas: the words never change");
+});
+
+test("a timer part wakes as its seconds turn over, not four times a second", async () => {
+  const { nextTickIn, startRun, timerText, toggleRun } = await import(pathToFileURL(path.join(SRC, "parts", "model.ts")).href);
+  const sw = { type: "timer", key: "s" }, tea = { type: "timer", key: "t", mode: "countdown", seconds: 10, autostart: true }, clock = { type: "timer", key: "c", mode: "clock" };
+  assert.equal(nextTickIn(sw, startRun(sw, 0), 5_000), Infinity, "a stopwatch not started doesn't tick");
+  const running = toggleRun(startRun(sw, 0), sw, 1_000);
+  assert.equal(nextTickIn(sw, running, 3_300), 700);
+  assert.equal(nextTickIn(tea, startRun(tea, 0), 2_300), 700);
+  assert.equal(nextTickIn(tea, startRun(tea, 0), 9_000), 1_000);
+  assert.equal(nextTickIn(tea, startRun(tea, 0), 10_000), Infinity, "over: the countdown stops by itself");
+  assert.equal(nextTickIn(clock, startRun(clock, 0), 1_700_000_000_250), 750);
+  // The text changes exactly at the wake, never between wakes.
+  for (const [el, run] of [[sw, running], [tea, startRun(tea, 0)], [clock, startRun(clock, 0)]]) {
+    const base = el === clock ? 1_700_000_000_000 : 0;
+    for (let now = base + 1_000; now < base + 12_000; now += 137) {
+      const wait = nextTickIn(el, run, now);
+      if (!Number.isFinite(wait)) continue;
+      assert.equal(timerText(el, run, now + wait - 1), timerText(el, run, now), `${el.key} steady until ${now + wait}`);
+      assert.notEqual(timerText(el, run, now + wait), timerText(el, run, now), `${el.key} changes at ${now + wait}`);
+    }
+  }
+});
+
+test("the overlay's model: a bar drawn at the shortcut, its session after; a request sent before then waits for it", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: null, pending: true, settings: { effectiveHotkey: "Alt+Space" } });
+  assert.equal(s.screen, "bar");
+  assert.equal(s.pending, true);
+  assert.equal(s.offline, false, "pending isn't offline: the box takes typing at once");
+  const waiting = reduce(s, { type: "submit", text: "Add lyrics", now: 5 });
+  assert.equal(waiting.screen, "working");
+  assert.equal(waiting.held, "Add lyrics", "held until the session is there");
+  const ready = reduce(waiting, { type: "session", target: { name: "Spotify", icon: "data:image/png;base64,x", pid: 4242 }, capabilities: { web: { ok: true } }, settings: { model: "a" }, sessionId: "s1" });
+  assert.equal(ready.pending, false);
+  assert.equal(ready.offline, false);
+  assert.equal(ready.screen, "working", "the session doesn't take the screen away");
+  assert.equal(ready.held, "Add lyrics", "still held: the overlay sends it now");
+  assert.equal(ready.target.icon, "data:image/png;base64,x");
+  assert.deepEqual(ready.settings, { effectiveHotkey: "Alt+Space", model: "a" });
+  assert.equal(reduce(ready, { type: "sent" }).held, null);
+  assert.equal(reduce(s, { type: "session", sessionId: null }).offline, true, "the session couldn't open: offline");
+  assert.equal(reduce(ready, { type: "session", sessionId: "s2", target: { name: "Slack" } }), ready, "a second session for the same bar is ignored");
+  assert.equal(reduce(reduce(s, { type: "hide" }), { type: "session", sessionId: "s1" }).screen, "closed", "closed before it came: not drawn");
+  assert.equal(reduce(reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1" }), { type: "submit", text: "x" }).held, null, "with a session, nothing is held");
+  assert.equal(reduce(initial, { type: "open", target: {}, sessionId: null, pick: true, pending: true }).pending, false, "the app list is never pending");
+});
+
+test("the overlay's model: events that came within one frame are drawn together, and nothing new draws nothing", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  let s = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s1" });
+  s = reduce(s, { type: "submit", text: "x", now: 0 });
+  const events = [
+    { event: { type: "plan", steps: [{ title: "Look", state: "now" }] }, now: 1 },
+    { event: { type: "tool", label: "Reading" }, now: 2 },
+    { event: { type: "progress", line: "Writing" }, now: 3 },
+  ];
+  const together = reduce(s, { type: "events", events });
+  const oneByOne = events.reduce((st, { event, now }) => reduce(st, { type: "event", event, now }), s);
+  assert.deepEqual(together, oneByOne);
+  assert.equal(together.line, "Writing");
+  assert.equal(reduce(together, { type: "event", event: { type: "progress", line: "Writing" }, now: 4 }), together, "the same line again: the same state, so nothing is drawn");
+  assert.equal(reduce(together, { type: "event", event: { type: "tool" }, now: 4 }), together, "an empty line keeps the last one");
+  assert.equal(reduce(together, { type: "events", events: [] }), together);
+});
+
 test("the parts model: a timer's time comes from the clock, pauses, stops at zero and reads plainly", async () => {
   const { formatDuration, ranFor, settleRun, startRun, timerMode, timerText, toggleRun, countdownMs } = await import(pathToFileURL(path.join(SRC, "parts", "model.ts")).href);
   assert.deepEqual([0, 999, 5_000, 65_000, 3_599_000, 3_723_000, -50].map(formatDuration), ["0:00", "0:00", "0:05", "1:05", "59:59", "1:02:03", "0:00"]);
@@ -559,6 +650,95 @@ test("overlay: when the open apps can't be listed, it says what to do instead", 
     await o.emit("morse:open", { target: {}, capabilities: {}, settings: {}, sessionId: null, pick: true });
     await o.p.getByText(/couldn't list your open apps/).waitFor();
     assert.equal(await o.p.getByRole("button", { name: /Back to/ }).count(), 0, "no app to go back to");
+  });
+});
+
+test("overlay: an open bar nobody touches writes nothing to the page but its placeholder's next letter", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { target: { name: "Ghostty" } });
+    await o.p.getByRole("textbox").waitFor();
+    await o.p.waitForTimeout(300);
+    const writes = await o.p.evaluate(async () => {
+      const seen = [];
+      const mo = new MutationObserver((rs) => {
+        for (const r of rs) seen.push(r.type === "attributes" ? `${r.attributeName}@${(r.target instanceof Element && r.target.getAttribute("data-slot")) || r.target.nodeName}` : `${r.type}@${r.target.nodeName}`);
+      });
+      mo.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+      await new Promise((r) => setTimeout(r, 2500));
+      mo.disconnect();
+      return seen;
+    });
+    assert.ok(writes.filter((w) => w === "placeholder@composer-prompt").length >= 10, `it types its ideas: ${writes.length} writes`);
+    // Each letter used to draw the composer again and restyle a hidden copy of the box: ~480 writes a second.
+    const other = writes.filter((w) => !/^(placeholder|style)@composer-prompt$/.test(w));
+    assert.deepEqual(other.slice(0, 10), [], `${other.length} other writes`);
+    assert.ok(writes.length < 2.5 * 40, `${writes.length} writes in 2.5 s`);
+  });
+});
+
+test("overlay: drawn at the shortcut before its session; Enter waits for the session, then sends once", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: { effectiveHotkey: "Ctrl+Shift+Space" }, sessionId: null, pending: true });
+    const prompt = o.p.getByRole("textbox", { name: "What do you want in Spotify?" });
+    await prompt.waitFor();
+    assert.ok(await prompt.evaluate((el) => el === document.activeElement), "the prompt has the focus at once");
+    assert.ok(!(await prompt.isDisabled()), "it takes typing at once");
+    assert.doesNotMatch(await o.text(), /Morse is starting/, "pending isn't offline");
+    await o.p.keyboard.type("Add synced lyrics");
+    await o.p.keyboard.press("Enter");
+    await o.p.getByRole("button", { name: "Stop" }).waitFor();
+    assert.equal(await o.last("morse:submit"), undefined, "not sent before there is a session to send it to");
+    await o.emit("morse:session", { target: { name: "Spotify", icon: undefined }, capabilities: {}, settings: {}, sessionId: "s1" });
+    await o.p.waitForFunction(() => window.__sent.some(([c]) => c === "morse:submit"));
+    assert.deepEqual(await o.last("morse:submit"), { text: "Add synced lyrics" });
+    await o.p.waitForTimeout(100);
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:submit").length, 1, "sent once");
+    assert.equal(await o.p.getByRole("button", { name: "Stop" }).count(), 1, "still working on it");
+
+    // Stop before the session: nothing was sent, so nothing is.
+    await o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: {}, sessionId: null, pending: true });
+    await prompt.waitFor();
+    await o.p.keyboard.type("Add a timer");
+    await o.p.keyboard.press("Enter");
+    await o.p.getByRole("button", { name: "Stop" }).click();
+    await o.p.getByText("Stopped. Nothing changed.").waitFor();
+    await o.emit("morse:session", { target: { name: "Spotify" }, capabilities: {}, settings: {}, sessionId: "s2" });
+    await o.p.waitForTimeout(150);
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:submit").length, 1, "the stopped request never goes");
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:cancel").length, 0, "nothing to cancel in the shell");
+
+    // The session couldn't open: the held request is dropped (the shell says why).
+    await o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: {}, sessionId: null, pending: true });
+    await prompt.waitFor();
+    await o.p.keyboard.type("Add a timer");
+    await o.p.keyboard.press("Enter");
+    await o.emit("morse:session", { sessionId: null });
+    await o.p.waitForTimeout(150);
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:submit").length, 1);
+  });
+});
+
+test("overlay: a pointer resting over the app is seen again when the panel grows under it, without moving", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    const mods = Array.from({ length: 6 }, (_, i) => ({ id: `m${i}`, title: `Feature ${i}`, active: true }));
+    await open(o);
+    await o.emit("morse:mods", { mods });
+    const dialog = o.p.getByRole("dialog");
+    await dialog.waitFor();
+    await o.p.waitForTimeout(400); // settled
+    const top = await dialog.evaluate((el) => el.getBoundingClientRect().top);
+    const y = Math.max(10, top - 80);
+    // The host forwards the pointer as an untrusted mousemove, once: it rests over the app above the panel.
+    await o.p.evaluate((y) => document.dispatchEvent(new MouseEvent("mousemove", { clientX: 380, clientY: y, bubbles: true })), y);
+    await o.p.waitForTimeout(100);
+    assert.notEqual((await o.last("morse:interactive"))?.on, true, "over the app: clicks go through");
+    // The features list makes the panel taller, under the still pointer.
+    await o.emit("morse:show-mods", { mods });
+    await o.p.waitForFunction(() => window.__sent.filter(([c]) => c === "morse:interactive").at(-1)?.[1]?.on === true, null, { timeout: 5000 });
+    assert.ok(await dialog.evaluate((el, y) => el.getBoundingClientRect().top < y, y), "the panel is under the pointer now");
+    // Back to the bar: it shrinks away from under the pointer, and clicks go through again.
+    await o.p.getByRole("button", { name: "Back" }).evaluate((b) => b.click());
+    await o.p.waitForFunction(() => window.__sent.filter(([c]) => c === "morse:interactive").at(-1)?.[1]?.on === false, null, { timeout: 5000 });
   });
 });
 

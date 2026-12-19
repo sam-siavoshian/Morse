@@ -157,6 +157,7 @@ pub fn dispatch(h: &'static Host, gen: u64, req: Request) {
         }
         "app.openExternal" => p.str_of("url").and_then(https_url).and_then(|u| platform::open_url(&h.app, &u)).map(|_| Value::Null),
         "app.pids" => Ok(json!(platform::pids(h))),
+        "app.frontmost" => Ok(platform::frontmost(&h.app).map(|f| f.json()).unwrap_or(Value::Null)),
         "app.quit" => {
             answer(Ok(Value::Null));
             shell::quit_requested(h);

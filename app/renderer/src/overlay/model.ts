@@ -133,6 +133,13 @@ export interface State {
   screen: Screen;
   /** The session could not be opened: Morse's service didn't answer. */
   offline: boolean;
+  /**
+   * The bar was drawn at the shortcut, before its session (morse:open with
+   * pending); morse:session brings it. A request sent before then is `held`,
+   * shown as working, and sent once the session is there.
+   */
+  pending: boolean;
+  held: string | null;
   target: Target;
   caps: Capabilities;
   settings: Settings;
@@ -161,17 +168,23 @@ export interface State {
 }
 
 export const initial: State = {
-  screen: "closed", offline: false, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
+  screen: "closed", offline: false, pending: false, held: null, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
   line: "", plan: [], startedAt: 0, question: null, permission: null, preview: null, error: null, mods: null, busy: null, notice: null,
 };
 
 export type AgentEvent = { type: string; [k: string]: any };
 
 export type Action =
-  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean }
+  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean; pending?: boolean }
+  /** The session for a bar drawn pending: what the service knows of the app, and the session (null: it couldn't open). */
+  | { type: "session"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null }
+  /** A held request went to the shell (or was dropped: no session). */
+  | { type: "sent" }
   | { type: "pick" }
   | { type: "signin" }
   | { type: "event"; event: AgentEvent; now?: number }
+  /** Several events that came within one frame, in order, each with the time it came. */
+  | { type: "events"; events: { event: AgentEvent; now: number }[] }
   | { type: "submit"; text: string; now?: number }
   | { type: "answered" }
   | { type: "change" }
@@ -227,13 +240,28 @@ export function reduce(s: State, a: Action): State {
       return {
         ...initial,
         screen: a.pick ? "pick" : "bar",
-        offline: !a.sessionId,
+        pending: !!a.pending && !a.pick,
+        offline: !a.sessionId && !(a.pending && !a.pick),
         target: a.target || {},
         caps: a.capabilities || {},
         settings: { ...s.settings, ...(a.settings || {}) },
       };
+    case "session":
+      // Only for the bar it was opened for: closed or opened again since, it's not this one's.
+      if (!s.pending) return s;
+      return {
+        ...s,
+        pending: false,
+        offline: !a.sessionId,
+        target: { ...s.target, ...(a.target || {}) },
+        caps: a.capabilities || {},
+        settings: { ...s.settings, ...(a.settings || {}) },
+      };
+    case "sent":
+      return { ...s, held: null };
     case "submit":
-      return { ...s, screen: "working", request: a.text, draft: "", line: "", plan: [], startedAt: a.now ?? Date.now(), error: null, question: null, permission: null, preview: null, notice: null };
+      // Before the session is there, the request waits in `held` (the overlay sends it once it is).
+      return { ...s, screen: "working", request: a.text, draft: "", line: "", plan: [], startedAt: a.now ?? Date.now(), error: null, question: null, permission: null, preview: null, notice: null, held: s.pending ? a.text : null };
     case "answered":
       return { ...s, screen: "working", question: null, permission: null };
     case "change":
@@ -262,6 +290,8 @@ export function reduce(s: State, a: Action): State {
       return { ...s, screen: "closed", busy: null };
     case "render":
       return { ...s, ...(a.data || {}), screen: a.state };
+    case "events":
+      return a.events.reduce((st, { event, now }) => reduce(st, { type: "event", event, now }), s);
     case "event": {
       const e = a.event;
       const now = a.now ?? Date.now();
@@ -269,8 +299,9 @@ export function reduce(s: State, a: Action): State {
         case "progress":
         case "tool": {
           const line = String(e.type === "tool" ? e.label || e.name || "" : e.line || "");
-          if (holds(s)) return { ...s, line: line || s.line };
-          return { ...working(s, now), line: line || s.line };
+          // The same state back when nothing on screen changes, so nothing is drawn again.
+          const at = holds(s) ? s : working(s, now);
+          return line && line !== at.line ? { ...at, line } : at;
         }
         case "plan": {
           const plan = planFrom(e.steps);
