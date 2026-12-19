@@ -319,6 +319,13 @@ after(async () => {
   s?.server?.close();
 });
 
+// Pages open in the shared Chromium. The first-open test times the page, so it
+// times only once there are none: pages loading beside it slowed its one first
+// open more than its later ones.
+let pagesOpen = 0;
+const whenAlone = [];
+const alone = () => (pagesOpen ? new Promise((resolve) => whenAlone.push(resolve)) : Promise.resolve());
+
 // The page's time, when a test installs Playwright's clock ({ clock: true }): a
 // wait the page would sit through passes at once, STEP ms at a time, so what the
 // page does on the way (a render, an effect that sets its next timer) still
@@ -332,46 +339,52 @@ const STEP = 250;
 // times the page as people get it ({ reducedMotion: false }).
 // { freshBrowser }: a Chromium of its own, started for this page alone.
 async function withPage(t, page, fn, { clock = false, reducedMotion = true, freshBrowser = false } = {}) {
-  const s = await chromiumAndServer();
-  if (s.skip) return t.skip(s.skip);
-  let browser = s.browser;
-  if (freshBrowser) {
-    try { browser = await s.chromium.launch(); } catch (e) { return t.skip(`Chromium won't start: ${e.message.split("\n")[0]}`); }
-  }
-  const context = await browser.newContext({
-    viewport: page === "overlay" ? { width: 760, height: 640 } : { width: 720, height: 600 },
-    ...(reducedMotion ? { reducedMotion: "reduce" } : {}),
-  });
+  if (!freshBrowser) pagesOpen++;
   try {
-    const p = await context.newPage();
-    const errors = [];
-    p.on("pageerror", (e) => errors.push(e.message));
-    await p.addInitScript(bridge);
-    if (clock) await p.clock.install();
-    // "paused": the page's time moves only when the test moves it (pass, until).
-    if (clock === "paused") await p.clock.pauseAt(Date.now() + 1000);
-    await p.goto(`http://127.0.0.1:${s.server.address().port}/${page}.html?theme=light`);
-    const api = {
-      p,
-      emit: (c, x) => p.evaluate(([c, x]) => window.__emit(c, x), [c, x]),
-      event: (e) => p.evaluate((e) => window.__emit("session.event", { event: e }), e),
-      sent: () => p.evaluate(() => window.__sent),
-      last: async (c) => (await p.evaluate(() => window.__sent)).filter(([x]) => x === c).at(-1)?.[1],
-      text: () => p.evaluate(() => document.body.innerText),
-      // The page's clock moves on by `ms`.
-      pass: async (ms) => { for (let left = ms; left > 0; left -= STEP) await p.clock.runFor(Math.min(STEP, left)); },
-      // Until `ready()` holds, for at most `ms` of the page's time.
-      until: async (ready, ms, what) => {
-        for (let passed = 0; !(await ready()); passed += STEP) {
-          if (passed >= ms) throw new Error(`${what}: not within ${ms} ms`);
-          await p.clock.runFor(STEP);
-        }
-      },
-    };
-    await fn(api);
-    assert.deepEqual(errors, [], "no errors on the page");
+    const s = await chromiumAndServer();
+    if (s.skip) return t.skip(s.skip);
+    let browser = s.browser;
+    if (freshBrowser) {
+      try { browser = await s.chromium.launch(); } catch (e) { return t.skip(`Chromium won't start: ${e.message.split("\n")[0]}`); }
+    }
+    let context;
+    try {
+      context = await browser.newContext({
+        viewport: page === "overlay" ? { width: 760, height: 640 } : { width: 720, height: 600 },
+        ...(reducedMotion ? { reducedMotion: "reduce" } : {}),
+      });
+      const p = await context.newPage();
+      const errors = [];
+      p.on("pageerror", (e) => errors.push(e.message));
+      await p.addInitScript(bridge);
+      if (clock) await p.clock.install();
+      // "paused": the page's time moves only when the test moves it (pass, until).
+      if (clock === "paused") await p.clock.pauseAt(Date.now() + 1000);
+      await p.goto(`http://127.0.0.1:${s.server.address().port}/${page}.html?theme=light`);
+      const api = {
+        p,
+        emit: (c, x) => p.evaluate(([c, x]) => window.__emit(c, x), [c, x]),
+        event: (e) => p.evaluate((e) => window.__emit("session.event", { event: e }), e),
+        sent: () => p.evaluate(() => window.__sent),
+        last: async (c) => (await p.evaluate(() => window.__sent)).filter(([x]) => x === c).at(-1)?.[1],
+        text: () => p.evaluate(() => document.body.innerText),
+        // The page's clock moves on by `ms`.
+        pass: async (ms) => { for (let left = ms; left > 0; left -= STEP) await p.clock.runFor(Math.min(STEP, left)); },
+        // Until `ready()` holds, for at most `ms` of the page's time.
+        until: async (ready, ms, what) => {
+          for (let passed = 0; !(await ready()); passed += STEP) {
+            if (passed >= ms) throw new Error(`${what}: not within ${ms} ms`);
+            await p.clock.runFor(STEP);
+          }
+        },
+      };
+      await fn(api);
+      assert.deepEqual(errors, [], "no errors on the page");
+    } finally {
+      await (freshBrowser ? browser : context)?.close();
+    }
   } finally {
-    await (freshBrowser ? browser : context).close();
+    if (!freshBrowser && --pagesOpen === 0) whenAlone.splice(0).forEach((resolve) => resolve());
   }
 }
 
@@ -1293,60 +1306,61 @@ describe("in Chromium", { concurrency: true }, () => {
       assert.equal(await o.p.getByRole("button", { name: /time on stopwatch/ }).count(), 0);
     }, { clock: "paused" });
   });
-});
 
-// The first shortcut press after Morse starts was ~5x slower than later ones
-// (47 vs 9 ms to a painted bar): the bar's code ran for the first time, and
-// styles, layout and fonts were worked out for the first time. The overlay now
-// draws the bar once, hidden, while it waits. Timed against later opens in the
-// same page, so a slow machine slows both. It runs alone, after the tests above:
-// pages loading beside it slowed the one first open more than the later ones.
-test("overlay: the first open after loading is about as quick as later ones, and the warm-up leaves nothing behind", async (t) => {
-  const ratios = [], times = [];
-  // Three runs side by side, each in a browser of its own.
-  await Promise.all([0, 1, 2].map(() => withPage(t, "overlay", async (o) => {
-    // The warm-up starts a second after load (that second passes on the
-    // page's clock), at an idle moment: wait for it to come and go (a fixed
-    // wait missed it on a busy Windows runner).
-    const warmUp = o.p.evaluate(() => new Promise((resolve, reject) => {
-      let came = false;
-      const look = () => { if (document.querySelector("body > [inert]")) came = true; else if (came) { mo.disconnect(); resolve(); } };
-      const mo = new MutationObserver(look);
-      mo.observe(document.body, { childList: true });
-      look();
-      setTimeout(() => reject(new Error("the warm-up didn't run within 10 s")), 10_000);
-    }));
-    await Promise.all([warmUp, o.pass(1000)]);
-    assert.equal(await o.p.locator("body > [inert]").count(), 0, "the hidden bar is gone");
-    assert.deepEqual((await o.sent()).map(([c]) => c), ["morse:ready"], "the warm-up sends nothing to the shell");
-    const openOnce = () => o.p.evaluate(async () => {
-      const t0 = performance.now();
-      window.__emit("morse:open", { target: { name: "Slack" }, capabilities: {}, settings: { catalog: { models: [{ id: "a", provider: "openai", label: "GPT", tier: "top", available: true, credits: null }], defaultModel: "a" }, credits: { balance: 50 } }, sessionId: "s" });
-      window.__emit("morse:mods", { mods: [{ id: "m1", title: "Dark mode" }] });
-      // Until the bar is in the page and laid out. Waiting for frames instead
-      // measured mostly where the open fell in the 16 ms frame cycle.
-      await new Promise((r) => {
-        const done = () => { const d = document.querySelector("[role=dialog]"); if (d) { d.getBoundingClientRect(); mo.disconnect(); r(); } };
-        const mo = new MutationObserver(done);
-        mo.observe(document.body, { childList: true, subtree: true });
-        done();
+  // The first shortcut press after Morse starts was ~5x slower than later ones
+  // (47 vs 9 ms to a painted bar): the bar's code ran for the first time, and
+  // styles, layout and fonts were worked out for the first time. The overlay now
+  // draws the bar once, hidden, while it waits. Timed against later opens in the
+  // same page, so a slow machine slows both. Its pages load and warm up beside
+  // the other tests; the timing waits until their pages have closed (alone()).
+  test("overlay: the first open after loading is about as quick as later ones, and the warm-up leaves nothing behind", async (t) => {
+    const ratios = [], times = [];
+    // Three runs side by side, each in a browser of its own.
+    await Promise.all([0, 1, 2].map(() => withPage(t, "overlay", async (o) => {
+      // The warm-up starts a second after load (that second passes on the
+      // page's clock), at an idle moment: wait for it to come and go (a fixed
+      // wait missed it on a busy Windows runner).
+      const warmUp = o.p.evaluate(() => new Promise((resolve, reject) => {
+        let came = false;
+        const look = () => { if (document.querySelector("body > [inert]")) came = true; else if (came) { mo.disconnect(); resolve(); } };
+        const mo = new MutationObserver(look);
+        mo.observe(document.body, { childList: true });
+        look();
+        setTimeout(() => reject(new Error("the warm-up didn't run within 10 s")), 10_000);
+      }));
+      await Promise.all([warmUp, o.pass(1000)]);
+      await alone();
+      assert.equal(await o.p.locator("body > [inert]").count(), 0, "the hidden bar is gone");
+      assert.deepEqual((await o.sent()).map(([c]) => c), ["morse:ready"], "the warm-up sends nothing to the shell");
+      const openOnce = () => o.p.evaluate(async () => {
+        const t0 = performance.now();
+        window.__emit("morse:open", { target: { name: "Slack" }, capabilities: {}, settings: { catalog: { models: [{ id: "a", provider: "openai", label: "GPT", tier: "top", available: true, credits: null }], defaultModel: "a" }, credits: { balance: 50 } }, sessionId: "s" });
+        window.__emit("morse:mods", { mods: [{ id: "m1", title: "Dark mode" }] });
+        // Until the bar is in the page and laid out. Waiting for frames instead
+        // measured mostly where the open fell in the 16 ms frame cycle.
+        await new Promise((r) => {
+          const done = () => { const d = document.querySelector("[role=dialog]"); if (d) { d.getBoundingClientRect(); mo.disconnect(); r(); } };
+          const mo = new MutationObserver(done);
+          mo.observe(document.body, { childList: true, subtree: true });
+          done();
+        });
+        const ms = performance.now() - t0;
+        window.__emit("morse:hide");
+        await new Promise((r) => setTimeout(r, 150));
+        return ms;
       });
-      const ms = performance.now() - t0;
-      window.__emit("morse:hide");
-      await new Promise((r) => setTimeout(r, 150));
-      return ms;
-    });
-    const first = await openOnce();
-    const later = [];
-    for (let i = 0; i < 5; i++) later.push(await openOnce());
-    const mid = later.sort((a, b) => a - b)[2];
-    ratios.push(first / mid);
-    times.push(`${first.toFixed(0)}/${mid.toFixed(0)} ms`);
-  }, { clock: true, reducedMotion: false, freshBrowser: true })));
-  if (!ratios.length) return;   // skipped: no Chromium
-  // Each run in a fresh browser; the middle one of three. Without the warm-up:
-  // about 39 ms against 5 ms (8x).
-  t.diagnostic(`first/later open: ${times.join(", ")}`);
-  const ratio = ratios.sort((a, b) => a - b)[1];
-  assert.ok(ratio <= 2, `the first open took ${ratio.toFixed(2)}x as long as later ones (runs: ${ratios.map((r) => r.toFixed(2)).join(", ")}; first/later: ${times.join(", ")})`);
+      const first = await openOnce();
+      const later = [];
+      for (let i = 0; i < 5; i++) later.push(await openOnce());
+      const mid = later.sort((a, b) => a - b)[2];
+      ratios.push(first / mid);
+      times.push(`${first.toFixed(0)}/${mid.toFixed(0)} ms`);
+    }, { clock: true, reducedMotion: false, freshBrowser: true })));
+    if (!ratios.length) return;   // skipped: no Chromium
+    // Each run in a fresh browser; the middle one of three. Without the warm-up:
+    // about 39 ms against 5 ms (8x).
+    t.diagnostic(`first/later open: ${times.join(", ")}`);
+    const ratio = ratios.sort((a, b) => a - b)[1];
+    assert.ok(ratio <= 2, `the first open took ${ratio.toFixed(2)}x as long as later ones (runs: ${ratios.map((r) => r.toFixed(2)).join(", ")}; first/later: ${times.join(", ")})`);
+  });
 });
