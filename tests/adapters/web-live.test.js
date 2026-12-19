@@ -51,8 +51,9 @@ test("web adapter: live attach, parts, revert, reload, backend, screenshot, deta
     req.on("end", () => {
       const u = new URL(req.url, "http://x");
       if (u.pathname === "/f/f/_morse/events") {
-        // a long-poll: hold the request, then answer with what was asked
-        return setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ since: u.searchParams.get("since"), wait: u.searchParams.get("wait"), events: [{ n: 1 }] })); }, 1200);
+        // a long-poll: hold the request a moment (the bridge waits up to 60 s),
+        // then answer with what was asked
+        return setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ since: u.searchParams.get("since"), wait: u.searchParams.get("wait"), events: [{ n: 1 }] })); }, 200);
       }
       if (u.pathname === "/f/f/bytes") {
         res.writeHead(200, { "content-type": "application/octet-stream" });
