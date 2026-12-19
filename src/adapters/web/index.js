@@ -104,7 +104,6 @@ export async function probe(target, opts = {}) {
   return { ok: false, reason: ep.reason, needsRelaunch: true, relaunch: ep.relaunch };
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const PAUSE_BUDGET_MS = 1500; // how long a new page may be held while Morse sets it up
 
 // opts.endpoint: { port } or { wsUrl } skips discovery (tests).
@@ -303,7 +302,9 @@ export async function attach(target, opts = {}) {
     })();
     // Some embedders (Electron) don't answer a paused page until it runs: the
     // page waits at most a moment, and setup then finishes in its document.
-    await Promise.race([work, sleep(PAUSE_BUDGET_MS)]);
+    // (the budget's timer is cleared once setup wins, so it doesn't keep the process up)
+    let budget;
+    await Promise.race([work, new Promise(r => { budget = setTimeout(r, PAUSE_BUDGET_MS); })]).finally(() => clearTimeout(budget));
     await resume();
     await work;
     finish();

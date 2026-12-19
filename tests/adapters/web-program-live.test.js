@@ -238,8 +238,9 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
     if (session) await session.detach().catch(() => {});
     proc.kill("SIGKILL");
     site.close();
-    await sleep(200);
-    await fs.rm(profile, { recursive: true, force: true }).catch(() => {});
+    // Wait for the browser to be gone (not a fixed 200 ms) before removing its profile.
+    if (!exited) await new Promise(r => proc.once("exit", r));
+    await fs.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
     await fs.rm(downloads, { recursive: true, force: true }).catch(() => {});
   }
 });
