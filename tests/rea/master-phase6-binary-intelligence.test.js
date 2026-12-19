@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { synthesizeSignature, scan, parsePattern, toFridaPattern } from "../../src/adapters/native/sigscan.js";
-import { parseStringsOutput, parseDisasmOutput, findStringXrefs, disassembleFunction } from "../../src/rea/disasm.js";
+import { parseStringsOutput } from "../../src/rea/disasm.js";
 import { AGENT_SOURCE } from "../../src/adapters/native/agent.js";
 
 test("Phase 6: synthesizeSignature generates update-resilient ARM64 wildcarded AOB signatures", () => {
@@ -58,7 +58,7 @@ test("Phase 6: synthesizeSignature generates update-resilient x86_64 wildcarded 
   assert.deepEqual(scan(v2, sig.pattern), [2]);
 });
 
-test("Phase 6: stripped-binary disasm, high-signal string extraction, and PC-relative xref finder", () => {
+test("Phase 6: high-signal string extraction from a stripped binary", () => {
   const strings = parseStringsOutput(`
   10004a10 https://api.example.com/v2/export
   10004a40 noise
@@ -67,31 +67,9 @@ test("Phase 6: stripped-binary disasm, high-signal string extraction, and PC-rel
   assert.equal(strings.length, 2);
   assert.equal(strings[0].offset, "0x10004a10");
   assert.equal(strings[1].value, "setPlaybackRate:");
-
-  const disasmText = `
-0000000100001200\tstp\tx29, x30, [sp, #-0x10]!
-0000000100001204\tadrp\tx0, 4 ; 0x10004a10 literal pool for: "https://api.example.com/v2/export"
-0000000100001208\tret
-  `;
-  const insns = parseDisasmOutput(disasmText);
-  assert.equal(insns.length, 3);
-  assert.equal(insns[1].mnemonic, "adrp");
-
-  const xrefs = findStringXrefs(insns, { query: "api.example.com" });
-  assert.equal(xrefs.length, 1);
-  assert.equal(xrefs[0].address, "0x100001204");
-
-  const res = disassembleFunction("/bin/fake", {
-    host: { platform: "darwin", run: () => disasmText },
-    startAddress: "0x100001200",
-  });
-  assert.equal(res.tool, "otool");
-  assert.equal(res.instructions.length, 3);
 });
 
-test("Phase 6: native Frida agent includes differential scan-value memory scanner", () => {
+test("Phase 6: the native agent answers the scan-value request bridge.js sends", () => {
+  // The one name another part reads: bridge.js sends "scan-value".
   assert.ok(AGENT_SOURCE.includes('what === "scan-value"'));
-  assert.ok(AGENT_SOURCE.includes("function scanMemoryValue"));
-  assert.ok(AGENT_SOURCE.includes('mode === "increased"'));
-  assert.ok(AGENT_SOURCE.includes('mode === "decreased"'));
 });

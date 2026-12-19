@@ -14,22 +14,6 @@ export function defaultCertDir() {
   return path.join(paths.home, "certs");
 }
 
-/** OS-specific command to trust the local Morse Root CA (only run after explicit user approval). */
-export function trustCaCommand(certPath, platform = process.platform) {
-  const p = path.resolve(String(certPath));
-  if (platform === "darwin") {
-    return {
-      command: "security",
-      args: ["add-trusted-cert", "-d", "-r", "trustRoot", "-k", path.join(process.env.HOME || "", "Library/Keychains/login.keychain-db"), p],
-    };
-  }
-  if (platform === "win32") {
-    return { command: "certutil", args: ["-user", "-addstore", "Root", p] };
-  }
-  return { command: "update-ca-trust", args: ["extract"] };
-}
-
-/** Generate (or reuse) a local RSA Root CA in certDir with 0600 key permissions. */
 export async function ensureLocalCa({ dir = defaultCertDir(), run = execFileAsync } = {}) {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const keyPath = path.join(dir, "morse-ca.key.pem");
@@ -78,4 +62,4 @@ export async function issueLeafCert(hostname, ca, { run = execFileAsync } = {}) 
   };
 }
 
-export default { defaultCertDir, trustCaCommand, ensureLocalCa, issueLeafCert };
+export default { defaultCertDir, ensureLocalCa, issueLeafCert };

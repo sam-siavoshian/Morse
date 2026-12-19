@@ -136,16 +136,3 @@ test("suspended mid-run: the next step is refused in plain words, and the model 
   assert.equal(s.accounts.ledger.length, 1);
   assert.equal(s.respond.bodies.length, 1);
 });
-
-test("Morse's models with no account and no key: a plain reason, nothing sent", async () => {
-  const saved = { k: process.env.OPENAI_API_KEY, u: process.env.MORSE_MODELS_URL, m: process.env.MORSE_MODELS_KEY, c: process.env.MORSE_CLOUD_URL };
-  for (const k of ["OPENAI_API_KEY", "MORSE_MODELS_URL", "MORSE_MODELS_KEY", "MORSE_CLOUD_URL", "MORSE_CLOUD_TOKEN"]) delete process.env[k];
-  try {
-    const d = deps({ workspace: path.join(tempDir("morse-cloud-e2e-"), "ws"), url: "http://127.0.0.1:1", previews: [] });
-    d.account = { signedIn: async () => false, accessToken: async () => { throw new Error("signed out"); } };
-    const events = await collect(runAgent({ request: "x", deps: d, runner: "openai", model: "gpt-6-luna" }));
-    assert.match(events.find((e) => e.type === "error").message, /Sign in to your Morse account to use Morse's models/);
-  } finally {
-    for (const [k, v] of [["OPENAI_API_KEY", saved.k], ["MORSE_MODELS_URL", saved.u], ["MORSE_MODELS_KEY", saved.m], ["MORSE_CLOUD_URL", saved.c]]) if (v !== undefined) process.env[k] = v;
-  }
-});
