@@ -11,6 +11,7 @@ import path from "node:path";
 import { fakeComposition, fakeTarget } from "./fakes.js";
 import { RPC } from "../../src/service/errors.js";
 import { connectAuthed } from "../../src/service/transport.js";
+import { VERSION } from "../../src/service/version.js";
 
 async function openSession(t, opts) {
   const ctx = await startTestService(opts);
@@ -44,7 +45,7 @@ describe("the service over its socket", { concurrency: true }, () => {
     const { client, stop } = await startTestService();
     t.after(stop);
     const s = await client.call("status");
-    assert.equal(s.version, "2.0.10");
+    assert.equal(s.version, VERSION);
     assert.ok(s.hotkey);
     assert.equal(s.sessions, 0);
   });
@@ -79,7 +80,7 @@ describe("the service over its socket", { concurrency: true }, () => {
     const closed = new Promise((r) => raw.once("close", r));
     raw.write("x".repeat(9 * 1024 * 1024));
     await closed;
-    assert.equal((await client.call("status")).version, "2.0.10");
+    assert.equal((await client.call("status")).version, VERSION);
   });
 
   test("session.open: the frontmost app, its capabilities and its mods; a miss says why", async (t) => {
@@ -622,7 +623,7 @@ describe("the service over its socket", { concurrency: true }, () => {
     const { createService } = await import("../../src/service/service.js");
     const second = await createService({ composition: fakeComposition(), socketPath: s.sock, settings: s.settings });
     await assert.rejects(second.start(), (e) => e.code === "ALREADY_RUNNING");
-    assert.equal((await s.client.call("status")).version, "2.0.10");
+    assert.equal((await s.client.call("status")).version, VERSION);
     assert.ok((await fs.stat(path.dirname(s.sock))).isDirectory());
   });
 
