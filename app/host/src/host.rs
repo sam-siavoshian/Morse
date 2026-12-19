@@ -157,6 +157,10 @@ pub fn dispatch(h: &'static Host, gen: u64, req: Request) {
         }
         "app.openExternal" => p.str_of("url").and_then(https_url).and_then(|u| platform::open_url(&h.app, &u)).map(|_| Value::Null),
         "app.pids" => Ok(json!(platform::pids(h))),
+        // { ask? } -> { trusted }: may Morse use other apps' controls (macOS's
+        // Accessibility). With ask, when not: Morse is added to that list in
+        // System Settings and the list opens; the person turns it on there.
+        "perm.accessibility" => Ok(json!({ "trusted": platform::accessibility(&h.app, p.bool_or("ask", false)) })),
         "app.frontmost" => Ok(platform::frontmost(&h.app).map(|f| f.json()).unwrap_or(Value::Null)),
         "app.quit" => {
             answer(Ok(Value::Null));

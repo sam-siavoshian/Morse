@@ -70,7 +70,7 @@ test("the renderer's source passes the design system's check, and speaks plain w
 });
 
 test("billing in the models: out of credits is kept as a code, a signed-out balance isn't low, paying is watched for a while", async () => {
-  const { initial, reduce, lowOnCredits } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  const { initial, reduce, lowOnCredits, usageOf, resetsIn } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
   const { paidSignature, keepWatching, WATCH_FOR_MS } = await import(pathToFileURL(path.join(SRC, "settings", "model.ts")).href);
   let s = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s1", settings: {} });
   s = reduce(s, { type: "submit", text: "x", now: 0 });
@@ -78,6 +78,38 @@ test("billing in the models: out of credits is kept as a code, a signed-out bala
   assert.equal(reduce(s, { type: "event", event: { type: "error", message: "boom", code: "something_else" } }).error.code, undefined, "no other code is kept");
   assert.equal(lowOnCredits({ balance: 0, needsSignIn: true }), false, "a signed-out balance is not \"low\": the way out is signing in");
   assert.equal(lowOnCredits({ balance: 3 }), true);
+
+  // The usage meter: percent of what can be used today, never credits.
+  const now = Date.parse("2026-12-18T21:00:00Z");
+  const day = (used, limit = 200) => ({ used, limit, resetsAt: "2026-12-19T00:00:00.000Z" });
+  assert.deepEqual(usageOf({ balance: 1000, today: day(0) }, now), { percent: 0, resetsAt: "2026-12-19T00:00:00.000Z" });
+  assert.deepEqual(usageOf({ balance: 1000, today: day(50) }, now), { percent: 25, resetsAt: "2026-12-19T00:00:00.000Z" });
+  assert.equal(usageOf({ balance: 1000, today: day(0.2) }, now).percent, 1, "a little use isn't 0");
+  assert.equal(usageOf({ balance: 1000, today: day(199.9) }, now).percent, 99, "not 100 while some is left");
+  assert.deepEqual(usageOf({ balance: 1000, today: day(200) }, now), { percent: 100, resetsAt: "2026-12-19T00:00:00.000Z" }, "the day's limit: it resets");
+  assert.deepEqual(usageOf({ balance: 1000, today: day(250) }, now), { percent: 100, resetsAt: "2026-12-19T00:00:00.000Z" }, "past the limit (steps in flight)");
+  // The account runs out before the day's limit: waiting won't bring more.
+  assert.deepEqual(usageOf({ balance: 50, today: day(50) }, now), { percent: 50, resetsAt: null });
+  assert.deepEqual(usageOf({ balance: 0, today: day(10) }, now), { percent: 100, resetsAt: null });
+  assert.deepEqual(usageOf({ balance: -0.4, today: day(0) }, now), { percent: 100, resetsAt: null });
+  // Nothing to show: no usage from the server, a day that's over, signed out, nonsense.
+  assert.equal(usageOf({ balance: 1000 }, now), null);
+  assert.equal(usageOf({ balance: 1000, today: day(10) }, Date.parse("2026-12-19T00:00:00Z")), null);
+  assert.equal(usageOf({ balance: 1000, needsSignIn: true, today: day(10) }, now), null);
+  assert.equal(usageOf({ balance: 1000, today: day(10, 0) }, now), null);
+  assert.equal(usageOf({ balance: 1000, today: { used: 1, limit: 200, resetsAt: "soon" } }, now), null);
+  assert.equal(usageOf(null, now), null);
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", now), "Resets in 3 hr");
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", now + 48 * 60_000 + 30_000), "Resets in 2 hr 12 min");
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-18T23:47:10Z")), "Resets in 13 min");
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-18T23:59:30Z")), "Resets in 1 min");
+  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-19T00:00:00Z")), "Resets in under a minute");
+
+  // A run's cost moves the balance and today's use together.
+  let r = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s2", settings: { credits: { balance: 100, today: day(10) } } });
+  r = reduce(r, { type: "submit", text: "x", now: 0 });
+  r = reduce(r, { type: "event", event: { type: "done", summary: "", usage: { credits: 2.5 } } });
+  assert.deepEqual(r.settings.credits, { balance: 97.5, today: day(12.5) });
   const a = { configured: true, signedIn: true, balance: 46, plan: null, renews: null, cancelAtPeriodEnd: false };
   const w = { since: 1000, before: paidSignature(a) };
   assert.equal(keepWatching(w, 2000, a), true, "nothing changed yet");
@@ -1140,18 +1172,45 @@ test("overlay: the model menu is the only model choice: Morse's models only, and
   });
 });
 
-test("overlay: low on credits, the credits label becomes Add credits, which opens the account page", async (t) => {
+test("overlay: today's usage is a small bar at the composer's foot; pressed, the percent used, when it resets, and Get more usage", async (t) => {
   await withPage(t, "overlay", async (o) => {
     const catalog = { models: [{ id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } }], defaultModel: "gpt-6.2-sol" };
-    const settings = (balance) => ({ effectiveHotkey: "Ctrl+Shift+Space", model: "gpt-6.2-sol", catalog, credits: { balance } });
-    await open(o, { settings: settings(87) });
-    await o.p.getByText("87 credits").waitFor();
-    assert.equal(await o.p.getByRole("button", { name: /Add credits/ }).count(), 0);
-    await open(o, { settings: settings(4.2) });
-    await o.p.getByRole("button", { name: /Add credits/ }).click();
+    const resetsAt = new Date(Date.now() + (3 * 60 + 12) * 60_000 + 30_000).toISOString();
+    const settings = (balance, used, limit = 200) => ({ effectiveHotkey: "Ctrl+Shift+Space", model: "gpt-6.2-sol", catalog, credits: { balance, ...(used == null ? {} : { today: { used, limit, resetsAt } }) } });
+
+    await open(o, { settings: settings(1000, 50) });
+    const meter = o.p.getByRole("button", { name: "Usage today: 25% used" });
+    await meter.waitFor();
+    assert.doesNotMatch(await o.text(), /credit/i, "usage, never credits");
+    await meter.click();
+    await o.p.getByRole("meter", { name: "Usage today" }).waitFor();
+    assert.equal(await o.p.getByRole("meter", { name: "Usage today" }).getAttribute("aria-valuetext"), "25% used");
+    await o.p.getByText("25% used", { exact: true }).waitFor();
+    await o.p.getByText("Resets in 3 hr 13 min").waitFor();
+    assert.doesNotMatch(await o.text(), /credit/i, "the popup says usage too");
+    await o.p.getByRole("menuitem", { name: "Get more usage" }).click();
     assert.deepEqual(await o.last("morse:settings"), { page: "account" });
-    await open(o, { settings: settings(-0.4) });
-    await o.p.getByRole("button", { name: "Out of credits. Add credits" }).waitFor();
+
+    // The account runs out before the day's limit: no reset to wait for, the way to add more.
+    await open(o, { settings: settings(30, 90) });
+    await o.p.getByRole("button", { name: "Usage today: 75% used" }).click();
+    await o.p.getByText("Add more before this runs out.").waitFor();
+    assert.equal(await o.p.getByText(/Resets in/).count(), 0);
+    await o.p.keyboard.press("Escape");
+
+    // Used up for today.
+    await open(o, { settings: settings(1000, 200) });
+    await o.p.getByRole("button", { name: "Usage today: 100% used" }).click();
+    await o.p.getByText(/^Resets in /).waitFor();
+    await o.p.keyboard.press("Escape");
+
+    // The server couldn't say: no bar. Nearly out, still the way to get more.
+    await open(o, { settings: settings(87, null) });
+    await o.p.getByRole("button", { name: "Model" }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /Usage today|Get more usage/ }).count(), 0);
+    await open(o, { settings: settings(4.2, null) });
+    await o.p.getByRole("button", { name: "Get more usage" }).click();
+    assert.deepEqual(await o.last("morse:settings"), { page: "account" });
   });
 });
 
@@ -1180,7 +1239,7 @@ test("the Morse window: Morse's version and its update, Restart to update, Check
   });
 });
 
-test("overlay: out of credits offers Add credits (the Account page); signed out, the label asks to sign in", async (t) => {
+test("overlay: out of usage offers Get more usage (the Account page); signed out, the label asks to sign in", async (t) => {
   await withPage(t, "overlay", async (o) => {
     const m = { id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } };
     await open(o, { settings: { effectiveHotkey: "Ctrl+Shift+Space", catalog: { models: [m], defaultModel: m.id }, credits: { balance: 250, needsSignIn: true } } });
@@ -1200,8 +1259,8 @@ test("overlay: out of credits offers Add credits (the Account page); signed out,
     await o.p.getByRole("textbox").fill("Add a word count");
     await o.p.keyboard.press("Enter");
     await o.event({ type: "error", message: "You're out of credits. Add credits in Morse's settings to keep going.", code: "out_of_credits" });
-    await o.p.getByText("You’re out of credits.").waitFor();
-    const add = o.p.getByRole("button", { name: "Add credits" });
+    await o.p.getByText("You’re out of usage.").waitFor();
+    const add = o.p.getByRole("button", { name: "Get more usage" });
     await add.waitFor();
     assert.equal(await o.p.getByRole("button", { name: "Try again" }).count(), 0, "trying again won't help");
     const before = (await o.sent()).length;
@@ -1333,6 +1392,63 @@ test("overlay: a feature that wants to hear the app says so in the prompt, befor
     assert.match(await o.text(), /The sound itself isn.t kept/);
     await o.p.getByRole("button", { name: /^Allow/ }).click();
     assert.deepEqual(await o.last("morse:answer"), { id: "p9", grant: true });
+  });
+});
+
+test("overlay: macOS Accessibility: Open Settings, then a wait the person can see, and Not now", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { target: { name: "Ghostty" } });
+    await o.p.getByRole("textbox").fill("Add a tea timer");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "permission", id: "a1", permission: { kind: "accessibility", app: "Ghostty" } });
+    await o.p.getByText("Let Morse click in Ghostty?").waitFor();
+    assert.match(await o.text(), /macOS asks you once\. Turn on Morse in the list that opens\./);
+    const settings = o.p.getByRole("button", { name: /Open Settings/ });
+    assert.ok(await settings.evaluate((el) => el === document.activeElement), "Enter opens Settings");
+    await o.p.keyboard.press("Enter");
+    assert.ok((await o.sent()).some(([c]) => c === "morse:accessibility"));
+    await o.p.getByText("Waiting for you to turn on Morse…").waitFor();
+    assert.match(await o.text(), /Morse goes on by itself/);
+    // The person closed System Settings: Open Settings opens it again.
+    await o.p.getByRole("button", { name: /Open Settings/ }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:accessibility").length, 2);
+    // The wait ran out: back to the first words.
+    await o.emit("morse:accessibility", { state: "off" });
+    await o.p.getByText("Waiting for you to turn on Morse…").waitFor({ state: "detached" });
+    // The page never says yes itself: the shell does, once it's on.
+    assert.ok(!(await o.sent()).some(([c, p]) => c === "morse:answer" && p?.grant === true));
+    await o.p.getByRole("button", { name: "Not now" }).click();
+    assert.deepEqual(await o.last("morse:answer"), { id: "a1", grant: false });
+  });
+});
+
+test("the Morse window: on a Mac, one row lets Morse use your apps: Allow, a wait, then On; elsewhere no row", async (t) => {
+  await withPage(t, "settings", async (o) => {
+    // Sent before the window drew anything: kept, and shown when the welcome is.
+    await o.emit("perms:state", { accessibility: "off" });
+    await o.emit("settings:state", { ...SETTINGS, loginSet: false });
+    await o.emit("account:state", { account: { configured: false, signedIn: false }, offers: null });
+    await o.p.getByText("Morse is ready").waitFor();
+    await o.p.getByText("Let Morse use your apps").waitFor();
+    assert.match(await o.text(), /So Morse can click buttons and read menus\. macOS asks you once\./);
+    await o.p.getByRole("button", { name: /^Allow/ }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "perms:allow").length, 1);
+    await o.emit("perms:state", { accessibility: "waiting" });
+    await o.p.getByText("Turn on Morse in System Settings.").waitFor();
+    await o.p.getByRole("button", { name: "Open Settings" }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "perms:allow").length, 2, "opens the list again");
+    await o.emit("perms:state", { accessibility: "on" });
+    await o.p.getByText("On", { exact: true }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: /^Allow|Open Settings/ }).count(), 0);
+    // After the welcome, the same row heads Settings.
+    await o.p.getByRole("button", { name: /^Done/ }).click();
+    await o.p.getByRole("radio", { name: "Settings" }).click();
+    await o.p.getByText("Let Morse use your apps").waitFor();
+    // Not a Mac (or not known): no row.
+    await o.emit("perms:state", { accessibility: null });
+    await o.p.getByText("Let Morse use your apps").waitFor({ state: "detached" });
+    await o.emit("perms:state", { accessibility: "sure" });
+    assert.equal(await o.p.getByText("Let Morse use your apps").count(), 0, "anything else is no row");
   });
 });
 

@@ -7,11 +7,49 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **The screen you watch while Morse works costs your Mac almost nothing.**
+  The dots that sweep while it works and the light that runs along the line
+  it's on used to make the bar redraw itself about 60 times a second. They
+  look the same, but your computer's graphics chip moves them now, and the bar
+  does about a seventh of the work while you wait.
+
+## 2.0.13 (2026-12-18)
+
+- **Morse asks for Accessibility itself.** On a Mac, Morse needs
+  Accessibility to click buttons and read menus in other apps. Before, Morse
+  wasn't in that list in System Settings, so you couldn't turn it on. Now
+  Morse shows "Open Settings", adds itself to the list and opens it. Turn
+  Morse on there and it carries on by itself. You can also allow it from the
+  first-run screen or from Settings, under "Let Morse use your apps".
+
+- **See how much you've used today.** A small bar at the foot of the
+  overlay shows today's use of Morse's models. Press it to see the percent
+  used, when it resets, and a way to get more. It replaces the credits
+  count, and running out now says "out of usage".
+
 - **A real contact address.** The terms, the privacy policy and the site now
   give support@trymorse.xyz, which reaches a person, and the empty slots that
   were left in them are gone. They also say that accounts run on Morse's own
   servers.
 
+- **Morse builds without stopping to ask.** It runs the commands and changes
+  the files a feature needs by itself, and the bar shows each one as it
+  happens. Each one is also written to `~/.morse/logs/autopilot.log`, so you
+  can see later what ran. It doesn't stop to ask you questions either: it
+  picks what fits your request and says what it chose.
+- **Some places are always off limits.** Morse never reads or changes your
+  keys and sign-ins, and never changes what starts programs by itself: shell
+  startup files, login items, autostart, scheduled jobs and git hooks. Before
+  it changes one of your files, it keeps a copy in `~/.morse/backups` for 30
+  days, so the change can be put back.
+- **Fewer features that don't work.** Morse checks the code it writes before
+  anything reaches your app or the Morse server: a typo, a missing piece or a
+  database change that fails is found and fixed first, with the exact line.
+  When a change breaks while it runs, Morse sees where and fixes it, instead
+  of telling you it works.
+- **Faster changes to bigger features.** Morse changes the lines that need
+  changing instead of writing whole files again, and finds its way around its
+  own code faster.
 - **Buying plans and credits works.** Plans and credit packs are sold through
   Link, Stripe's reseller service, which works out and collects sales tax and
   VAT where you live. You can pay in your own currency. Before this, the

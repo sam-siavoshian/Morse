@@ -97,6 +97,13 @@ pub fn keep_window(_w: &WebviewWindow) {}
 #[cfg(not(target_os = "macos"))]
 pub fn window_gone(_label: &str) {}
 
+/// The Accessibility permission is macOS's: elsewhere nothing stands between
+/// Morse and other apps' controls, so the answer is yes (macos::accessibility).
+#[cfg(not(target_os = "macos"))]
+pub fn accessibility(_app: &AppHandle, _ask: bool) -> bool {
+    true
+}
+
 /// "screen-saver", "floating" or not on top.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Top {

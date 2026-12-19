@@ -16,6 +16,7 @@ export const LIMITS = {
     maxStepsPerRequest: 60,      // the same number the app's tool loop stops at
     maxSummariesPerRequest: 12,  // older turns summarized (kind "summary"): charged, not steps, capped apart
     summariesPerMinute: 10,      // the same, a minute, across all of the user's runs
+    usagePerMinute: 20,          // GET /v1/usage (the app's usage meter) a minute
     maxCreditsPerRequest: 1000,  // $10: stops a runaway loop
     dailyCredits: {
       paid: 5000,                // $50 a day for an account that has paid

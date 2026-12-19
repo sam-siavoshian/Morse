@@ -17,7 +17,7 @@
 // send nothing themselves: what they report comes here over IPC first. The
 // service sends the rest. Both follow the "Share usage and crash reports" setting.
 
-import { app, BrowserWindow, Tray, Menu, Notification, nativeImage, globalShortcut, ipcMain, clipboard, screen, shell, autoUpdater } from "./host/electron.js";
+import { app, BrowserWindow, Tray, Menu, Notification, nativeImage, globalShortcut, ipcMain, clipboard, screen, shell, autoUpdater, systemPreferences } from "./host/electron.js";
 import os from "node:os";
 import path from "node:path";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,6 +25,7 @@ import { performance } from "node:perf_hooks";
 import { createOverlayWindow, overlayBoundsFor, draggedBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, quietLaunch } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createAppIcon } from "./app-icon.js";
+import { createAccessibility } from "./accessibility.js";
 import { createClient, ping } from "../src/service/client.js";
 import { createSettings } from "../src/service/settings.js";
 import { createTelemetry, noopTelemetry } from "../src/telemetry/index.js";
@@ -46,6 +47,14 @@ let lastCredits = null;      // the last credits balance the service gave, shown
 let hotkey = "", hotkeyOk = true, quitting = false, quitStarted = false, quitDone = false;
 let started = false;         // startup is done: from here, opening Morse again shows the overlay
 let telemetry = noopTelemetry();
+let axAsk = null;            // { sessionId, id }: the overlay's Accessibility card that is waiting
+
+// macOS's Accessibility permission (./accessibility.js): the Morse window's
+// row and the overlay's card both show where it is.
+const accessibility = createAccessibility({
+  check: (ask) => systemPreferences.isTrustedAccessibilityClient(ask),
+  onChange: () => sendAccessibility(),
+});
 
 // Crash reports. The monitor sees an uncaught exception without changing what
 // Node does with it (the shell ends; the host starts it again). An unhandled
@@ -111,6 +120,7 @@ async function reconnect() {
 
 function onNotification(method, params) {
   if (method === "session.event" && current && params.sessionId === current.sessionId) {
+    if (params.event?.type === "permission" && params.event.permission?.kind === "accessibility") return askAccessibility(current, params.event);
     const type = params.event?.type;
     current.state = type === "done" ? (params.event?.mod ? "preview" : "idle") : stateAfter(current.state, type);
     overlay?.webContents.send("session.event", { event: params.event });
@@ -131,6 +141,21 @@ function onNotification(method, params) {
     // the parts layer draws it in a window of its own over that app (parts.js).
     parts?.update(params);
   }
+}
+
+// The service needs macOS's Accessibility permission to use the app's buttons
+// and menus. Already on (allowed earlier, or in the Morse window): it carries
+// on, no card. Otherwise the overlay's card: Open Settings asks macOS (Morse
+// shows up in the list, and the list opens), and once the person turns it on
+// the request carries on by itself (morse:accessibility).
+async function askAccessibility(open, event) {
+  const answer = (grant) => quiet("session.answer", { sessionId: open.sessionId, id: event.id, grant });
+  if ((await accessibility.refresh()) === "on") return answer(true);
+  if (current !== open) return; // the overlay closed meanwhile, and its session with it
+  axAsk = { sessionId: open.sessionId, id: event.id };
+  current.state = "permission";
+  overlay?.webContents.send("session.event", { event });
+  sendAccessibility();
 }
 
 // One call on a connection of its own (the shell's may be closing, or not open yet).
@@ -314,6 +339,7 @@ const appIcon = createAppIcon({ getFileIcon: (file) => app.getFileIcon(file, { s
 async function closeSession() {
   const s = current;
   current = null;
+  if (axAsk) { axAsk = null; accessibility.stop(); }
   if (s) await quiet("session.close", { sessionId: s.sessionId });
 }
 
@@ -369,11 +395,25 @@ function wireIpc() {
   onOverlay("morse:cancel", () => { if (sid()) quiet("session.cancel", { sessionId: sid() }); });
   onOverlay("morse:answer", ({ id, answer, grant, secrets }) => {
     if (!sid()) return;
+    // Not now on the Accessibility card: stop waiting for the switch.
+    if (axAsk && id === axAsk.id) { axAsk = null; accessibility.stop(); }
     // A feature's secrets, typed in its permission prompt: names and values, bounded. They go to the service only.
     const typed = secrets && typeof secrets === "object" && !Array.isArray(secrets)
       ? Object.fromEntries(Object.entries(secrets).slice(0, 32).filter(([k, v]) => str(k, 128) && str(v, 8192)))
       : null;
     quiet("session.answer", { sessionId: sid(), ...(str(id, 200) && { id }), ...(typeof grant === "boolean" && { grant }), ...(answer != null && { answer: String(answer).slice(0, 2000) }), ...(typed && grant === true && { secrets: typed }) });
+  });
+  // Open Settings on the Accessibility card: once it's on, the request carries on.
+  onOverlay("morse:accessibility", async () => {
+    const ask = axAsk;
+    if (!ask || ask.sessionId !== sid()) return;
+    const first = accessibility.state !== "waiting"; // Open Settings again joins the same wait
+    const on = await accessibility.allow();
+    if (first) telemetry.capture("accessibility_asked", { from: "overlay", ok: on });
+    if (!on || axAsk !== ask || current?.sessionId !== ask.sessionId) return;
+    axAsk = null;
+    current.state = "working";
+    quiet("session.answer", { sessionId: ask.sessionId, id: ask.id, grant: true });
   });
   onOverlay("morse:keep", async ({ title }) => {
     if (!sid()) return;
@@ -448,7 +488,13 @@ function wireIpc() {
     if (fromOverlay(e) && typeof p.model === "string") telemetry.capture("model_picked", { model: p.model });
     quiet("settings.set", p);
   });
-  onSettings("settings:ready", () => { refreshSettings(); sendAccount(); sendUpdate(); });
+  onSettings("settings:ready", () => { refreshSettings(); sendAccount(); sendUpdate(); accessibility.refresh().then(sendAccessibility); });
+  // The Morse window's "Let Morse use your apps": Allow.
+  onSettings("perms:allow", async () => {
+    const first = accessibility.state !== "waiting";
+    const on = await accessibility.allow();
+    if (first) telemetry.capture("accessibility_asked", { from: "window", ok: on });
+  });
   // Updates: the Morse window's row (Restart to update, Check now).
   onSettings("update:restart", () => { updater?.restart(); });
   onSettings("update:check", () => { updater?.check(); });
@@ -591,7 +637,7 @@ function openSettings(page) {
   settingsWin = new BrowserWindow({ width: 720, height: 600, resizable: false, title: "Morse", show: false, backgroundColor: "#0b0b0c" });
   settingsWin.loadURL(page === "settings" || page === "account" ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
   settingsWin.once("ready-to-show", () => settingsWin.show());
-  settingsWin.on("focus", () => sendAccount()); // back from paying in the browser: the new balance
+  settingsWin.on("focus", () => { sendAccount(); accessibility.refresh().then(sendAccessibility); }); // back from paying in the browser, or from System Settings
   settingsWin.on("closed", () => (settingsWin = null));
 }
 // The account's state and what's for sale, for the Morse window's Account page.
@@ -607,6 +653,13 @@ async function sendAccount(status) {
   if (!settingsWin || settingsWin.isDestroyed()) return;
   const [account, offers] = await Promise.all([status ? status : quiet("account.status"), quiet("billing.plans")]);
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("account:state", { account: account || null, offers: offers || null });
+}
+// Where the Accessibility permission is: the Morse window's row (macOS only;
+// null hides it) and the overlay's card.
+function sendAccessibility() {
+  const state = accessibility.state;
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("perms:state", { accessibility: MAC ? state : null });
+  if (axAsk && overlay && !overlay.isDestroyed()) overlay.webContents.send("morse:accessibility", { state });
 }
 // Stripe's pages open in the person's browser, and only https ones.
 function openHttps(url) {
