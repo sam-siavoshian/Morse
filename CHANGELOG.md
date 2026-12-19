@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **New versions arrive sooner.** A running Morse looks for a new version
+  every 10 minutes instead of every 4 hours, so it has the update ready soon
+  after it's out. Releases build faster too: the two Mac versions (Apple
+  chips and Intel) build at the same time instead of one after the other.
+
 ## 2.0.13 (2026-12-18)
 
 - **Morse asks for Accessibility itself.** On a Mac, Morse needs
