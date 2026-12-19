@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **A real contact address.** The terms, the privacy policy and the site now
+  give support@trymorse.xyz, which reaches a person, and the empty slots that
+  were left in them are gone. They also say that accounts run on Morse's own
+  servers.
+
 - **Buying plans and credits works.** Plans and credit packs are sold through
   Link, Stripe's reseller service, which works out and collects sales tax and
   VAT where you live. You can pay in your own currency. Before this, the
