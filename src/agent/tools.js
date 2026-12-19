@@ -752,7 +752,10 @@ export const TOOL_NAMES = TOOL_DEFS.map((t) => t.name);
 // Every tool result that reaches the model is bounded, so one DOM dump or log
 // cannot flood the context.
 export const MAX_RESULT_CHARS = 24_000;
-export const MAX_IMAGE_BASE64_CHARS = 5_500_000; // about a 4 MB image
+// Under Morse's server's limit for one picture (cloud/src/config.js maxImageChars,
+// 4,000,000 with the data URL's prefix): a larger one would fail the whole step
+// there. Pictures are made smaller before this (src/shared/image.js fitImage).
+export const MAX_IMAGE_BASE64_CHARS = 3_990_000;
 
 export function boundText(value, max = MAX_RESULT_CHARS) {
   const s = typeof value === "string" ? value : safeStringify(value);

@@ -7,6 +7,14 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.1 (2026-12-18)
+
+- **Big pictures no longer stop a run.** A screenshot of a large window on a
+  Retina screen, or a big picture you attached, was too large for Morse's
+  server, and the run ended with "A picture is too large to send". Morse now
+  makes each picture at most 2048 pixels wide or tall, the most the model
+  uses, before sending it.
+
 ## 2.1.0 (2026-12-18)
 
 - **Change Morse itself.** Morse is now always first in the list of apps, and

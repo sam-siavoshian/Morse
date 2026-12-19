@@ -39,6 +39,7 @@ import { WIN_UIA_CS } from "./win-uia.js";
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { isMorseProcess, isSelfTarget } from "../../targets/self.js";
+import { fitImage } from "../../shared/image.js";
 
 const MAX_DEPTH = 6, MAX_KIDS = 40;            // macOS / Windows scripts (each step is slow there)
 const LINUX_LIMITS = { depth: 40, kids: 200, nodes: 5000 };   // AT-SPI is fast; browsers nest deep
@@ -543,7 +544,8 @@ export async function captureWindow(target, { platform = target?.platform || pro
     if (out == null) return unavailable(platform === "darwin" ? "screencapture failed (Morse needs the Screen Recording permission)" : "the capture tool failed or isn't installed");
     const buf = await readFile(file).catch(() => null);
     if (!buf || buf.length < 8) return unavailable("the capture produced no image");
-    return { mime: "image/png", base64: Buffer.from(buf).toString("base64") };
+    // At most the size the model uses, so it fits what Morse's server takes.
+    return fitImage({ mime: "image/png", base64: Buffer.from(buf).toString("base64") }, { platform, run, tmpdir });
   } finally {
     await fs.rm(file, { force: true }).catch(() => {});
   }
