@@ -688,6 +688,30 @@ test("overlay: an open bar nobody touches writes nothing to the page but its pla
   });
 });
 
+test("overlay: a run being worked on, left alone, doesn't keep the page redrawing (the radar and the shimmer run on the compositor)", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o);
+    await o.p.getByRole("textbox").waitFor();
+    await o.p.keyboard.type("Add synced lyrics");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "plan", steps: [{ title: "Look", state: "done" }, { title: "Build", state: "now" }, { title: "Check", state: "next" }] });
+    await o.event({ type: "progress", line: "Reading how Spotify draws its lyrics" });
+    await o.p.getByRole("status", { name: "Building" }).waitFor();
+    await o.p.waitForTimeout(1500); // the step enters and settles
+    const cdp = await o.p.context().newCDPSession(o.p);
+    await cdp.send("Performance.enable");
+    const count = async () => (await cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "RecalcStyleCount").value;
+    const before = await count();
+    await o.p.waitForTimeout(3000);
+    const perSecond = ((await count()) - before) / 3;
+    // The radar's dots fading as SVG rects and the shimmer's moving background restyled the page 60 times a second.
+    // Each loop's end still wakes it (React listens for animationiteration): about 8 a second.
+    assert.ok(perSecond < 25, `${perSecond.toFixed(1)} restyles a second`);
+    assert.ok(await o.p.evaluate(() => document.getAnimations().some((a) => /spinner-radar/.test(a.animationName))), "the radar runs");
+    assert.ok(await o.p.evaluate(() => document.getAnimations().some((a) => /text-shimmer/.test(a.animationName))), "the shimmer runs");
+  });
+});
+
 test("overlay: drawn at the shortcut before its session; Enter waits for the session, then sends once", async (t) => {
   await withPage(t, "overlay", async (o) => {
     await o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: { effectiveHotkey: "Ctrl+Shift+Space" }, sessionId: null, pending: true });

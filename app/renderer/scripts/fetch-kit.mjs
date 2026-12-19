@@ -26,7 +26,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const KIT_REPO = "https://github.com/sam-siavoshian/sam-designsystem.git";
-export const KIT_COMMIT = "adcc1cf9515be9a8c5cae7add60e9cd86344f7b5";
+export const KIT_COMMIT = "c9ff4fd67a801c322dbd7427555976cc9bf4fd50";
 const KIT_PATH = "packages/design";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

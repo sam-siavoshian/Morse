@@ -19,6 +19,14 @@ version number with the date when you cut a release.
   run before. It now runs in a closed-off frame, and it reaches only its own
   feature on your computer.
 
+- **Watching Morse work costs your computer almost nothing.**
+  The dots that sweep while it works and the light that runs along the line
+  it's on used to make the bar redraw itself about 60 times a second. They
+  look the same, but your computer's graphics chip moves them now, and the bar
+  does about a seventh of the work while you wait.
+
+## 2.0.14 (2026-12-18)
+
 - **Morse works on Electron apps that turn off its debugging port.** Some
   apps (OpenCode, for one) take the port away themselves unless they're a
   beta, so reopening them with one did nothing and Morse said it couldn't
