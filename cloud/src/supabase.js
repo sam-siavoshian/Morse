@@ -4,7 +4,7 @@
 //
 //   const accounts = createAccounts({ url, serviceKey, fetch? })
 //   await accounts.state(userId)
-//     -> { exists, balance, suspended, createdAt (ms), paid }
+//     -> { exists, balance, suspended }
 //   await accounts.charge({ userId, amount, model, usage, requestId })
 //     -> { balance, charged, duplicate }     once per requestId, however often it's called
 //
@@ -49,8 +49,6 @@ export function createAccounts({ url, serviceKey, fetch: f = globalThis.fetch, t
         exists: !!s?.exists,
         balance: Number(s?.balance ?? 0),
         suspended: !!s?.suspended,
-        createdAt: s?.created_at ? Date.parse(s.created_at) : null,
-        paid: !!s?.paid,
       };
     },
 

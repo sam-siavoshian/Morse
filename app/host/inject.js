@@ -16,11 +16,13 @@
 //
 //
 // From the shell (window.morse.on):
-//   morse:open      { target, capabilities, settings, sessionId, pending? }  the overlay opened over an app
+//   morse:open      { target, capabilities, settings, sessionId, pending?, view?, mini? }  the overlay opened over an app
 //                                    target.icon: the app's own icon (a data: URL) when the OS has one
 //                                    pending: drawn at the shortcut, before the session; morse:session follows
-//   morse:session   { target, capabilities, settings, sessionId }  the session for a pending morse:open
+//                                    view { request, startedAt, events }: a session already open there, to draw again
+//   morse:session   { target, capabilities, settings, sessionId, view? }  the session for a pending morse:open
 //                                    (sessionId null: it couldn't be opened)
+//   morse:mini      { on }           the overlay shrank to its small bar (on) or came back to full size
 //   session.event   { event }        one of: progress{line} tool{name,label} question{id,question,choices?}
 //                                    permission{id,permission} preview{mod} done{summary,mod?}
 //                                    error{message,hint?} cancelled reverted{warning?} kept{mod}
@@ -71,8 +73,11 @@
 // window.morse.invoke("keys:set", { name, value, provider? }) → { ok, name }   (a value goes in and never comes back)
 // window.morse.invoke("keys:remove", { name }) → { ok, revoked:[feature title] }
 // keys:changed (from the shell, no payload): the saved keys changed; list them again.
-// window.morse.invoke("morse:apps") → { apps:[{ pid, name, icon }] }: the open apps the overlay can switch to.
-// morse:switch { pid }: open the overlay on that app instead (between runs only).
+// window.morse.invoke("morse:apps") → { apps:[{ pid, name, icon }], sessions:[{ id, pid, name, icon, state, request, current }] }:
+//   the open apps the overlay can switch to, and the sessions Morse has open (most recent first).
+// morse:switch { pid } | { sessionId }: show the overlay for that app, or that session, instead.
+// morse:minimize { on }: shrink the overlay to its small bar, or bring it back (the shell answers morse:mini).
+// window.morse.invoke("morse:end", { sessionId }) → { ok }: end that session (stops it, takes back a change not kept).
 // window.morse.invoke("self:bridge", { panel, req }) → what the Backend answered: a page added to
 //   the Morse window calls its own change's Backend features (Morse window only).
 // window.morse.platform: "darwin", "win32" or "linux".
@@ -91,16 +96,16 @@
     "morse:open", "morse:session", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
     "morse:render", "morse:state", "tray:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state", "keys:changed",
     "morse:accessibility", "perms:state",
-    "morse:self", "morse:run", "parts:pulse",
+    "morse:self", "morse:run", "parts:pulse", "morse:mini",
   ]);
   const TO_MAIN = new Set([
     "morse:submit", "morse:cancel", "morse:answer", "morse:keep", "morse:undo",
     "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size", "morse:drag",
     "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set", "parts:focus", "parts:bridge", "account:action",
     "update:restart", "update:check", "keys:list", "keys:set", "keys:remove", "morse:apps", "morse:switch",
-    "morse:accessibility", "perms:allow", "morse:pick", "morse:show", "self:bridge",
+    "morse:accessibility", "perms:allow", "morse:pick", "morse:show", "self:bridge", "morse:minimize", "morse:end",
   ]);
-  const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "parts:bridge", "morse:apps", "self:bridge"]);
+  const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "parts:bridge", "morse:apps", "self:bridge", "morse:end"]);
   const MAX = 1 << 20; // a message, serialized (the host and the shell refuse bigger ones too)
 
   // The host writes the platform in place of this token; without it, the web view's user agent says.

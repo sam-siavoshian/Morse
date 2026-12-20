@@ -36,7 +36,7 @@ const accounts = {
   async state(id) { await sleep(SUPABASE_MS); return fake.state(id); },
   async charge(a) { await sleep(SUPABASE_MS); return fake.charge(a); },
 };
-const limits = loadLimits({ user: { requestsPerMinute: 1e9, stepsPerMinute: 1e9, concurrentRuns: 4, maxStepsPerRequest: 1e9, maxCreditsPerRequest: 1e9, dailyCredits: { paid: 1e12, freeOnly: 1e12, newAccount: 1e12 } }, ip: { unauthenticatedPerMinute: 1e9 }, global: { dailyUsd: 1e12 } });
+const limits = loadLimits({ user: { requestsPerMinute: 1e9, stepsPerMinute: 1e9, concurrentRuns: 4, maxStepsPerRequest: 1e9, maxCreditsPerRequest: 1e9 }, ip: { unauthenticatedPerMinute: 1e9 }, global: { dailyUsd: 1e12 } });
 const answer = H.toolAnswer();
 const handle = createHandler({
   limits, store: slowStore(createMemoryStore()), verify: createVerifier({ secret: H.SECRET }), accounts,

@@ -7,15 +7,39 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-## 2.1.3 (2026-12-19)
-
 - **Updates install themselves.** Once a new Morse has downloaded, Morse
-  restarts into it on its own as soon as you're not using it (no bar open, no
-  request running, the Morse window not in front), and opens again behind
+  restarts into it on its own as soon as you're not using it (no bar open or
+  put away, nothing running or waiting to keep, the Morse window not in
+  front), and opens again behind
   the app you're in. If the Morse window was open, it comes back, and a quiet
   notice says Morse updated. No more "Restart to update" to remember. This
-  starts with the update after 2.1.3: getting to 2.1.3 still installs the old
-  way, when you quit or choose Restart to update.
+  starts with the update after this one: getting to this version still
+  installs the old way, when you quit or choose Restart to update.
+
+- **Closing Morse no longer loses your work.** Esc, Close or the shortcut
+  only put Morse away. It keeps working, and a change you haven't kept stays
+  on the app. Press the shortcut over the same app and Morse is where you
+  left it: the request, the steps, a question waiting for you, or the change
+  to keep or undo.
+
+- **Minimize.** While Morse builds, shrink it to a small bar in the corner of
+  the screen. It shows what Morse is doing and for how long, then "Needs you"
+  or "Ready to try". Open brings the whole bar back where it was.
+
+- **Your sessions, in one list.** Choose an app (press the app's name at the
+  top) now lists every app Morse is open in, with how each is going. Open one
+  to go to it, or end it. Ending one that is still working or has a change to
+  keep asks first.
+
+- **A notice when Morse is done.** If Morse is out of sight when it needs you,
+  finishes or hits a problem, a quiet notification says so. Click it to go
+  back.
+
+- **No more daily limit on Morse's models.** Your credits are all there is:
+  use them whenever you like, as fast as you like, until they run out. The
+  bar used to stop you with "You've used today's limit" even when you had
+  credits left. The foot of the bar now shows how many credits you have
+  left, and a press opens your account to buy more.
 
 ## 2.1.2 (2026-12-18)
 

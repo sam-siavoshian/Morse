@@ -60,12 +60,12 @@ export const toolAnswer = (name = "report", args = { line: "Looking" }, id = "c1
 export const finalAnswer = (text = "Done.", u = usage()) => ({ status: "completed", usage: u, output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] });
 
 // The two Supabase functions, in memory, with the same rules as the SQL.
-export function fakeAccounts({ balance = 100, suspended = false, createdAt = Date.parse("2026-01-01T00:00:00Z"), paid = true } = {}) {
+export function fakeAccounts({ balance = 100, suspended = false } = {}) {
   const users = new Map();
   const ledger = [];
   const calls = { state: 0, charge: 0 };
   const user = (id) => {
-    if (!users.has(id)) users.set(id, { balance, suspended, createdAt, paid, exists: true });
+    if (!users.has(id)) users.set(id, { balance, suspended, exists: true });
     return users.get(id);
   };
   return {

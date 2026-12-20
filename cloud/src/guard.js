@@ -3,7 +3,7 @@
 //   const guard = createGuard({ store, limits, now? })
 //   await guard.ip(ip)                          per-IP limit on calls without a valid sign-in
 //   await guard.rate(userId, { newRun, summary }) requests and steps (or summaries) a minute
-//   await guard.spend({ userId, runId, account, summary?, reads? }) today's credits, everyone's spend, this request's steps and credits
+//   await guard.spend({ userId, runId, summary?, reads? })  everyone's spend today, this request's steps and credits
 //   await guard.runExists(userId, runId)        has this request started (its run record)?
 //   await guard.openRun(userId, runId)          start it: written before its first model call
 //   await guard.slot(userId, runId, items?)     one of the user's concurrent-run slots
@@ -11,16 +11,17 @@
 //                                               early, alongside other reads, and pass in
 //   await guard.release(userId, runId)          give the slot back
 //   await guard.record({ userId, runId, credits, usd })   after a step: add what it cost
-//   await guard.usage(userId, getAccount)       today's credits against the day limit, and when it resets
 //   steps: peek(key) / claim(key) / finish(key, bytes) / abandon(key)
 //
 // Each refusal is a Refusal from errors.js. Keys:
-//   ip#<ip>#<minute>  rq#<user>#<minute>  st#<user>#<minute>  us#<user>#<minute>   rate counters (field n)
-//   day#<user>#<date> credits used today (credits)
+//   ip#<ip>#<minute>  rq#<user>#<minute>  st#<user>#<minute>  sm#<user>#<minute>   rate counters (field n)
 //   all#<date>        what OpenAI billed today, everyone (usd)
 //   run#<user>#<run>  this request's steps, summaries and credits
 //   slot#<user>#<i>   a concurrent-run slot: { runId, expiresAt }
 //   step#<user>#<run>#<n>  one step: running (claimUntil) or done (body)
+//
+// There is no day limit per person: an account spends its credits (the
+// balance, checked in handler.js) until they run out.
 //
 // The spend checks read before the step and add after it, so two steps that
 // start together can go over a limit by at most one step each. The run and
@@ -40,21 +41,9 @@ export function createGuard({ store, limits, now = () => Date.now() }) {
     return ok;
   }
 
-  // The day limit for this account: the lowest that applies.
-  function dailyLimit(account) {
-    const D = limits.user.dailyCredits;
-    let limit = D.paid, kind = "paid";
-    if (!account.paid && D.freeOnly < limit) { limit = D.freeOnly; kind = "freeOnly"; }
-    const fresh = account.createdAt != null && now() - account.createdAt < limits.user.newAccountHours * 3_600_000;
-    if (fresh && D.newAccount < limit) { limit = D.newAccount; kind = "newAccount"; }
-    return { limit, kind };
-  }
-
   const slotKeys = (userId) => Array.from({ length: limits.user.concurrentRuns }, (_, i) => `slot#${userId}#${i}`);
 
   return {
-    dailyLimit,
-
     async ip(ip) {
       if (!(await counter(`ip#${ip || "unknown"}#${minute()}`, limits.ip.unauthenticatedPerMinute))) throw refuse.ipRate();
     },
@@ -68,31 +57,15 @@ export function createGuard({ store, limits, now = () => Date.now() }) {
     },
 
     spendReads(userId, runId) {
-      return Promise.all([store.get(`all#${day()}`), store.get(`day#${userId}#${day()}`), store.get(`run#${userId}#${runId}`)]);
+      return Promise.all([store.get(`all#${day()}`), store.get(`run#${userId}#${runId}`)]);
     },
 
-    async spend({ userId, runId, account, summary = false, reads }) {
-      const [all, today, run] = await (reads || this.spendReads(userId, runId));
+    async spend({ userId, runId, summary = false, reads }) {
+      const [all, run] = await (reads || this.spendReads(userId, runId));
       if ((all?.usd || 0) >= limits.global.dailyUsd) throw refuse.busy();
-      const { limit, kind } = dailyLimit(account);
-      if ((today?.credits || 0) >= limit) throw refuse.daily(kind);
       if (summary) { if ((run?.summaries || 0) >= limits.user.maxSummariesPerRequest) throw refuse.maxSummaries(limits.user.maxSummariesPerRequest); }
       else if ((run?.steps || 0) >= limits.user.maxStepsPerRequest) throw refuse.maxSteps(limits.user.maxStepsPerRequest);
       if ((run?.credits || 0) >= limits.user.maxCreditsPerRequest) throw refuse.maxRunCredits(limits.user.maxCreditsPerRequest);
-      return { usedToday: today?.credits || 0, dailyLimit: limit };
-    },
-
-    // What the app's usage meter shows: today's credits against the day limit
-    // that applies to this account, and when the day (UTC) starts again. It
-    // only reads, so it can't move a limit. Its own rate comes first, so a
-    // flood of calls never reaches the account lookup (getAccount).
-    async usage(userId, getAccount) {
-      if (!(await counter(`us#${userId}#${minute()}`, limits.user.usagePerMinute))) throw refuse.usageRate();
-      const [today, account] = await Promise.all([store.get(`day#${userId}#${day()}`), getAccount()]);
-      const { limit, kind } = dailyLimit(account);
-      const d = new Date(now());
-      const resetsAt = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
-      return { used: Math.round((Number(today?.credits) || 0) * 100) / 100, limit, kind, resetsAt };
     },
 
     slotReads(userId) { return Promise.all(slotKeys(userId).map((k) => store.get(k))); },
@@ -126,7 +99,6 @@ export function createGuard({ store, limits, now = () => Date.now() }) {
     async record({ userId, runId, credits, usd, summary = false }) {
       await Promise.all([
         store.add(`all#${day()}`, { usd }, { ttl: dayTtl() }),
-        store.add(`day#${userId}#${day()}`, { credits }, { ttl: dayTtl() }),
         store.add(`run#${userId}#${runId}`, summary ? { credits, summaries: 1 } : { credits, steps: 1 }, { ttl: dayTtl() }),
       ]);
     },

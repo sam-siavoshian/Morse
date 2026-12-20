@@ -76,7 +76,8 @@ test("the renderer's source passes the design system's check, and speaks plain w
 });
 
 test("billing in the models: out of credits is kept as a code, a signed-out balance isn't low, paying is watched for a while", async () => {
-  const { initial, reduce, lowOnCredits, usageOf, resetsIn } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  const mod = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  const { initial, reduce, lowOnCredits } = mod;
   const { paidSignature, keepWatching, WATCH_FOR_MS } = await import(pathToFileURL(path.join(SRC, "settings", "model.ts")).href);
   let s = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s1", settings: {} });
   s = reduce(s, { type: "submit", text: "x", now: 0 });
@@ -85,37 +86,15 @@ test("billing in the models: out of credits is kept as a code, a signed-out bala
   assert.equal(lowOnCredits({ balance: 0, needsSignIn: true }), false, "a signed-out balance is not \"low\": the way out is signing in");
   assert.equal(lowOnCredits({ balance: 3 }), true);
 
-  // The usage meter: percent of what can be used today, never credits.
-  const now = Date.parse("2026-12-18T21:00:00Z");
-  const day = (used, limit = 200) => ({ used, limit, resetsAt: "2026-12-19T00:00:00.000Z" });
-  assert.deepEqual(usageOf({ balance: 1000, today: day(0) }, now), { percent: 0, resetsAt: "2026-12-19T00:00:00.000Z" });
-  assert.deepEqual(usageOf({ balance: 1000, today: day(50) }, now), { percent: 25, resetsAt: "2026-12-19T00:00:00.000Z" });
-  assert.equal(usageOf({ balance: 1000, today: day(0.2) }, now).percent, 1, "a little use isn't 0");
-  assert.equal(usageOf({ balance: 1000, today: day(199.9) }, now).percent, 99, "not 100 while some is left");
-  assert.deepEqual(usageOf({ balance: 1000, today: day(200) }, now), { percent: 100, resetsAt: "2026-12-19T00:00:00.000Z" }, "the day's limit: it resets");
-  assert.deepEqual(usageOf({ balance: 1000, today: day(250) }, now), { percent: 100, resetsAt: "2026-12-19T00:00:00.000Z" }, "past the limit (steps in flight)");
-  // The account runs out before the day's limit: waiting won't bring more.
-  assert.deepEqual(usageOf({ balance: 50, today: day(50) }, now), { percent: 50, resetsAt: null });
-  assert.deepEqual(usageOf({ balance: 0, today: day(10) }, now), { percent: 100, resetsAt: null });
-  assert.deepEqual(usageOf({ balance: -0.4, today: day(0) }, now), { percent: 100, resetsAt: null });
-  // Nothing to show: no usage from the server, a day that's over, signed out, nonsense.
-  assert.equal(usageOf({ balance: 1000 }, now), null);
-  assert.equal(usageOf({ balance: 1000, today: day(10) }, Date.parse("2026-12-19T00:00:00Z")), null);
-  assert.equal(usageOf({ balance: 1000, needsSignIn: true, today: day(10) }, now), null);
-  assert.equal(usageOf({ balance: 1000, today: day(10, 0) }, now), null);
-  assert.equal(usageOf({ balance: 1000, today: { used: 1, limit: 200, resetsAt: "soon" } }, now), null);
-  assert.equal(usageOf(null, now), null);
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", now), "Resets in 3 hr");
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", now + 48 * 60_000 + 30_000), "Resets in 2 hr 12 min");
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-18T23:47:10Z")), "Resets in 13 min");
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-18T23:59:30Z")), "Resets in 1 min");
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-19T00:00:00Z")), "Resets in under a minute");
+  // Credits, not a day limit: nothing about a day or a reset is left in the model.
+  assert.equal(mod.usageOf, undefined);
+  assert.equal(mod.resetsIn, undefined);
 
-  // A run's cost moves the balance and today's use together.
-  let r = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s2", settings: { credits: { balance: 100, today: day(10) } } });
+  // A run's cost moves the balance; nothing else is counted.
+  let r = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s2", settings: { credits: { balance: 100 } } });
   r = reduce(r, { type: "submit", text: "x", now: 0 });
   r = reduce(r, { type: "event", event: { type: "done", summary: "", usage: { credits: 2.5 } } });
-  assert.deepEqual(r.settings.credits, { balance: 97.5, today: day(12.5) });
+  assert.deepEqual(r.settings.credits, { balance: 97.5 });
   const a = { configured: true, signedIn: true, balance: 46, plan: null, renews: null, cancelAtPeriodEnd: false };
   const w = { since: 1000, before: paidSignature(a) };
   assert.equal(keepWatching(w, 2000, a), true, "nothing changed yet");
@@ -568,15 +547,225 @@ test("overlay: working, a question, a permission, the live change, an error, and
   });
 });
 
-test("the overlay's model: choosing an app, only between runs", async () => {
+test("the overlay's model: choosing an app or session any time; the run goes on underneath, and Back finds it where it got to", async () => {
   const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
   const picking = reduce(initial, { type: "open", target: {}, sessionId: null, settings: {}, pick: true });
   assert.equal(picking.screen, "pick", "Morse opened by itself: the list of apps first");
+  assert.equal(reduce(picking, { type: "back" }).screen, "bar");
   let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1", settings: {} });
   assert.equal(reduce(s, { type: "pick" }).screen, "pick", "from the bar");
   assert.equal(reduce(reduce(s, { type: "pick" }), { type: "back" }).screen, "bar", "and back");
   s = reduce(s, { type: "submit", text: "Add synced lyrics", now: 0 });
-  assert.equal(reduce(s, { type: "pick" }).screen, "working", "not while Morse works on this app");
+  s = reduce(s, { type: "pick" });
+  assert.equal(s.screen, "pick", "while Morse works too: that run goes on");
+  assert.equal(reduce(s, { type: "pick" }), s, "already there");
+  s = reduce(s, { type: "event", event: { type: "progress", line: "Reading the player" } });
+  assert.equal(s.screen, "pick", "Morse's work doesn't take the list away");
+  assert.equal(s.line, "Reading the player", "but it is followed");
+  s = reduce(s, { type: "event", event: { type: "question", id: "q1", question: "Under the player?" } });
+  assert.equal(s.screen, "pick");
+  s = reduce(s, { type: "show-mods" });
+  assert.equal(s.screen, "mods");
+  s = reduce(s, { type: "back" });
+  assert.equal(s.screen, "question", "back: where the session got to meanwhile");
+  assert.equal(s.question.question, "Under the player?");
+  assert.equal(s.returnTo, null);
+  // Kept from elsewhere closes everything, whatever is on top.
+  assert.equal(reduce(reduce(s, { type: "pick" }), { type: "event", event: { type: "kept" } }).screen, "closed");
+});
+
+test("the overlay's model: a session drawn again from its view lands where the live one was", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  const base = { type: "open", target: { name: "Spotify" }, sessionId: "s1", settings: { credits: { balance: 50 } } };
+  const live = [
+    { type: "progress", line: "Thinking" },
+    { type: "plan", steps: [{ title: "Find the player", state: "done" }, { title: "Add the lines", state: "now" }] },
+    { type: "tool", name: "web_eval", label: "Adding the lines" },
+  ];
+  // The view as the service keeps it: one of each kind, in the order they came.
+  const view = (events) => ({ request: "Add synced lyrics", startedAt: 1000, events });
+  let s = reduce(initial, { ...base, view: view([live[1], live[2]]) });
+  assert.equal(s.screen, "working");
+  assert.equal(s.request, "Add synced lyrics");
+  assert.equal(s.startedAt, 1000, "its clock runs from when it started, not from now");
+  assert.equal(s.line, "Adding the lines");
+  assert.deepEqual(s.plan.map((x) => x.state), ["done", "now"]);
+
+  s = reduce(initial, { ...base, view: view([live[1], live[2], { type: "question", id: "q1", question: "Under the player?", choices: ["Yes", "No"] }]) });
+  assert.equal(s.screen, "question");
+  assert.equal(s.question.id, "q1", "answerable as it was");
+
+  const preview = { type: "preview", mod: { title: "Synced lyrics", parts: [{ kind: "web" }] } };
+  s = reduce(initial, { ...base, view: view([live[1], preview, live[2]]) });
+  assert.equal(s.screen, "preview", "work after the change doesn't take Keep away");
+  s = reduce(initial, { ...base, view: view([preview, { type: "permission", id: "p1", permission: { kind: "relaunch" } }]) });
+  assert.equal(s.screen, "permission");
+  s = reduce(initial, { ...base, view: view([preview, live[2], { type: "answered" }]) });
+  assert.equal(s.screen, "working", "answered since: working, as it was live");
+
+  s = reduce(initial, { ...base, view: view([live[1], { type: "done", summary: "It's live.", mod: { title: "Synced lyrics" } }]) });
+  assert.equal(s.screen, "preview");
+  assert.equal(s.settings.credits.balance, 50, "a run's cost isn't taken again (the service sends none)");
+  s = reduce(initial, { ...base, view: view([live[1], { type: "done", summary: "There are 4 songs without lyrics" }]) });
+  assert.equal(s.screen, "bar");
+  assert.equal(s.notice.text, "There are 4 songs without lyrics.", "Morse's reply, still there");
+  s = reduce(initial, { ...base, view: view([live[1], { type: "error", message: "Couldn't reach the player" }]) });
+  assert.equal(s.screen, "error");
+  s = reduce(initial, { ...base, view: view([preview, { type: "cancelled" }]) });
+  assert.equal(s.screen, "bar");
+  assert.equal(s.preview, null);
+
+  assert.equal(reduce(initial, { ...base, view: { request: "", events: [] } }).screen, "bar", "nothing asked yet: the bar");
+  assert.equal(reduce(initial, { ...base, view: null }).screen, "bar");
+  assert.equal(reduce(initial, { ...base, sessionId: null, view: view([live[0]]) }).screen, "bar", "no session: nothing to draw again");
+  assert.equal(reduce(initial, { ...base, view: { request: 5, events: "nope" } }).screen, "bar", "a broken view is ignored");
+  const many = Array.from({ length: 100 }, (_, i) => ({ type: "progress", line: `l${i}` }));
+  assert.equal(reduce(initial, { ...base, view: view(many) }).line, "l31", "at most 32 events are folded in");
+});
+
+test("the overlay's model: minimized and back, kept as it is; closing or opening again is full size", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  assert.equal(reduce(initial, { type: "mini", on: true }).mini, false, "nothing open: nothing to minimize");
+  let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1", settings: {} });
+  s = reduce(s, { type: "submit", text: "Add synced lyrics", now: 0 });
+  s = reduce(s, { type: "mini", on: true });
+  assert.equal(s.mini, true);
+  assert.equal(s.screen, "working", "the screen underneath is kept");
+  s = reduce(s, { type: "event", event: { type: "question", id: "q", question: "Which?" } });
+  assert.equal(s.mini, true, "Morse needing you doesn't pop it open");
+  assert.equal(s.screen, "question");
+  assert.equal(reduce(s, { type: "mini", on: false }).screen, "question");
+  assert.equal(reduce(s, { type: "hide" }).mini, false);
+  assert.equal(reduce(s, { type: "event", event: { type: "kept" } }).mini, false);
+  assert.equal(reduce(s, { type: "open", target: { name: "Slack" }, sessionId: "s2", settings: {} }).mini, false);
+  assert.equal(reduce(s, { type: "open", target: { name: "Slack" }, sessionId: "s2", settings: {}, mini: true }).mini, true);
+  assert.equal(reduce(s, { type: "open", target: {}, sessionId: null, settings: {}, pick: true, mini: true }).mini, false, "the list of apps is never small");
+});
+
+test("the overlay's model: how a session reads at a glance", async () => {
+  const { sessionStatus } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  assert.deepEqual(sessionStatus("working"), { word: "Building", tone: "live" });
+  assert.deepEqual(sessionStatus("question"), { word: "Needs you", tone: "attention" });
+  assert.deepEqual(sessionStatus("permission"), { word: "Needs you", tone: "attention" });
+  assert.deepEqual(sessionStatus("preview"), { word: "Try it", tone: "success" });
+  assert.deepEqual(sessionStatus("error"), { word: "Didn’t work", tone: "danger" });
+  for (const x of ["idle", "done", "", "made-up"]) assert.equal(sessionStatus(x), null, x);
+});
+
+test("overlay: Minimize shrinks it to a small bar that says how the work is going; Open brings it back", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o);
+    // Half a request typed, minimized and back: still there.
+    const prompt = o.p.getByRole("textbox", { name: "What do you want in Spotify?" });
+    await prompt.waitFor();
+    await prompt.focus();
+    await o.p.keyboard.type("Add synced");
+    await o.p.getByRole("button", { name: "Minimize" }).click();
+    await o.emit("morse:mini", { on: true });
+    await o.p.getByRole("toolbar", { name: "Morse in Spotify, minimized" }).waitFor();
+    await o.emit("morse:mini", { on: false });
+    assert.equal(await prompt.inputValue(), "Add synced");
+    await prompt.focus();
+    await o.p.keyboard.type(" lyrics");
+    await o.p.keyboard.press("Enter");
+    await o.event({ type: "progress", line: "Reading the player" });
+    await o.p.getByRole("button", { name: "Minimize" }).click();
+    assert.deepEqual(await o.last("morse:minimize"), { on: true }, "the shell is asked");
+    assert.equal(await o.p.getByRole("button", { name: "Minimize" }).count(), 1, "nothing changes until the shell says so");
+    await o.emit("morse:mini", { on: true });
+    const bar = o.p.getByRole("toolbar", { name: "Morse in Spotify, minimized" });
+    await bar.waitFor();
+    assert.ok(await o.p.locator("[role=dialog]").isHidden(), "the whole overlay is out of sight (kept, hidden, so nothing typed is lost)");
+    assert.match(await bar.innerText(), /Reading the player/);
+    assert.match(await bar.innerText(), /\ds/, "and for how long");
+    // The window follows the small bar (the page reports its height once it has drawn it).
+    await o.p.waitForFunction(() => (window.__sent.filter(([c]) => c === "morse:size").at(-1)?.[1]?.height ?? 999) < 100);
+    await o.event({ type: "question", id: "q1", question: "Under the player?" });
+    await bar.getByText("Needs you", { exact: true }).waitFor();
+    await o.event({ type: "preview", mod: { title: "Synced lyrics" } });
+    await bar.getByText("Ready to try", { exact: true }).waitFor();
+    await bar.getByRole("button", { name: "Open" }).click();
+    assert.deepEqual(await o.last("morse:minimize"), { on: false });
+    await o.emit("morse:mini", { on: false });
+    await o.p.getByRole("button", { name: "Keep" }).waitFor();
+    // Esc on the small bar puts it away, as on the overlay.
+    await o.emit("morse:mini", { on: true });
+    await bar.waitFor();
+    const closes = (await o.sent()).filter(([c]) => c === "morse:close").length;
+    await bar.getByRole("button", { name: "Close" }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:close").length, closes + 1);
+    // No session (the service isn't answering): nothing to minimize.
+    await open(o, { sessionId: null });
+    assert.equal(await o.p.getByRole("button", { name: "Minimize" }).count(), 0);
+  });
+});
+
+test("overlay: opened again over an app Morse is working in, it is where it was", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o, { view: { request: "Add synced lyrics", startedAt: Date.now() - 65_000, events: [
+      { type: "plan", steps: [{ title: "Find the player", state: "done" }, { title: "Add the lines", state: "now" }] },
+      { type: "progress", line: "Adding the lines" },
+    ] } });
+    await o.p.getByText("Adding the lines").first().waitFor();
+    assert.match(await o.text(), /1:0\d/, "the time since it started, not since it was opened again");
+    assert.match(await o.text(), /Add synced lyrics/);
+    await o.p.getByRole("button", { name: "Stop" }).waitFor();
+  });
+});
+
+test("overlay: the sessions Morse has open, at the top of Choose an app: open one, or end it (asking first when that loses work)", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await o.p.evaluate(() => {
+      window.__ended = [];
+      window.__answers = {
+        "morse:apps": () => ({
+          apps: [{ pid: 7, name: "Figma" }, { pid: 9, name: "Slack" }, { pid: 11, name: "Notes" }],
+          sessions: [{ id: "a", pid: 7, name: "Figma", state: "working", request: "Add a grid", current: true }, { id: "b", pid: 9, name: "Slack", state: "question", request: "Schedule messages" }, { id: "c", pid: 12, name: "Mail", state: "idle", request: "" }]
+            .filter((x) => !window.__ended.includes(x.id)),
+        }),
+        "morse:end": (p) => { window.__ended.push(p.sessionId); return { ok: true }; },
+      };
+    });
+    await open(o, { target: { name: "Figma" } });
+    await o.p.keyboard.type("Add a grid");
+    await o.p.keyboard.press("Enter");
+    await o.p.getByRole("button", { name: "Figma. Choose another app" }).click();
+    const list = o.p.locator("[data-slot=settings-section]");
+    await list.getByText("Sessions").waitFor();
+    const text = await list.innerText();
+    assert.match(text, /Figma[\s\S]*Add a grid[\s\S]*Building/);
+    assert.match(text, /Slack[\s\S]*Schedule messages[\s\S]*Needs you/);
+    assert.match(text, /Mail/);
+    assert.equal(await o.p.getByRole("option", { name: "Slack" }).count(), 0, "an app with a session is listed once, as its session");
+    assert.equal(await o.p.getByRole("option", { name: "Notes" }).count(), 1);
+    assert.doesNotMatch(text, JARGON);
+
+    await o.p.getByRole("button", { name: "Open the session in Slack" }).click();
+    assert.deepEqual(await o.last("morse:switch"), { sessionId: "b" });
+
+    // Ending one that's waiting on the person asks first; Cancel keeps it.
+    await o.p.getByRole("button", { name: "End the session in Slack" }).click();
+    const ask = o.p.getByRole("alertdialog");
+    await ask.waitFor();
+    assert.match(await ask.innerText(), /End the session in Slack\?[\s\S]*takes back a change you didn’t keep/);
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    assert.deepEqual(await o.p.evaluate(() => window.__ended), []);
+    await o.p.getByRole("button", { name: "End the session in Slack" }).click();
+    await o.p.getByRole("alertdialog").getByRole("button", { name: "End session" }).click();
+    await o.p.getByRole("button", { name: "End the session in Slack" }).waitFor({ state: "detached" });
+    assert.deepEqual(await o.p.evaluate(() => window.__ended), ["b"], "ended, and the list asked for again");
+    await o.p.getByRole("alertdialog").waitFor({ state: "detached" });
+    // An idle one ends at once: nothing to lose.
+    await o.p.getByRole("button", { name: "End the session in Mail" }).click();
+    await o.p.getByRole("button", { name: "End the session in Mail" }).waitFor({ state: "detached" });
+    assert.equal(await o.p.getByRole("alertdialog").count(), 0);
+    assert.deepEqual(await o.p.evaluate(() => window.__ended), ["b", "c"]);
+
+    // The one on screen: Open is Back, to it as it is now.
+    await o.event({ type: "progress", line: "Drawing the grid" });
+    await o.p.getByRole("button", { name: "Open the session in Figma" }).click();
+    await o.p.getByText("Drawing the grid").first().waitFor();
+  });
 });
 
 test("the overlay's model: signing in, only between runs; a run that needs an account says so", async () => {
@@ -634,7 +823,7 @@ test("overlay: opened by itself, it lists the open apps; type, then Enter, works
   });
 });
 
-test("overlay: the app's name in the header switches to another app, between runs only", async (t) => {
+test("overlay: the app's name in the header switches to another app, while Morse works too", async (t) => {
   await withPage(t, "overlay", async (o) => {
     await o.p.evaluate(() => { window.__answers = { "morse:apps": () => ({ apps: [{ pid: 7, name: "Figma" }] }) }; });
     await open(o);
@@ -647,12 +836,14 @@ test("overlay: the app's name in the header switches to another app, between run
     await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
     await o.p.getByRole("button", { name: "Back to Spotify" }).click();
     await o.p.getByRole("textbox", { name: "What do you want in Spotify?" }).waitFor();
-    // While Morse works, the name is only a name.
+    // While Morse works too: that run goes on out of sight.
     await o.p.keyboard.type("Add synced lyrics");
     await o.p.keyboard.press("Enter");
-    await o.event({ type: "status", state: "working" });
-    assert.equal(await o.p.getByRole("button", { name: /Choose another app/ }).count(), 0);
-    assert.equal(await o.p.getByRole("heading", { name: "Spotify" }).count(), 1);
+    await o.p.getByRole("button", { name: "Stop" }).waitFor();
+    await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
+    await o.p.getByRole("option", { name: "Figma" }).waitFor();
+    await o.p.getByRole("button", { name: "Back to Spotify" }).click();
+    await o.p.getByRole("button", { name: "Stop" }).waitFor();
   });
 });
 
@@ -1184,46 +1375,27 @@ test("overlay: the model menu is the only model choice: Morse's models only, and
   });
 });
 
-test("overlay: today's usage is a small bar at the composer's foot; pressed, the percent used, when it resets, and Get more usage", async (t) => {
+test("overlay: the composer's foot shows the credits left; pressed, the Account page; nearly out, Buy credits; never a day limit", async (t) => {
   await withPage(t, "overlay", async (o) => {
     const catalog = { models: [{ id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } }], defaultModel: "gpt-6.2-sol" };
-    const resetsAt = new Date(Date.now() + (3 * 60 + 12) * 60_000 + 30_000).toISOString();
-    const settings = (balance, used, limit = 200) => ({ effectiveHotkey: "Ctrl+Shift+Space", model: "gpt-6.2-sol", catalog, credits: { balance, ...(used == null ? {} : { today: { used, limit, resetsAt } }) } });
+    // An old service may still send a day's usage: the overlay ignores it.
+    const settings = (balance) => ({ effectiveHotkey: "Ctrl+Shift+Space", model: "gpt-6.2-sol", catalog, credits: { balance, today: { used: 200, limit: 200, resetsAt: new Date(Date.now() + 3_600_000).toISOString() } } });
 
-    await open(o, { settings: settings(1000, 50) });
-    const meter = o.p.getByRole("button", { name: "Usage today: 25% used" });
-    await meter.waitFor();
-    assert.doesNotMatch(await o.text(), /credit/i, "usage, never credits");
-    await meter.click();
-    await o.p.getByRole("meter", { name: "Usage today" }).waitFor();
-    assert.equal(await o.p.getByRole("meter", { name: "Usage today" }).getAttribute("aria-valuetext"), "25% used");
-    await o.p.getByText("25% used", { exact: true }).waitFor();
-    await o.p.getByText("Resets in 3 hr 13 min").waitFor();
-    assert.doesNotMatch(await o.text(), /credit/i, "the popup says usage too");
-    await o.p.getByRole("menuitem", { name: "Get more usage" }).click();
+    await open(o, { settings: settings(873.6) });
+    const left = o.p.getByRole("button", { name: "874 credits left. Buy more" });
+    await left.waitFor();
+    assert.equal((await left.textContent()).trim(), "874 credits");
+    assert.doesNotMatch(await o.text(), /today|reset|limit|% used/i, "credits, not a day limit");
+    assert.equal(await o.p.getByRole("meter").count(), 0);
+    await left.click();
     assert.deepEqual(await o.last("morse:settings"), { page: "account" });
 
-    // The account runs out before the day's limit: no reset to wait for, the way to add more.
-    await open(o, { settings: settings(30, 90) });
-    await o.p.getByRole("button", { name: "Usage today: 75% used" }).click();
-    await o.p.getByText("Add more before this runs out.").waitFor();
-    assert.equal(await o.p.getByText(/Resets in/).count(), 0);
-    await o.p.keyboard.press("Escape");
-
-    // Used up for today.
-    await open(o, { settings: settings(1000, 200) });
-    await o.p.getByRole("button", { name: "Usage today: 100% used" }).click();
-    await o.p.getByText(/^Resets in /).waitFor();
-    await o.p.keyboard.press("Escape");
-
-    // The server couldn't say: no bar. Nearly out, still the way to get more.
-    await open(o, { settings: settings(87, null) });
-    await o.p.getByRole("button", { name: "Model" }).waitFor();
-    // The bar from before goes once these settings are drawn ("Model" was already there).
-    await o.p.getByRole("button", { name: /Usage today|Get more usage/ }).waitFor({ state: "detached" });
-    assert.equal(await o.p.getByRole("button", { name: /Usage today|Get more usage/ }).count(), 0);
-    await open(o, { settings: settings(4.2, null) });
-    await o.p.getByRole("button", { name: "Get more usage" }).click();
+    // At the line (10), still the count; just under it, nearly out: the way to buy more.
+    await open(o, { settings: settings(10) });
+    await o.p.getByRole("button", { name: "10 credits left. Buy more" }).waitFor();
+    await open(o, { settings: settings(9.99) });
+    await o.p.getByRole("button", { name: /credits left/ }).waitFor({ state: "detached" });
+    await o.p.getByRole("button", { name: "Buy credits" }).click();
     assert.deepEqual(await o.last("morse:settings"), { page: "account" });
   });
 });
@@ -1258,7 +1430,7 @@ test("the Morse window: Morse's version and its update, Restart to update, Check
   });
 });
 
-test("overlay: out of usage offers Get more usage (the Account page); signed out, the label asks to sign in", async (t) => {
+test("overlay: out of credits offers Buy credits (the Account page); signed out, the label asks to sign in", async (t) => {
   await withPage(t, "overlay", async (o) => {
     const m = { id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } };
     await open(o, { settings: { effectiveHotkey: "Ctrl+Shift+Space", catalog: { models: [m], defaultModel: m.id }, credits: { balance: 250, needsSignIn: true } } });
@@ -1278,8 +1450,10 @@ test("overlay: out of usage offers Get more usage (the Account page); signed out
     await o.p.getByRole("textbox").fill("Add a word count");
     await o.p.keyboard.press("Enter");
     await o.event({ type: "error", message: "You're out of credits. Add credits in Morse's settings to keep going.", code: "out_of_credits" });
-    await o.p.getByText("You’re out of usage.").waitFor();
-    const add = o.p.getByRole("button", { name: "Get more usage" });
+    await o.p.getByText("You’re out of credits.").waitFor();
+    await o.p.getByText("Out of credits", { exact: true }).waitFor();
+    assert.doesNotMatch(await o.text(), /today|midnight|limit|usage/i, "credits, never a day limit");
+    const add = o.p.getByRole("button", { name: "Buy credits" });
     await add.waitFor();
     assert.equal(await o.p.getByRole("button", { name: "Try again" }).count(), 0, "trying again won't help");
     const before = (await o.sent()).length;

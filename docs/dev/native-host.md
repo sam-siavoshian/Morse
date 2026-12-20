@@ -364,8 +364,8 @@ the pointer enter its panel and never leave, and go on taking every click.
 - The shell's `app/updater.js` state machine drives it; `app/host/electron.js`
   gives it an `autoUpdater` with electron-updater's events over `update.*`.
 - Once an update is downloaded, Morse restarts into it by itself as soon as
-  it's free (no overlay open, no request running, the Morse window not in
-  front), with `update.install { restart: true, background: true }`. It leaves
+  it's free (no overlay open or put away, no request running or change to
+  keep, the Morse window not in front), with `update.install { restart: true, background: true }`. It leaves
   itself `update-restart.json` in its profile first (`app/shell.js`
   restartNote): the new Morse puts the Morse window back if it was open, shows
   a quiet "Morse updated" notice, and, if the version didn't change (the
