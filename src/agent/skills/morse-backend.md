@@ -97,7 +97,11 @@ needs** in `permissions` — the person sees it. `hosts` are the only hostnames
 
 **Migrations.** Add `migrations/NNN_name.sql`, applied in order, each once,
 recorded in `_morse_migrations`. Never edit an applied file (the deploy is
-refused) — add a new one.
+refused) — add a new one. Before each new version deploys, Morse backs up
+the feature's code and data (the deploy answers with `backup`). If a
+migration lost the person's data, `backend_backups action=restore` with
+that name puts code and data back as they were; then fix the migration and
+deploy again, and say so in your report.
 
 ## 5. Adding an endpoint
 

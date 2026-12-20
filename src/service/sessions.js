@@ -113,6 +113,7 @@ const TOOL_LABELS = {
   backend_call: "Testing the Morse Backend",
   backend_logs: "Reading the Morse Backend's log",
   backend_db: "Looking in the feature's database",
+  backend_backups: "Checking the feature's backups",
   mod_preview: "Showing you the change",
   mod_revert: "Taking the change back",
   mod_save: "Naming the change",

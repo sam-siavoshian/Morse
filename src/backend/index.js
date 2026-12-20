@@ -426,7 +426,7 @@ export async function deployFeature(x, opts = {}) {
     throw err;
   }
   if (opts.dryRun) return { ok: true, id, permissions: out.permissions, applied: false };
-  return { ok: true, id, feature: out.feature, permissions: out.permissions };
+  return { ok: true, id, feature: out.feature, permissions: out.permissions, ...(out.backup && { backup: out.backup }) };
 }
 
 // A deployed feature's files, as deployFeature takes them (what an export
@@ -486,6 +486,22 @@ export async function db({ feature, sql, params, limit } = {}) {
   const out = await res.json().catch(() => ({}));
   if (!out.ok) throw new Error(out.error || `HTTP ${res.status}`);
   delete out.ok;
+  return out;
+}
+
+// A feature's backups (backend/src/backups.js): list them, make one now, or
+// put its code and data back as they were in one.
+export async function backups({ feature, action = "list", name } = {}) {
+  if (!ID_RE.test(String(feature || ""))) throw new Error(`not a feature id: ${JSON.stringify(feature)}`);
+  await ensureRunning();
+  const base = `/features/${encodeURIComponent(feature)}/backups`;
+  const res = action === "list" ? await api(base)
+    : action === "make" ? await api(base, { method: "POST" })
+    : action === "restore" ? await api(`${base}/${encodeURIComponent(String(name || ""))}/restore`, { method: "POST" })
+    : null;
+  if (!res) throw new Error(`backups: action is list, make or restore, not ${JSON.stringify(action)}`);
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
   return out;
 }
 

@@ -402,6 +402,22 @@ export const TOOL_DEFS = [
     inputSchema: obj({ feature: str("Feature id."), limit: int("How many recent lines (default 50).") }, ["feature"]),
   },
   {
+    name: "backend_backups",
+    label: "Checking the feature's backups",
+    description:
+      "A deployed feature's backups: its code and all its data (database, kv, blobs) as they were. Morse makes one " +
+      "before each new version of a feature is deployed (backend_deploy_feature answers with its name), once a day " +
+      "when its data changed, and on `make`. action=list (default): newest first, each with its migrations. " +
+      "action=restore with `name`: put that version's code and data back and start it, after making a backup of how " +
+      "it is now (named in `undo`). Restore only to undo your own change that lost or broke the person's data (a " +
+      "migration that dropped rows): say so in your report. Then fix the feature and deploy it again.",
+    inputSchema: obj({
+      feature: str("Feature id."),
+      action: str("list, make or restore.", { enum: ["list", "make", "restore"] }),
+      name: str("The backup to put back (action=restore), from the list."),
+    }, ["feature"]),
+  },
+  {
     name: "backend_db",
     label: "Looking in the feature's database",
     description:

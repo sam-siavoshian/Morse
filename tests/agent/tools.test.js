@@ -23,7 +23,7 @@ test("the model's tool list is exactly the tool table plus the workspace file to
   assert.deepEqual(tools.map((t) => t.name), [...TOOL_NAMES, ...FILE_TOOLS.map((t) => t.name)]);
   // The same bytes every time: the model's prompt cache keys on them.
   assert.equal(JSON.stringify(modelTools()), JSON.stringify(tools));
-  assert.equal(TOOL_NAMES.length, 42);
+  assert.equal(TOOL_NAMES.length, 43);
   for (const t of tools) {
     assert.deepEqual(Object.keys(t).sort(), ["description", "name", "parameters", "type"]);
     assert.equal(t.parameters.type, "object");
@@ -502,4 +502,21 @@ test("web_endpoints, web_theme and backend_db reach their adapters with only the
     assert.ok(APP_DATA_TOOLS.has(name), `${name} returns what the app or a feature holds`);
     assert.ok(TOOL_DEFS.find((t) => t.name === name)?.label, `${name} has a plain-words label`);
   }
+});
+
+test("backend_backups: list by default, make, restore only with a name", async () => {
+  const { deps } = fakeDeps();
+  const seen = [];
+  deps.backend = { ...(deps.backend || {}), backups: async (a) => { seen.push(a); return { ok: true }; } };
+  const h = createToolHandlers(deps);
+  await h.backend_backups({ feature: "notes" });
+  assert.deepEqual(seen.at(-1), { feature: "notes", action: "list" });
+  await h.backend_backups({ feature: "notes", action: "make", name: "ignored" });
+  assert.deepEqual(seen.at(-1), { feature: "notes", action: "make" });
+  await h.backend_backups({ feature: "notes", action: "restore", name: "20261220T101112000Z-before-deploy" });
+  assert.deepEqual(seen.at(-1), { feature: "notes", action: "restore", name: "20261220T101112000Z-before-deploy" });
+  await assert.rejects(h.backend_backups({ feature: "notes", action: "restore" }), /needs `name`/);
+  await assert.rejects(h.backend_backups({ feature: "notes", action: "drop" }), /list, make or restore/);
+  await assert.rejects(h.backend_backups({}), /feature/);
+  assert.ok(TOOL_DEFS.find((t) => t.name === "backend_backups")?.label);
 });

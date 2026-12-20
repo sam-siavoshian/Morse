@@ -414,6 +414,8 @@ export function wrapBackend(m, { settings = null } = {}) {
     logs: async (feature) => { await ensureRunning(); return redactKeys(await m.logs(feature)); },
     // A feature's stored data can hold what the person typed, never a saved key.
     db: async (args) => { await ensureRunning(); return redactKeys(await m.db(args)); },
+    // A feature's backups: list, make, restore (code and data as they were).
+    backups: async (args) => { await ensureRunning(); return m.backups(args); },
     // The manager answers { ok, status, headers (a plain object), body (already
     // parsed: JSON, text, or a note for binary) }; the agent gets status,
     // content type and body. A fetch Response (an older manager) is read too.

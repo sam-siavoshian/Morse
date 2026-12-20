@@ -108,6 +108,23 @@ test("notifications: what a feature's ctx.notify sent, from the real server; nul
   await mgr.removeFeature("pinger");
 });
 
+test("backups through the manager: a deploy over an earlier version makes one; list, make, restore", async () => {
+  const files = (v) => ({ files: { "feature.json": JSON.stringify({ id: "bk", routes: [{ method: "GET", path: "/v", handler: "v" }] }), "handler.js": `export const v=(q,r)=>r.json({v:${v}})` } });
+  await mgr.deployFeature(files(1));
+  const second = await mgr.deployFeature(files(2));
+  assert.match(second.backup, /-before-deploy$/);
+  const list = await mgr.backups({ feature: "bk" });
+  assert.deepEqual(list.backups.map((b) => b.name), [second.backup]);
+  const made = await mgr.backups({ feature: "bk", action: "make" });
+  assert.equal(made.backup.reason, "by-hand");
+  const back = await mgr.backups({ feature: "bk", action: "restore", name: second.backup });
+  assert.equal(back.ok, true);
+  assert.equal((await mgr.call("bk", "/v")).body.v, 1);
+  await assert.rejects(mgr.backups({ feature: "bk", action: "restore", name: "nope" }), /not a backup name/);
+  await assert.rejects(mgr.backups({ feature: "bk", action: "wipe" }), /list, make or restore/);
+  await mgr.removeFeature("bk");
+});
+
 test("stop shuts it down; a fresh start reconnects to deployed features", async () => {
   const pid = (await mgr.status()).pid;
   await mgr.stop();

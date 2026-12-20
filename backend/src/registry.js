@@ -17,6 +17,7 @@ import { transcribe as runTranscribe } from "./transcribe.js";
 import { makeRedactor } from "./redact.js";
 import { realInside, whichOnPath, runProgram, fileOp } from "./hostops.js";
 import { DaemonManager, listCachedModels, callLocalAi } from "./daemons.js";
+import { Backups, isBackupName } from "./backups.js";
 
 const execFileAsync = promisify(execFile);
 const GRANTS_WAIT_MS = 15_000;
@@ -136,6 +137,7 @@ export class Registry {
     this.wsSeq = 0;
     this.daemons = new DaemonManager({ env: this.env, log: this.log });
     this.restartBackoffMs = restartBackoffMs; // the waits before restarting a crashed worker (tests shorten them); default supervisor.js BACKOFF
+    this.backups = new Backups({ dataDir, featuresDir, db, dbFile: (id) => this.#dbFile(id), log: this.log });
   }
 
   // Deploys and removes of one feature run one after another.
@@ -337,6 +339,12 @@ export class Registry {
 
     const old = this.features.get(id);
     if (old) await old.stop();
+    // Code and data as they were, before the new version's migrations run (backups.js).
+    let saved = null;
+    if (old) {
+      try { saved = (await this.backups.make(id, "before-deploy")).name; }
+      catch (e) { this.log(`feature ${id}: no backup before this deploy: ${e.message}`); }
+    }
     const hadDir = await exists(finalDir);
     if (hadDir) await fs.rename(finalDir, backup);
     await fs.rename(staging, finalDir);
@@ -359,7 +367,51 @@ export class Registry {
     if (hadDir) await fs.rm(backup, { recursive: true, force: true });
     this.db.syncSchedules(id, v.manifest.schedules);
     this.onJobsChanged();
-    return { ok: true, feature: sup.info(), permissions: v.permissions };
+    return { ok: true, feature: sup.info(), permissions: v.permissions, ...(saved && { backup: saved }) };
+  }
+
+  // ---- backups (backups.js) ---------------------------------------------------
+  backupsOf(id) { return this.backups.list(id); }
+  backupNow(id) {
+    if (!this.features.has(id)) return Promise.reject(Object.assign(new Error(`no feature "${id}"`), { status: 404 }));
+    return this.#locked(id, () => this.backups.make(id, "by-hand"));
+  }
+  // Once a day, each feature whose data changed since its newest backup.
+  async dailyBackups(now = Date.now()) {
+    const made = [];
+    for (const id of [...this.features.keys()]) {
+      try {
+        const last = (await this.backups.list(id))[0];
+        if (last && now - last.made < 20 * 3_600_000) continue;
+        const r = await this.#locked(id, () => this.backups.make(id, "daily", { ifChanged: true }));
+        if (!r.skipped) made.push(r.name);
+      } catch (e) { this.log(`feature ${id}: daily backup failed: ${e.message}`); }
+    }
+    return made;
+  }
+  // The feature back as it was in backup `name`, code and data. A backup of
+  // how it is now is made first, so this can be undone the same way.
+  restore(id, name) { return this.#locked(id, () => this.#restore(id, name)); }
+  async #restore(id, name) {
+    const s = this.features.get(id);
+    if (!s) throw Object.assign(new Error(`no feature "${id}"`), { status: 404 });
+    if (!isBackupName(name)) throw Object.assign(new Error(`not a backup name: ${JSON.stringify(name)}`), { status: 400 });
+    const code = path.join(this.backups.dir(id), name, "code");
+    const manifest = await readManifest(code, id).catch((e) => { throw Object.assign(new Error(`feature "${id}" has no backup "${name}" to put back (${e.message})`), { status: 404 }); });
+    const more = this.ungranted(manifest);
+    if (more.length) throw Object.assign(new Error(`that version needs the person to allow it to ${more.join(", ")} again; deploy it with backend_deploy_feature instead`), { status: 409 });
+    this.#closeSocketsFor(id);
+    this.daemons.stopForFeature(id);
+    await s.stop();
+    const undo = await this.backups.make(id, "before-restore");
+    const meta = await this.backups.restore(id, name);
+    const sup = this.#supervisor(manifest, path.join(this.featuresDir, id));
+    this.features.set(id, sup);
+    this.db.syncSchedules(id, manifest.schedules);
+    this.onJobsChanged();
+    try { await sup.start(); }
+    catch (e) { return { ok: false, id, restored: meta.name, undo: undo.name, error: `put back, but it didn't start: ${e.message}` }; }
+    return { ok: true, id, restored: meta.name, migrations: meta.migrations, undo: undo.name, feature: sup.info() };
   }
 
   // Unload, and delete the feature's code, database, kv, blobs, jobs and events.
@@ -375,6 +427,7 @@ export class Registry {
     await fs.rm(path.join(this.featuresDir, id), { recursive: true, force: true });
     for (const suffix of ["", "-wal", "-shm"]) await fs.rm(this.#dbFile(id) + suffix, { force: true });
     await this.db.dropFeature(id);
+    await this.backups.drop(id);
     return true;
   }
 

@@ -46,6 +46,8 @@ export class ServerDb {
     this.dataDir = dataDir;
     mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(dataDir, "server.sqlite"));
+    // Features whose kv or blobs changed since their last backup (backups.js).
+    this.changed = new Set();
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 5000;
@@ -100,12 +102,14 @@ export class ServerDb {
     if (used + s.length > MAX_KV_BYTES) throw new Error("kv store full for this feature (64 MiB); use ctx.db or ctx.blob");
     const row = this.#q("INSERT INTO kv (feature,k,v) VALUES (?,?,?) ON CONFLICT(feature,k) DO UPDATE SET v=excluded.v RETURNING length(v) AS n").get(f, k, s);
     this.kvBytes.set(f, used + row.n);
+    this.changed.add(f);
     return true;
   }
   kvDelete(f, k) {
     const row = this.#q("DELETE FROM kv WHERE feature=? AND k=? RETURNING length(v) AS n").get(f, key(k));
     if (!row) return false;
     if (this.kvBytes.has(f)) this.kvBytes.set(f, this.kvBytes.get(f) - row.n);
+    this.changed.add(f);
     return true;
   }
   kvList(f, prefix = "") { return JSON.parse(this.kvListJson(f, prefix)); }
@@ -139,6 +143,7 @@ export class ServerDb {
     await fs.writeFile(tmp, data);
     await fs.rename(tmp, file);
     this.#q("INSERT INTO blobs (feature,k,size) VALUES (?,?,?) ON CONFLICT(feature,k) DO UPDATE SET size=excluded.size").run(f, k, data.length);
+    this.changed.add(f);
     return true;
   }
   async blobGet(f, k) {
@@ -148,6 +153,7 @@ export class ServerDb {
   async blobDelete(f, k) {
     const had = this.#q("DELETE FROM blobs WHERE feature=? AND k=?").run(f, key(k)).changes > 0;
     await fs.rm(this.#blobFile(f, k), { force: true });
+    this.changed.add(f);
     return had;
   }
   blobList(f, prefix = "") { return JSON.parse(this.blobListJson(f, prefix)); }
@@ -307,6 +313,32 @@ export class ServerDb {
     const now = Date.now();
     this.#q("DELETE FROM jobs WHERE state IN ('done','failed','cancelled') AND updated_at<?").run(now - FINISHED_JOB_MAX_AGE_MS);
     if (Number(this.#q("DELETE FROM events WHERE at<?").run(now - EVENT_MAX_AGE_MS).changes)) this.eventCount.clear();
+  }
+
+  // ---- backups (backups.js) --------------------------------------------------
+  // A feature's kv and blob rows, to copy out and put back whole.
+  kvRows(f) { return this.#q("SELECT k, v FROM kv WHERE feature=? ORDER BY k").all(f).map((r) => ({ k: r.k, v: r.v })); }
+  blobRows(f) { return this.#q("SELECT k, size FROM blobs WHERE feature=? ORDER BY k").all(f).map((r) => ({ k: r.k, size: r.size })); }
+  blobDir(f) { return path.join(this.dataDir, "blob", f); }
+  blobName(k) { return sha(key(k)); }
+  // What changed since a backup: the rows' sizes and counts.
+  dataPrint(f) {
+    const kv = this.#q("SELECT count(*) AS n, coalesce(sum(length(v)),0) AS b FROM kv WHERE feature=?").get(f);
+    const bl = this.#q("SELECT count(*) AS n, coalesce(sum(size),0) AS b FROM blobs WHERE feature=?").get(f);
+    return `${kv.n}:${kv.b}:${bl.n}:${bl.b}`;
+  }
+  // Put a feature's kv and blob rows back as they were (the blob files are put back by the caller).
+  replaceRows(f, kv, blobs) {
+    this.db.exec("BEGIN");
+    try {
+      this.#q("DELETE FROM kv WHERE feature=?").run(f);
+      this.#q("DELETE FROM blobs WHERE feature=?").run(f);
+      const ik = this.#q("INSERT INTO kv (feature,k,v) VALUES (?,?,?)"), ib = this.#q("INSERT INTO blobs (feature,k,size) VALUES (?,?,?)");
+      for (const r of kv) ik.run(f, String(r.k), String(r.v));
+      for (const r of blobs) ib.run(f, String(r.k), Number(r.size) || 0);
+      this.db.exec("COMMIT");
+    } catch (e) { this.db.exec("ROLLBACK"); throw e; }
+    this.kvBytes.delete(f);
   }
 
   // Everything a feature owns here (on DELETE /features/:id).

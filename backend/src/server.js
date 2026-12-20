@@ -12,6 +12,9 @@
 //   GET    /features/:id/jobs[?state]  its jobs
 //   POST   /features/:id/db            { sql?, params?, limit? }: its database's schema, or one
 //                                       read-only statement's rows (dbinspect.js)
+//   GET    /features/:id/backups       its backups, newest first (backups.js)
+//   POST   /features/:id/backups       make one now
+//   POST   /features/:id/backups/:name/restore   put its code and data back as they were then
 //   PUT    /keys                       { features: { id: { name: value } } }: the saved keys the
 //                                       person allowed each feature, held in memory only
 //   GET    /notifications[?since&wait] what features asked to show the person (ctx.notify):
@@ -213,6 +216,21 @@ export async function createServer(config) {
         if (parts[2] === "logs") return sendJson(res, 200, { id, logs: sup.logs.slice(-limit) });
         return sendText(res, 200, `{"id":${JSON.stringify(id)},"jobs":${db.listJobsJson(id, { state: q.get("state"), limit })}}`);
       }
+      if (parts[2] === "backups") {
+        req.resume();
+        try {
+          if (parts.length === 3 && req.method === "GET") {
+            if (!sup) return sendJson(res, 404, { error: `no feature "${id}"` });
+            return sendJson(res, 200, { id, backups: await registry.backupsOf(id) });
+          }
+          if (parts.length === 3 && req.method === "POST") return sendJson(res, 200, { ok: true, backup: await registry.backupNow(id) });
+          if (parts.length === 5 && req.method === "POST" && parts[4] === "restore") {
+            const out = await registry.restore(id, decodeURIComponent(parts[3]));
+            return sendJson(res, out.ok ? 200 : 500, out);
+          }
+        } catch (e) { return sendJson(res, e.status || 500, { ok: false, error: e.message }); }
+        return sendJson(res, 404, { error: "not found" });
+      }
       if (parts.length === 3 && req.method === "POST" && parts[2] === "db") {
         if (!sup) { req.resume(); return sendJson(res, 404, { error: `no feature "${id}"` }); }
         let body;
@@ -300,7 +318,13 @@ export async function createServer(config) {
       server.listen(config.port, config.host, () => { server.off("error", reject); resolve(server.address()); });
     });
   }
+  // Daily backups: checked every hour (registry.dailyBackups makes one only
+  // where the newest is a day old and the data changed since).
+  const backupTimer = config.backupCheckMs === 0 ? null : setInterval(() => { registry.dailyBackups().catch((e) => log(`daily backups: ${e.message}`)); }, config.backupCheckMs || 3_600_000);
+  backupTimer?.unref?.();
+
   async function close() {
+    clearInterval(backupTimer);
     const jobs = scheduler.stop();
     await registry.stopAll();
     await jobs;
