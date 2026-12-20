@@ -201,14 +201,14 @@ export function quietLaunch({ argv = [], openedAtLogin = false, restartMarkAt = 
 // start means the install failed: that update isn't tried by itself again
 // (failedVersion). A note older than RESTART_NOTE_MS is ignored.
 export const RESTART_NOTE_MS = 10 * 60_000;
-const VERSIONISH = /^[0-9A-Za-z.+-]{1,40}$/;
+const versionish = (v) => typeof v === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(v);
 export function restartNote({ from, to, reopen = null, now = Date.now() }) {
   return JSON.stringify({ from: String(from), to: String(to), reopen: reopen === "front" || reopen === "behind" ? reopen : null, at: now });
 }
 export function readRestartNote(text, { version, now = Date.now() } = {}) {
   let n;
   try { n = JSON.parse(text); } catch { return null; }
-  if (!n || typeof n !== "object" || !VERSIONISH.test(n.from ?? "") || !VERSIONISH.test(n.to ?? "")) return null;
+  if (!n || typeof n !== "object" || !versionish(n.from) || !versionish(n.to)) return null;
   if (!Number.isFinite(n.at) || now - n.at < 0 || now - n.at >= RESTART_NOTE_MS) return null;
   const updated = n.from !== version;
   return {
