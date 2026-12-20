@@ -192,7 +192,7 @@ async function cmdMods(f) {
     else if (sub === "off") { await client.call("mods.toggle", { id: arg, active: false }); console.log(`Turned off ${arg}.`); }
     else if (sub === "on") { await client.call("mods.toggle", { id: arg, active: true }); console.log(`Turned on ${arg}.`); }
     else if (sub === "export") console.log(await client.call("mods.export", { id: arg }));
-    else if (sub === "import") { const payload = await fs.readFile(arg, "utf8"); const m = await client.call("mods.import", { payload }); console.log(`Imported ${P.b(shown(m.title))} (${m.id}). It's off for now: read it first, then turn it on with morse mods on ${m.id}.`); }
+    else if (sub === "import") { const payload = await fs.readFile(arg, "utf8"); const m = await client.call("mods.import", { payload }); console.log(`Imported ${P.b(shown(m.title))} (${m.id}). It's off for now: read it first, then turn it on with morse mods on ${m.id}.`); if (m.missingFeatures?.length) console.log(`The file doesn't include its server part (${m.missingFeatures.map(shown).join(", ")}), so that part won't work here until Morse builds it.`); }
     else { console.error(`Unknown option: morse mods ${shown(sub)}. Use on, off, rm, export or import.`); process.exitCode = 1; }
   });
 }

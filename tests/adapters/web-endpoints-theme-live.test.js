@@ -5,6 +5,7 @@
 // it reads the page's look back with the variables behind each colour.
 // Skips cleanly without Chromium.
 
+import "../helpers/home.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";

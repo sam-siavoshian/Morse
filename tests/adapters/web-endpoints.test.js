@@ -2,6 +2,7 @@
 // from a fake page session: patterns, shapes, sign-in facts, callers, and
 // never a value.
 
+import "../helpers/home.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";

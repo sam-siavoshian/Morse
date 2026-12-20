@@ -35,6 +35,8 @@
 //             call(feature, path, init) -> { status, body }   logs(feature)
 //             forMods: the { ensureRunning, deployFeature(idOrDir) } a mod's backend part needs
 
+import path from "node:path";
+import { paths } from "../shared/paths.js";
 import { promises as fs, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { RpcError, RPC } from "./errors.js";
@@ -265,7 +267,30 @@ export function wrapAdapters(m, { audio = null } = {}) {
 }
 
 // ---------------------------------------------------------------- mods
-export function wrapMods(m, { store = m.createStore(), log = () => {} } = {}) {
+
+// Whether a feature already here is the one a file carries: every file the
+// file carries is here and the same (the Backend adds its own, like a lockfile).
+export function sameFeature(here, incoming) {
+  const text = (v) => (typeof v === "string" ? v : v?.base64 != null ? `b64:${v.base64}` : null);
+  return Object.entries(incoming).every(([rel, body]) => rel in here && text(here[rel]) === text(body));
+}
+
+// The Backend's feature files for exports, and the folder an imported
+// change's server parts wait in (~/.morse/imports/<mod id>/<feature id>).
+export function featureStore(backend, { root }) {
+  const safe = (x) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(String(x));
+  return {
+    read: (id) => backend.featureFiles(id),
+    async stage(modId, id, files) {
+      if (!safe(modId) || !safe(id)) throw new Error("bad id");
+      return backend.stageFeature(path.join(root, modId, id), files);
+    },
+    async unstage(modId) { if (safe(modId)) await fs.rm(path.join(root, modId), { recursive: true, force: true }); },
+  };
+}
+// features: the Morse Backend's feature files, for exports that carry them
+// ({ read(id) -> files | null, stage(modId, id, files) -> dir, unstage(modId) }).
+export function wrapMods(m, { store = m.createStore(), log = () => {}, features = null } = {}) {
   const bad = (msg) => new RpcError(msg, RPC.invalidParams);
   const must = async (id) => {
     const mod = await store.get(id);
@@ -297,12 +322,38 @@ export function wrapMods(m, { store = m.createStore(), log = () => {} } = {}) {
       if (on) mod = m.clearSafeStart(mod);
       return store.save(mod);
     },
-    async remove(id) { await must(id); await store.remove(id); },
-    async export(id) { return m.exportMod(await must(id)); },
+    async remove(id) { await must(id); await store.remove(id); await features?.unstage(id).catch(() => {}); },
+    // One package: the change and the server part of each of its backend
+    // features (its code, migrations and settings; never its stored data).
+    async export(id) {
+      const mod = await must(id);
+      const carried = {};
+      for (const p of mod.parts || []) {
+        if (p?.kind !== "backend" || !p.feature || carried[p.feature] || !features) continue;
+        const files = await features.read(p.feature).catch(() => null);
+        if (files) carried[p.feature] = files;
+      }
+      return m.exportMod(mod, { features: carried });
+    },
+    // The server parts an export carries are kept aside, not deployed: the
+    // change arrives off, and its backend part deploys them from there when
+    // the person turns it on (applyBackendPart deploys part.dir).
     async import(payload) {
       const r = m.importMod(payload);
       if (!r.ok) throw bad(r.error);
-      return store.save(r.mod);
+      let mod = r.mod;
+      const carried = Object.entries(r.features || {});
+      if (carried.length && !features) throw bad("This change brings its own server part, and the Morse Backend isn't available to keep it.");
+      for (const [fid, files] of carried) {
+        const here = await features.read(fid).catch(() => null);
+        if (here && !sameFeature(here, files)) throw bad(`This change brings its own server part "${fid}", and a different one with that name is already here, from another change. Remove that change first, or ask Morse to build this one.`);
+      }
+      const dirs = {};
+      try { for (const [fid, files] of carried) dirs[fid] = await features.stage(mod.id, fid, files); }
+      catch (e) { await features.unstage(mod.id).catch(() => {}); throw bad(`Couldn't keep this change's server part: ${e.message}`); }
+      if (carried.length) mod = { ...mod, parts: mod.parts.map((p) => (p?.kind === "backend" && dirs[p.feature] ? { ...p, dir: dirs[p.feature] } : p)) };
+      const saved = await store.save(mod);
+      return r.missing?.length ? { ...saved, missingFeatures: r.missing } : saved;
     },
     async apply(mod, sessions, backend, { sessionsByTarget = null } = {}) {
       const tx = await m.applyMod(mod, sessions, { backend, ...(sessionsByTarget && { sessionsByTarget }) });
@@ -412,7 +463,7 @@ export async function realComposition({ settings = null, log = () => {} } = {}) 
     rea: wrapRea(rea),
     adapters: wrapAdapters(adapters, { audio }),
     audio,
-    mods: wrapMods(mods, { log }),
+    mods: wrapMods(mods, { log, features: featureStore(backend, { root: paths.imports }) }),
     agent: { runAgent: agent.runAgent },
     backend: wrapBackend(backend, { settings }),
   };

@@ -429,6 +429,33 @@ export async function deployFeature(x, opts = {}) {
   return { ok: true, id, feature: out.feature, permissions: out.permissions };
 }
 
+// A deployed feature's files, as deployFeature takes them (what an export
+// carries); null when no such feature is here. What the Backend made while
+// installing (a lockfile) is left out: a deploy doesn't take it.
+const MADE_HERE = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "bunfig.toml"]);
+export async function featureFiles(id) {
+  if (!ID_RE.test(String(id || ""))) return null;
+  let files;
+  try { files = await readFeatureDir(path.join(paths.backendFeatures, id)); } catch { return null; }
+  for (const rel of Object.keys(files)) if (MADE_HERE.has(path.posix.basename(rel).toLowerCase())) delete files[rel];
+  return files;
+}
+
+// Write a feature's files (checked by src/mods/io.js checkFeatures) into a
+// fresh folder `dir`, to deploy from later. Returns dir.
+export async function stageFeature(dir, files) {
+  await fs.rm(dir, { recursive: true, force: true });
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const root = path.resolve(dir);
+  for (const [rel, body] of Object.entries(files)) {
+    const file = path.resolve(root, rel);
+    if (!file.startsWith(root + path.sep)) throw new Error(`a feature file is outside its folder: ${rel}`);
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await fs.writeFile(file, typeof body === "string" ? body : Buffer.from(body.base64, "base64"), { mode: 0o600 });
+  }
+  return dir;
+}
+
 export async function removeFeature(id) {
   await ensureRunning();
   const res = await api(`/features/${encodeURIComponent(id)}`, { method: "DELETE" });
