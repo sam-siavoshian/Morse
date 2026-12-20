@@ -1031,7 +1031,7 @@ test("the Morse window: first run, your features by app and the server, settings
     ] });
     await o.p.getByRole("heading", { name: "Spotify" }).waitFor();
     await o.p.getByRole("heading", { name: "Slack" }).waitFor();
-    await o.p.getByRole("heading", { name: "Morse" }).waitFor();
+    await o.p.getByRole("region", { name: "Features in Morse" }).waitFor();
     assert.match(await o.text(), /Under the album art\./);
     assert.match(await o.text(), /lrclib\.net/, "what its server part reaches, on the feature's row");
     assert.match(await o.text(), /2 MB/);
