@@ -1420,6 +1420,11 @@ test("the Morse window: Morse's version and its update, Restart to update, Check
     await o.emit("update:state", { version: "2.0.0", state: "ready", next: "2.0.1", percent: null, restartPending: true });
     await o.p.getByText("Waiting to restart…").waitFor();
     assert.equal(await o.p.getByRole("button", { name: "Restart to update" }).count(), 0);
+    // Waiting (Morse restarts by itself once it's free): the person can still restart now.
+    await o.p.getByText("Morse restarts into 2.0.1 by itself once it’s free.").waitFor();
+    const before = (await o.sent()).filter(([c]) => c === "update:restart").length;
+    await o.p.getByRole("button", { name: "Restart now" }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "update:restart").length, before + 1);
     const text = await o.text();
     assert.doesNotMatch(text, /!|error|failed/i, "calm words, no errors");
   });

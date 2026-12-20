@@ -6,13 +6,19 @@
 //   the release's download host, not GitHub's API: no rate limit to fear),
 //   so a running Morse finds a new version soon after it's out. A found update
 //   downloads in the background.
-// - When it is ready, says so once (onReady: main.js shows one notification),
-//   and installs when Morse quits, or when the person chooses "Restart to
-//   update" in Settings or the tray.
+// - When it is ready, with autoRestart (main.js), Morse restarts into it by
+//   itself as soon as the person isn't using Morse, and opens again (in the
+//   background: the app they are in keeps the keyboard). Without autoRestart,
+//   or when that restart failed for this version (autoSkip, or a failed
+//   install in this run), it says so once (onReady: main.js shows one
+//   notification) and installs when Morse quits, or when the person chooses
+//   "Restart to update" in Settings or the tray.
 // - Never while Morse is working: a restart waits until no request is running
-//   (isBusy), and prepareInstall (which stops the service, app/daemon.js) can
-//   still refuse at the last moment. Quitting with an update ready installs it
-//   only if the service could stop; otherwise it waits for the next quit.
+//   (isBusy; for the automatic one, isBusy({ auto: true }) also counts the
+//   person using the Morse window), and prepareInstall (which stops the
+//   service, app/daemon.js) can still refuse at the last moment. Quitting with
+//   an update ready installs it only if the service could stop; otherwise it
+//   waits for the next quit.
 // - Offline and other errors are logged, never shown: the row goes back to
 //   what it said before the check.
 //
@@ -32,6 +38,8 @@ export function createUpdater({
   autoUpdater,
   version,
   enabled = true,
+  autoRestart = false,
+  autoSkip = () => false,         // (version) => true: its automatic restart already failed
   isBusy = async () => false,
   prepareInstall = async () => true,
   abortInstall = () => {},
@@ -47,6 +55,8 @@ export function createUpdater({
   let settled = state;              // what the row goes back to after a failed check
   let next = null, percent = null, restartPending = false, told = null;
   let installing = false, interval = null, first = null, retry = null;
+  let waitingAuto = false;          // the restart that is waiting is the automatic one
+  const autoFailed = new Set();     // versions whose automatic install failed in this run
 
   const view = () => ({ version, state, next, percent, restartPending });
   function set(patch) {
@@ -76,9 +86,24 @@ export function createUpdater({
     autoUpdater.on("download-progress", (p) => { if (state === "downloading" && Number.isFinite(p?.percent)) set({ percent: Math.floor(p.percent) }); });
     autoUpdater.on("update-downloaded", (info) => {
       set({ state: "ready", next: info?.version || next, percent: null });
-      if (told !== next) { told = next; try { onReady(view()); } catch (e) { log("update", message(e)); } }
+      if (canAuto()) { restart({ auto: true }).catch((e) => log("update", message(e))); return; }
+      tell();
     });
     autoUpdater.on("error", failed);
+  }
+
+  function tell() {
+    if (told === next) return;
+    told = next;
+    try { onReady(view()); } catch (e) { log("update", message(e)); }
+  }
+
+  function canAuto() {
+    if (!autoRestart || !next || autoFailed.has(next)) return false;
+    let skip = false;
+    try { skip = !!autoSkip(next); } catch {}
+    if (skip) log("update", `restarting into ${next} failed before; it installs when Morse quits`);
+    return !skip;
   }
 
   async function check() {
@@ -88,35 +113,45 @@ export function createUpdater({
     return view();
   }
 
-  async function busy() {
-    try { return !!(await isBusy()); } catch (e) { log("update", "couldn't tell if Morse is busy:", message(e)); return true; }
+  async function busy(auto) {
+    try { return !!(await isBusy(auto ? { auto: true } : {})); } catch (e) { log("update", "couldn't tell if Morse is busy:", message(e)); return true; }
   }
 
-  function waitThenRestart() {
+  function waitThenRestart(auto) {
+    waitingAuto = auto;
     if (!restartPending) set({ restartPending: true });
     if (retry) return;
-    retry = timers.setTimeout(() => { retry = null; restart(); }, busyRetryMs);
+    retry = timers.setTimeout(() => { retry = null; restart({ auto: waitingAuto }); }, busyRetryMs);
     retry?.unref?.();
   }
 
-  // The person chose "Restart to update". Returns true when the install began.
-  async function restart() {
+  // The person chose "Restart to update" (auto: Morse restarts by itself once
+  // the update is ready). Returns true when the install began.
+  async function restart({ auto = false } = {}) {
     if (state !== "ready" || installing) return false;
-    if (await busy()) { waitThenRestart(); return false; }
+    if (!auto) waitingAuto = false; // the person asked: their wait, not the automatic one
+    else if (!waitingAuto && restartPending) auto = false; // a wait the person started stays theirs
+    if (await busy(auto)) { waitThenRestart(auto); return false; }
     installing = true;
     let ok = false;
-    try { ok = await prepareInstall({ restart: true }); } catch (e) { log("update", message(e)); }
-    if (!ok) { installing = false; waitThenRestart(); return false; }
+    try { ok = await prepareInstall({ restart: true, ...(auto && { auto: true }) }); } catch (e) { log("update", message(e)); }
+    if (!ok) { installing = false; waitThenRestart(auto); return false; }
     try {
-      // Silent installer (Windows), then open Morse again. The host answers
-      // once it has the install in hand, so a refusal lands in the catch.
-      await autoUpdater.quitAndInstall(true, true);
+      // Silent installer (Windows), then open Morse again: behind the app in
+      // front when Morse restarts by itself. The host answers once it has the
+      // install in hand, so a refusal lands in the catch.
+      if (auto) await autoUpdater.quitAndInstall(true, true, { background: true });
+      else await autoUpdater.quitAndInstall(true, true);
+      if (auto) log("update", `restarting into ${next}`);
       return true;
     } catch (e) {
       log("update", "couldn't install:", message(e));
       installing = false;
+      waitingAuto = false;
       set({ restartPending: false });
       try { await abortInstall(); } catch {}
+      // Not again by itself: the person hears about it and installs on quit or by hand.
+      if (auto) { autoFailed.add(next); tell(); }
       return false;
     }
   }

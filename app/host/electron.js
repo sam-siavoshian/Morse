@@ -640,10 +640,13 @@ class AutoUpdater extends EventEmitter {
     return this._downloading;
   }
   // Resolves once the host has the install in hand; it then quits (and, for a restart, starts the new Morse).
-  async quitAndInstall(_isSilent, isForceRunAfter) {
+  // Morse's own third argument: { background: true } opens the new Morse without
+  // bringing it to the front (macOS), for the restart Morse does by itself.
+  async quitAndInstall(_isSilent, isForceRunAfter, { background = false } = {}) {
     if (!this._downloaded) throw new Error("no update has been downloaded");
     this._installing = true;
-    try { await request("update.install", { restart: !!isForceRunAfter }); }
+    const restart = !!isForceRunAfter;
+    try { await request("update.install", { restart, ...(restart && background === true && { background: true }) }); }
     catch (e) { this._installing = false; throw e; }
   }
   _installsOnQuit() { return this.autoInstallOnAppQuit && !!this._downloaded && !this._installing; }

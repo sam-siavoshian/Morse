@@ -512,16 +512,17 @@ pub fn os_quit(h: &'static Host) -> bool {
 
 /// update.install { restart: true }, answered already: end the shell, install,
 /// and start the new Morse (macOS: the install's helper opens it once this
-/// process is gone; Windows: the installer does). If the install fails, the
-/// shell starts again and Morse carries on.
-pub fn restart_for_update(h: &'static Host) {
+/// process is gone, in front or behind as `relaunch` says; Windows: the
+/// installer does). If the install fails, the shell starts again and Morse
+/// carries on.
+pub fn restart_for_update(h: &'static Host, relaunch: crate::updates::Relaunch) {
     lock(&h.shell.inner).quitting = true;
     thread::spawn(move || {
         end_shell(h, EXIT_GRACE);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let mark = crate::paths::restart_mark();
         let _ = std::fs::write(&mark, now.to_string());
-        match crate::updates::install(h, true) {
+        match crate::updates::install(h, relaunch) {
             Ok(true) => {
                 hlog!("restarting into the update");
                 if cfg!(target_os = "linux") {
