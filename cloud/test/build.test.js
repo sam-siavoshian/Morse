@@ -13,7 +13,7 @@ test("build: the server and the briefing, skills, tools and prices; nothing that
   t.after(() => rmSync(out, { recursive: true, force: true }));
   const files = await build(out);
   for (const f of ["cloud/src/lambda.js", "cloud/src/handler.js", "cloud/src/store/dynamo.js", "src/agent/briefing.js", "src/agent/instructions.js",
-    "src/agent/tools.js", "src/agent/models.js", "src/agent/skills/index.js", "src/agent/skills/morse-backend.md", "src/agent/skills/morse-program.md"]) {
+    "src/agent/tools.js", "src/agent/models.js", "src/agent/ideas.js", "src/agent/skills/index.js", "src/agent/skills/morse-backend.md", "src/agent/skills/morse-program.md"]) {
     assert.ok(files.includes(f), f);
   }
   // No runners, adapters, bridge or file handlers: the tools run on the person's computer.

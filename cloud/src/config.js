@@ -23,6 +23,16 @@ export const LIMITS = {
   // ---- everyone together
   global: {
     dailyUsd: 300,               // OpenAI spend a day (UTC) across all users: past it, every step is refused
+    ideasDailyUsd: 25,           // of that, what the empty box's ideas may spend a day (they're free to people)
+  },
+
+  // ---- the ideas the empty box types (POST /v1/ideas): free to the person, so capped hard
+  ideas: {
+    perMinute: 6,                // batches a minute, per user
+    perDay: 120,                 // batches a day (UTC), per user (~$0.05 at most)
+    maxRequestBytes: 16_000,     // the app's facts, as sent
+    maxOutputTokens: 3000,       // reasoning included
+    timeoutSeconds: 25,
   },
 
   // ---- calls with no valid sign-in, per IP address

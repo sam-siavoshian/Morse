@@ -22,6 +22,7 @@ export async function startTestService(opts = {}) {
     watchInterval: opts.watchInterval || 60_000, sessionIdleMs: opts.sessionIdleMs, log: opts.log, account: opts.account,
     ...(opts.telemetry && { telemetry: opts.telemetry }),
     ...(opts.credits && { credits: opts.credits }),
+    ...(opts.ideas && { ideas: opts.ideas }),
   });
   await service.start();
   const client = createClient({ socketPath: sock });

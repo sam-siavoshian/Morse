@@ -35,6 +35,18 @@ on the person's computer, because they act on the person's own apps.
   `maxSummariesPerRequest`/`summariesPerMinute`). Helpers share the run's id and
   slot; every call has its own step number, so each is charged once. Only the
   main agent's last turn ends the run.
+- **Ideas for the empty box** (`POST /v1/ideas`) ride the same sign-in. The
+  app sends the app's name and kind, what Morse can reach in it, the titles of
+  the features already built and the ideas shown lately; the server builds the
+  instructions (`src/agent/ideas.js`), asks `gpt-6-luna` (structured output)
+  for 8 ideas in three sizes: with no reasoning when the app says `quick`
+  (someone is waiting: about 2 s), with low reasoning for a batch kept for
+  later (better big ideas, about 10 s), checks each one (length,
+  words Morse doesn't use, limits) and answers `{ ideas: [{ text, size }] }`.
+  Not charged to the person: `ideas.perMinute` and `ideas.perDay` per person,
+  and `global.ideasDailyUsd` for everyone (also counted in `global.dailyUsd`),
+  keep what it costs Morse small ($0.0001 to $0.0006 a batch, measured). The app falls back to
+  its own list on any refusal.
 - Each step is answered whole (a buffered Function URL). The app shows progress
   from the tool calls, and those only arrive when a step ends, so streaming
   the text would show nothing more.

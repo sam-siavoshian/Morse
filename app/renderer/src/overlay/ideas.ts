@@ -1,37 +1,11 @@
 // What the composer's placeholder types while it waits: ideas for the app in
-// front, big ones people could not do before, written as requests. They stay
-// inside Morse's limits (README "Limits"): nothing that gets around paid
-// features, copy protection, licence checks or an app's safety.
+// front, written as requests. Morse's server writes them for each app
+// (src/agent/ideas.js); the shell hands them over (window.morse.invoke("morse:ideas"))
+// and the list in src/shared/ideas.json stands in when the server can't.
 //
-// ideasFor picks the list for an app; placeholderAt says what the placeholder
-// shows at a moment, so the timing is a pure function the tests can check.
-
-import IDEAS from "../../../../src/shared/ideas.json" with { type: "json" };
-
-type Group = { match: RegExp; ideas: string[] };
-
-// The ideas live in src/shared/ideas.json, so the website shows the same ones.
-const GROUPS: Group[] = IDEAS.groups.map((g) => ({ match: new RegExp(g.match, "i"), ideas: g.ideas }));
-
-/** Ideas for any app. */
-const ANY_APP: string[] = IDEAS.anyApp;
-
-/** The ideas for this app (its own first, then some for any app), shuffled by `random`. */
-export function ideasFor(appName: string | undefined, random: () => number = Math.random): string[] {
-  const name = appName || "";
-  const own = GROUPS.filter((g) => g.match.test(name)).flatMap((g) => g.ideas);
-  const shuffle = (list: string[]) => {
-    const a = [...new Set(list)];
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(random() * (i + 1));
-      const keep = a[i] as string;
-      a[i] = a[j] as string;
-      a[j] = keep;
-    }
-    return a;
-  };
-  return [...shuffle(own), ...shuffle(ANY_APP)];
-}
+// placeholderAt says what the placeholder shows at a moment, so the timing is
+// a pure function the tests can check; roundEnd says when every idea has had
+// its turn, so the composer can ask for new ones.
 
 // The timing, in ms: a letter typed, a letter deleted, how long a whole idea
 // stays, and the pause before the next one starts.
@@ -47,6 +21,21 @@ export const TIMING = { type: 38, erase: 16, hold: 2400, gap: 350, first: 1500, 
 export function placeholderAt(first: string, ideas: string[], ms: number, { reduced = false } = {}): { text: string; idea: string | null } {
   const { text, idea } = phaseAt(first, ideas, ms, reduced);
   return { text, idea };
+}
+
+// One idea's turn: a pause, typed, held, deleted.
+const span = (s: string) => TIMING.gap + s.length * TIMING.type + TIMING.hold + s.length * TIMING.erase;
+
+/** The ms (after the composer opened) when the first idea starts: the usual words shown, then deleted. */
+export function ideasStart(first: string, { reduced = false } = {}): number {
+  return reduced ? TIMING.first : TIMING.first + first.length * TIMING.erase;
+}
+
+/** The ms (after the composer opened) when the last idea of a round is gone: time for new ones. */
+export function roundEnd(first: string, ideas: string[], { reduced = false } = {}): number {
+  if (!ideas.length) return Number.POSITIVE_INFINITY;
+  if (reduced) return TIMING.first + ideas.length * TIMING.swap;
+  return ideasStart(first) + ideas.reduce((sum, s) => sum + span(s), 0);
 }
 
 /**
@@ -74,7 +63,6 @@ function phaseAt(first: string, ideas: string[], ms: number, reduced: boolean): 
   const eraseFirst = first.length * TIMING.erase;
   if (t < eraseFirst) return { text: first.slice(0, first.length - Math.floor(t / TIMING.erase)), idea: null, next: tick(t, TIMING.erase) };
   t -= eraseFirst;
-  const span = (s: string) => TIMING.gap + s.length * TIMING.type + TIMING.hold + s.length * TIMING.erase;
   const round = ideas.reduce((sum, s) => sum + span(s), 0);
   t %= round;
   for (const idea of ideas) {

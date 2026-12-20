@@ -23,6 +23,21 @@ against it, and what stops them. Where something is not stopped, it says so.
 The hosted model server is built separately. Anyone who
 already runs code as you on your computer can read everything you can, so no
 local check stops them.
+## The empty box's ideas (Morse's server, `POST /v1/ideas`)
+
+The overlay's empty box types ideas that Morse's server writes with a cheap
+model (`src/agent/ideas.js`, `cloud/src/handler.js`). Free to the person, so
+the money is Morse's.
+
+| Try | What stops it |
+|---|---|
+| An app whose name (or a saved feature's title) carries instructions, to steer the ideas | The facts go to the model as JSON in a message of their own, after fixed instructions that call them data. Each is cut to one line (80 characters for the name, 120 for a title). Every idea that comes back is checked again, on the server and in the app: 12 to 80 characters, no links, markup or emoji, none of the words Morse doesn't use (`IDEA_BLOCKLIST`: hype, Morse's machinery, paywalls, cracks, anti-cheat, spying). An idea is only shown: it goes into the box on Tab and runs only when the person sends it, through Morse's usual rules |
+| Run up Morse's bill by asking for ideas over and over | Sign-in required (bad sign-ins count against the per-IP limit). Per person: `ideas.perMinute` and `ideas.perDay`. Everyone: `global.ideasDailyUsd`, and `global.dailyUsd` counts ideas too. A body over 16 KB is refused before it's read; the model writes at most 3,000 tokens |
+| A suspended account | Refused, like a step |
+| An idea that draws something on the page | It is only ever a textarea's placeholder or value, never HTML |
+| Ask for another app's ideas from the overlay | `morse:ideas` takes no app: the shell asks for the session the bar is showing, and only the overlay window can ask |
+| Read people's apps from the logs | The server logs ids and counts only, never the app's name, a title or an idea |
+
 ## The local service socket
 
 The CLI and the desktop app talk to Morse in the background over

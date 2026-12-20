@@ -1,166 +1,172 @@
 {
-  "_about": "Ideas Morse types into an empty box, by the kind of app in front. One list for the app (app/renderer/src/overlay/ideas.ts) and the website. Each idea is a request a person could send that changes what the app itself can do (not what any extension or plugin already does), at most 80 characters, inside Morse's limits (README, Limits).",
+  "_about": "Ideas Morse types into an empty box when Morse's server can't write new ones (signed out, offline, out of asks), and the ones the website types. Morse's server writes the usual ones (src/agent/ideas.js) as each app's community wish list: features its people have asked for that the makers never built. These follow the same rules: never something the app already has, at most 80 characters, plain words, possible on one computer, inside Morse's limits (README, Limits). A mix of sizes: a big new feature, a new panel or automation, a quick shortcut.",
   "groups": [
     {
       "match": "ghostty|terminal|iterm|warp|alacritty|kitty|wezterm|hyper|konsole|tilix|powershell|cmd\\.exe",
       "ideas": [
-        "Rewind any command: put back every file it changed",
-        "Explain every error in plain words the moment a command fails",
-        "Show every file a command touches, live, while it runs",
-        "Run one command on all my servers and show the results side by side",
-        "Let a teammate type in this terminal with me, live",
-        "Make my phone approve risky commands before they run",
-        "Give every slow command a real progress bar and time left",
-        "Turn my shell history into a timeline of what I built, by project",
-        "Pin a live map of my servers that glows red when one goes down"
+        "Keep a searchable history of every command and its output, by project",
+        "Explain any failed command in plain words and suggest the fix",
+        "Show which files a command changed when it finishes",
+        "Turn my last few commands into a script I can run again",
+        "Warn me before I delete or force-push in the wrong folder",
+        "Copy the last command's output with one shortcut",
+        "Tell me when a command that ran over a minute finishes"
       ]
     },
     {
       "match": "spotify|music|apple music|tidal|deezer|youtube music",
       "ideas": [
-        "Add synced lyrics to songs that don't have any",
-        "Mix my queue like a DJ set, every song blending into the next",
-        "Let a friend in another city hear my queue in sync, live",
-        "Change the key and speed of any song while it plays",
-        "Turn the vocals down on any song so I can sing over it",
-        "Score me karaoke-style while I sing along",
-        "Make the lights in my room pulse to the beat of what's playing",
-        "Show who wrote, produced and sampled every song as it plays"
+        "Learn what I skip and build a daily mix without those songs",
+        "Keep a diary of what I played each day and chart it by week",
+        "Remove unavailable songs from a playlist in one go",
+        "Warn me when shuffle plays a song I heard this hour",
+        "Slow down any song for practice without changing its pitch",
+        "Add a sleep timer that fades the music out",
+        "Show only the songs added to this playlist since I last looked"
       ]
     },
     {
       "match": "slack|teams|discord|telegram|whatsapp|messages|signal|messenger",
       "ideas": [
-        "Give every channel a memory: ask what we decided in March",
-        "Find who already knows the answer before I ask the channel",
-        "Turn any thread into a decision with owners and dates",
-        "Let urgent messages from my team break through Do Not Disturb",
-        "Reply to any message by voice, written in my own style",
-        "Translate every message into my language as it arrives",
-        "Warn me before I send a message that sounds angry"
+        "Let me ask what we decided about anything, from past messages",
+        "Sum up every unread channel into one brief each morning",
+        "Turn a thread into a task list with names and dates",
+        "Warn me before I send a message that sounds harsh",
+        "Translate messages into my language as they arrive",
+        "Let me schedule a message to repeat every Monday",
+        "Show the time where each person is next to their name"
       ]
     },
     {
       "match": "chrome|brave|safari|firefox|edge|arc|opera|vivaldi|chromium|browser",
       "ideas": [
-        "Rewind any page to how it looked an hour ago",
-        "Fork a tab: try two paths at once and keep the one I like",
-        "Make any web app work offline and sync my changes later",
-        "Put two sites side by side and send data from one into the other",
-        "Let a friend see my tab live and point at things on it",
-        "Give my browser a memory: ask what I read last week about anything",
-        "Search inside every open tab at once",
-        "Make the back button undo what I typed, not just the page",
-        "Turn any website into an app with its own window and alerts"
+        "Keep every page I read and let me search them by meaning later",
+        "Track prices on pages I mark and tell me when they drop",
+        "Sum up a long article in five lines at the top of the page",
+        "Close tabs I haven't looked at in a week and keep a list",
+        "Copy the page as a clean link with its title",
+        "Hide comments on every site until I click to show them"
       ]
     },
     {
       "match": "notes|notion|obsidian|bear|evernote|onenote|craft|logseq",
       "ideas": [
-        "Draw a map of how all my notes connect, like a brain",
-        "Let me talk to my notes and get answers that link to the source",
-        "Mark every note that's out of date and tell me why",
-        "Pull every to-do from all my apps into one live note",
-        "Keep this note in sync with the doc my team edits elsewhere",
-        "Turn this note into slides I can present in one click"
+        "Find notes about the same thing and link them for me",
+        "Turn my week of notes into a Friday summary with open questions",
+        "Show tasks from all my notes in one list, due date first",
+        "Turn a messy note into clean headings and bullets",
+        "Add today's date and my template with one shortcut",
+        "Show a word count and reading time at the bottom"
       ]
     },
     {
       "match": "excalidraw|figma|sketch|tldraw|miro|canva|freeform|framer",
       "ideas": [
-        "Turn my sketch into a working website",
-        "Make this mockup clickable and try it on my phone right now",
-        "Keep every version of this board and let me scrub back in time",
-        "Say what to draw and watch the shapes appear",
-        "Keep this design and the live site in sync, both ways",
-        "Animate this drawing into a short explainer video"
+        "Keep every version of this board so I can compare two side by side",
+        "Turn a photo of a whiteboard into shapes I can edit",
+        "Turn a rough sketch into neat boxes and arrows",
+        "Check text contrast on the whole board and mark what's hard to read",
+        "Align and space the selected shapes evenly with one key",
+        "Copy the selected shape's size and position as text"
       ]
     },
     {
       "match": "code|cursor|xcode|zed|sublime|intellij|webstorm|pycharm|android studio|nova",
       "ideas": [
-        "Show the real values flowing through each line as the app runs",
-        "Show which functions are slow, glowing red as they run",
-        "Record the bug, then step back through every line that caused it",
-        "Draw a live map of how every file in this project connects",
-        "Let a teammate's cursor join mine from their own editor",
-        "Warn me when I'm about to commit a secret"
+        "Explain any file in this project and how it connects to the rest",
+        "Keep a log of what I worked on each day, from my changes",
+        "Show which tests cover the function under my cursor",
+        "Show which files I change together most, as a map",
+        "Warn me before I commit a file with a password in it",
+        "Show the slowest tests from my last run, slowest first"
       ]
     },
     {
       "match": "mail|outlook|spark|superhuman|airmail|thunderbird",
       "ideas": [
-        "Turn my inbox into a list of what people need from me",
-        "Answer scheduling emails by checking my real calendar",
-        "Hold my email until 9am, but let the urgent ones through",
-        "Send any email straight into the tool my team tracks work in",
-        "Remind me when nobody answered an email I sent"
+        "Sort new mail into needs reply, read later and receipts each hour",
+        "Keep my receipts in one table I can search and total by month",
+        "Draft a reply in my own style that I can edit before sending",
+        "Show mail I sent that got no answer after three days",
+        "Show which senders fill my inbox most, with a cleanup button",
+        "Copy this thread as a clean summary I can paste anywhere"
       ]
     },
     {
       "match": "zoom|meet|webex|facetime|teams",
       "ideas": [
-        "Show live captions in any language",
-        "Pull up the doc someone mentions the moment they mention it",
-        "Turn the meeting into tasks in the tool my team tracks work in",
-        "Quietly tell me when I've been talking too long",
-        "Score every meeting: was it worth everyone's time"
+        "Write notes and action items from every meeting, kept by date",
+        "Let me search what was said in last month's meetings",
+        "Show how long each person has talked in this meeting",
+        "Show a countdown to the end of the meeting",
+        "Mute and unmute with a key I choose",
+        "Show each agenda topic with the time it has left"
       ]
     },
     {
       "match": "vlc|iina|quicktime|infuse|mpv|plex|tv\\b",
       "ideas": [
-        "Make subtitles for any video, in any language",
-        "Watch with a friend far away, the video in sync, with a chat",
-        "Ask a question about the video and jump to the answer",
-        "Turn any lecture into chapters and notes as it plays"
+        "Turn any video into chapters I can jump between",
+        "Keep a list of everything I watched and where I stopped",
+        "Show subtitles translated into my language",
+        "Skip intros and recaps when they start",
+        "Save a still of this frame with one shortcut",
+        "Jump back ten seconds and slow down with one key"
       ]
     },
     {
       "match": "photos|lightroom|pixelmator|preview",
       "ideas": [
-        "Search my photos by describing them: red car in the snow",
-        "Turn this trip's photos into a map of where I went",
-        "Find every photo of my dog and make it into a movie",
-        "Find near-copies and keep only the sharpest one"
+        "Find every photo of a receipt and add up the totals",
+        "Group near-identical shots and pick the sharpest of each",
+        "Find old screenshots and let me clear them in one go",
+        "Write captions for the photos I select",
+        "Rename the selected photos by date and place",
+        "Copy this photo smaller, ready to send"
       ]
     },
     {
       "match": "calendar|fantastical|cron|notion calendar",
       "ideas": [
-        "Plan my week around my energy, not just my meetings",
-        "Move my focus time out of the way when a meeting lands on it",
-        "Add travel time before each event, from real traffic",
-        "Turn every meeting invite into a prep note before it starts"
+        "Plan my week around my tasks and block time for each one",
+        "Chart how much of each week goes to meetings, month by month",
+        "Warn me when two events overlap or have no gap between them",
+        "Show how many hours of meetings I have left this week",
+        "Show a countdown to my next event",
+        "Copy my free times this week as text I can send"
       ]
     },
     {
       "match": "finder|explorer|files|nautilus|dolphin",
       "ideas": [
-        "Find any file by describing what's in it",
-        "Give every folder an undo for the last hour",
-        "Tidy my Downloads folder every night, by what each file is",
-        "Show which folders grew the most this month"
+        "Find files by what's inside them, not only their names",
+        "Sort my Downloads folder into folders by type every night",
+        "Show which folders take the most space as a chart",
+        "Rename a batch of files with one pattern, with a preview first",
+        "Show what's inside a zip file without opening it",
+        "Show the size of every folder in the list"
       ]
     },
     {
       "match": "calculator|numbers|excel|sheets",
       "ideas": [
-        "Ask this spreadsheet questions and get charts back",
-        "Pull live numbers from my other apps into these cells",
-        "Warn me when a change breaks a number somewhere else",
-        "Explain every formula in plain words"
+        "Ask this sheet questions in plain words and get charts back",
+        "Pull numbers from a website into these cells every morning",
+        "Explain any formula in plain words",
+        "Warn me when a change breaks a total somewhere else",
+        "Turn the selected cells into a chart with one key",
+        "Copy the selected cells as a clean table for chat"
       ]
     }
   ],
   "anyApp": [
     "Give this app an undo history it never had",
-    "Let me run this app by talking to it",
-    "Let two people use this app together, live",
-    "When something happens here, make my other apps react",
-    "Teach this app a task once and have it repeat it every day",
-    "Give this app a memory I can ask about anything I did in it",
-    "Make my phone a remote control for this app",
-    "Add a command bar for everything this app can do"
+    "Keep a log of what I do here and sum up my week each Friday",
+    "Let me ask questions about whatever is on this screen",
+    "Add a command bar for everything this app can do",
+    "Teach this app a task once and have it repeat on a schedule",
+    "Read this screen aloud when I press a key",
+    "Add a shortcut for the button I click most",
+    "Remind me to take a break after an hour in this app"
   ]
 }
