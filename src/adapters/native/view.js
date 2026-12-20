@@ -17,9 +17,16 @@
 //   onClick / onChange / onSubmit   a JS body run in the app as (morse, view, event)
 // view (in every body): set(id, value), get(id) -> Promise, show(id, on), ids()
 //
-// Toolkits: GTK 3 (Linux) today, found in the process by its exports. AppKit
-// (macOS) and Win32 (Windows) are the next to add here, behind the same part;
-// until then the part fails with that reason and the agent uses an overlay.
+// Toolkits, found in the process (GTK first: a GTK app on macOS or Windows
+// draws with GTK, not with AppKit or Win32):
+//   GTK 3     Linux, and GTK apps anywhere         (this file)
+//   AppKit    macOS, through the ObjC runtime      (view-appkit.js)
+//   Win32     Windows, child controls of a window  (view-win32.js)
+// Where none is loaded (Qt, WPF, WinUI, a game), the part fails with that
+// reason and the agent uses an overlay part.
+
+import { APPKIT_VIEW_SOURCE } from "./view-appkit.js";
+import { WIN32_VIEW_SOURCE } from "./view-win32.js";
 
 export const VIEW_ELEMENTS = ["button", "label", "entry", "toggle", "group"];
 export const VIEW_PLACES = ["start", "end", "before", "after"];
@@ -87,14 +94,83 @@ export function viewBodies(a) {
 // Uses the agent's report, send, compile, kitFor and installed.
 export const VIEW_AGENT_SOURCE = String.raw`
 // ---- in-window views (src/adapters/native/view.js) ---------------------------
-var __gtkApi = null;
 var __viewPending = new Set();
-function __viewDone(p) { var q = p.then(function () {}, function (e) { report("error", "view", "taking a view out: " + e.message); }); __viewPending.add(q); q.then(function () { __viewPending.delete(q); }); }
+function __viewDone(p) { var q = Promise.resolve(p).then(function () {}, function (e) { report("error", "view", "taking a view out: " + e.message); }); __viewPending.add(q); q.then(function () { __viewPending.delete(q); }); }
 // Resolves once every view taken out is gone from the app.
 function __viewsSettled() { return Promise.all(Array.from(__viewPending)); }
+var __VIEW_NONE = "this app has no UI toolkit Morse can build inside (GTK 3, AppKit or Win32 controls): use a ui overlay part";
+
+// What every toolkit's view shares: its elements, the view API its bodies
+// get, and running those bodies. tk: { run(fn) -> Promise (fn on the UI
+// thread), set(e, v), get(e), show(e, on) }.
+function __viewCore(spec, tk) {
+  var core = { els: new Map(), gone: false, kit: kitFor(spec), seq: 0 };
+  function on(id, fn) {
+    var e = core.els.get(id);
+    if (!e) return Promise.reject(new Error("no element " + id + " in this view"));
+    return tk.run(function () { return core.gone ? null : fn(e); });
+  }
+  core.view = {
+    ids: function () { return Array.from(core.els.keys()); },
+    set: function (id, v) { return on(id, function (e) { tk.set(e, v); }); },
+    get: function (id) { return on(id, function (e) { return tk.get(e); }); },
+    show: function (id, shown) { return on(id, function (e) { tk.show(e, shown !== false); }); },
+  };
+  core.id = function (el) { return el.id || ("e" + (core.seq++)); };
+  core.name = function (id) { return "morse-" + spec.id + (id == null ? "" : "-" + id); };
+  // A body for one of an element's events, or null when it has none.
+  core.handler = function (e, key, el) {
+    if (typeof el[key] !== "string") return null;
+    var body = compile(["morse", "view", "event"], el[key], key);
+    return function (ev) {
+      if (core.gone) return;
+      try { send({ type: "tap", id: spec.id, data: { view: key, element: e.id, value: ev.value } }); } catch (x) {}
+      try {
+        var r = body(core.kit, core.view, ev);
+        if (r && typeof r.then === "function") r.then(null, function (x) { report("error", spec.id, key + " of " + e.id + ": " + (x && x.message || x)); });
+      } catch (x) { report("error", spec.id, key + " of " + e.id + ": " + x.message); }
+    };
+  };
+  core.runJs = function (info) {
+    var js = spec.action.js;
+    if (typeof js === "string") {
+      try { var r = compile(["morse", "view"], js, "js")(core.kit, core.view); if (r && typeof r.then === "function") r.then(null, function (x) { report("error", spec.id, "js: " + (x && x.message || x)); }); }
+      catch (x) { report("error", spec.id, "js: " + x.message); }
+    }
+    return info;
+  };
+  return core;
+}
+
+// Which toolkit this app's window is made with.
+function __viewToolkit() {
+  if (__gtk()) return "gtk3";
+  if (__appkit()) return "appkit";
+  if (__win32()) return "win32";
+  return null;
+}
+function installView(spec) {
+  var t = __viewToolkit();
+  if (t === "gtk3") return __gtkInstallView(spec);
+  if (t === "appkit") return __akInstallView(spec);
+  if (t === "win32") return __w32InstallView(spec);
+  throw new Error(__VIEW_NONE);
+}
+// What the agent reads to pick an anchor: the active window's widget tree.
+function __viewWidgets(query) {
+  var t = __viewToolkit(), depth = Math.min(Number(query && query.depth) || 8, 14);
+  if (t === "gtk3") return __gtkViewWidgets(depth);
+  if (t === "appkit") return __akViewWidgets(depth);
+  if (t === "win32") return __w32ViewWidgets(depth);
+  return Promise.resolve({ toolkit: null, note: "No toolkit Morse can build views in is loaded in this app (GTK 3, AppKit or Win32 controls). Qt, WPF, WinUI and games draw their own controls: use a ui overlay part." });
+}
+
+// ---- GTK 3 -------------------------------------------------------------------
+var __gtkApi = null;
 function __gtk() {
   if (__gtkApi) return __gtkApi;
-  var mods = Process.enumerateModules().filter(function (m) { return /^lib(gtk-3|gdk-3|gobject-2\.0|glib-2\.0)\.so/.test(m.name); });
+  // libgtk-3.so.0 (Linux), libgtk-3.0.dylib (macOS), libgtk-3-0.dll (Windows)
+  var mods = Process.enumerateModules().filter(function (m) { return /^lib(gtk-3|gdk-3|gobject-2\.0|glib-2\.0)[.-]/.test(m.name); });
   if (!mods.some(function (m) { return /^libgtk-3/.test(m.name); })) return null;
   function f(name, ret, args) {
     for (var i = 0; i < mods.length; i++) { var p = mods[i].findExportByName(name); if (p) return new NativeFunction(p, ret, args); }
@@ -218,96 +294,69 @@ function __gtkFind(g, root, an) {
   return hits[an.index || 0] || null;
 }
 
-// What the agent reads to pick an anchor: the active window's widget tree.
-function __viewWidgets(query) {
+function __gtkViewWidgets(depth) {
   var g = __gtk();
-  if (!g) return Promise.resolve({ toolkit: null, note: "No toolkit Morse can build views in is loaded in this app yet (GTK 3 today; AppKit and Win32 are next)." });
   return __onGtk(function () {
     var win = __gtkWindow(g);
     if (!win) return { toolkit: "gtk3", window: null, note: "the app shows no window right now" };
     var t = g.title(win);
-    return { toolkit: "gtk3", window: { title: t.isNull() ? null : t.readUtf8String(), tree: __gtkDescribe(g, win, Math.min(Number(query.depth) || 8, 14), { n: 400 }) } };
+    return { toolkit: "gtk3", window: { title: t.isNull() ? null : t.readUtf8String(), tree: __gtkDescribe(g, win, depth, { n: 400 }) } };
   });
 }
 
-function installView(spec) {
+function __gtkInstallView(spec) {
   var g = __gtk();
-  if (!g) throw new Error("this app has no UI toolkit Morse can build inside yet (GTK 3 today; AppKit and Win32 are next): use a ui overlay part for now");
   var a = spec.action;
-  var els = new Map();       // id -> { type, w }
-  var keep = [];             // NativeCallbacks the widgets call
-  var root = null, gone = false, seq = 0;
-  var kit = kitFor(spec);
+  var keep = [];             // NativeCallbacks and strings the widgets use
+  var root = null;
   var cstr = function (s) { var m = Memory.allocUtf8String(String(s == null ? "" : s)); keep.push(m); return m; };
-  var view = {
-    ids: function () { return Array.from(els.keys()); },
-    set: function (id, v) {
-      var e = els.get(id); if (!e) return Promise.reject(new Error("no element " + id + " in this view"));
-      return __onGtk(function () {
-        if (gone) return;
-        if (e.type === "label") g.labelSet(e.w, cstr(v));
-        else if (e.type === "button") g.buttonSet(e.w, cstr(v));
-        else if (e.type === "entry") g.entrySet(e.w, cstr(v));
-        else if (e.type === "toggle") g.toggleSet(e.w, v ? 1 : 0);
-      });
+  var core = __viewCore(spec, {
+    run: function (fn) { return __onGtk(fn); },
+    set: function (e, v) {
+      if (e.type === "label") g.labelSet(e.w, cstr(v));
+      else if (e.type === "button") g.buttonSet(e.w, cstr(v));
+      else if (e.type === "entry") g.entrySet(e.w, cstr(v));
+      else if (e.type === "toggle") g.toggleSet(e.w, v ? 1 : 0);
     },
-    get: function (id) {
-      var e = els.get(id); if (!e) return Promise.reject(new Error("no element " + id + " in this view"));
-      return __onGtk(function () {
-        if (gone) return null;
-        if (e.type === "entry") return g.entryGet(e.w).readUtf8String();
-        if (e.type === "toggle") return !!g.toggleGet(e.w);
-        return __gtkText(g, e.w);
-      });
+    get: function (e) {
+      if (e.type === "entry") return g.entryGet(e.w).readUtf8String();
+      if (e.type === "toggle") return !!g.toggleGet(e.w);
+      return __gtkText(g, e.w);
     },
-    show: function (id, on) {
-      var e = els.get(id); if (!e) return Promise.reject(new Error("no element " + id + " in this view"));
-      return __onGtk(function () { if (!gone) g.setVisible(e.w, on === false ? 0 : 1); });
-    },
-  };
-  function handler(e, key, el) {
-    if (typeof el[key] !== "string") return null;
-    var body = compile(["morse", "view", "event"], el[key], key);
-    return function (ev) {
-      try { send({ type: "tap", id: spec.id, data: { view: key, element: e.id, value: ev.value } }); } catch (x) {}
-      try {
-        var r = body(kit, view, ev);
-        if (r && typeof r.then === "function") r.then(null, function (x) { report("error", spec.id, key + " of " + e.id + ": " + (x && x.message || x)); });
-      } catch (x) { report("error", spec.id, key + " of " + e.id + ": " + x.message); }
-    };
-  }
+    show: function (e, on) { g.setVisible(e.w, on ? 1 : 0); },
+  });
   function on(w, signal, fn) {
-    var cb = new NativeCallback(function () { if (!gone) fn(); }, "void", ["pointer", "pointer"]);
+    var cb = new NativeCallback(function () { if (!core.gone) fn(); }, "void", ["pointer", "pointer"]);
     keep.push(cb);
     g.connect(w, cstr(signal), cb, NULL, NULL, 0);
   }
   function build(list, horizontal) {
     var box = g.boxNew(horizontal ? 0 : 1, 6);
     list.forEach(function (el) {
-      var id = el.id || ("e" + (seq++));
+      var id = core.id(el);
       var w, e = { id: id, type: el.type };
       if (el.type === "group") w = build(el.elements, el.direction !== "column");
       else if (el.type === "button") {
         w = g.buttonNew(cstr(el.label || el.text || ""));
-        var click = handler(e, "onClick", el);
+        var click = core.handler(e, "onClick", el);
         if (click) on(w, "clicked", function () { click({ id: id }); });
       } else if (el.type === "label") w = g.labelNew(cstr(el.text || el.label || ""));
       else if (el.type === "entry") {
         w = g.entryNew();
         if (el.placeholder) g.entryPlaceholder(w, cstr(el.placeholder));
         if (el.text) g.entrySet(w, cstr(el.text));
-        var submit = handler(e, "onSubmit", el), change = handler(e, "onChange", el);
+        var submit = core.handler(e, "onSubmit", el), change = core.handler(e, "onChange", el);
         if (submit) on(w, "activate", function () { submit({ id: id, value: g.entryGet(w).readUtf8String() }); });
         if (change) on(w, "changed", function () { change({ id: id, value: g.entryGet(w).readUtf8String() }); });
       } else if (el.type === "toggle") {
         w = g.checkNew(cstr(el.label || el.text || ""));
         if (el.checked) g.toggleSet(w, 1);
-        var tog = handler(e, "onChange", el);
+        var tog = core.handler(e, "onChange", el);
         if (tog) on(w, "toggled", function () { tog({ id: id, value: !!g.toggleGet(w) }); });
       }
-      g.setName(w, cstr("morse-" + spec.id + "-" + id));
+      g.setName(w, cstr(core.name(id)));
       e.w = w;
-      els.set(id, e);
+      core.els.set(id, e);
       g.packStart(box, w, 0, 0, 0);
     });
     return box;
@@ -330,10 +379,10 @@ function installView(spec) {
       if (!container) throw new Error("the app's window has no box to add to: give an anchor (see native_inspect what=widgets)");
       place = place === "start" ? "start" : "end";
     }
-    if (gone) return { toolkit: "gtk3", reverted: true };
+    if (core.gone) return { toolkit: "gtk3", reverted: true };
     // The same direction as the box it sits in: a row in a toolbar, a column in a sidebar.
     root = build(a.elements, g.orientation(container) === 0);
-    g.setName(root, cstr("morse-" + spec.id));
+    g.setName(root, cstr(core.name()));
     if (place === "start") { g.packStart(container, root, 0, 0, 0); g.reorder(container, root, 0); }
     else if (place === "end") g.packStart(container, root, 0, 0, 0);
     else {
@@ -343,21 +392,15 @@ function installView(spec) {
       g.reorder(container, root, place === "before" ? at : at + 1);
     }
     g.showAll(root);
-    return { toolkit: "gtk3", in: __gtkTypeName(g, container), place: place, elements: Array.from(els.keys()) };
-  }).then(function (info) {
-    if (typeof a.js === "string") {
-      try { var r = compile(["morse", "view"], a.js, "js")(kit, view); if (r && typeof r.then === "function") r.then(null, function (x) { report("error", spec.id, "js: " + (x && x.message || x)); }); }
-      catch (x) { report("error", spec.id, "js: " + x.message); }
-    }
-    return info;
-  });
+    return { toolkit: "gtk3", in: __gtkTypeName(g, container), place: place, elements: Array.from(core.els.keys()) };
+  }).then(core.runJs);
   installed.set(spec.id, {
     advanced: true,
     ready: ready,
     // Returns when the widgets are gone: until then their callbacks must stay
     // alive (the agent waits on __viewPending before it is unloaded).
     cleanup: function () {
-      gone = true;
+      core.gone = true;
       var r = root;
       root = null;
       if (!r) { ready.then(function () { if (root) { var late = root; root = null; __viewDone(__onGtk(function () { g.destroy(late); })); } }, function () {}); return; }
@@ -365,4 +408,4 @@ function installView(spec) {
     },
   });
 }
-`;
+` + "\n" + APPKIT_VIEW_SOURCE + "\n" + WIN32_VIEW_SOURCE;

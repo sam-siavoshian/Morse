@@ -76,8 +76,13 @@ decide.
      Backend) plus `view.set(id, value)`, `view.get(id)` (a promise) and
      `view.show(id, on)`. `event.value` is an entry's text or a toggle's state.
      A setup body goes in `js`. Each use shows in `native_events`.
-  Views are built in GTK 3 apps today. Where `native_inspect what=widgets`
-  says there is no toolkit Morse can build in yet (AppKit, Win32 for now),
+  Views build with GTK 3 (Linux, and GTK apps anywhere), AppKit (Mac) and
+  Win32 controls (Windows). The anchor's `type` is what `what=widgets` shows:
+  `GtkButton`, `NSButton` or `NSStackView`, `Button` or a window class. On
+  Windows `name` is the control id (`id:102`). With no anchor, a view goes in
+  a GTK window's first box, a Mac window's title bar, or the top right of a
+  Windows window. Where `what=widgets` says there is no toolkit Morse can
+  build in (Qt, WPF, WinUI, Electron, games draw their own controls),
   add a `ui` overlay part to the same `mod_preview` instead (Morse draws it
   over the window) and update it from your hook:
   `{ kind:"ui", overlay:{ anchor:"top-right", elements:[{ type:"text", id:"total", text:"Total: 0" }] } }`

@@ -7,12 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-- **Changes to native apps go inside their window.** In an app built with
-  GTK (many Linux apps), the buttons, fields and labels Morse adds now sit in
-  the app's own toolbar or panel, drawn like the app's own controls in its
-  light or dark look, and they move with the window. Clicking one can run
-  the app's own functions and reach your Morse Backend. Mac and Windows apps
-  still get the bar's panel over the window for now.
+- **Changes to native apps go inside their window.** The buttons, fields
+  and labels Morse adds now sit in the app's own toolbar or panel, made of
+  the app's own controls, in its light or dark look, and they move with the
+  window. This works in Mac apps, in Windows apps built from standard
+  Windows controls, and in GTK apps (many Linux apps). Clicking one can run
+  the app's own functions and reach your Morse Backend. Apps that draw their
+  own controls still get the panel over the window.
 - **Morse learns how the app talks to its server.** While building a
   feature, Morse can now hear which addresses the app calls, what it sends
   and what comes back (never the content itself), and which part of the app

@@ -152,9 +152,13 @@ One interface, three implementations. An adapter is a *write path*.
   reopened (same executable, new process). The agent's recipe for native code
   is the `morse-native` skill (`src/agent/skills/morse-native.md`).
   A `view` action (`src/adapters/native/view.js`) builds UI inside the
-  app's own window with its own toolkit (GTK 3 today): buttons, labels,
-  entries, toggles and groups next to a widget from `inspect what=widgets`,
-  built on the app's main loop. Their events run the mod's code in the app
+  app's own window with its own toolkit: GTK 3 (`view.js`), AppKit through
+  the ObjC runtime (`view-appkit.js`, on the main queue) or Win32 child
+  controls (`view-win32.js`, on the window's thread, laid out by Morse and
+  again on each resize). Buttons, labels, entries, toggles and groups go
+  next to a widget from `inspect what=widgets`. AppKit and Win32 are tested
+  against simulated runtimes (`tests/adapters/helpers/frida-fake.js`); GTK
+  against a real app. Their events run the mod's code in the app
   with the kit plus `view.set/get/show`; revert and detach wait until the
   widgets are gone, so no callback outlives the script.
 - **ui** — the OS accessibility tree (read and drive any app's UI) and overlay
