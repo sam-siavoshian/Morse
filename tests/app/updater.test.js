@@ -1,6 +1,7 @@
 // Morse's own updates (app/updater.js) over a fake autoUpdater: what the
-// Settings row is told, the one notice when an update is ready, no restart
-// while Morse is working, and errors kept out of sight.
+// Settings row is told, the one notice when an update is ready, the restart
+// Morse does by itself once it's free, no restart while Morse is working, and
+// errors kept out of sight.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -24,7 +25,7 @@ function fakeAutoUpdater() {
     return { updateInfo: { version: "2.0.1" } };
   };
   u.finishDownload = () => u.emit("update-downloaded", { version: "2.0.1" });
-  u.quitAndInstall = (silent, runAfter) => u.installs.push([silent, runAfter]);
+  u.quitAndInstall = (silent, runAfter, opts) => u.installs.push(opts === undefined ? [silent, runAfter] : [silent, runAfter, opts]);
   return u;
 }
 
@@ -241,4 +242,121 @@ test("without an update feed (development, a package built without one) it is of
   const au = fakeAutoUpdater();
   assert.equal(createUpdater({ autoUpdater: au, version: "2.0.0", enabled: false, timers }).view().state, "off");
   assert.equal(au.listenerCount("update-downloaded"), 0);
+});
+
+// ---- the restart Morse does by itself (autoRestart) ------------------------------------
+
+// An updater that restarts by itself, recording what isBusy was asked.
+function autoSetup(opts = {}) {
+  const asked = [];
+  let busy = false;
+  const t = setup({ autoRestart: true, isBusy: async (o) => { asked.push(o); return busy; }, ...opts });
+  return { ...t, asked, setBusy: (b) => (busy = b) };
+}
+const downloaded = async (t) => { t.au.outcome = "update"; await t.u.check(); t.au.finishDownload(); await new Promise((r) => setImmediate(r)); };
+
+test("autoRestart: once downloaded, Morse restarts into the update by itself, opening again behind the app in front", async () => {
+  const t = autoSetup();
+  await downloaded(t);
+  assert.deepEqual(t.asked, [{ auto: true }], "asked whether the person is using Morse, the Morse window included");
+  assert.deepEqual(t.prepared, [{ restart: true, auto: true }]);
+  assert.deepEqual(t.au.installs, [[true, true, { background: true }]], "silent install, then Morse opens again without taking the keyboard");
+  assert.equal(t.ready.length, 0, "no 'ready' notice: it installs now");
+  assert.ok(t.logs.some((l) => /restarting into 2\.0\.1/.test(l)));
+  // A second "downloaded" for the same version doesn't start a second install.
+  t.au.finishDownload();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(t.au.installs.length, 1);
+});
+
+test("autoRestart waits while the person uses Morse, then restarts when it's free; it stays the background restart", async () => {
+  const t = autoSetup();
+  t.setBusy(true);
+  await downloaded(t);
+  assert.deepEqual(t.au.installs, []);
+  assert.equal(t.u.view().restartPending, true, "the row says it's waiting");
+  assert.deepEqual(t.prepared, [], "the service isn't touched while it's in use");
+  await t.timers.fire();
+  assert.deepEqual(t.au.installs, [], "still busy: still waiting");
+  assert.deepEqual(t.asked, [{ auto: true }, { auto: true }], "each try asks as the automatic one");
+  t.setBusy(false);
+  await t.timers.fire();
+  assert.deepEqual(t.au.installs, [[true, true, { background: true }]]);
+  assert.deepEqual(t.prepared, [{ restart: true, auto: true }]);
+});
+
+test("autoRestart waiting: the person's own Restart now takes over (in front, without the Morse-window check)", async () => {
+  const t = autoSetup();
+  t.setBusy(true);
+  await downloaded(t);
+  t.setBusy(false);
+  assert.equal(await t.u.restart(), true);
+  assert.deepEqual(t.asked.at(-1), {}, "the person asked: only real work holds it back");
+  assert.deepEqual(t.au.installs, [[true, true]], "opens in front");
+  assert.deepEqual(t.prepared, [{ restart: true }]);
+  await t.timers.fire(); // the old wait fires: nothing more
+  assert.equal(t.au.installs.length, 1);
+
+  // A wait the person started stays theirs when the timer fires.
+  const m = autoSetup();
+  m.setBusy(true);
+  await downloaded(m);
+  assert.equal(await m.u.restart(), false, "working: the person's restart waits too");
+  m.setBusy(false);
+  await m.timers.fire();
+  assert.deepEqual(m.asked.at(-1), {});
+  assert.deepEqual(m.au.installs, [[true, true]]);
+});
+
+test("autoRestart: the service refusing at the last moment waits and tries again, still in the background", async () => {
+  const t = autoSetup();
+  t.setPrepare(false);
+  await downloaded(t);
+  assert.deepEqual(t.au.installs, []);
+  assert.equal(t.u.view().restartPending, true);
+  t.setPrepare(true);
+  await t.timers.fire();
+  assert.deepEqual(t.au.installs, [[true, true, { background: true }]]);
+});
+
+test("autoRestart: a failed install isn't tried again by itself; the person is told and can still install", async () => {
+  let aborts = 0;
+  const t = autoSetup({ abortInstall: () => { aborts++; } });
+  t.au.quitAndInstall = async () => { throw new Error("can't write /Applications"); };
+  await downloaded(t);
+  assert.equal(aborts, 1, "the shell reconnects to its service");
+  assert.equal(t.u.view().state, "ready");
+  assert.equal(t.u.view().restartPending, false);
+  assert.equal(t.ready.length, 1, "the 'ready' notice: install on quit or by hand");
+  assert.equal(t.timers.pending.length, 0, "no retry loop");
+  t.au.finishDownload();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(t.asked.length, 1, "not again for this version");
+  assert.equal(t.ready.length, 1, "and told once");
+  t.au.quitAndInstall = async (silent, runAfter) => { t.au.installs.push([silent, runAfter]); };
+  assert.equal(await t.u.restart(), true, "Restart to update still works");
+  assert.deepEqual(t.au.installs, [[true, true]]);
+});
+
+test("autoRestart: a version whose restart already failed (the host started the shell again) is left for quit or the person", async () => {
+  const t = autoSetup({ autoSkip: (v) => v === "2.0.1" });
+  await downloaded(t);
+  assert.deepEqual(t.au.installs, []);
+  assert.deepEqual(t.asked, []);
+  assert.equal(t.ready.length, 1, "told it's ready instead");
+  assert.ok(t.logs.some((l) => /failed before/.test(l)));
+  assert.equal(await t.u.beforeQuit(), true, "still installs on quit");
+
+  // Another version is tried by itself.
+  const n = autoSetup({ autoSkip: (v) => v === "2.0.0" });
+  await downloaded(n);
+  assert.deepEqual(n.au.installs, [[true, true, { background: true }]]);
+});
+
+test("without autoRestart nothing restarts by itself", async () => {
+  const t = setup();
+  await downloaded(t);
+  assert.deepEqual(t.au.installs, []);
+  assert.deepEqual(t.prepared, []);
+  assert.equal(t.ready.length, 1);
 });

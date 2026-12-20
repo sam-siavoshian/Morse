@@ -193,6 +193,31 @@ export function quietLaunch({ argv = [], openedAtLogin = false, restartMarkAt = 
   return Number.isFinite(restartMarkAt) && now - restartMarkAt >= 0 && now - restartMarkAt < RESTART_MARK_MS;
 }
 
+// The note Morse leaves itself just before it restarts into an update
+// (update-restart.json in its profile, read and removed at the next start):
+// the version it was and is going to, and whether the Morse window was open
+// ("front": the person was in it; "behind": open behind another app), so the
+// new Morse can put it back and say it updated. The same version at the next
+// start means the install failed: that update isn't tried by itself again
+// (failedVersion). A note older than RESTART_NOTE_MS is ignored.
+export const RESTART_NOTE_MS = 10 * 60_000;
+const VERSIONISH = /^[0-9A-Za-z.+-]{1,40}$/;
+export function restartNote({ from, to, reopen = null, now = Date.now() }) {
+  return JSON.stringify({ from: String(from), to: String(to), reopen: reopen === "front" || reopen === "behind" ? reopen : null, at: now });
+}
+export function readRestartNote(text, { version, now = Date.now() } = {}) {
+  let n;
+  try { n = JSON.parse(text); } catch { return null; }
+  if (!n || typeof n !== "object" || !VERSIONISH.test(n.from ?? "") || !VERSIONISH.test(n.to ?? "")) return null;
+  if (!Number.isFinite(n.at) || now - n.at < 0 || now - n.at >= RESTART_NOTE_MS) return null;
+  const updated = n.from !== version;
+  return {
+    updated,
+    failedVersion: updated ? null : n.to,
+    reopen: n.reopen === "front" || n.reopen === "behind" ? n.reopen : null,
+  };
+}
+
 // fn, run at most once at a time: calls that come in while it runs make it
 // run once more afterwards, not once each. The tray menu is rebuilt this way:
 // an app starting with K saved mods sent K changes, each one a full rebuild

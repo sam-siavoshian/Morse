@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { overlayBoundsFor, acceleratorFor, draggedBounds, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S } from "../../app/shell.js";
+import { overlayBoundsFor, acceleratorFor, draggedBounds, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S, restartNote, readRestartNote, RESTART_NOTE_MS } from "../../app/shell.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 
@@ -191,6 +191,25 @@ test("quietLaunch: Morse opened by the person shows the overlay; at login or bac
   assert.equal(quietLaunch({ uptimeS: 40, now }), true, "just after the computer started: a login entry from an older Morse");
   assert.equal(quietLaunch({ uptimeS: JUST_BOOTED_S + 1, now }), false);
   assert.equal(quietLaunch(), false);
+});
+
+test("the restart note: back from an update it says so and puts the window back; the same version means the install failed", () => {
+  const now = 1_000_000_000;
+  const note = (o) => restartNote({ from: "2.1.2", to: "2.1.3", now: now - 5_000, ...o });
+  assert.deepEqual(readRestartNote(note({ reopen: "behind" }), { version: "2.1.3", now }), { updated: true, failedVersion: null, reopen: "behind" });
+  assert.deepEqual(readRestartNote(note({ reopen: "front" }), { version: "2.1.3", now }), { updated: true, failedVersion: null, reopen: "front" });
+  assert.deepEqual(readRestartNote(note(), { version: "2.1.3", now }), { updated: true, failedVersion: null, reopen: null }, "the window wasn't open");
+  // The host started the shell again after the install failed: still 2.1.2.
+  assert.deepEqual(readRestartNote(note({ reopen: "behind" }), { version: "2.1.2", now }), { updated: false, failedVersion: "2.1.3", reopen: "behind" });
+  // Anything else written there is ignored.
+  assert.equal(JSON.parse(note({ reopen: "<script>" })).reopen, null);
+  assert.equal(readRestartNote(JSON.stringify({ from: "2.1.2", to: "2.1.3", reopen: "sideways", at: now }), { version: "2.1.3", now }).reopen, null);
+  assert.equal(readRestartNote(note({ now: now - RESTART_NOTE_MS }), { version: "2.1.3", now }), null, "stale: opened by hand much later");
+  assert.equal(readRestartNote(note({ now: now + 60_000 }), { version: "2.1.3", now }), null, "from the future (clock moved)");
+  for (const bad of ["", "not json", "null", "[]", "42", JSON.stringify({ from: "2.1.2", at: now }), JSON.stringify({ from: "../../x", to: "2.1.3", at: now }),
+    JSON.stringify({ from: "2.1.2", to: "x".repeat(41), at: now }), JSON.stringify({ from: 2, to: "2.1.3", at: now }), JSON.stringify({ from: "2.1.2", to: "2.1.3", at: "soon" })]) {
+    assert.equal(readRestartNote(bad, { version: "2.1.3", now }), null, bad);
+  }
 });
 
 test("coalesce: one run at a time; calls meanwhile make one more run, not one each", async () => {
