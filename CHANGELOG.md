@@ -8,9 +8,9 @@ version number with the date when you cut a release.
 ## Unreleased
 
 - **Updates install themselves.** Once a new Morse has downloaded, Morse
-  restarts into it on its own as soon as you're not using it (no bar open or
-  put away, nothing running or waiting to keep, the Morse window not in
-  front), and opens again behind
+  restarts into it on its own as soon as you're not using it (no bar open,
+  nothing running, waiting on you or waiting to be kept, the Morse window
+  not in front), and opens again behind
   the app you're in. If the Morse window was open, it comes back, and a quiet
   notice says Morse updated. No more "Restart to update" to remember. This
   starts with the update after this one: getting to this version still
