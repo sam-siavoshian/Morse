@@ -1,7 +1,7 @@
 {
   "name": "morse-app",
   "productName": "Morse",
-  "version": "2.1.4",
+  "version": "2.1.5",
   "description": "Morse desktop shell: the universal shortcut. Tray, global hotkey, and the overlay drawn over any app.",
   "license": "UNLICENSED",
   "private": true,

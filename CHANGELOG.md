@@ -7,14 +7,18 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.5 (2026-12-19)
+
 - **Updates install themselves.** Once a new Morse has downloaded, Morse
   restarts into it on its own as soon as you're not using it (no bar open,
   nothing running, waiting on you or waiting to be kept, the Morse window
-  not in front), and opens again behind
-  the app you're in. If the Morse window was open, it comes back, and a quiet
-  notice says Morse updated. No more "Restart to update" to remember. This
-  starts with the update after this one: getting to this version still
-  installs the old way, when you quit or choose Restart to update.
+  not in front), and opens again behind the app you're in. If the Morse
+  window was open, it comes back, and a quiet notice says Morse updated. No
+  more "Restart to update" to remember. This starts with the update after
+  2.1.5: getting to 2.1.5 still installs the old way, when you quit or
+  choose Restart to update.
+
+## 2.1.4 (2026-12-19)
 
 - **Closing Morse no longer loses your work.** Esc, Close or the shortcut
   only put Morse away. It keeps working, and a change you haven't kept stays
