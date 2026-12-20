@@ -98,7 +98,7 @@ test("every IPC listener in main.js checks which of Morse's windows sent it", as
     if (m[1] !== "parts:ready") assert.match(m[2], /isPartsWindow\(e\.sender\)/, m[1]);
   }
   assert.match(main, /const fromSettings = \(e\) => settingsWin && !settingsWin\.isDestroyed\(\) && e\.sender === settingsWin\.webContents/);
-  for (const c of ["settings:set", "settings:ready", "tray:action"]) assert.match(main, new RegExp(`onSettings(Handle)?\\("${c}"`), c);
+  for (const c of ["settings:set", "settings:ready", "features:action"]) assert.match(main, new RegExp(`onSettings(Handle)?\\("${c}"`), c);
   assert.match(main, /onUi\("settings:set"/, "the overlay's model menu may set settings; the parts windows may not");
   assert.match(main, /const onUi = \(channel, fn\) => ipcMain\.on\(channel, \(e, p\) => \{ if \(fromSettings\(e\) \|\| fromOverlay\(e\)\)/);
 });
