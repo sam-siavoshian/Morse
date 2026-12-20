@@ -19,8 +19,9 @@ const imageMsg = (n, chars = 100) => ({ role: "user", content: Array.from({ leng
 test("the defaults", () => {
   assert.equal(LIMITS.user.concurrentRuns, 2);
   assert.equal(LIMITS.user.maxStepsPerRequest, 60);
-  assert.ok(LIMITS.user.dailyCredits.freeOnly < LIMITS.user.dailyCredits.paid);
-  assert.ok(LIMITS.user.dailyCredits.newAccount < LIMITS.user.dailyCredits.paid);
+  // No day limit per person: credits are the only allowance.
+  assert.equal(LIMITS.user.dailyCredits, undefined);
+  assert.throws(() => loadLimits({ user: { dailyCredits: { paid: 1 } } }), /unknown limit "dailyCredits"/);
   assert.ok(LIMITS.input.maxRequestBytes < 6 * 1024 * 1024);       // Lambda's request limit
   assert.ok(LIMITS.model.timeoutSeconds < 900);                     // Lambda's longest run
   const L = loadLimits('{"global":{"dailyUsd":50},"model":{"allowed":["gpt-6-luna"]}}');
@@ -81,27 +82,30 @@ test("most credits in one request stops a runaway loop", async () => {
   assert.equal((await handle(event({ body: stepBody({ runId: "run-next-xx" }) }))).statusCode, 200);
 });
 
-test("credits a day: paid, free credits only, and new accounts", async () => {
-  const big = () => toolAnswer("report", {}, "c1", usage(200_000, 0));   // 5 credits a step
-  const limits = { user: { dailyCredits: { paid: 12, freeOnly: 6, newAccount: 9 }, maxCreditsPerRequest: 10_000 } };
-
-  const paid = setup({ limits, accounts: { balance: 1000, paid: true }, answers: big });
-  for (let i = 0; i < 3; i++) assert.equal((await paid.handle(event({ body: stepBody({ step: i }) }))).statusCode, 200);
-  refusedWith(await paid.handle(event({ body: stepBody({ step: 3 }) })), 429, "daily_credits", /^You've used today's limit\. It resets at midnight UTC\.$/);
-  // Tomorrow (UTC) it starts again.
-  paid.now.set(Date.parse(new Date(paid.now() + 86_400_000).toISOString().slice(0, 10)) + 1000);
-  assert.equal((await paid.handle(event({ body: stepBody({ step: 3 }), token: hsToken({ exp: Math.floor(paid.now() / 1000) + 3600 }) }))).statusCode, 200);
-
-  const free = setup({ limits, accounts: { balance: 1000, paid: false }, answers: big });
-  for (let i = 0; i < 2; i++) assert.equal((await free.handle(event({ body: stepBody({ step: i }) }))).statusCode, 200);
-  refusedWith(await free.handle(event({ body: stepBody({ step: 2 }) })), 429, "daily_credits", /choose a plan in Morse's settings for a higher one/);
-
-  const fresh = setup({ limits, accounts: { balance: 1000, paid: true, createdAt: Date.now() - 3_600_000 }, answers: big });
-  for (let i = 0; i < 2; i++) assert.equal((await fresh.handle(event({ body: stepBody({ step: i }) }))).statusCode, 200);
-  refusedWith(await fresh.handle(event({ body: stepBody({ step: 2 }) })), 429, "daily_credits", /today's limit for new accounts/);
-  // A day later it's an ordinary paid account.
-  fresh.now.advance(25 * 3_600_000);
-  assert.equal(fresh.limits.user.dailyCredits.paid, 12);
+test("no day limit: an account spends its credits until they run out, then out_of_credits", async () => {
+  // 5 credits a step. Under the old day limits a free account stopped at 200
+  // credits and a new one at 500; now only the balance stops it.
+  const big = () => toolAnswer("report", {}, "c1", usage(200_000, 0));
+  const rig = setup({ limits: { user: { maxCreditsPerRequest: 1e9, maxStepsPerRequest: 1e9, stepsPerMinute: 1e9 } }, accounts: { balance: 600 }, answers: big });
+  let steps = 0;
+  for (; steps < 200; steps++) {
+    const res = await rig.handle(event({ body: stepBody({ step: steps }) }));
+    if (res.statusCode !== 200) {
+      // The step that finds the balance at zero is refused with the credits message, never a time-based one.
+      const e = refusedWith(res, 402, "out_of_credits", /^You're out of credits\. Add credits in Morse's settings to keep going\.$/);
+      assert.doesNotMatch(e.message, /today|midnight|limit/i);
+      break;
+    }
+  }
+  assert.equal(steps, 120, "600 credits at 5 a step: 120 steps, all on the same day");
+  assert.equal(rig.accounts.user(USER).balance, 0);
+  assert.equal(rig.accounts.ledger.length, 120);
+  // Nothing is kept per person per day any more.
+  const day = new Date(rig.now()).toISOString().slice(0, 10);
+  assert.equal(await rig.store.get(`day#${USER}#${day}`), null);
+  // Adding credits lets the same account go on at once, the same day.
+  rig.accounts.user(USER).balance = 10;
+  assert.equal((await rig.handle(event({ body: stepBody({ step: steps }) }))).statusCode, 200);
 });
 
 test("everyone's spend a day: past the ceiling every step is refused", async () => {
@@ -188,4 +192,12 @@ test("input: sizes, pictures and app facts", async () => {
   assert.equal(respond.bodies.length, 0);
   assert.equal((await handle(event({ body: stepBody({ input: [user, imageMsg(2)] }) }))).statusCode, 200);
   assert.ok(zlib);
+});
+
+test("GET /v1/usage (the old day meter) is gone: an older app gets not_found and hides its meter", async () => {
+  const rig = setup();
+  const res = await rig.handle(event({ path: "/v1/usage", method: "GET" }));
+  refusedWith(res, 404, "not_found");
+  assert.equal(rig.accounts.calls.state, 0, "no account lookup");
+  assert.equal(rig.respond.bodies.length, 0);
 });

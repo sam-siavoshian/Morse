@@ -287,7 +287,7 @@ written there that isn't a request goes to stderr instead.
 | `app.quit` | `{}` | the host exits after replying |
 | `update.check` | `{ url? }` | `{ available, version? }` (`url`: a development build only; a release build checks the feed it was built with) |
 | `update.download` | `{}` | `null` (progress as events) |
-| `update.install` | `{ restart }` | `null`, sent before the host quits to install (and, if asked, start the new Morse); an error if it can't |
+| `update.install` | `{ restart, background? }` | `null`, sent before the host quits to install (and, if asked, start the new Morse; `background`: on macOS opened with `open -g`, behind the app in front); an error if it can't |
 
 Events (host -> shell):
 
@@ -361,8 +361,16 @@ the pointer enter its panel and never leave, and go on taking every click.
   `~/Applications/Morse.app` instead. The signature is checked once more right
   after the download.
 - Windows runs the NSIS installer (`/UPDATE`); Linux replaces the AppImage.
-- The shell's `app/updater.js` state machine is unchanged; `app/host/electron.js`
+- The shell's `app/updater.js` state machine drives it; `app/host/electron.js`
   gives it an `autoUpdater` with electron-updater's events over `update.*`.
+- Once an update is downloaded, Morse restarts into it by itself as soon as
+  it's free (no overlay open; no session running, waiting on a question or
+  permission, or holding a change to keep; the Morse window not in front), with `update.install { restart: true, background: true }`. It leaves
+  itself `update-restart.json` in its profile first (`app/shell.js`
+  restartNote): the new Morse puts the Morse window back if it was open, shows
+  a quiet "Morse updated" notice, and, if the version didn't change (the
+  install failed and the host started the shell again), leaves that update for
+  quit or Restart to update instead of trying again by itself.
 - Moving existing Electron installs over: release 2.0.9 also publishes
   `latest-mac.yml`, `latest.yml` and `latest-linux.yml` that point the Electron
   builds' updaters at the new packages (see docs/dev/releasing.md).

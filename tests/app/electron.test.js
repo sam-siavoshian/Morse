@@ -483,6 +483,14 @@ test("updates: electron-updater's events and methods over update.*", async () =>
   delete host.answers["update.install"];
   await autoUpdater.quitAndInstall(true, true);
   assert.deepEqual(host.callsOf("update.install").at(-1), { restart: true });
+  // Morse restarting by itself: the new Morse opens behind the app in front.
+  await autoUpdater.quitAndInstall(true, true, { background: true });
+  assert.deepEqual(host.callsOf("update.install").at(-1), { restart: true, background: true });
+  // background means nothing without a restart, and only true counts.
+  await autoUpdater.quitAndInstall(true, false, { background: true });
+  assert.deepEqual(host.callsOf("update.install").at(-1), { restart: false });
+  await autoUpdater.quitAndInstall(true, true, { background: "yes" });
+  assert.deepEqual(host.callsOf("update.install").at(-1), { restart: true });
   delete host.answers["update.check"]; delete host.answers["update.download"];
 });
 
@@ -503,7 +511,7 @@ test("quitting: before-quit first (main.js may run its own quit there); then the
   await until(() => host.exited === 0);
   assert.equal(asked, 2);
   assert.equal(host.callsOf("app.quit").length, 1);
-  assert.equal(host.callsOf("update.install").length, 2, "only the two quitAndInstall calls");
+  assert.equal(host.callsOf("update.install").length, 5, "only the five quitAndInstall calls");
 });
 
 // ---- what the shell's code relies on ---------------------------------------------------

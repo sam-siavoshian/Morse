@@ -36,7 +36,7 @@ const written = [];
 // Morse's models, exactly as the service lists them.
 const { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } = await import("../src/agent/models.js");
 const CATALOG = { models: modelList(), defaultModel: DEFAULT_MODEL, margin: MARGIN, creditUsd: CREDIT_USD };
-const MODEL_SETTINGS_ = () => ({ ...SETTINGS, model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 874, spent: 126, today: { used: 124, limit: 200, resetsAt: new Date(Date.now() + (5 * 60 + 12) * 60_000).toISOString() } } });
+const MODEL_SETTINGS_ = () => ({ ...SETTINGS, model: "gpt-6.2-sol", catalog: CATALOG, credits: { balance: 874, spent: 126 } });
 // The Morse account, as account.status and billing.plans send it.
 const { catalog: planCatalog } = await import("../src/billing/plans.js");
 const OFFERS = planCatalog();
@@ -92,10 +92,9 @@ const PREVIEW = {
 
 const OVERLAY = [
   ["overlay-bar", "The overlay over Excalidraw: say the feature you want", async (o) => { await open(o); }],
-  ["overlay-models", "Morse's models: the model menu at the foot of the composer, and today's usage as a small bar", async (o) => { await open(o, { settings: MODEL_SETTINGS }); }],
+  ["overlay-models", "Morse's models: the model menu at the foot of the composer, and the credits left", async (o) => { await open(o, { settings: MODEL_SETTINGS }); }],
   ["overlay-models-open", "The model menu open: top and fast models with their maker's mark (Z.ai's, GLM's maker, for Abliteration)", async (o) => { await open(o, { settings: MODEL_SETTINGS }); await openSelect(o.win, "Model"); }],
-  ["overlay-usage-open", "Today's usage pressed: the percent used, when it resets, and Get more usage", async (o) => { await open(o, { settings: MODEL_SETTINGS }); await openSelect(o.win, "Usage today: 62% used"); }],
-  ["overlay-models-abliteration", "GLM 5.3 (abliterated) chosen: the Z.ai mark on the menu, today's usage", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, model: "abliterated-model-large-v2" } }); }],
+  ["overlay-models-abliteration", "GLM 5.3 (abliterated) chosen: the Z.ai mark on the menu, the credits left", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, model: "abliterated-model-large-v2" } }); }],
   ["overlay-bar-typed", "A request typed with the keyboard, ready to send", async (o) => { await open(o); await type(o.win, REQUEST); }],
   ["overlay-working", "Building it: the step it's on, across the app, the server and storage", async (o) => { await open(o); await type(o.win, REQUEST); await key(o.win, "Return"); await events(o, WORKING); await sleep(1200); }],
   ["overlay-question", "Morse asks a question with choices", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 2), { type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
@@ -134,7 +133,7 @@ const OVERLAY = [
   ["overlay-sign-in", "Sign in right in the overlay: from Sign in for free credits", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); await click(o.win, "Sign in for free credits"); await sleep(400); }],
   ["overlay-sign-in-code", "Sign in in the overlay: the code was sent", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); await click(o.win, "Sign in for free credits"); await sleep(400); await fill(o.win, "Email", "ada@example.com"); await click(o.win, "Send code"); }],
   ["overlay-signed-out", "A request that needs an account: Sign in, not Try again", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 250, needsSignIn: true } } }); await events(o, [WORKING[0], { type: "error", code: "signed_out", message: "Sign in to your Morse account to use Morse's models." }]); }],
-  ["overlay-out-of-credits", "The run stopped for want of credits: Add credits, not Try again", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 0 } } }); await events(o, [...WORKING.slice(0, 2), { type: "error", code: "out_of_credits", message: "You're out of credits. Add credits in Morse's settings to keep going." }]); }],
+  ["overlay-out-of-credits", "The run stopped for want of credits: Buy credits, not Try again", async (o) => { await open(o, { settings: { ...MODEL_SETTINGS, credits: { balance: 0 } } }); await events(o, [...WORKING.slice(0, 2), { type: "error", code: "out_of_credits", message: "You're out of credits. Add credits in Morse's settings to keep going." }]); }],
 ];
 
 const WINDOW = [

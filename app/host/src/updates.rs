@@ -5,9 +5,11 @@
 //! - update.check { url? }: the feed (or, in a development build only, the
 //!   shell's MORSE_UPDATE_URL, https only).
 //! - update.download: the update's archive, its signature checked; progress as events.
-//! - update.install { restart }: answered first, then the host quits to
-//!   install (restart: and starts the new Morse). With restart false the
-//!   shell sends app.quit next and the install happens on the way out.
+//! - update.install { restart, background? }: answered first, then the host
+//!   quits to install (restart: and starts the new Morse; background: on
+//!   macOS without bringing it to the front, for the restart Morse does by
+//!   itself). With restart false the shell sends app.quit next and the install
+//!   happens on the way out.
 //! - macOS installs it the way app/mac-updater.js did: beside the running
 //!   copy (or in ~/Applications when that one can't be replaced: translocated,
 //!   on a disk image, in a folder this user can't change), checked against the
@@ -21,6 +23,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri_plugin_updater::{Update, UpdaterExt};
+
+/// Whether, and how, the new Morse opens once installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relaunch {
+    No,
+    /// Opened and brought to the front (the person chose Restart to update).
+    Front,
+    /// Opened behind the app in front (Morse restarting by itself).
+    Background,
+}
+
+impl Relaunch {
+    /// The install helper's argument (mac::install).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn arg(self) -> &'static str {
+        match self {
+            Relaunch::No => "0",
+            Relaunch::Front => "1",
+            Relaunch::Background => "2",
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct State {
@@ -80,13 +104,14 @@ pub fn handle(h: &'static Host, _gen: u64, m: &str, p: &Map<String, Value>, answ
         }
         "update.install" => {
             let restart = p.bool_or("restart", false);
+            let background = p.bool_or("background", false);
             let ready = lock(&h.updates.bytes).is_some() && lock(&h.updates.found).is_some();
             if !ready {
                 return answer(Err("no update has been downloaded".into()));
             }
             answer(Ok(Value::Null));
             if restart {
-                shell::restart_for_update(h);
+                shell::restart_for_update(h, if background { Relaunch::Background } else { Relaunch::Front });
             } else {
                 h.updates.on_quit.store(true, Ordering::SeqCst);
             }
@@ -145,7 +170,7 @@ async fn download(h: &Host, update: &Update) -> Reply {
 
 /// Install what was downloaded. On Windows the installer takes over and the
 /// process ends here. Returns whether something was installed.
-pub fn install(h: &Host, relaunch: bool) -> Result<bool, String> {
+pub fn install(h: &Host, relaunch: Relaunch) -> Result<bool, String> {
     let (Some(update), Some((_, bytes))) = (lock(&h.updates.found).clone(), lock(&h.updates.bytes).clone()) else { return Ok(false) };
     #[cfg(target_os = "macos")]
     {
@@ -163,7 +188,7 @@ pub fn install(h: &Host, relaunch: bool) -> Result<bool, String> {
 /// The shell asked to install on quit (update.install { restart: false }).
 pub fn install_on_quit(h: &Host) {
     if h.updates.on_quit.swap(false, Ordering::SeqCst) {
-        match install(h, false) {
+        match install(h, Relaunch::No) {
             Ok(_) => hlog!("update installed"),
             Err(e) => hlog!("update: {e}"),
         }
@@ -310,7 +335,7 @@ pub mod mac {
         Ok(old)
     }
 
-    pub fn install(bytes: &[u8], relaunch: bool) -> Result<(), String> {
+    pub fn install(bytes: &[u8], relaunch: super::Relaunch) -> Result<(), String> {
         let bundle = running_bundle()?;
         let req = requirement_of(&bundle)?;
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).ok_or("no home folder")?;
@@ -338,10 +363,11 @@ pub mod mac {
         hlog!("update installed into {}{}", dest.display(), if dest != bundle { format!(" (the running copy is in {})", bundle.display()) } else { String::new() });
 
         // After the host exits: remove the old copy and, for a restart, open
-        // the new one. Its own process group, so it outlives the host; the
-        // paths go in as arguments, never into the script.
+        // the new one ($4: 1 in front, 2 behind the app in front, `open -g`).
+        // Its own process group, so it outlives the host; the paths go in as
+        // arguments, never into the script.
         use std::os::unix::process::CommandExt;
-        const HELPER: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; sleep 0.3; rm -rf "$2"; if [ "$4" = 1 ] && [ -d "$3" ]; then /usr/bin/open "$3"; fi"#;
+        const HELPER: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; sleep 0.3; rm -rf "$2"; if [ -d "$3" ]; then if [ "$4" = 1 ]; then /usr/bin/open "$3"; elif [ "$4" = 2 ]; then /usr/bin/open -g "$3"; fi; fi"#;
         let started = Command::new("/bin/sh")
             .arg("-c")
             .arg(HELPER)
@@ -349,7 +375,7 @@ pub mod mac {
             .arg(std::process::id().to_string())
             .arg(&old)
             .arg(&dest)
-            .arg(if relaunch { "1" } else { "0" })
+            .arg(relaunch.arg())
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .stdin(Stdio::null())
@@ -366,6 +392,13 @@ pub mod mac {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn relaunch_arguments_match_the_helper() {
+            assert_eq!(super::super::Relaunch::No.arg(), "0");
+            assert_eq!(super::super::Relaunch::Front.arg(), "1");
+            assert_eq!(super::super::Relaunch::Background.arg(), "2");
+        }
 
         #[test]
         fn finds_the_bundle() {

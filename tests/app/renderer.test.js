@@ -76,7 +76,8 @@ test("the renderer's source passes the design system's check, and speaks plain w
 });
 
 test("billing in the models: out of credits is kept as a code, a signed-out balance isn't low, paying is watched for a while", async () => {
-  const { initial, reduce, lowOnCredits, usageOf, resetsIn } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  const mod = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  const { initial, reduce, lowOnCredits } = mod;
   const { paidSignature, keepWatching, WATCH_FOR_MS } = await import(pathToFileURL(path.join(SRC, "settings", "model.ts")).href);
   let s = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s1", settings: {} });
   s = reduce(s, { type: "submit", text: "x", now: 0 });
@@ -85,37 +86,15 @@ test("billing in the models: out of credits is kept as a code, a signed-out bala
   assert.equal(lowOnCredits({ balance: 0, needsSignIn: true }), false, "a signed-out balance is not \"low\": the way out is signing in");
   assert.equal(lowOnCredits({ balance: 3 }), true);
 
-  // The usage meter: percent of what can be used today, never credits.
-  const now = Date.parse("2026-12-18T21:00:00Z");
-  const day = (used, limit = 200) => ({ used, limit, resetsAt: "2026-12-19T00:00:00.000Z" });
-  assert.deepEqual(usageOf({ balance: 1000, today: day(0) }, now), { percent: 0, resetsAt: "2026-12-19T00:00:00.000Z" });
-  assert.deepEqual(usageOf({ balance: 1000, today: day(50) }, now), { percent: 25, resetsAt: "2026-12-19T00:00:00.000Z" });
-  assert.equal(usageOf({ balance: 1000, today: day(0.2) }, now).percent, 1, "a little use isn't 0");
-  assert.equal(usageOf({ balance: 1000, today: day(199.9) }, now).percent, 99, "not 100 while some is left");
-  assert.deepEqual(usageOf({ balance: 1000, today: day(200) }, now), { percent: 100, resetsAt: "2026-12-19T00:00:00.000Z" }, "the day's limit: it resets");
-  assert.deepEqual(usageOf({ balance: 1000, today: day(250) }, now), { percent: 100, resetsAt: "2026-12-19T00:00:00.000Z" }, "past the limit (steps in flight)");
-  // The account runs out before the day's limit: waiting won't bring more.
-  assert.deepEqual(usageOf({ balance: 50, today: day(50) }, now), { percent: 50, resetsAt: null });
-  assert.deepEqual(usageOf({ balance: 0, today: day(10) }, now), { percent: 100, resetsAt: null });
-  assert.deepEqual(usageOf({ balance: -0.4, today: day(0) }, now), { percent: 100, resetsAt: null });
-  // Nothing to show: no usage from the server, a day that's over, signed out, nonsense.
-  assert.equal(usageOf({ balance: 1000 }, now), null);
-  assert.equal(usageOf({ balance: 1000, today: day(10) }, Date.parse("2026-12-19T00:00:00Z")), null);
-  assert.equal(usageOf({ balance: 1000, needsSignIn: true, today: day(10) }, now), null);
-  assert.equal(usageOf({ balance: 1000, today: day(10, 0) }, now), null);
-  assert.equal(usageOf({ balance: 1000, today: { used: 1, limit: 200, resetsAt: "soon" } }, now), null);
-  assert.equal(usageOf(null, now), null);
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", now), "Resets in 3 hr");
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", now + 48 * 60_000 + 30_000), "Resets in 2 hr 12 min");
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-18T23:47:10Z")), "Resets in 13 min");
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-18T23:59:30Z")), "Resets in 1 min");
-  assert.equal(resetsIn("2026-12-19T00:00:00Z", Date.parse("2026-12-19T00:00:00Z")), "Resets in under a minute");
+  // Credits, not a day limit: nothing about a day or a reset is left in the model.
+  assert.equal(mod.usageOf, undefined);
+  assert.equal(mod.resetsIn, undefined);
 
-  // A run's cost moves the balance and today's use together.
-  let r = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s2", settings: { credits: { balance: 100, today: day(10) } } });
+  // A run's cost moves the balance; nothing else is counted.
+  let r = reduce(initial, { type: "open", target: { name: "Notes" }, sessionId: "s2", settings: { credits: { balance: 100 } } });
   r = reduce(r, { type: "submit", text: "x", now: 0 });
   r = reduce(r, { type: "event", event: { type: "done", summary: "", usage: { credits: 2.5 } } });
-  assert.deepEqual(r.settings.credits, { balance: 97.5, today: day(12.5) });
+  assert.deepEqual(r.settings.credits, { balance: 97.5 });
   const a = { configured: true, signedIn: true, balance: 46, plan: null, renews: null, cancelAtPeriodEnd: false };
   const w = { since: 1000, before: paidSignature(a) };
   assert.equal(keepWatching(w, 2000, a), true, "nothing changed yet");
@@ -1398,46 +1377,27 @@ test("overlay: the model menu is the only model choice: Morse's models only, and
   });
 });
 
-test("overlay: today's usage is a small bar at the composer's foot; pressed, the percent used, when it resets, and Get more usage", async (t) => {
+test("overlay: the composer's foot shows the credits left; pressed, the Account page; nearly out, Buy credits; never a day limit", async (t) => {
   await withPage(t, "overlay", async (o) => {
     const catalog = { models: [{ id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } }], defaultModel: "gpt-6.2-sol" };
-    const resetsAt = new Date(Date.now() + (3 * 60 + 12) * 60_000 + 30_000).toISOString();
-    const settings = (balance, used, limit = 200) => ({ effectiveHotkey: "Ctrl+Shift+Space", model: "gpt-6.2-sol", catalog, credits: { balance, ...(used == null ? {} : { today: { used, limit, resetsAt } }) } });
+    // An old service may still send a day's usage: the overlay ignores it.
+    const settings = (balance) => ({ effectiveHotkey: "Ctrl+Shift+Space", model: "gpt-6.2-sol", catalog, credits: { balance, today: { used: 200, limit: 200, resetsAt: new Date(Date.now() + 3_600_000).toISOString() } } });
 
-    await open(o, { settings: settings(1000, 50) });
-    const meter = o.p.getByRole("button", { name: "Usage today: 25% used" });
-    await meter.waitFor();
-    assert.doesNotMatch(await o.text(), /credit/i, "usage, never credits");
-    await meter.click();
-    await o.p.getByRole("meter", { name: "Usage today" }).waitFor();
-    assert.equal(await o.p.getByRole("meter", { name: "Usage today" }).getAttribute("aria-valuetext"), "25% used");
-    await o.p.getByText("25% used", { exact: true }).waitFor();
-    await o.p.getByText("Resets in 3 hr 13 min").waitFor();
-    assert.doesNotMatch(await o.text(), /credit/i, "the popup says usage too");
-    await o.p.getByRole("menuitem", { name: "Get more usage" }).click();
+    await open(o, { settings: settings(873.6) });
+    const left = o.p.getByRole("button", { name: "874 credits left. Buy more" });
+    await left.waitFor();
+    assert.equal((await left.textContent()).trim(), "874 credits");
+    assert.doesNotMatch(await o.text(), /today|reset|limit|% used/i, "credits, not a day limit");
+    assert.equal(await o.p.getByRole("meter").count(), 0);
+    await left.click();
     assert.deepEqual(await o.last("morse:settings"), { page: "account" });
 
-    // The account runs out before the day's limit: no reset to wait for, the way to add more.
-    await open(o, { settings: settings(30, 90) });
-    await o.p.getByRole("button", { name: "Usage today: 75% used" }).click();
-    await o.p.getByText("Add more before this runs out.").waitFor();
-    assert.equal(await o.p.getByText(/Resets in/).count(), 0);
-    await o.p.keyboard.press("Escape");
-
-    // Used up for today.
-    await open(o, { settings: settings(1000, 200) });
-    await o.p.getByRole("button", { name: "Usage today: 100% used" }).click();
-    await o.p.getByText(/^Resets in /).waitFor();
-    await o.p.keyboard.press("Escape");
-
-    // The server couldn't say: no bar. Nearly out, still the way to get more.
-    await open(o, { settings: settings(87, null) });
-    await o.p.getByRole("button", { name: "Model" }).waitFor();
-    // The bar from before goes once these settings are drawn ("Model" was already there).
-    await o.p.getByRole("button", { name: /Usage today|Get more usage/ }).waitFor({ state: "detached" });
-    assert.equal(await o.p.getByRole("button", { name: /Usage today|Get more usage/ }).count(), 0);
-    await open(o, { settings: settings(4.2, null) });
-    await o.p.getByRole("button", { name: "Get more usage" }).click();
+    // At the line (10), still the count; just under it, nearly out: the way to buy more.
+    await open(o, { settings: settings(10) });
+    await o.p.getByRole("button", { name: "10 credits left. Buy more" }).waitFor();
+    await open(o, { settings: settings(9.99) });
+    await o.p.getByRole("button", { name: /credits left/ }).waitFor({ state: "detached" });
+    await o.p.getByRole("button", { name: "Buy credits" }).click();
     assert.deepEqual(await o.last("morse:settings"), { page: "account" });
   });
 });
@@ -1462,12 +1422,17 @@ test("the Morse window: Morse's version and its update, Restart to update, Check
     await o.emit("update:state", { version: "2.0.0", state: "ready", next: "2.0.1", percent: null, restartPending: true });
     await o.p.getByText("Waiting to restart…").waitFor();
     assert.equal(await o.p.getByRole("button", { name: "Restart to update" }).count(), 0);
+    // Waiting (Morse restarts by itself once it's free): the person can still restart now.
+    await o.p.getByText("Morse restarts into 2.0.1 by itself once it’s free.").waitFor();
+    const before = (await o.sent()).filter(([c]) => c === "update:restart").length;
+    await o.p.getByRole("button", { name: "Restart now" }).click();
+    assert.equal((await o.sent()).filter(([c]) => c === "update:restart").length, before + 1);
     const text = await o.text();
     assert.doesNotMatch(text, /!|error|failed/i, "calm words, no errors");
   });
 });
 
-test("overlay: out of usage offers Get more usage (the Account page); signed out, the label asks to sign in", async (t) => {
+test("overlay: out of credits offers Buy credits (the Account page); signed out, the label asks to sign in", async (t) => {
   await withPage(t, "overlay", async (o) => {
     const m = { id: "gpt-6.2-sol", provider: "openai", providerName: "OpenAI", label: "GPT-6.2 Sol", tier: "top", note: "", available: true, credits: { input: 5, output: 25 } };
     await open(o, { settings: { effectiveHotkey: "Ctrl+Shift+Space", catalog: { models: [m], defaultModel: m.id }, credits: { balance: 250, needsSignIn: true } } });
@@ -1487,8 +1452,10 @@ test("overlay: out of usage offers Get more usage (the Account page); signed out
     await o.p.getByRole("textbox").fill("Add a word count");
     await o.p.keyboard.press("Enter");
     await o.event({ type: "error", message: "You're out of credits. Add credits in Morse's settings to keep going.", code: "out_of_credits" });
-    await o.p.getByText("You’re out of usage.").waitFor();
-    const add = o.p.getByRole("button", { name: "Get more usage" });
+    await o.p.getByText("You’re out of credits.").waitFor();
+    await o.p.getByText("Out of credits", { exact: true }).waitFor();
+    assert.doesNotMatch(await o.text(), /today|midnight|limit|usage/i, "credits, never a day limit");
+    const add = o.p.getByRole("button", { name: "Buy credits" });
     await add.waitFor();
     assert.equal(await o.p.getByRole("button", { name: "Try again" }).count(), 0, "trying again won't help");
     const before = (await o.sent()).length;

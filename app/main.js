@@ -28,7 +28,7 @@ import os from "node:os";
 import path from "node:path";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { createOverlayWindow, overlayBoundsFor, draggedBounds, miniBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, quietLaunch } from "./shell.js";
+import { createOverlayWindow, overlayBoundsFor, draggedBounds, miniBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, quietLaunch, restartNote, readRestartNote } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createAppIcon } from "./app-icon.js";
 import { createAccessibility } from "./accessibility.js";
@@ -41,6 +41,8 @@ import { createUpdater } from "./updater.js";
 
 // Written just before "Restart to update", read (and removed) at the next start: see quietLaunch.
 const restartMark = () => path.join(app.getPath("userData"), "restart-quiet");
+// Also written then: where Morse was and is going, and whether its window was open (shell.js restartNote).
+const restartNoteFile = () => path.join(app.getPath("userData"), "update-restart.json");
 const MAC = process.platform === "darwin";
 const NO_SESSION = -32001; // RPC.noSession (src/service/errors.js)
 // stdout is the host protocol: the log goes to stderr, which the host keeps.
@@ -841,15 +843,17 @@ const refreshTray = coalesce(async () => { if (tray && !tray.isDestroyed()) tray
 
 // ---- the Morse window --------------------------------------------------------
 // page: "settings", "account", or "panel" with { id } (a page a change to Morse added).
-function openSettings(page, extra = {}) {
+// focus false: shown behind the app in front (put back after an update).
+function openSettings(page, extra = {}, { focus = true } = {}) {
   if (settingsWin && !settingsWin.isDestroyed()) {
     if (page) settingsWin.webContents.send("settings:page", { page, ...extra });
+    if (!focus) { if (!settingsWin.isVisible()) settingsWin.showInactive(); return; }
     settingsWin.show(); settingsWin.focus(); return;
   }
   settingsPending = page === "panel" ? { page, ...extra } : null;
   settingsWin = new BrowserWindow({ width: 720, height: 600, resizable: false, title: "Morse", show: false, backgroundColor: "#0b0b0c" });
   settingsWin.loadURL(page === "settings" || page === "account" ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
-  settingsWin.once("ready-to-show", () => settingsWin.show());
+  settingsWin.once("ready-to-show", () => { if (focus) settingsWin.show(); else settingsWin.showInactive(); });
   settingsWin.on("focus", () => { sendAccount(); accessibility.refresh().then(sendAccessibility); }); // back from paying in the browser, or from System Settings
   settingsWin.on("closed", () => (settingsWin = null));
 }
@@ -891,7 +895,7 @@ async function refreshSettings(next) {
 // signature). Only a development build of the host passes it to the shell
 // (app/host/src/shell.rs shell_env) or uses it (updates.rs). Off in
 // development and in a Linux package other than the AppImage.
-async function startUpdater() {
+async function startUpdater({ failedVersion = null } = {}) {
   const feed = process.env.MORSE_UPDATE_URL || "";
   const canInstall = process.platform !== "linux" || !!process.env.APPIMAGE;
   let updates = null;
@@ -902,11 +906,18 @@ async function startUpdater() {
   }
   updater = createUpdater({
     autoUpdater: updates, version: app.getVersion(), log,
+    // Once downloaded, Morse restarts into the update by itself when it's free,
+    // unless restarting into that version already failed (the host then started this shell again).
+    autoRestart: true,
+    autoSkip: (v) => v === failedVersion,
     ...(Number(process.env.MORSE_UPDATE_FIRST_CHECK_MS) > 0 && { firstCheckMs: Number(process.env.MORSE_UPDATE_FIRST_CHECK_MS) }),
-    // Working: the overlay is open, or the service is in the middle of a request.
-    isBusy: async () => !!current || ((await quiet("status"))?.working || 0) > 0,
+    // Working: the overlay is open, or a session (shown or put away) is running, waiting on a
+    // question or permission, or has a change to keep (the service's status.working). An idle
+    // put-away session has nothing to lose, so it doesn't hold an update back. The restart Morse
+    // does by itself also waits while the person uses the Morse window.
+    isBusy: async ({ auto = false } = {}) => !!current || (auto && morseWindowInFront()) || ((await quiet("status"))?.working || 0) > 0,
     prepareInstall,
-    abortInstall: () => { quitting = false; quitStarted = false; quitDone = false; reconnect(); },
+    abortInstall: () => { quitting = false; quitStarted = false; quitDone = false; try { rmSync(restartNoteFile(), { force: true }); } catch {} reconnect(); },
     onChange: () => { sendUpdate(); refreshTray(); },
     onReady: ({ next }) => {
       if (!Notification.isSupported()) return;
@@ -920,7 +931,7 @@ async function startUpdater() {
 
 // Before an update installs: stop the service (it refuses while a request is
 // running), and for a restart, close the shell's own pieces first.
-async function prepareInstall({ restart }) {
+async function prepareInstall({ restart, auto = false }) {
   const wasQuitting = quitting;
   quitting = true; // the service going away is not a crash: don't reconnect
   const { up, status } = await ping();
@@ -931,6 +942,11 @@ async function prepareInstall({ restart }) {
   if (restart) {
     // Back from the update, Morse starts quietly (quietLaunch): the person didn't open it.
     try { writeFileSync(restartMark(), String(Date.now())); } catch {}
+    // And puts the Morse window back if it was open, and says it updated.
+    const open = settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible();
+    const reopen = open ? (settingsWin.isFocused() ? "front" : "behind") : null;
+    try { writeFileSync(restartNoteFile(), restartNote({ from: app.getVersion(), to: updater?.view().next || "", reopen })); } catch {}
+    log("update", auto ? "restarting by itself" : "restarting", reopen ? `(the Morse window comes back ${reopen === "front" ? "in front" : "behind"})` : "");
     quitStarted = quitDone = true;
     await telemetry.shutdown(2000).catch(() => {});
     try { globalShortcut.unregisterAll(); } catch {}
@@ -1005,7 +1021,11 @@ app.whenReady().then(async () => {
   try { await connectService(); } catch (e) { log("service", e?.message || e); reconnect(); }
   await refreshTray();
   await syncHotkey();
-  await startUpdater();
+  // Back from restarting into an update (or from one that failed to install)?
+  let note = null;
+  try { note = readRestartNote(readFileSync(restartNoteFile(), "utf8"), { version: app.getVersion() }); rmSync(restartNoteFile(), { force: true }); } catch {}
+  if (note) log("update", note.updated ? `updated to ${app.getVersion()}` : `restarting into ${note.failedVersion} failed`);
+  await startUpdater({ failedVersion: note?.failedVersion });
   // Refresh the login entry Morse made, so one made by an older Morse gets --login too.
   if (prefs.startAtLogin === true) applyLoginItem(prefs);
   log("ready");
@@ -1018,6 +1038,12 @@ app.whenReady().then(async () => {
   const stayHidden = quietLaunch({ argv: app.argv, openedAtLogin, restartMarkAt, uptimeS: os.uptime() });
   log("start", stayHidden ? "quietly (login or update)" : "opened by the person");
   if (!stayHidden) showMorse();
+  else if (note?.reopen) openSettings(undefined, {}, { focus: note.reopen === "front" });
+  if (note?.updated && Notification.isSupported()) {
+    const n = new Notification({ title: `Morse updated to ${app.getVersion()}`, body: "Morse restarted to finish the update.", silent: true });
+    n.on("click", () => openSettings("settings"));
+    n.show();
+  }
 });
 
 // Every way out (the tray's Quit, the OS logging out) goes through quit(), so

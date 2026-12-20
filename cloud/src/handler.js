@@ -21,8 +21,6 @@
 //                     role a helper's (src/agent/instructions.js ROLES), whose instructions
 //                     and tools the server picks. Helpers share the run's id and slot.
 //   POST /v1/run/end  { runId }: the request is over; give back its slot
-//   GET  /v1/usage    { today: { used, limit, kind, resetsAt } }: today's credits against
-//                     the day limit and when it resets (sign-in required), for the app's meter
 //   POST /v1/ideas    { app: { name, kind? }, reach?, built?, seen?, quick? }: a batch of ideas for
 //                     the empty box (src/agent/ideas.js), written by a cheap model. Free to the
 //                     person (not charged), so capped apart: limits.ideas and global.ideasDailyUsd.
@@ -153,7 +151,7 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
     if (!account.exists) throw refuse.noAccount();
     if (account.suspended) throw refuse.suspended();
     if (!(account.balance > 0)) throw refuse.outOfCredits();
-    await guard.spend({ userId, runId: s.runId, account, summary, reads: Promise.resolve(settled(await spendP)) });
+    await guard.spend({ userId, runId: s.runId, summary, reads: Promise.resolve(settled(await spendP)) });
     // The run's slot and the step's claim are separate items: take both at
     // once. A refused slot gives the claim back.
     const [slot, claim] = await Promise.allSettled([guard.slot(userId, s.runId, Promise.resolve(settled(await slotsP))), guard.claim(key)]);
@@ -258,16 +256,6 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
     return json(200, { ok: true });
   }
 
-  async function usageToday(event, ip) {
-    const { userId } = await signedIn(event, ip);
-    const today = await guard.usage(userId, async () => {
-      const account = await accounts.state(userId);
-      if (!account.exists) throw refuse.noAccount();
-      return account;
-    });
-    return json(200, { today });
-  }
-
   return async function handle(event = {}) {
     const method = event.requestContext?.http?.method || "GET";
     const path = event.rawPath || "/";
@@ -281,7 +269,6 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
       if (path === "/v1/step") { if (method !== "POST") throw refuse.method(); return await step(event, ip); }
       if (path === "/v1/ideas") { if (method !== "POST") throw refuse.method(); return await ideas(event, ip); }
       if (path === "/v1/run/end") { if (method !== "POST") throw refuse.method(); return await endRun(event, ip); }
-      if (path === "/v1/usage") { if (method !== "GET") throw refuse.method(); return await usageToday(event, ip); }
       await guard.ip(ip);
       throw refuse.notFound();
     } catch (e) {
