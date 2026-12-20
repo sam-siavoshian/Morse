@@ -212,6 +212,13 @@ test("macOS Accessibility already on: the tea timer above carried on, with no ca
 // Opens the overlay over the app in front and asks for a tea timer; resolves
 // with the overlay's sent-list index from just before the request.
 async function teaTimer() {
+  // A new session: closing the overlay only puts it away, so end the ones an
+  // earlier test left open (as End in the list of sessions does).
+  if (host.windows.get(overlay).visible) {
+    host.ipc(overlay, "morse:close");
+    await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  }
+  for (const x of await sessionsOpen()) if (x.reusable) assert.equal((await host.invoke(overlay, "morse:end", { sessionId: x.id })).value.ok, true);
   const opens = sentTo(overlay, "morse:open").length;
   host.emit("shortcut", { accelerator });
   await until(() => sentTo(overlay, "morse:open").slice(opens).some((o) => o.sessionId), "a new session");
