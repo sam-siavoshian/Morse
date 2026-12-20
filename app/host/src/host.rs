@@ -92,6 +92,7 @@ impl Host {
         self.forward.clear();
         for l in labels {
             if let Some(w) = self.app.get_webview_window(&l) {
+                platform::before_destroy(&w);
                 let _ = w.destroy();
             }
         }
@@ -161,7 +162,15 @@ pub fn dispatch(h: &'static Host, gen: u64, req: Request) {
         // Accessibility). With ask, when not: Morse is added to that list in
         // System Settings and the list opens; the person turns it on there.
         "perm.accessibility" => Ok(json!({ "trusted": platform::accessibility(&h.app, p.bool_or("ask", false)) })),
-        "app.frontmost" => Ok(platform::frontmost(&h.app).map(|f| f.json()).unwrap_or(Value::Null)),
+        // { besideMorse?, activate? }: with besideMorse, when Morse itself is in
+        // front (a click on its Dock icon made it so), the app the person was
+        // in instead (macOS), made active again with activate.
+        "app.frontmost" => {
+            let front = platform::frontmost(&h.app);
+            let mine = front.as_ref().is_some_and(|f| f.pid == std::process::id());
+            let front = if mine && p.bool_or("besideMorse", false) { platform::app_behind(&h.app, p.bool_or("activate", false)) } else { front };
+            Ok(front.map(|f| f.json()).unwrap_or(Value::Null))
+        }
         "app.quit" => {
             answer(Ok(Value::Null));
             shell::quit_requested(h);

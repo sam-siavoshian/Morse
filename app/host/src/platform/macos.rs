@@ -6,13 +6,13 @@ use crate::hlog;
 use base64::Engine;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
-use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2::{define_class, msg_send, sel, AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation, NSEvent, NSGraphicsContext,
-    NSImage, NSPasteboard, NSPasteboardTypeString, NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWorkspace,
+    NSAlert, NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation, NSEvent, NSGraphicsContext,
+    NSImage, NSPanel, NSPasteboard, NSPasteboardTypeString, NSResponder, NSRunningApplication, NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
     UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
@@ -119,7 +119,7 @@ pub fn displays(app: &AppHandle) -> serde_json::Value {
 
 /// Level and Spaces, as Electron's setAlwaysOnTop / setVisibleOnAllWorkspaces
 /// ({ visibleOnFullScreen: true }) set them.
-pub fn style(w: &WebviewWindow, top: Top, all_workspaces: bool) {
+pub fn style(w: &WebviewWindow, top: Top, all_workspaces: bool, focusable: bool) {
     // The web view never paints a background of its own: the page (or the
     // window's backgroundColor) does. Wry turns it off only for transparent
     // windows or ones given a colour. Tab moving to buttons and links
@@ -146,13 +146,153 @@ pub fn style(w: &WebviewWindow, top: Top, all_workspaces: bool) {
             Top::No => NORMAL_LEVEL,
         });
         if all_workspaces {
-            // As Electron's visibleOnFullScreen: on every Space. macOS puts a
-            // window over another app's fullscreen Space only for an app with
-            // no Dock icon, and Morse is in the Dock (init), so there it isn't.
+            // As Electron's visibleOnFullScreen: on every Space, over other
+            // apps' fullscreen Spaces too. For an app in the Dock (init) macOS
+            // allows that only for a non-activating panel, so the window
+            // becomes one (make_panel): shown and typed into without making
+            // Morse the active app, which would take the person off the
+            // fullscreen Space to the desktop.
             nw.setCollectionBehavior(
-                NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary,
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::IgnoresCycle,
             );
             nw.setCanHide(false);
+            make_panel(nw, focusable);
+        }
+    });
+}
+
+// ---- panels ------------------------------------------------------------------
+// The overlay and the parts windows are Tauri windows (tao's TaoWindow) whose
+// class is changed to one of these NSPanel subclasses, as tauri-nspanel
+// (MIT, ahkohd/tauri-nspanel) does: a panel with the non-activating style is
+// what macOS shows over another app's fullscreen Space. Two classes because
+// TaoWindow answers canBecomeKeyWindow from its own state, which a panel
+// can't read: win.setFocusable moves a window between them (panel_focusable).
+// Before a window is destroyed it gets its own class back (before_destroy).
+
+define_class!(
+    #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MorseKeyPanel"]
+    struct KeyPanel;
+
+    impl KeyPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            true
+        }
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main(&self) -> bool {
+            false
+        }
+    }
+);
+
+define_class!(
+    #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MorseNoKeyPanel"]
+    struct NoKeyPanel;
+
+    impl NoKeyPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            false
+        }
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main(&self) -> bool {
+            false
+        }
+    }
+);
+
+unsafe extern "C" {
+    fn object_setClass(obj: *mut AnyObject, cls: *const AnyClass) -> *const AnyClass;
+}
+
+/// The class a window had before it became a panel (tao's), to give back.
+static WINDOW_CLASS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+fn is_panel(nw: &NSWindow) -> bool {
+    let c: *const AnyClass = nw.class();
+    std::ptr::eq(c, KeyPanel::class()) || std::ptr::eq(c, NoKeyPanel::class())
+}
+
+fn panel_class(focusable: bool) -> &'static AnyClass {
+    if focusable {
+        KeyPanel::class()
+    } else {
+        NoKeyPanel::class()
+    }
+}
+
+fn set_class(nw: &NSWindow, cls: &AnyClass) {
+    // SAFETY: a live NSWindow on the main thread. The new class is an NSPanel
+    // subclass with no instance variables of its own (or the window's own
+    // class back), so the object's memory fits it either way.
+    unsafe { object_setClass(nw as *const NSWindow as *mut AnyObject, cls) };
+}
+
+fn make_panel(nw: &NSWindow, focusable: bool) {
+    if is_panel(nw) {
+        return;
+    }
+    let own = nw.class() as *const AnyClass as usize;
+    let first = *WINDOW_CLASS.get_or_init(|| own);
+    if first != own {
+        hlog!("a window of an unexpected class: not made a panel");
+        return;
+    }
+    set_class(nw, panel_class(focusable));
+    let mask = nw.styleMask() | NSWindowStyleMask::NonactivatingPanel;
+    // Added to the window's own style, never replacing it (replacing it can
+    // raise, and an exception can't cross into Rust).
+    let set = objc2::exception::catch(std::panic::AssertUnwindSafe(|| nw.setStyleMask(mask)));
+    if set.is_err() {
+        hlog!("couldn't make a window a panel; it stays a window");
+        set_class(nw, unsafe { &*(own as *const AnyClass) });
+        return;
+    }
+    // SAFETY: NSPanel's own methods, on an NSPanel subclass, main thread.
+    // _setPreventsActivation: is the WindowServer side of the style above,
+    // which NSPanel sets only when made as one (not when a window becomes one).
+    unsafe {
+        let _: () = msg_send![nw, setBecomesKeyOnlyIfNeeded: false];
+        let sel = sel!(_setPreventsActivation:);
+        let responds: bool = msg_send![nw, respondsToSelector: sel];
+        if responds {
+            let _: () = msg_send![nw, _setPreventsActivation: true];
+        }
+    }
+    // A panel hides when its app stops being the active one: Morse's never.
+    nw.setHidesOnDeactivate(false);
+}
+
+/// win.setFocusable on macOS: a panel answers canBecomeKeyWindow by its class.
+pub fn panel_focusable(w: &WebviewWindow, focusable: bool) {
+    let w = w.clone();
+    let app = w.app_handle().clone();
+    on_main(&app, move || {
+        if let Some(nw) = ns_window(&w).filter(|nw| is_panel(nw)) {
+            if !focusable && nw.isKeyWindow() {
+                nw.resignKeyWindow();
+            }
+            set_class(nw, panel_class(focusable));
+        }
+    });
+}
+
+/// Just before a window is destroyed: a panel gets its own class back, so
+/// tao closes and frees the window it made.
+pub fn before_destroy(w: &WebviewWindow) {
+    let w = w.clone();
+    let app = w.app_handle().clone();
+    on_main(&app, move || {
+        let (Some(nw), Some(&own)) = (ns_window(&w), WINDOW_CLASS.get()) else { return };
+        if is_panel(nw) {
+            set_class(nw, unsafe { &*(own as *const AnyClass) });
         }
     });
 }
@@ -168,13 +308,20 @@ pub fn show_inactive(w: &WebviewWindow) {
     });
 }
 
-/// Key window and the active app, over fullscreen apps too.
+/// Key window and the active app. A panel (make_panel) becomes the key window
+/// without making Morse the active app: the app in front stays in front, on
+/// its fullscreen Space too, and the keys typed go to the panel.
 pub fn focus(w: &WebviewWindow) {
     let w = w.clone();
     let app = w.app_handle().clone();
     on_main(&app, move || {
         let Some(mtm) = MainThreadMarker::new() else { return };
         let Some(nw) = ns_window(&w) else { return };
+        if is_panel(nw) {
+            nw.orderFrontRegardless();
+            nw.makeKeyWindow();
+            return;
+        }
         #[allow(deprecated)]
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
         nw.makeKeyAndOrderFront(None);
@@ -414,6 +561,52 @@ pub fn frontmost(app: &AppHandle) -> Option<super::Front> {
     .flatten()
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *mut NSArray<NSDictionary<NSString, AnyObject>>;
+}
+const ON_SCREEN_ONLY: u32 = 1 << 0; // kCGWindowListOptionOnScreenOnly
+const EXCLUDE_DESKTOP: u32 = 1 << 4; // kCGWindowListExcludeDesktopElements
+
+/// The app whose window is in front of all but Morse's own: the one the
+/// person was in before Morse became the active app (a click on its Dock
+/// icon). From the window list, front to back: the first ordinary window
+/// (layer 0, not see-through) of another app in the Dock. Its pid, name and
+/// bundle; with `activate`, that app is made the active one again. The window
+/// list's pids, layers and alphas need no permission (its titles would).
+pub fn app_behind(app: &AppHandle, activate: bool) -> Option<super::Front> {
+    on_main(app, move || {
+        let own = std::process::id() as isize;
+        // SAFETY: a Copy function: the array is ours to release (from_raw).
+        let list = unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP, 0)) }?;
+        let num = |d: &NSDictionary<NSString, AnyObject>, key: &str| {
+            d.objectForKey(&NSString::from_str(key)).and_then(|o| o.downcast::<NSNumber>().ok())
+        };
+        for d in list.iter() {
+            let (Some(layer), Some(pid)) = (num(&d, "kCGWindowLayer"), num(&d, "kCGWindowOwnerPID")) else { continue };
+            if layer.integerValue() != 0 || pid.integerValue() == own || pid.integerValue() <= 0 {
+                continue;
+            }
+            if num(&d, "kCGWindowAlpha").is_some_and(|a| a.doubleValue() <= 0.0) {
+                continue;
+            }
+            let Some(ra) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid.integerValue() as libc::pid_t) else { continue };
+            if ra.activationPolicy() != NSApplicationActivationPolicy::Regular {
+                continue;
+            }
+            if activate {
+                #[allow(deprecated)]
+                ra.activateWithOptions(NSApplicationActivationOptions::empty());
+            }
+            let name = ra.localizedName().map(|s| s.to_string());
+            let path = ra.bundleURL().and_then(|u| u.path()).map(|s| s.to_string());
+            return Some(super::Front { pid: pid.integerValue() as u32, name, path });
+        }
+        None
+    })
+    .flatten()
+}
+
 pub fn file_icon(app: &AppHandle, path: &str, size: u32) -> Option<String> {
     if !std::path::Path::new(path).is_absolute() || path.len() > 4096 {
         return None;
@@ -630,10 +823,10 @@ extern "C-unwind" fn should_terminate(_this: &AnyObject, _cmd: Sel, _sender: *mu
 /// Once, on the main thread, when the app has launched.
 pub fn init(_app: &AppHandle) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    // In the Dock and Cmd-Tab, like any app: clicking it opens the Morse
-    // window (the shell's "activate"). The cost: macOS shows a window over
-    // another app's fullscreen Space only for an app with no Dock icon
-    // (Accessory), so the overlay doesn't come up over fullscreen apps.
+    // In the Dock and Cmd-Tab, like any app: clicking it opens the overlay
+    // over the app the person was in (the shell's "activate", app_behind).
+    // Over another app's fullscreen Space macOS shows only panels of an app
+    // in the Dock: the overlay and parts windows are made panels (make_panel).
     NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Regular);
     notes_setup(mtm);
     let nsapp = NSApplication::sharedApplication(mtm);

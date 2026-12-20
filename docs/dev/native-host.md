@@ -283,7 +283,7 @@ written there that isn't a request goes to stderr instead.
 | `app.openExternal` | `{ url }` | `null` (https only, checked again here) |
 | `app.pids` | `{}` | `[pid…]` (the host, its web view processes it can name) |
 | `perm.accessibility` | `{ ask? }` | `{ trusted }`: may Morse use other apps' controls (macOS's Accessibility; `true` elsewhere). With `ask`, when not: Morse is added to that list in System Settings and the list opens |
-| `app.frontmost` | `{}` | `{ pid, name?, path? }` of the app in front, or `null` (Linux, or none). macOS: `NSWorkspace.frontmostApplication`; Windows: the foreground window's process. Microseconds, where the service's own lookup runs `osascript` or PowerShell, so the shell draws the bar at the shortcut and opens the session behind it |
+| `app.frontmost` | `{ besideMorse?, activate? }` | `{ pid, name?, path? }` of the app in front, or `null` (Linux, or none). `besideMorse` (macOS): when Morse itself is in front (a click on its Dock icon), the app whose window is in front of all but Morse's (from the window list), made the active app again with `activate`. macOS: `NSWorkspace.frontmostApplication`; Windows: the foreground window's process. Microseconds, where the service's own lookup runs `osascript` or PowerShell, so the shell draws the bar at the shortcut and opens the session behind it |
 | `app.quit` | `{}` | the host exits after replying |
 | `update.check` | `{ url? }` | `{ available, version? }` (`url`: a development build only; a release build checks the feed it was built with) |
 | `update.download` | `{}` | `null` (progress as events) |
@@ -330,14 +330,20 @@ the pointer enter its panel and never leave, and go on taking every click.
 
 ## Overlay window behaviour (must match Electron's)
 
-- macOS: Morse is an accessory app from launch (no Dock icon), as the
-  Electron build ended up once its overlay was made `visibleOnFullScreen`.
-  It has to be from launch: a window made before the switch stays off other
-  apps' fullscreen Spaces. Window level NSScreenSaverWindowLevel for
-  "screen-saver", NSFloatingWindowLevel for "floating"; collection behaviour
-  canJoinAllSpaces | fullScreenAuxiliary for `allWorkspaces` (Electron's);
-  `showInactive` orders front without activating Morse; `focus` makes it key
-  and activates Morse, over fullscreen apps too. Every web view has
+- macOS: Morse is a regular app, in the Dock and Cmd-Tab. macOS puts a
+  regular app's windows over another app's fullscreen Space only when they
+  are non-activating panels, so each `allWorkspaces` window (the overlay, the
+  parts windows) is made one when it's created: its class becomes an NSPanel
+  subclass (`MorseKeyPanel`, or `MorseNoKeyPanel` while not focusable;
+  `win.setFocusable` moves it between them), the non-activating style is
+  added and the WindowServer told (`_setPreventsActivation:`), and it doesn't
+  hide when Morse isn't the active app. It gets its own class back just before
+  it's destroyed. Window level NSScreenSaverWindowLevel for "screen-saver",
+  NSFloatingWindowLevel for "floating"; collection behaviour canJoinAllSpaces |
+  fullScreenAuxiliary | ignoresCycle for `allWorkspaces`; `showInactive`
+  orders front without activating Morse; `focus` makes a panel key without
+  activating Morse (the app in front stays in front, on its fullscreen Space
+  too), and any other window key with Morse activated. Every web view has
   `drawsBackground` off (the page or the window's `backgroundColor` paints)
   and `tabFocusesLinks` on (Tab reaches buttons and links).
 - Windows: topmost; `setShape` is `SetWindowRgn`; DIP conversions are
