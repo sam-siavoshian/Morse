@@ -589,6 +589,21 @@ test("the host knows the app in front: the bar is drawn at the shortcut, focused
   delete host.answers["app.frontmost"];
 });
 
+test("a feature's ctx.notify: shown by the app as a system notification; a click opens the Features page", async () => {
+  const { fakeNotes } = await import("../service/fakes.js");
+  const before = host.callsOf("notify.show").length;
+  fakeNotes.queue.push({ feature: "price-watch", title: "The price dropped", body: "Headphones are $40 now." });
+  const shown = (await host.waitFor("notify.show", (p) => p.title === "The price dropped", { past: true })).p;
+  assert.equal(host.callsOf("notify.show").length, before + 1, "shown once, by the app (not also by the service)");
+  assert.match(shown.body, /^Headphones are \$40 now\. · From price-watch$/);
+  const windows = host.callsOf("win.create").filter((p) => p.page === "settings").length;
+  const pages = (id) => (host.windows.get(id)?.sent || []).filter((m) => m.channel === "settings:page" && m.payload?.page === "backend").length;
+  const sentBefore = [...host.windows.keys()].reduce((n, id) => n + pages(id), 0);
+  host.emit("notify.click", { id: shown.id });
+  await until(() => host.callsOf("win.create").filter((p) => p.page === "settings").length > windows
+    || [...host.windows.keys()].reduce((n, id) => n + pages(id), 0) > sentBefore, "the Morse window on its Features page");
+});
+
 test("the host goes away: the shell quits the way it always does, then exits", async () => {
   host.close();
   await until(() => host.exited !== null, "the shell to exit");

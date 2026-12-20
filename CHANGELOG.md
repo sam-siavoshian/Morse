@@ -26,6 +26,10 @@ version number with the date when you cut a release.
   the part that runs on your Morse Backend, so it works on the other
   computer. It still arrives turned off. Features that would run commands
   or open your folders can't be shared this way.
+- **Features can send you notifications.** A feature can now tell you when
+  something happens, such as a price drop or a failed build, even with the
+  app it belongs to closed. A feature can send at most five a minute.
+  Clicking one opens your features in Morse.
 
 ## 2.1.8 (2026-12-20)
 

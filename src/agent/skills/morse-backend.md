@@ -92,7 +92,8 @@ A feature needs at least one route or job. Limits default to 8 MiB / 30 s /
 256 MB, capped at 64 MiB / 5 min / 1024 MB. **Declare only what the feature
 needs** in `permissions` — the person sees it. `hosts` are the only hostnames
 `ctx.fetch` may reach; `secrets` the only names `ctx.secrets.get` may read;
-`capabilities` is `["transcribe"]` or empty.
+`capabilities` lists only what the feature uses: `"transcribe"`, `"notify"`
+(system notifications), `"app_audio"`, or empty.
 
 **Migrations.** Add `migrations/NNN_name.sql`, applied in order, each once,
 recorded in `_morse_migrations`. Never edit an applied file (the deploy is
@@ -144,6 +145,7 @@ repeat (idempotent)**. A throw retries with backoff until `attempts` run out.
 | `ctx.blob` | `put/get/delete/list(prefix)`; Buffers, 64 MiB each |
 | `ctx.jobs` | `schedule(job, payload, { at\|delayMs, key, attempts }) -> id`; a `key` replaces that key's pending job. `cancel/get/list` |
 | `ctx.push(channel, data)` | deliver an event to the feature's client part → `seq`. Channel `[a-zA-Z0-9_.:-]{1,64}`, 256 KiB/event, newest 1000 kept 7 days |
+| `ctx.notify(title, body)` or `ctx.notify({ title, body, tag })` | only with `"notify"`: a system notification for the person, even with the app closed (a job's "the price dropped", "your build failed"). Title up to 80 characters, body up to 300, 5 a minute at most (more throw). A click opens Morse's Features page. Use it for what the person would want to hear about now, never for every change |
 | `ctx.fetch(url, init)` | only `permissions.hosts`, 64 MiB cap; `{ status, ok, headers, text(), json(), bytes() }` |
 | `ctx.secrets.get(name)` | only names in `permissions.secrets` that the person allowed this feature: a key they saved (`target_info.savedKeys`, e.g. `openai_api_key`) or one they type when asked. Never return, log or send it anywhere but its own service: logs and replies have keys wiped |
 | `ctx.capabilities.transcribe(audio, { mime, language, prompt })` | only with `"transcribe"`; the person picks the provider |

@@ -22,6 +22,7 @@ test("the skill covers every required topic", () => {
     "handler API req/res/ctx": /ctx\.db[\s\S]*ctx\.kv[\s\S]*ctx\.blob[\s\S]*ctx\.jobs[\s\S]*ctx\.push[\s\S]*ctx\.fetch[\s\S]*ctx\.secrets[\s\S]*transcribe/,
     "Electron / web client": /Electron \/ web pattern[\s\S]*morse\.backend\("<id>"\)[\s\S]*_morse\/events/,
     "native client": /native pattern[\s\S]*morse\.backend\("<id>"\)[\s\S]*token[\s\S]*stay[\s\S]*Node/,
+    "system notifications": /ctx\.notify\(title, body\)[\s\S]*"notify"[\s\S]*5 a minute/,
     "worked feature": /Send Later[\s\S]*ctx\.push\("due"/,
   };
   for (const [name, re] of Object.entries(topics)) assert.match(s, re, `missing topic: ${name}`);

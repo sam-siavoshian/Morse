@@ -6,7 +6,9 @@
 // Notifications: session.event · session.closed · mods.changed · settings.changed ·
 // target.changed · account.changed · ui.overlay (an overlay part for the shell to draw or remove)
 // · ui.click (the person clicked an element of one, and what it did)
-// · self.state (what the person's changes to Morse itself add: src/adapters/self).
+// · self.state (what the person's changes to Morse itself add: src/adapters/self)
+// · feature.notify (a feature's ctx.notify, only to connections that subscribed
+// with { showsNotes: true }; with none, the service shows it itself: feature-notes.js).
 // ui.adjust: the person dragged a part or set a countdown's length (saved into
 // the live preview, or the saved mod).
 
@@ -21,6 +23,7 @@ import { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } from "../agent/models.js
 import { createSessionManager } from "./sessions.js";
 import { createIdeas } from "./ideas.js";
 import { createWatcher } from "./watcher.js";
+import { createFeatureNotes } from "./feature-notes.js";
 import { createAttachments } from "./attach.js";
 import { doctor as runDoctor } from "./doctor.js";
 import { RpcError, RPC } from "./errors.js";
@@ -67,12 +70,15 @@ export async function createService({
   // What `shutdown` does once it has answered: the daemon (index.js) stops and
   // exits; in-process (tests, the shell's MORSE_FAKE) it just stops.
   onShutdown = null,
+  showNote = null,               // the system notification for ctx.notify when no app shows it (os-notify.js); tests pass a fake
 } = {}) {
   const comp = composition || (await realComposition({ settings, log }));
   // Runs on Morse's models are charged to the account when signed in, to the
   // ledger on this computer otherwise. Decided here, and only here.
   const ledger = accountCredits({ account, local: credits });
   const subscribers = new Set();
+  // The connections that show feature notifications themselves (the Morse app).
+  const noteShowers = new Set();
   const connections = new Set();
   let listener = null;
   let sweeper = null;
@@ -101,6 +107,16 @@ export async function createService({
   // The ideas the bar's empty box types, written by Morse's server for the app in front.
   const ideaSource = ideas || createIdeas({ account, log });
   const builtIn = async (target) => (await comp.mods.forTarget(target).catch(() => [])).map((m) => m?.title).filter((t) => typeof t === "string" && t);
+
+  // ctx.notify from features: to the Morse app when it's open, else to the system.
+  const featureNotes = typeof comp.backend?.notifications === "function" ? createFeatureNotes({
+    backend: comp.backend, log: (m) => log("notes", m), ...(showNote && { show: showNote }),
+    emit: (note) => {
+      if (!noteShowers.size) return false;
+      for (const peer of noteShowers) { try { peer.notify("feature.notify", note); } catch {} }
+      return true;
+    },
+  }) : null;
 
   const modsChanged = (type, modId) => { watcher.invalidate(); watcher.kick(); broadcast("mods.changed", { type, modId }); };
   const session = (p) => sessions.get(str(p, "sessionId"));
@@ -344,8 +360,13 @@ export async function createService({
       return { ok: true, version: VERSION };
     },
 
-    subscribe(_p, _msg, ctx) { subscribers.add(ctx.peer); return { ok: true }; },
-    unsubscribe(_p, _msg, ctx) { subscribers.delete(ctx.peer); return { ok: true }; },
+    // showsNotes: this connection shows feature notifications itself (the Morse app).
+    subscribe(p, _msg, ctx) {
+      subscribers.add(ctx.peer);
+      if (p?.showsNotes === true && ctx.peer) noteShowers.add(ctx.peer);
+      return { ok: true };
+    },
+    unsubscribe(_p, _msg, ctx) { subscribers.delete(ctx.peer); noteShowers.delete(ctx.peer); return { ok: true }; },
   };
 
   function onConnection(sock) {
@@ -360,13 +381,14 @@ export async function createService({
     });
     ctx.peer = peer;
     sock.on("data", (d) => peer.feed(d));
-    sock.on("close", () => { connections.delete(sock); subscribers.delete(peer); peer.close(); });
+    sock.on("close", () => { connections.delete(sock); subscribers.delete(peer); noteShowers.delete(peer); peer.close(); });
     sock.on("error", () => {});
   }
 
   async function start() {
     listener = await listen(socketPath, onConnection, { log, privateDir: paths.home });
     watcher.start();
+    featureNotes?.start();
     sweeper = setInterval(() => sessions.sweep().catch((e) => log("sweep", e?.message || e)), sweepInterval);
     sweeper.unref?.();
     // Still signed in from last time: the usage reports go under the account.
@@ -383,10 +405,11 @@ export async function createService({
     stopping ??= (async () => {
       clearInterval(sweeper);
       offSelf();
+      await featureNotes?.stop();
       await withTimeout(sessions.closeAll(), 8000, "closing sessions", log);
       await withTimeout(watcher.stop(), 8000, "reverting mods", log);
       for (const s of connections) { try { s.destroy(); } catch {} }
-      connections.clear(); subscribers.clear();
+      connections.clear(); subscribers.clear(); noteShowers.clear();
       if (listener) await listener.close();
       log("service down");
     })();

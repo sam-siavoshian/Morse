@@ -489,6 +489,22 @@ export async function db({ feature, sql, params, limit } = {}) {
   return out;
 }
 
+// What features asked to show the person (ctx.notify), after `since` (a seq,
+// or "latest"), waiting up to `wait` ms for one. Doesn't start the server:
+// null when none is running, so the service's watcher just tries again later.
+export async function notifications({ since = "latest", wait = 25_000, signal } = {}) {
+  if (!state) {
+    const saved = await readState();
+    if (!saved || !(await proven(saved))) return null;
+    state = saved;
+  }
+  const s = since === "latest" ? "latest" : String(Math.max(0, Math.floor(Number(since) || 0)));
+  const res = await api(`/notifications?since=${s}&wait=${Math.max(0, Math.min(30_000, Number(wait) || 0))}`, { signal });
+  if (!res.ok) throw new Error(`the Morse Backend answered ${res.status} for notifications`);
+  const out = await res.json();
+  return { next: out.next, notes: (out.events || []).map((e) => ({ seq: e.seq, feature: e.channel, at: e.at, ...e.data })) };
+}
+
 export async function call(feature, path_ = "/", init = {}) {
   if (feature && typeof feature === "object") ({ feature, path: path_ = "/", ...init } = feature);
   await ensureRunning();

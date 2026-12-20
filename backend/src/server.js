@@ -14,6 +14,8 @@
 //                                       read-only statement's rows (dbinspect.js)
 //   PUT    /keys                       { features: { id: { name: value } } }: the saved keys the
 //                                       person allowed each feature, held in memory only
+//   GET    /notifications[?since&wait] what features asked to show the person (ctx.notify):
+//                                       long-poll JSON, each event's channel is the feature id
 //   GET    /f/:id/_morse/events        pushes from ctx.push: long-poll JSON, or SSE
 //   ANY    /f/:id/<path>               the feature's own routes
 
@@ -27,6 +29,7 @@ import crypto from "node:crypto";
 import { transcribeStatus } from "./transcribe.js";
 import { RESERVED_SEGMENT } from "./manifest.js";
 import { inspectDb } from "./dbinspect.js";
+import { NOTES_FEED } from "./registry.js";
 
 export const VERSION = "2.1.3";
 const MGMT_BODY_CAP = 32 * 1024 * 1024;
@@ -174,6 +177,7 @@ export async function createServer(config) {
       });
     }
     if (req.method === "GET" && url.pathname === "/features") return sendJson(res, 200, { features: registry.list() });
+    if (req.method === "GET" && url.pathname === "/notifications") return events(req, res, NOTES_FEED, q);
     if (req.method === "PUT" && url.pathname === "/keys") {
       let body;
       try { body = JSON.parse((await readBody(req, KEYS_BODY_CAP)).toString("utf8")); }

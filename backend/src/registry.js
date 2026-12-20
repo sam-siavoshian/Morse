@@ -20,6 +20,14 @@ import { DaemonManager, listCachedModels, callLocalAi } from "./daemons.js";
 
 const execFileAsync = promisify(execFile);
 const GRANTS_WAIT_MS = 15_000;
+// ctx.notify: what features asked to show, kept as events under a name no
+// feature id can have (ids start with a letter or digit); the channel is the
+// feature's id. The service reads them from GET /notifications.
+export const NOTES_FEED = "_notes";
+const NOTE_TITLE_MAX = 80, NOTE_BODY_MAX = 300;
+// At most this many notifications per feature in any minute, so a loop can't
+// fill the person's screen.
+export const NOTES_PER_MINUTE = 5;
 /** "12.2.3" (or "v12.2.3-pre") at least [12, 1, 0]. */
 export function npmAtLeast(version, min) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version || ""));
@@ -390,6 +398,29 @@ export class Registry {
     });
   }
 
+  // One system notification for the person (ctx.notify). Checked here, in
+  // the server, so a feature can't skip the checks by talking to its worker.
+  #notify(manifest, a) {
+    const id = manifest.id;
+    if (!manifest.permissions.capabilities.includes("notify")) throw new Error(`feature "${id}" did not declare the "notify" capability`);
+    const clean = (v) => String(v ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+    const title = clean(a.title), body = clean(a.body);
+    if (!title) throw new Error("ctx.notify needs a title");
+    if (title.length > NOTE_TITLE_MAX) throw new Error(`ctx.notify: the title is longer than ${NOTE_TITLE_MAX} characters`);
+    if (body.length > NOTE_BODY_MAX) throw new Error(`ctx.notify: the body is longer than ${NOTE_BODY_MAX} characters`);
+    const tag = a.tag == null ? null : String(a.tag);
+    if (tag != null && !/^[a-zA-Z0-9_.:-]{1,40}$/.test(tag)) throw new Error("ctx.notify: tag must be 1-40 characters of [a-zA-Z0-9_.:-]");
+    const now = Date.now();
+    this.noteTimes ||= new Map();
+    const recent = (this.noteTimes.get(id) || []).filter((t) => now - t < 60_000);
+    if (recent.length >= NOTES_PER_MINUTE) throw new Error(`ctx.notify: more than ${NOTES_PER_MINUTE} notifications in a minute; this one wasn't shown`);
+    recent.push(now);
+    this.noteTimes.set(id, recent);
+    const ev = this.db.pushEvent(NOTES_FEED, id, { title, body, ...(tag && { tag }) });
+    this.onPush(NOTES_FEED, ev);
+    return ev.seq;
+  }
+
   async #hostOp(manifest, op, a) {
     const id = manifest.id, db = this.db;
     switch (op) {
@@ -416,6 +447,7 @@ export class Registry {
       case "jobs.get": return db.getJobJson(id, String(a.id));
       case "jobs.list": return db.listJobsJson(id, a.filter || {});
       case "push": { const ev = db.pushEvent(id, a.channel, a.data); this.onPush(id, ev); return ev.seq; }
+      case "notify": return this.#notify(manifest, a);
       case "secrets.get": {
         const name = String(a.name).toLowerCase();
         if (!manifest.permissions.secrets.includes(name)) throw new Error(`secret "${a.name}" is not declared in permissions.secrets`);

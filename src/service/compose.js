@@ -408,6 +408,8 @@ export function wrapBackend(m, { settings = null } = {}) {
       return r;
     },
     features: async () => ((await m.status()).running ? m.listFeatures() : []),
+    // ctx.notify from features: { next, notes } or null when no server runs (feature-notes.js).
+    notifications: (opts) => (typeof m.notifications === "function" ? m.notifications(opts) : null),
     // What Morse's models read back from a feature never holds a saved key.
     logs: async (feature) => { await ensureRunning(); return redactKeys(await m.logs(feature)); },
     // A feature's stored data can hold what the person typed, never a saved key.

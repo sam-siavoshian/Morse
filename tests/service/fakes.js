@@ -168,6 +168,9 @@ function makeAdapters(opts, selfSurface) {
 }
 
 // ---------------------------------------------------------------- backend
+// What features "sent" with ctx.notify: a test pushes { feature, title, body }
+// here and the fake backend's notifications() hands them to the service.
+export const fakeNotes = { queue: [], seq: 0 };
 function makeBackend() {
   let running = false;
   const features = new Set();
@@ -187,6 +190,13 @@ function makeBackend() {
     _refreshed: refreshed,
     async features() { return [...features].map((id) => ({ id, title: id, state: "idle" })); },
     async logs() { return [{ text: "hello" }]; },
+    // Like the real manager's long-poll, but short: up to 300 ms.
+    async notifications({ since, wait = 0, signal } = {}) {
+      const end = Date.now() + Math.min(Number(wait) || 0, 300);
+      while (!fakeNotes.queue.length && Date.now() < end && !signal?.aborted) await new Promise((r) => setTimeout(r, 15));
+      const notes = fakeNotes.queue.splice(0).map((n) => ({ seq: ++fakeNotes.seq, at: Date.now(), ...n }));
+      return { next: notes.length ? fakeNotes.seq : (since === "latest" ? fakeNotes.seq : since), notes };
+    },
     async call(feature, p) { return { status: 200, contentType: "application/json", body: { feature, path: p } }; },
     forMods: {
       ensureRunning,

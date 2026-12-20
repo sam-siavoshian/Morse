@@ -118,7 +118,9 @@ async function connectService() {
   }
   client = createClient();
   await client.open();
-  await client.call("subscribe");
+  // showsNotes: this app shows what features send with ctx.notify (the service
+  // shows them itself only when no Morse app is open).
+  await client.call("subscribe", { showsNotes: true });
   client.on(onNotification);
   client.onClose = () => { if (!quitting) reconnect(); };
   // Sessions opened before this shell started (it restarted): still Morse's to tell about.
@@ -145,6 +147,7 @@ async function reconnect() {
 }
 
 function onNotification(method, params) {
+  if (method === "feature.notify") return showFeatureNote(params);
   if (method === "session.event" && params.event?.type === "locate") {
     // "Show me" for parts Morse draws over the app: they pulse (app/parts.js). Not a step of the run.
     parts?.pulse(params.event.overlayIds);
@@ -504,6 +507,18 @@ function tellAbout(sessionId, event) {
   if (!words) return;
   const n = new Notification({ title: words[0], body: words[1], silent: true });
   n.on("click", () => openOverlay({ sessionId }));
+  n.show();
+}
+// A feature's own notification (ctx.notify): its words, named after the
+// feature when the title doesn't say. A click opens the Morse window's
+// Features page, where the feature is.
+function showFeatureNote(note) {
+  if (!note || !Notification.isSupported()) return;
+  const title = oneLine(note.title, 80);
+  if (!title) return;
+  const name = oneLine(note.featureName, 60);
+  const n = new Notification({ title, body: oneLine([note.body, name && name !== title ? `From ${name}` : ""].filter(Boolean).join(" · "), 300), silent: false });
+  n.on("click", () => openSettings("backend"));
   n.show();
 }
 const oneLine = (v, max = 140) => {

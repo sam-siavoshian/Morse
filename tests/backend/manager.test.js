@@ -94,11 +94,27 @@ test("call: the agent's argument shape, JSON bodies, bounded plain results; logs
   assert.equal((await mgr.call("lg", "/l")).status, 404);
 });
 
+test("notifications: what a feature's ctx.notify sent, from the real server; null when none runs", async () => {
+  await mgr.deployFeature({ files: { "feature.json": JSON.stringify({ id: "pinger", routes: [{ method: "POST", path: "/p", handler: "p" }], permissions: { capabilities: ["notify"] } }), "handler.js": "export async function p(q,r,c){ await c.notify({ title: q.json().t, body: 'b' }); r.json({ok:1}); }" } });
+  const first = await mgr.notifications({ since: "latest", wait: 0 });
+  assert.deepEqual(first.notes, []);
+  const waiting = mgr.notifications({ since: first.next, wait: 5000 });
+  await new Promise((r) => setTimeout(r, 100));
+  await mgr.call("pinger", "/p", { method: "POST", body: { t: "Ding" } });
+  const got = await waiting;
+  assert.equal(got.notes.length, 1);
+  assert.deepEqual({ feature: got.notes[0].feature, title: got.notes[0].title, body: got.notes[0].body }, { feature: "pinger", title: "Ding", body: "b" });
+  assert.ok(got.next > first.next);
+  await mgr.removeFeature("pinger");
+});
+
 test("stop shuts it down; a fresh start reconnects to deployed features", async () => {
   const pid = (await mgr.status()).pid;
   await mgr.stop();
   assert.equal((await mgr.status()).running, false);
   assert.throws(() => process.kill(pid, 0), "the child is gone");
+  assert.equal(await mgr.notifications({ wait: 0 }), null, "no server: nothing to read, and none is started");
+  assert.equal((await mgr.status()).running, false);
   await mgr.ensureRunning({ mode: "process" });
   assert.ok((await mgr.listFeatures()).find((f) => f.id === "send-later" && f.state === "running"));
   await mgr.stop();

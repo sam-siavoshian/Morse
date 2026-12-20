@@ -101,6 +101,12 @@ export function buildCtx({ id, limits, call, emitLog, signal, db }) {
     },
     // Deliver an event to this feature's clients (GET /f/<id>/_morse/events).
     push: (channel, data) => call("push", { channel, data }),
+    // A system notification for the person, even with the app closed (needs
+    // the "notify" capability). ctx.notify("Title", "Body") or ({ title, body, tag }).
+    notify: (title, body) => {
+      const n = title && typeof title === "object" ? title : { title, body };
+      return call("notify", { title: n.title == null ? "" : String(n.title), body: n.body == null ? "" : String(n.body), ...(n.tag != null && { tag: String(n.tag) }) });
+    },
     secrets: { get: (name) => call("secrets.get", { name }) },
     async fetch(url, init = {}) {
       let body = null;
