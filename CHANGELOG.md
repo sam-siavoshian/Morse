@@ -27,6 +27,24 @@ version number with the date when you cut a release.
   computer. It still arrives turned off. Features that would run commands
   or open your folders can't be shared this way.
 
+## 2.1.8 (2026-12-20)
+
+- **The menu bar icon opens Morse.** Clicking Morse in the menu bar now opens
+  the bar over the app you're in, like the shortcut. Click it again to put the
+  bar away. Its menu used to hold your features, the server switch and more;
+  right-click it now for just Settings and Quit. On Linux any click shows that
+  menu, with Open Morse at the top.
+- **Your features are in the Morse window.** The Features page lists them by
+  app, each with a switch to turn it off or on, and Remove. The data each one
+  keeps and the sites it reaches are on its row. What you added to Morse
+  itself, pages and items, is listed above them.
+- **A simpler Settings page.** Pick an app, Reduce motion and Run the server
+  with are gone: the bar, the shortcut and the menu bar icon open Morse over
+  your apps, Morse follows your computer's reduce motion setting, and the
+  server picks how to run by itself. Settings now says when another app has
+  taken Morse's shortcut. Changes to Morse never restyle the Settings page, so
+  its switch is always there.
+
 ## 2.1.7 (2026-12-20)
 
 - **New ideas every time you open Morse.** The empty box used to type the

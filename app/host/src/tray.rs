@@ -1,7 +1,8 @@
-//! The tray (menu bar) icon. A click is `tray.click` (the shell then asks for
-//! tray.popUp, as Electron's popUpContextMenu); a menu item is `tray.item`
-//! with the id the shell gave it. Linux shows the menu on click by itself and
-//! reports no clicks (AppIndicator).
+//! The tray (menu bar) icon. A left click is `tray.click` (Morse opens the bar
+//! over the app in front); a right-click shows the menu by itself (tray-icon's
+//! default), and tray.popUp shows it on request; a menu item is `tray.item`
+//! with the id the shell gave it. Linux shows the menu on any click by itself
+//! and reports no clicks (AppIndicator).
 
 use crate::host::{lock, Host, Reply};
 use crate::hlog;

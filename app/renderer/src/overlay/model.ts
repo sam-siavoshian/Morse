@@ -40,7 +40,6 @@ export const lowOnCredits = (c?: Credits | null) => !!c && !c.needsSignIn && Num
 export interface Settings {
   effectiveHotkey?: string;
   hotkey?: string;
-  reduceMotion?: boolean;
   model?: string;
   /** Morse's models and the person's credits, sent with the settings when the overlay opens. */
   catalog?: Catalog;

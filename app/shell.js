@@ -236,9 +236,9 @@ export function readRestartNote(text, { version, now = Date.now() } = {}) {
 }
 
 // fn, run at most once at a time: calls that come in while it runs make it
-// run once more afterwards, not once each. The tray menu is rebuilt this way:
-// an app starting with K saved mods sent K changes, each one a full rebuild
-// (and the last to finish was not always the newest).
+// run once more afterwards, not once each. The Morse window's Features page is
+// sent this way: an app starting with K saved mods sends K changes, and each
+// would be a full read (the last to finish not always the newest).
 export function coalesce(fn) {
   let running = null, again = false;
   const run = () => {

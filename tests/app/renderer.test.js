@@ -995,9 +995,9 @@ test("overlay: offline, and this app's mods", async (t) => {
   });
 });
 
-const SETTINGS = { effectiveHotkey: "Ctrl+Shift+Space", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: false, loginSet: true, reduceMotion: false };
+const SETTINGS = { effectiveHotkey: "Ctrl+Shift+Space", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: false, loginSet: true };
 
-test("the Morse window: first run, the Morse Backend and its features, settings", async (t) => {
+test("the Morse window: first run, your features by app and the server, settings", async (t) => {
   await withPage(t, "settings", async (o) => {
     assert.ok((await o.sent()).some(([c]) => c === "settings:ready"));
     await o.emit("settings:state", { ...SETTINGS, loginSet: false });
@@ -1014,33 +1014,66 @@ test("the Morse window: first run, the Morse Backend and its features, settings"
     await o.p.getByRole("button", { name: /^Done/ }).click();
     assert.deepEqual(await o.last("settings:set"), { loginSet: true });
 
-    // The Backend page asks the shell, and draws what comes back.
+    // The Features page asks the shell, and draws what comes back: your
+    // features by app, each with its switch, and what its server part keeps
+    // and reaches; server features no feature uses, apart.
     await o.p.getByRole("radio", { name: "Features" }).waitFor();
-    assert.deepEqual(await o.last("tray:action"), { action: "backend.status" });
+    assert.deepEqual(await o.last("features:action"), { action: "status" });
+    assert.equal(await o.p.getByRole("button", { name: /Pick an app/ }).count(), 0, "no Pick an app: the shortcut, the menu bar icon and the Dock open the bar");
     await o.emit("morse:state", { backend: { running: true, mode: "docker" }, features: [
-      { id: "lyrics", title: "Synced lyrics", app: "Spotify", state: "running", permissions: { hosts: [], secrets: [] } },
+      { id: "lyrics", title: "Synced lyrics server", app: "Spotify", state: "running", stored: "2 MB", permissions: { hosts: ["lrclib.net"], secrets: [] } },
       { id: "scheduled", title: "Scheduled messages", app: "Slack", state: "disabled", permissions: { hosts: ["slack.com"], secrets: ["SLACK_TOKEN"] } },
+    ], mods: [
+      { id: "m-lyrics", title: "Synced lyrics", active: true, match: { name: "Spotify" }, find: { say: "Under the album art." }, parts: [{ kind: "backend", feature: "lyrics" }] },
+      { id: "m-dark", title: "Darker sidebar", active: false, match: { name: "Slack" }, parts: [{ kind: "web" }] },
+      { id: "m-self", title: "Notes button", match: { id: "morse", name: "Morse" }, parts: [] },
+      { id: "", title: "no id" }, null,
     ] });
+    await o.p.getByRole("heading", { name: "Spotify" }).waitFor();
+    await o.p.getByRole("heading", { name: "Slack" }).waitFor();
+    await o.p.getByRole("region", { name: "Features in Morse" }).waitFor();
+    assert.match(await o.text(), /Under the album art\./);
+    assert.match(await o.text(), /lrclib\.net/, "what its server part reaches, on the feature's row");
+    assert.match(await o.text(), /2 MB/);
+    assert.equal(await o.p.getByText("no id").count(), 0, "a mod without an id isn't drawn");
+    assert.equal(await o.p.getByRole("switch", { name: /Synced lyrics: on/ }).getAttribute("aria-checked"), "true");
+    assert.equal(await o.p.getByRole("switch", { name: /Darker sidebar: off/ }).getAttribute("aria-checked"), "false");
+    await o.p.getByRole("switch", { name: /Darker sidebar/ }).click();
+    assert.deepEqual(await o.last("features:action"), { action: "mod.toggle", id: "m-dark" });
+    // The server feature nothing uses: apart, crashed, with what it reaches.
+    await o.p.getByRole("heading", { name: "Only on the server" }).waitFor();
     await o.p.getByText("Crashed").waitFor();
     assert.match(await o.text(), /slack\.com/);
     assert.doesNotMatch(await o.text(), JARGON);
-    assert.equal(await o.p.getByRole("switch", { name: /Synced lyrics/ }).count(), 0, "no per-feature switch: the backend has none");
     await o.p.getByRole("button", { name: "Stop" }).click();
-    assert.deepEqual(await o.last("tray:action"), { action: "backend.stop" });
+    assert.deepEqual(await o.last("features:action"), { action: "backend.stop" });
     await o.p.getByRole("button", { name: "More for Scheduled messages" }).click();
     await o.p.getByRole("menuitem", { name: "Remove" }).click();
     await o.p.getByRole("alertdialog", { name: "Remove Scheduled messages?" }).waitFor();
     await o.p.getByRole("button", { name: "Remove" }).click();
-    assert.deepEqual(await o.last("tray:action"), { action: "feature.remove", id: "scheduled" });
-    await o.emit("morse:state", { backend: { running: true }, features: [] });
+    assert.deepEqual(await o.last("features:action"), { action: "feature.remove", id: "scheduled" });
+    // A feature in an app: removed from its app, and the server's data with it.
+    await o.p.getByRole("button", { name: "More for Synced lyrics" }).click();
+    await o.p.getByRole("menuitem", { name: "Remove" }).click();
+    const dialog = o.p.getByRole("alertdialog", { name: "Remove Synced lyrics?" });
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /leaves Spotify for good\. What it saved on the server is deleted too\./);
+    await o.p.getByRole("button", { name: "Remove" }).click();
+    assert.deepEqual(await o.last("features:action"), { action: "mod.remove", id: "m-lyrics" });
+    await o.emit("morse:state", { backend: { running: true }, features: [], mods: [] });
     await o.p.getByText("No features yet").waitFor();
 
-    // Settings: a choice saves, and says so.
+    // Settings: only what's needed. A choice saves, and says so.
     await o.p.getByRole("radio", { name: "Settings" }).click();
-    await o.p.getByRole("switch", { name: "Reduce motion" }).click();
-    assert.deepEqual(await o.last("settings:set"), { reduceMotion: true });
+    await o.p.getByRole("switch", { name: "Start Morse when you sign in" }).click();
+    assert.deepEqual(await o.last("settings:set"), { startAtLogin: false }, "turned on in the welcome above; off here");
     await o.p.getByText("Saved").waitFor();
-    assert.equal(await o.p.evaluate(() => document.documentElement.dataset.motion), "reduce", "the motion setting applies at once");
+    assert.equal(await o.p.getByRole("switch", { name: "Reduce motion" }).count(), 0, "Morse follows the computer's reduce motion");
+    assert.equal(await o.p.getByText("Run the server with").count(), 0, "the server runs the way that works; Start and Stop are on Features");
+    assert.equal(await o.p.getByText("Taken").count(), 0);
+    await o.emit("settings:state", { ...SETTINGS, hotkeyTaken: true });
+    await o.p.getByText("Taken").waitFor();
+    assert.match(await o.text(), /Another app uses this shortcut/);
     // Morse's models are the only builder, and the overlay's menu the only model choice.
     assert.doesNotMatch(await o.text(), /Built by|Claude|Codex|API key/);
     assert.equal(await o.p.getByRole("combobox", { name: "Model" }).count(), 0, "no model choice in Settings");
@@ -1057,7 +1090,7 @@ test("the Morse window says so when the shell doesn't answer about the features"
     await o.emit("settings:state", SETTINGS);
     await o.p.getByText("Couldn’t load your features").waitFor({ timeout: 8000 });
     await o.p.getByRole("button", { name: "Try again" }).click();
-    assert.equal((await o.sent()).filter(([c, p]) => c === "tray:action" && p.action === "backend.status").length, 2);
+    assert.equal((await o.sent()).filter(([c, p]) => c === "features:action" && p.action === "status").length, 2);
   });
 });
 
@@ -1897,13 +1930,13 @@ test("overlay: a change to Morse adds buttons to the bar and restyles it, never 
     await o.p.locator("[data-screen=permission]").waitFor();
     assert.equal(await selfStyle(o), "");
     assert.notEqual(await o.p.locator("[data-morse=bar]").evaluate((el) => getComputedStyle(el).outlineColor), "rgb(255, 0, 0)");
-    // Switched off from the menu: nothing of it is left.
+    // Switched off in Settings: nothing of it is left.
     await open(o);
     await o.emit("morse:self", { on: false, css, commands: [{ id: "m:sum", label: "Summarize", request: "x" }] });
     await o.p.locator("[data-screen=bar]").waitFor();
     assert.equal(await selfStyle(o), "");
     assert.equal(await o.p.getByRole("button", { name: "Summarize" }).count(), 0);
-    // A request from Morse's menu runs only on the bar, ready.
+    // A request from an item in the Morse window runs only on the bar, ready.
     await o.emit("morse:run", { text: "make it blue" });
     assert.deepEqual(await o.last("morse:submit"), { text: "make it blue" });
   });
@@ -1941,7 +1974,7 @@ test("the Morse window: a page a change added runs in its sandboxed frame, reach
     assert.notEqual(await selfStyle(o), "");
     await o.p.getByRole("radio", { name: "Keys" }).click();
     await o.p.waitForFunction(() => !document.querySelector("style[data-morse-self]"));
-    // Back on Features, a menu item can open the page straight away; a page that went away says so.
+    // Back on Features, an item can open the page straight away; a page that went away says so.
     await o.emit("settings:page", { page: "panel", id: "m1:gone" });
     await o.p.getByText("This page is gone").waitFor();
     await o.p.getByRole("button", { name: "Features" }).click();
@@ -1949,10 +1982,22 @@ test("the Morse window: a page a change added runs in its sandboxed frame, reach
   });
 });
 
-test("the Morse window: the Changes to Morse switch is in Settings", async (t) => {
+test("the Morse window: its items run or open their page; the Settings page and its Changes to Morse switch are never restyled", async (t) => {
   await withPage(t, "settings", async (o) => {
     await o.emit("settings:state", SETTINGS);
-    await o.p.getByRole("radio", { name: "Settings" }).click();
+    // A change to Morse that would hide the whole window's controls.
+    const css = "[role=switch],[role=radiogroup]{display:none !important}";
+    await o.emit("morse:self", { on: true, css, panels: [{ id: "m1:notes", title: "Notes", html: "<p>hi</p>", css: "", js: "" }],
+      items: [{ id: "m1:ask", label: "List my notes", request: "never sent to a page" }, { id: "m1:open", label: "Open notes", panel: "m1:notes" }, { id: "m1:lost", label: "Lost page", panel: "m1:gone" }] });
+    await o.p.locator("[data-morse=added]").waitFor();
+    await o.p.getByRole("button", { name: "Run" }).click();
+    assert.deepEqual(await o.last("features:action"), { action: "self.run", id: "m1:ask" }, "the shell runs it by its id");
+    assert.ok(await o.p.getByRole("button", { name: "Open" }).nth(1).isDisabled(), "an item whose page is gone can't open it");
+    await o.p.getByRole("button", { name: "Open" }).first().click();
+    await o.p.locator("[data-morse=panel]").waitFor();
+    // The shell's Settings… (the menu bar icon, the bar's gear) lands on Settings, where the CSS comes off.
+    await o.emit("settings:page", { page: "settings" });
+    await o.p.waitForFunction(() => !document.querySelector("style[data-morse-self]"));
     const sw = o.p.getByRole("switch", { name: "Changes to Morse" });
     await sw.waitFor();
     assert.equal(await sw.getAttribute("aria-checked"), "true");

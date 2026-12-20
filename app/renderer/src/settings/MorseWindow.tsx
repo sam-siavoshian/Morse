@@ -1,33 +1,33 @@
-// The Morse window (opening Morse, its Dock icon, the tray's "Settings…"): your features and the server on
-// this computer that runs them, your Morse account and its credits, and the
-// few settings Morse has. On the first
-// open it is the welcome instead: the shortcut, letting Morse use your apps
+// The Morse window (the bar's Settings button, the menu bar icon's
+// "Settings…"; the Dock icon until the welcome is done): your features in each
+// app and the server on this computer that runs them, your keys, your Morse
+// account and its credits, and the few settings Morse has. On the first open
+// it is the welcome instead: the shortcut, letting Morse use your apps
 // (macOS), and starting at sign in.
 // Few words, an icon on every row.
 
 import {
   AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
-  Badge, Button, Card, EmptyState, IconButton, ListGroup, ListRow, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
+  Badge, Button, Card, EmptyState, IconButton, ListGroup, ListRow, ListSection, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
   Input, ScrollArea, SectionHeader, Segmented, ShortcutHint, StatusLabel, StatusLine, StatusNote, StepTrail, Switch, type StatusLineTone,
 } from "@sam/design-system";
 import { ScreenHeader, WorkspacePageContainer } from "@sam/design-system/patterns";
 import {
-  AccessibilityIcon, ActivityIcon, AppWindowIcon, ArrowLeftIcon, PanelsTopLeftIcon, WandSparklesIcon, BlocksIcon, CalendarSyncIcon, CheckIcon, CloudOffIcon, CoinsIcon, CpuIcon, DatabaseIcon,
+  ActivityIcon, AppWindowIcon, ArrowLeftIcon, PanelsTopLeftIcon, WandSparklesIcon, BlocksIcon, CalendarSyncIcon, CheckIcon, CloudOffIcon, CoinsIcon, DatabaseIcon,
   DownloadIcon, EllipsisIcon, GlobeIcon, KeyboardIcon, KeyRoundIcon, LaptopIcon, LogOutIcon, MailIcon, MessageSquareTextIcon, MicIcon,
   LockIcon, MicOffIcon, MousePointerClickIcon, PlayIcon, PlusIcon, PowerIcon, RefreshCwIcon, RotateCwIcon, ServerIcon, ShieldAlertIcon, ShieldCheckIcon, SparklesIcon, SquareIcon, Trash2Icon, UserRoundIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
-import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { SandboxFrame, pageKey } from "../lib/frame";
-import { selfCss, useSelf, useSelfStyle, type SelfPanel, type SelfView } from "../lib/self";
+import { selfCss, useSelf, useSelfStyle, type SelfItem, type SelfPanel, type SelfView } from "../lib/self";
 import { SignInForm } from "../lib/SignInForm";
 import { hotkeyKeys } from "../lib/keys";
 import { Brand, IconSelect, brandFor, type IconOption } from "../lib/marks";
 import {
-  FEATURE_STATUS, KEY_NAME, WATCH_EVERY_MS, creditCount, dollars, invokeMessage, keepWatching, paidSignature, readAccount, readBackend, readKeys, readUpdate, shortDate, usedByLine,
-  readAccess, type Access, type AccountView, type BackendView, type Feature, type KeysView, type Offer, type SavedKey, type Settings, type UpdateView,
+  FEATURE_STATUS, KEY_NAME, WATCH_EVERY_MS, byApp, creditCount, dollars, invokeMessage, keepWatching, paidSignature, readAccount, readBackend, readKeys, readUpdate, serverOnly, shortDate, usedByLine,
+  readAccess, type Access, type AccountView, type BackendView, type Feature, type KeysView, type Mod, type Offer, type SavedKey, type Settings, type UpdateView,
 } from "./model";
 
 type Page = "backend" | "keys" | "account" | "settings";
@@ -61,7 +61,6 @@ export function MorseWindow() {
     morse.send("settings:ready");
     return () => offs.forEach((off) => off());
   }, []);
-  useEffect(() => { applyMotion(settings?.reduceMotion === true); }, [settings?.reduceMotion]);
 
   const save = useCallback(async (patch: Partial<Settings>) => {
     setSettings((s) => ({ ...(s || {}), ...patch }));
@@ -85,16 +84,12 @@ export function MorseWindow() {
         title="Morse"
         status={<StatusLine text={saved.text} tone={saved.tone} className="ml-2" />}
         actions={
-          <div className="flex items-center gap-2">
-            {/* The overlay on the list of open apps: what the shortcut does over an app. */}
-            <Button variant="primary" size="sm" onClick={() => morse.send("morse:pick")}><AppWindowIcon /> Pick an app</Button>
-            <Segmented<Page>
-              label="Page"
-              value={page}
-              options={[{ value: "backend", label: "Features" }, { value: "keys", label: "Keys" }, { value: "account", label: "Account" }, { value: "settings", label: "Settings" }]}
-              onChange={(p) => { setPanelId(null); setPage(p); }}
-            />
-          </div>
+          <Segmented<Page>
+            label="Page"
+            value={page}
+            options={[{ value: "backend", label: "Features" }, { value: "keys", label: "Keys" }, { value: "account", label: "Account" }, { value: "settings", label: "Settings" }]}
+            onChange={(p) => { setPanelId(null); setPage(p); }}
+          />
         }
       />
       </div>
@@ -119,13 +114,25 @@ const Icon = ({ children }: { children: ReactNode }) => <span className="flex te
 // ---------------------------------------------------------------- added to Morse
 
 /**
- * The pages changes to Morse itself added to this window, above your
- * features. Nothing shows until there is one.
+ * What changes to Morse itself added to this window, above your features: its
+ * pages, and items that ask Morse for something over the app you were in.
+ * Nothing shows until there is one.
  */
 function AddedToMorse({ self, open }: { self: SelfView; open: (id: string) => void }) {
-  if (!self.on || self.panels.length === 0) return null;
+  if (!self.on || (self.panels.length === 0 && self.items.length === 0)) return null;
+  const hasPage = (id: string) => self.panels.some((p) => p.id === id && !p.tooBig);
+  const run = (item: SelfItem) => (item.panel ? open(item.panel) : morse.send("features:action", { action: "self.run", id: item.id }));
   return (
     <ListGroup data-morse="added" aria-label="Added to Morse">
+      {self.items.map((item) => (
+        <ListRow
+          key={`item:${item.id}`}
+          media={<Icon>{item.panel ? <PanelsTopLeftIcon /> : <PlayIcon />}</Icon>}
+          title={item.label}
+          description="Added to Morse"
+          control={<Button variant="outline" size="sm" disabled={!!item.panel && !hasPage(item.panel)} onClick={() => run(item)}>{item.panel ? "Open" : "Run"}</Button>}
+        />
+      ))}
       {self.panels.map((p) => (
         <ListRow
           key={p.id}
@@ -276,18 +283,18 @@ function WelcomeReady({ settings, save, access }: { settings: Settings; save: Sa
 function FeaturesPage() {
   const [view, setView] = useState<BackendView | null>(null);
   const [failed, setFailed] = useState(false);
-  const [removing, setRemoving] = useState<Feature | null>(null);
+  const [removing, setRemoving] = useState<{ kind: "mod"; mod: Mod } | { kind: "server"; feature: Feature } | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     setFailed(false);
     const off = morse.on("morse:state", (p) => { const v = readBackend(p); if (v) { setView(v); setFailed(false); } });
-    morse.send("tray:action", { action: "backend.status" });
+    morse.send("features:action", { action: "status" });
     const t = setTimeout(() => setView((v) => { if (!v) setFailed(true); return v; }), BACKEND_WAIT_MS);
     return () => { off(); clearTimeout(t); };
   }, [attempt]);
 
-  const act = (action: string, extra?: object) => morse.send("tray:action", { action, ...extra });
+  const act = (action: string, extra?: object) => morse.send("features:action", { action, ...extra });
 
   if (!view && !failed) return <LoadingState variant="rows" count={3} label="Loading" />;
   if (!view) {
@@ -302,13 +309,16 @@ function FeaturesPage() {
   }
 
   const { backend, features } = view;
+  const apps = byApp(view.mods);
+  const leftover = serverOnly(view);
+  const byId = new Map(features.map((f) => [f.id, f]));
   return (
     <>
       <ListGroup>
         <ListRow
           media={<Icon><ServerIcon /></Icon>}
           title="Server"
-          description={backend.running ? "Runs your features on this computer." : "Features wait until it starts."}
+          description={backend.running ? "Runs your features on this computer." : "Features that need it wait until it starts."}
           status={<StatusLabel tone={backend.running ? "live" : "idle"}>{backend.running ? "Running" : "Off"}</StatusLabel>}
           control={
             backend.running
@@ -318,33 +328,96 @@ function FeaturesPage() {
         />
       </ListGroup>
 
-      {features.length === 0 && !backend.running ? (
-        <StatusNote tone="neutral">Start the server to see your features.</StatusNote>
-      ) : features.length === 0 ? (
+      {apps.length === 0 && leftover.length === 0 ? (
         <EmptyState size="compact" icon={<BlocksIcon />} title="No features yet" description="Ask for one in any app, then keep it." />
-      ) : (
-        <ListGroup aria-label="Features">
-          {features.map((f) => <FeatureRow key={f.id} feature={f} serverOn={backend.running} onRemove={() => setRemoving(f)} />)}
-        </ListGroup>
-      )}
+      ) : null}
+
+      {apps.map(([app, mods]) => (
+        <ListSection key={app} title={app} aria-label={`Features in ${app}`}>
+          {mods.map((m) => (
+            <ModRow
+              key={m.id}
+              mod={m}
+              server={m.server.map((id) => byId.get(id)).filter((f): f is Feature => !!f)}
+              serverOn={backend.running}
+              onToggle={() => act("mod.toggle", { id: m.id })}
+              onRemove={() => setRemoving({ kind: "mod", mod: m })}
+            />
+          ))}
+        </ListSection>
+      ))}
+
+      {leftover.length ? (
+        <ListSection title="Only on the server" description="No feature in your apps uses these." aria-label="Only on the server">
+          {leftover.map((f) => <FeatureRow key={f.id} feature={f} serverOn={backend.running} onRemove={() => setRemoving({ kind: "server", feature: f })} />)}
+        </ListSection>
+      ) : null}
 
       <AlertDialog open={!!removing} onOpenChange={(open) => { if (!open) setRemoving(null); }}>
         <AlertDialogPopup>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove {removing?.title}?</AlertDialogTitle>
+            <AlertDialogTitle>Remove {removing?.kind === "mod" ? removing.mod.title : removing?.feature.title}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its saved data is deleted.{removing?.app ? ` It stops working in ${removing.app}.` : ""}
+              {removing?.kind === "mod"
+                ? `It leaves ${removing.mod.app} for good.${removing.mod.server.length ? " What it saved on the server is deleted too." : ""}`
+                : `Its saved data is deleted.${removing?.feature.app ? ` It stops working in ${removing.feature.app}.` : ""}`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
-            <AlertDialogClose render={<Button variant="destructive" />} onClick={() => removing && act("feature.remove", { id: removing.id })}>
+            <AlertDialogClose
+              render={<Button variant="destructive" />}
+              onClick={() => {
+                if (removing?.kind === "mod") act("mod.remove", { id: removing.mod.id });
+                else if (removing) act("feature.remove", { id: removing.feature.id });
+              }}
+            >
               <Trash2Icon /> Remove
             </AlertDialogClose>
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
     </>
+  );
+}
+
+/** A feature in an app: on or off, and what its server part keeps and reaches. */
+function ModRow({ mod: m, server, serverOn, onToggle, onRemove }: {
+  mod: Mod; server: Feature[]; serverOn: boolean; onToggle: () => void; onRemove: () => void;
+}) {
+  const hosts = [...new Set(server.flatMap((f) => f.permissions?.hosts || []))];
+  const secrets = new Set(server.flatMap((f) => f.permissions?.secrets || [])).size;
+  const stored = server.map((f) => f.stored).filter(Boolean);
+  const crashed = m.on && serverOn && server.some((f) => f.state === "disabled");
+  return (
+    <ListRow
+      variant="item"
+      media={<Icon><BlocksIcon /></Icon>}
+      title={m.title}
+      description={m.say}
+      status={
+        <>
+          {crashed ? <StatusLabel tone="attention" animate={false}>Crashed</StatusLabel> : null}
+          {server.length && m.on && !serverOn ? <StatusLabel tone="idle" animate={false}>Server off</StatusLabel> : null}
+          {stored.map((x) => <Badge key={x} variant="outline" size="sm"><DatabaseIcon /> {x}</Badge>)}
+          {hosts.map((h) => <Badge key={h} variant="outline" size="sm"><GlobeIcon /> {h}</Badge>)}
+          {secrets ? <Badge variant="outline" size="sm"><KeyRoundIcon /> {secrets === 1 ? "1 key" : `${secrets} keys`}</Badge> : null}
+        </>
+      }
+      control={
+        <>
+          <Switch size="sm" checked={m.on} aria-label={`${m.title}: ${m.on ? "on" : "off"}`} onCheckedChange={onToggle} />
+          <Menu>
+            <MenuTrigger render={<IconButton label={`More for ${m.title}`} size="sm"><EllipsisIcon /></IconButton>} />
+            <MenuPopup align="end">
+              <MenuItem variant="destructive" onClick={onRemove}>
+                <Trash2Icon /> Remove
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        </>
+      }
+    />
   );
 }
 
@@ -719,12 +792,6 @@ const VOICE: readonly IconOption<string>[] = [
   { value: "openai", label: "OpenAI", icon: <Brand name="openai" /> },
   { value: "off", label: "Off", icon: <MicOffIcon /> },
 ];
-const RUN: readonly IconOption<string>[] = [
-  { value: "auto", label: "Automatic", icon: <SparklesIcon /> },
-  { value: "docker", label: "Docker", icon: <Brand name="docker" /> },
-  { value: "node", label: "Without Docker", icon: <CpuIcon /> },
-  { value: "off", label: "Off", icon: <PowerIcon /> },
-];
 
 function SettingsPage({ settings, save, update, access }: { settings: Settings | null; save: Save; update: UpdateView | null; access: Access }) {
   if (!settings) return <LoadingState variant="rows" count={4} label="Loading" />;
@@ -732,16 +799,17 @@ function SettingsPage({ settings, save, update, access }: { settings: Settings |
     <>
       {access ? <ListGroup><AccessibilityRow access={access} /></ListGroup> : null}
       <ListGroup>
-        <ListRow media={<Icon><KeyboardIcon /></Icon>} title="Open Morse" control={<ShortcutHint keys={hotkeyKeys(settings.effectiveHotkey)} />} />
+        <ListRow
+          media={<Icon><KeyboardIcon /></Icon>}
+          title="Open Morse"
+          description={settings.hotkeyTaken ? "Another app uses this shortcut. Quit that app or change its shortcut, then restart Morse." : morse.platform === "darwin" ? "Or click Morse in the menu bar." : morse.platform === "win32" ? "Or click Morse in the taskbar’s tray." : undefined}
+          status={settings.hotkeyTaken ? <StatusLabel tone="attention" animate={false}>Taken</StatusLabel> : undefined}
+          control={<ShortcutHint keys={hotkeyKeys(settings.effectiveHotkey)} />}
+        />
         <ListRow
           media={<Icon><MicIcon /></Icon>}
           title="Voice to text"
           control={<IconSelect label="Voice to text" value={settings.transcription || "auto"} options={VOICE} onChange={(v) => save({ transcription: v })} />}
-        />
-        <ListRow
-          media={<Icon><ServerIcon /></Icon>}
-          title="Run the server with"
-          control={<IconSelect label="Run the server with" value={settings.backendMode || "auto"} options={RUN} onChange={(v) => save({ backendMode: v })} />}
         />
       </ListGroup>
       <ListGroup>
@@ -749,11 +817,6 @@ function SettingsPage({ settings, save, update, access }: { settings: Settings |
           media={<Icon><PowerIcon /></Icon>}
           title="Start Morse when you sign in"
           control={<Switch checked={!!settings.startAtLogin} aria-label="Start Morse when you sign in" onCheckedChange={(on) => save({ startAtLogin: on })} />}
-        />
-        <ListRow
-          media={<Icon><AccessibilityIcon /></Icon>}
-          title="Reduce motion"
-          control={<Switch checked={!!settings.reduceMotion} aria-label="Reduce motion" onCheckedChange={(on) => save({ reduceMotion: on })} />}
         />
         <ListRow
           media={<Icon><ActivityIcon /></Icon>}
@@ -764,7 +827,7 @@ function SettingsPage({ settings, save, update, access }: { settings: Settings |
         <ListRow
           media={<Icon><WandSparklesIcon /></Icon>}
           title="Changes to Morse"
-          description="What you added to Morse itself. Turn off to see Morse as it shipped; the menu bar icon has this switch too."
+          description="What you added to Morse itself. Turn off to see Morse as it shipped."
           control={<Switch checked={settings.selfChanges !== false} aria-label="Changes to Morse" onCheckedChange={(on) => save({ selfChanges: on })} />}
         />
       </ListGroup>

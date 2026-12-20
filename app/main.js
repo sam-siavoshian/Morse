@@ -1,8 +1,10 @@
 // Morse Desktop: the shell. Morse runs in the background from login; the
 // shortcut opens the overlay over whatever app is in front, wherever it is.
-// The shell is a thin client of the service. It owns the tray, the global
-// shortcut, the overlay window and the Morse (settings) window; everything else
-// is a service call.
+// The shell is a thin client of the service. It owns the menu bar icon (the
+// tray), the global shortcut, the overlay window and the Morse (settings)
+// window; everything else is a service call. A click on the menu bar icon does
+// what the shortcut does; its menu (a right-click; any click on Linux) only has
+// Settings and Quit. Everything else is in the Morse window.
 //
 // Sessions outlive the overlay. The shortcut opens Morse over the app in
 // front: the session already open there (the service picks it up, with what
@@ -60,10 +62,11 @@ let started = false;         // startup is done: from here, opening Morse again 
 let telemetry = noopTelemetry();
 // What the person's changes to Morse itself add (the service's self.state;
 // src/adapters/self): CSS for each page, pages of their own in the Morse
-// window, buttons in the bar, items in the menu, and whether they are on.
-const NO_SELF = Object.freeze({ on: true, styles: { overlay: "", window: "" }, panels: [], commands: [], tray: [] });
+// window, buttons in the bar, items in the Morse window (the self part's
+// "tray" surface: they were in the menu bar menu once), and whether they are on.
+const NO_SELF = Object.freeze({ on: true, styles: { overlay: "", window: "" }, panels: [], commands: [], items: [] });
 let selfView = NO_SELF;
-let settingsPending = null;  // a page to show once the Morse window is ready (a menu item's panel)
+let settingsPending = null;  // a page to show once the Morse window is ready (an item's panel)
 
 let axAsk = null;            // { sessionId, id }: the overlay's Accessibility card that is waiting
 
@@ -135,7 +138,7 @@ async function reconnect() {
   known.clear(); // the service's sessions went with it
   if (current) { overlay?.webContents.send("session.event", { event: { type: "error", message: "Morse restarted, so this request stopped.", hint: "Press the shortcut again." } }); current = null; }
   for (let delay = 200; !quitting; delay = Math.min(delay * 2, 5000)) {
-    try { await connectService(); hotkey = ""; await syncHotkey(); await refreshTray(); break; }
+    try { await connectService(); hotkey = ""; await syncHotkey(); sendFeatures(); break; }
     catch (e) { log("reconnect", e?.message || e); await new Promise((r) => setTimeout(r, delay)); }
   }
   reconnecting = false;
@@ -150,7 +153,7 @@ function onNotification(method, params) {
     const shown = !!current && params.sessionId === current.sessionId;
     if (shown) {
       overlay?.webContents.send("session.event", { event: params.event });
-      if (params.event?.type === "kept") refreshTray();
+      if (params.event?.type === "kept") sendFeatures();
     }
     if (!shown || mini) tellAbout(params.sessionId, params.event);
   } else if (method === "session.closed") {
@@ -167,7 +170,7 @@ function onNotification(method, params) {
     // The app was reopened (a relaunch Morse did, or the person did): the session follows it.
     if (current && params?.sessionId === current.sessionId && params.target) current.target = { ...params.target, icon: current.target?.icon };
   } else if (method === "mods.changed") {
-    refreshTray();
+    sendFeatures();
     if (current) sendMods();
   } else if (method === "settings.changed") {
     telemetry.setEnabled(params?.telemetry !== false);
@@ -188,8 +191,8 @@ function onNotification(method, params) {
 
 // ---- changes to Morse itself ---------------------------------------------------
 // The service says what they add; the shell hands each page its share (the bar
-// its CSS and buttons, the Morse window its CSS and pages) and puts the menu
-// items in the tray. Shapes are checked here: a page gets strings and lists.
+// its CSS and buttons, the Morse window its CSS, pages and items). Shapes are
+// checked here: a page gets strings and lists.
 const selfText = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
 const selfList = (v, n) => (Array.isArray(v) ? v.slice(0, n).filter((x) => x && typeof x === "object" && typeof x.id === "string") : []);
 function applySelf(st) {
@@ -199,7 +202,7 @@ function applySelf(st) {
     styles: { overlay: selfText(st.styles?.overlay, 1 << 19), window: selfText(st.styles?.window, 1 << 19) },
     panels: selfList(st.panels, 24).map((p) => ({ id: selfText(p.id, 200), title: selfText(p.title, 60), html: selfText(p.html, 128 * 1024), css: selfText(p.css, 64 * 1024), js: selfText(p.js, 256 * 1024) })),
     commands: selfList(st.commands, 8).map((c) => ({ id: selfText(c.id, 200), label: selfText(c.label, 40), request: selfText(c.request, 2000) })).filter((c) => c.label && c.request),
-    tray: selfList(st.tray, 12).map((t) => ({ id: selfText(t.id, 200), label: selfText(t.label, 40), ...(typeof t.request === "string" ? { request: selfText(t.request, 2000) } : { panel: selfText(t.panel, 200) }) })).filter((t) => t.label),
+    items: selfList(st.tray, 12).map((t) => ({ id: selfText(t.id, 200), label: selfText(t.label, 40), ...(typeof t.request === "string" ? { request: selfText(t.request, 2000) } : { panel: selfText(t.panel, 200) }) })).filter((t) => t.label),
   };
   // One message carries every page: past ~768 KB, the later pages wait (their
   // row says so) rather than the whole message being refused on its way.
@@ -210,18 +213,20 @@ function applySelf(st) {
     return { id: p.id, title: p.title, html: "", css: "", js: "", tooBig: true };
   });
   sendSelf();
-  refreshTray();
 }
 function sendSelf() {
   if (overlay && !overlay.isDestroyed()) overlay.webContents.send("morse:self", { on: selfView.on, css: selfView.styles.overlay, commands: selfView.commands });
-  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("morse:self", { on: selfView.on, css: selfView.styles.window, panels: selfView.panels });
+  // The items go without their request: the window names one by its id, and the shell runs it.
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("morse:self", { on: selfView.on, css: selfView.styles.window, panels: selfView.panels, items: selfView.items.map(({ id, label, panel }) => ({ id, label, ...(panel ? { panel } : {}) })) });
 }
-// A menu item a change to Morse added: open its page in the Morse window, or
-// open the bar over the app in front and ask for its request there.
+// An item a change to Morse added, from the Morse window: open its page there,
+// or open the bar over the app behind the window and ask for its request there.
 async function runSelfItem(item) {
   if (item.panel) return openSettings("panel", { id: item.panel });
   if (!item.request) return;
-  await openOverlay();
+  // macOS: over the app the person was in before the window (showMorse finds
+  // it). Elsewhere: over the app in front, the Morse window itself.
+  if (MAC) await showMorse(); else await openOverlay();
   if (current?.sessionId && overlay && !overlay.isDestroyed()) overlay.webContents.send("morse:run", { text: item.request });
 }
 // Is the Morse window the window in front? Then the shortcut opens Morse on Morse itself.
@@ -612,7 +617,7 @@ function wireIpc() {
     }
     if (current?.sessionId === id) hideOverlay();
     endSession(id);
-    refreshTray();
+    sendFeatures();
   });
   onOverlay("morse:undo", () => { if (sid()) quiet("session.undo", { sessionId: sid() }); });
   // "Show me": point at the change (the preview, or a kept one by id) in the app.
@@ -622,7 +627,7 @@ function wireIpc() {
     quiet("session.show", { sessionId: sid(), ...(modId && { modId }) });
   });
   onOverlay("morse:close", () => hideOverlay());
-  onOverlay("morse:settings", ({ page }) => openSettings(page === "account" ? "account" : undefined));
+  onOverlay("morse:settings", ({ page }) => openSettings(page === "account" ? "account" : "settings"));
   onOverlay("morse:interactive", ({ on }) => setClickThrough(overlay, !on));
   onOverlay("morse:ready", () => sendSelf());
   // The parts windows: a click on a part goes to the service, which does what
@@ -673,7 +678,7 @@ function wireIpc() {
       if (typeof json === "string") await clipboard.writeText(json).catch((e) => log("share", e?.message || e));
     }
     await sendMods();
-    refreshTray();
+    sendFeatures();
   });
 
   // The Morse window: settings, and the Morse Backend's page.
@@ -708,8 +713,6 @@ function wireIpc() {
   // Updates: the Morse window's row (Restart to update, Check now).
   onSettings("update:restart", () => { updater?.restart(); });
   onSettings("update:check", () => { updater?.check(); });
-  // The Morse window's "Pick an app": the overlay, on the list of open apps.
-  onSettings("morse:pick", () => { openPicker().catch((err) => log("overlay", err?.message || err)); });
   // The Morse account, from the Morse window: each action is one service call;
   // a Stripe page it returns opens in the browser. The answer is { ok, ... } or { error }.
   // The Keys page. Only the Morse window reaches these; a value goes to the
@@ -754,23 +757,48 @@ function wireIpc() {
       return { ok: true, ...(r && typeof r === "object" ? r : {}) };
     } catch (err) { return { error: err?.message || String(err) }; }
   });
-  onSettings("tray:action", async (e, { action, id } = {}) => {
+  // The Morse window's Features page: the server, your features in each app
+  // (on, off, removed), what changes to Morse added, and server features no
+  // feature in an app uses any more.
+  const FEATURE_ACTIONS = new Set(["status", "backend.start", "backend.stop", "feature.remove", "mod.toggle", "mod.remove", "self.run"]);
+  onSettings("features:action", async (e, { action, id } = {}) => {
+    if (!FEATURE_ACTIONS.has(action)) log("features:action", "unsupported", typeof action === "string" ? action.slice(0, 40) : typeof action);
     try {
-      if (action === "backend.start") await call("backend.start");
+      if (action === "backend.start") {
+        // Start means run it: a server turned off in settings.json (backendMode: off) goes back to automatic.
+        if ((await quiet("settings.get"))?.backendMode === "off") await call("settings.set", { backendMode: "auto" });
+        await call("backend.start");
+      }
       else if (action === "backend.stop") await call("backend.stop");
       else if (action === "feature.remove" && str(id, 200)) await call("backend.removeFeature", { id });
-      else if (action !== "backend.status") log("tray:action", "unsupported", action);
-    } catch {}
+      else if (action === "mod.toggle" && str(id, 200)) {
+        const m = (await quiet("mods.list") || []).find((x) => x.id === id);
+        if (m) await call("mods.toggle", { id, active: m.active === false });
+      }
+      else if (action === "mod.remove" && str(id, 200)) await call("mods.remove", { id });
+      else if (action === "self.run" && str(id, 200)) {
+        const item = selfView.items.find((t) => t.id === id);
+        if (item) runSelfItem(item).catch((err) => log("item", err?.message || err));
+      }
+    } catch (err) { log("features:action", action, err?.message || err); }
     e.sender.send("morse:state", await backendView());
-    refreshTray();
+    if (current) sendMods();
   });
 }
 
 async function backendView() {
-  const status = await quiet("backend.status") || { running: false };
-  const features = status.running ? (await quiet("backend.features") || []) : [];
-  return { backend: { running: !!status.running, mode: status.mode || undefined }, features };
+  const [status, mods] = await Promise.all([quiet("backend.status"), quiet("mods.list")]);
+  const running = !!status?.running;
+  const features = running ? (await quiet("backend.features") || []) : [];
+  return { backend: { running, mode: status?.mode || undefined }, features, mods: Array.isArray(mods) ? mods : [] };
 }
+// The Features page again, when it is open: a feature was kept, turned on or
+// off, or removed. One at a time; changes meanwhile send it once more.
+const sendFeatures = coalesce(async () => {
+  if (!settingsWin || settingsWin.isDestroyed() || !client?.connected()) return;
+  const view = await backendView();
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("morse:state", view);
+});
 
 // ---- shortcut and login item -------------------------------------------------
 async function syncHotkey() {
@@ -781,7 +809,7 @@ async function syncHotkey() {
     hotkey = next;
     hotkeyOk = await globalShortcut.register(acceleratorFor(hotkey, process.platform), () => toggleOverlay());
     log("shortcut", hotkey, hotkeyOk ? "registered" : "taken by another app");
-    refreshTray();
+    refreshSettings();
   } catch (e) { log("shortcut", e?.message || e); }
 }
 
@@ -812,42 +840,25 @@ function markImage(size, color = MAC ? [0, 0, 0] : [237, 237, 239]) {
   return img;
 }
 
-async function buildTrayMenu() {
-  const up = !!client?.connected();
-  const mods = up ? (await quiet("mods.list") || []) : [];
-  const backend = up ? (await quiet("backend.status") || { running: false }) : { running: false };
-  const byApp = new Map();
-  for (const m of mods) { const k = m.match?.name || "Other"; (byApp.get(k) || byApp.set(k, []).get(k)).push(m); }
-  // What changes to Morse itself added to this menu, and their one switch:
-  // drawn by the menu, never by a page, so a change that spoiled Morse's own
-  // pages can always be turned off here.
-  const selfMods = mods.filter((m) => m.match?.id === "morse");
-  const selfItems = selfView.tray.map((t) => ({ label: t.label, enabled: up, click: () => runSelfItem(t).catch((e) => log("menu item", e?.message || e)) }));
-  const selfSwitch = selfMods.length ? [{ label: "Changes to Morse", type: "checkbox", checked: selfView.on !== false, enabled: up,
-    click: () => quiet("settings.set", { selfChanges: selfView.on === false }).then(refreshTray) }] : [];
-  const modItems = byApp.size ? [...byApp.entries()].map(([appName, list]) => ({
-    label: appName,
-    submenu: list.map((m) => ({ label: m.title, type: "checkbox", checked: m.active !== false,
-      click: () => quiet("mods.toggle", { id: m.id, active: m.active === false }).then(refreshTray) })),
-  })) : [{ label: "No mods yet", enabled: false }];
-
+// The menu bar icon's menu: a right-click on macOS and Windows, any click on
+// Linux (AppIndicator reports no clicks, so there it also opens Morse).
+// Settings… opens the Settings page, which changes to Morse never restyle, so
+// their switch is always reachable from here.
+function trayMenu() {
   return Menu.buildFromTemplate([
-    { label: !up ? "Morse is starting…" : hotkeyOk ? `Press ${hotkey} over any app` : `${hotkey} is taken by another app`, enabled: false },
-    ...(up && !hotkeyOk ? [{ label: "Choose another shortcut…", click: () => openSettings("settings") }] : []),
-    { label: "Open Morse here", enabled: up, click: () => openOverlay() },
-    { type: "separator" },
-    ...(selfItems.length ? [...selfItems, { type: "separator" }] : []),
-    { label: "Your mods", submenu: modItems },
-    ...selfSwitch,
-    { label: backend.running ? "Morse Backend: on" : "Morse Backend: off", enabled: up, click: () => quiet(backend.running ? "backend.stop" : "backend.start").then(refreshTray) },
-    { type: "separator" },
-    ...updateItems(),
-    { label: "Settings…", click: () => openSettings() },
+    ...(process.platform === "linux" ? [{ label: "Open Morse", click: () => openFromMenuBar().catch((e) => log("open", e?.message || e)) }, { type: "separator" }] : []),
+    { label: "Settings…", click: () => openSettings("settings") },
     { label: "Quit Morse", accelerator: MAC ? "Cmd+Q" : undefined, click: quit },
   ]);
 }
-// One rebuild at a time; changes that arrive meanwhile cause one more, not one each.
-const refreshTray = coalesce(async () => { if (tray && !tray.isDestroyed()) tray.setContextMenu(await buildTrayMenu()); });
+// A click on the menu bar icon: what the shortcut does, over the app in front
+// (a click there doesn't make Morse the active app). Until the welcome is done,
+// and while the service isn't there yet, the Morse window.
+async function openFromMenuBar() {
+  if (quitting) return;
+  if (!started || !client?.connected() || !(await quiet("settings.get"))?.loginSet) return openSettings();
+  return toggleOverlay();
+}
 
 // ---- the Morse window --------------------------------------------------------
 // page: "settings", "account", or "panel" with { id } (a page a change to Morse added).
@@ -893,7 +904,8 @@ function openHttps(url) {
 }
 async function refreshSettings(next) {
   if (!settingsWin || settingsWin.isDestroyed()) return;
-  settingsWin.webContents.send("settings:state", next || await quiet("settings.get") || {});
+  // hotkeyTaken: another app holds the shortcut (the Settings page says so).
+  settingsWin.webContents.send("settings:state", { ...(next || await quiet("settings.get") || {}), hotkeyTaken: !hotkeyOk });
 }
 
 // ---- updates -----------------------------------------------------------------
@@ -926,7 +938,7 @@ async function startUpdater({ failedVersion = null } = {}) {
     isBusy: async ({ auto = false } = {}) => !!current || (auto && morseWindowInFront()) || ((await quiet("status"))?.working || 0) > 0,
     prepareInstall,
     abortInstall: () => { quitting = false; quitStarted = false; quitDone = false; try { rmSync(restartNoteFile(), { force: true }); } catch {} reconnect(); },
-    onChange: () => { sendUpdate(); refreshTray(); },
+    onChange: () => sendUpdate(),
     onReady: ({ next }) => {
       if (!Notification.isSupported()) return;
       const n = new Notification({ title: `Morse ${next} is ready`, body: "It installs when you quit Morse. To install it now, choose Restart to update in Settings.", silent: true });
@@ -966,14 +978,6 @@ async function prepareInstall({ restart, auto = false }) {
 
 function sendUpdate() {
   if (updater && settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send("update:state", updater.view());
-}
-
-function updateItems() {
-  const u = updater?.view();
-  if (u?.state !== "ready") return [];
-  return [u.restartPending
-    ? { label: "Updates when Morse is done", enabled: false }
-    : { label: `Restart to update to Morse ${u.next}`, click: () => updater.restart() }];
 }
 
 // ---- lifecycle -------------------------------------------------------------
@@ -1025,9 +1029,9 @@ app.whenReady().then(async () => {
   ensureOverlay(); // pre-created hidden, so the overlay paints fast on the shortcut
   tray = new Tray(markImage(MAC ? 16 : 22));
   tray.setToolTip("Morse");
-  tray.on("click", () => tray.popUpContextMenu());
+  tray.setContextMenu(trayMenu());
+  tray.on("click", () => openFromMenuBar().catch((e) => log("open", e?.message || e)));
   try { await connectService(); } catch (e) { log("service", e?.message || e); reconnect(); }
-  await refreshTray();
   await syncHotkey();
   // Back from restarting into an update (or from one that failed to install)?
   let note = null;

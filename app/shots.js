@@ -49,7 +49,7 @@ const SIGNED_IN_NO_PLAN = { account: { ...SIGNED_IN.account, plan: null, planNam
 const HOTKEY = "Ctrl+Shift+Space";
 const TARGET = { name: "Excalidraw", kind: "browser" }; // .icon: the app's own icon, read from the page below as main.js reads it from the app
 const CAPS = { web: { ok: true }, native: { ok: false }, ui: { ok: true } };
-const SETTINGS = { effectiveHotkey: HOTKEY, hotkey: "", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: true, loginSet: true, reduceMotion: false };
+const SETTINGS = { effectiveHotkey: HOTKEY, hotkey: "", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: true, loginSet: true };
 const MODEL_SETTINGS = MODEL_SETTINGS_();
 const REQUEST = "Keep every board I draw and let me search old ones by what’s written on them";
 
@@ -64,6 +64,14 @@ const FEATURES = [
   { id: "lyrics", title: "Synced lyrics", app: "Spotify", description: "Turns a song’s audio into timed lines", state: "idle", stored: "4 MB", permissions: { hosts: [], secrets: [], capabilities: ["transcribe", "kv"] } },
   { id: "scheduled", title: "Scheduled messages", app: "Slack", description: "Sends the messages you schedule, on time", state: "disabled", stored: "120 kB", permissions: { hosts: ["slack.com"], secrets: ["SLACK_TOKEN"], capabilities: ["jobs", "kv"] } },
   { id: "chat-archive", title: "Conversation archive", app: "Signal", description: "Keeps every conversation, searchable", state: "off", stored: "210 MB", permissions: { hosts: [], secrets: [], capabilities: ["kv", "blob"] } },
+];
+
+// Your features in each app, for the Morse window (mods.list): the first three use the server features above.
+const ALL_MODS = [
+  { id: "m-boards", title: "Board archive", active: true, match: { name: "Excalidraw" }, find: { say: "The Boards button, top left." }, parts: [{ kind: "backend", feature: "board-archive" }] },
+  { id: "m-lyrics", title: "Synced lyrics", active: true, match: { name: "Spotify" }, find: { say: "Under the album art." }, parts: [{ kind: "backend", feature: "lyrics" }] },
+  { id: "m-scheduled", title: "Scheduled messages", active: true, match: { name: "Slack" }, find: { say: "The clock beside Send." }, parts: [{ kind: "backend", feature: "scheduled" }] },
+  { id: "m-sidebar", title: "Quieter sidebar", active: false, match: { name: "Slack" }, parts: [{ kind: "web" }] },
 ];
 
 const ev = (event) => ({ event });
@@ -141,16 +149,16 @@ const WINDOW = [
   ["window-welcome-google", "First run with Google and GitHub switched on: their buttons first, then email", async (w) => { accountNow = { ...SIGNED_OUT, account: { ...SIGNED_OUT.account, providers: ["google", "github"] } }; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); }],
   ["window-welcome-code", "First run, step 1: the code was sent; the 6th digit signs in", async (w) => { accountNow = SIGNED_OUT; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); await fill(w, "Email", "ada@example.com"); await click(w, "Send code"); }],
   ["window-welcome-ready", "First run, step 2: how Morse works, start at login", async (w) => { accountNow = SIGNED_IN; await settingsState(w, { ...SETTINGS, loginSet: false, startAtLogin: false }); await sleep(400); }],
-  ["window-backend", "Features: the server, running, and every feature it runs", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); }],
-  ["window-backend-remove", "Removing a feature asks first", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES }); await click(w, "More for Scheduled messages"); await sleep(300); await click(w, "Remove", "[role=menuitem]"); }],
-  ["window-backend-off", "The server is off: features wait", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: false }, features: FEATURES.slice(0, 2) }); }],
-  ["window-backend-empty", "No features yet", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true }, features: [] }); }],
+  ["window-backend", "Features: the server, your features by app, and one only on the server", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES, mods: ALL_MODS }); }],
+  ["window-backend-remove", "Removing a feature asks first", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true, mode: "docker" }, features: FEATURES, mods: ALL_MODS }); await click(w, "More for Scheduled messages"); await sleep(300); await click(w, "Remove", "[role=menuitem]"); }],
+  ["window-backend-off", "The server is off: features that need it wait", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: false }, features: [], mods: ALL_MODS.slice(0, 2) }); }],
+  ["window-backend-empty", "No features yet", async (w) => { await settingsState(w, SETTINGS); await backendState(w, { backend: { running: true }, features: [], mods: [] }); }],
   ["window-backend-loading", "Loading your features", async (w) => { await settingsState(w, SETTINGS); }],
   ["window-backend-failed", "The shell didn't say: couldn't load, Try again", async (w) => { await settingsState(w, SETTINGS); await sleep(4300); }],
   ["window-keys", "Keys: the keys features use, by name and last four, locked with the Keychain", async (w) => { keysNow = { protection: "keychain", keys: SAVED_KEYS, providers: KEY_PROVIDERS }; await settingsState(w, SETTINGS); await click(w, "Keys", "[role=radio],[role=tab],button"); await sleep(500); }],
   ["window-keys-empty", "Keys: none yet, what keys are for", async (w) => { keysNow = { protection: "keychain", keys: [], providers: KEY_PROVIDERS }; await settingsState(w, SETTINGS); await click(w, "Keys", "[role=radio],[role=tab],button"); await sleep(500); }],
   ["window-keys-file", "Keys without a keychain: only file permissions protect them", async (w) => { keysNow = { protection: "file", keys: SAVED_KEYS.slice(0, 1), providers: KEY_PROVIDERS }; await settingsState(w, SETTINGS); await click(w, "Keys", "[role=radio],[role=tab],button"); await sleep(500); }],
-  ["window-settings", "Settings: shortcut, voice to text, server, sign in, motion, reports", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
+  ["window-settings", "Settings: shortcut, apps, voice to text, sign in, reports, changes to Morse", async (w) => { await settingsState(w, SETTINGS); await click(w, "Settings", "[role=radio],[role=tab],button"); }],
   ["window-account-signed-out", "Account, signed out: an email for the sign-in code, and the free credits a new account starts with", async (w) => { await accountPage(w, SIGNED_OUT); }],
   ["window-account-code-sent", "Account: the code was sent; type it to sign in", async (w) => { await accountPage(w, SIGNED_OUT); await fill(w, "Email", "ada@example.com"); await click(w, "Send code"); }],
   ["window-account-signed-in", "Account, signed in: the plan, the credits left, Buy credits and Manage plan", async (w) => { await accountPage(w, SIGNED_IN); }],
@@ -185,7 +193,7 @@ ipcMain.on("morse:minimize", (_e, p) => {
   overlayWin.setBounds(miniBounds({ x: 0, y: 0, width: W, height: H }));
 });
 ipcMain.handle("morse:end", (_e, p) => { sent.push(["morse:end", p]); return { ok: true }; });
-for (const ch of ["morse:answer", "morse:keep", "morse:undo", "morse:cancel", "morse:close", "morse:mod", "morse:interactive", "tray:action", "settings:ready", "morse:ready", "morse:settings", "update:restart", "update:check"]) ipcMain.on(ch, (_e, p) => sent.push([ch, p]));
+for (const ch of ["morse:answer", "morse:keep", "morse:undo", "morse:cancel", "morse:close", "morse:mod", "morse:interactive", "features:action", "settings:ready", "morse:ready", "morse:settings", "update:restart", "update:check"]) ipcMain.on(ch, (_e, p) => sent.push([ch, p]));
 let settingsNow = { ...SETTINGS };
 ipcMain.handle("settings:set", (_e, patch) => (settingsNow = { ...settingsNow, ...patch }));
 // The Keys page, as main.js answers it from the service (keys.list / set / remove). Values never come back.
