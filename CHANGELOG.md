@@ -7,6 +7,12 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **No more daily limit on Morse's models.** Your credits are all there is:
+  use them whenever you like, as fast as you like, until they run out. The
+  bar used to stop you with "You've used today's limit" even when you had
+  credits left. The foot of the bar now shows how many credits you have
+  left, and a press opens your account to buy more.
+
 ## 2.1.1 (2026-12-18)
 
 - **Big pictures no longer stop a run.** A screenshot of a large window on a
