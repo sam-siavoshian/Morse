@@ -8,9 +8,10 @@ version number with the date when you cut a release.
 ## Unreleased
 
 - **New ideas every time you open Morse.** The empty box used to type the
-  same short list of ideas. Now Morse writes new ones for the app in front of
-  you each time: a few big features, some new buttons and panels, and a quick
-  shortcut or two. It leaves out what you already built and what it showed you
+  same short list. Now Morse writes new ideas for the app in front of you each
+  time: the features that app's users have asked for and never got. A few big
+  ones, some new buttons and panels, and a quick shortcut or two. It leaves out
+  what the app already has, what you already built and what it showed you
   lately. Press Tab to take the one on screen. Ideas are free and don't use
   your credits. Signed out or offline, Morse shows its own list, now rewritten.
 

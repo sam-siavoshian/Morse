@@ -1,5 +1,5 @@
 {
-  "_about": "Ideas Morse types into an empty box when Morse's server can't write new ones (signed out, offline, out of asks), and the ones the website types. Morse's server writes the usual ones (src/agent/ideas.js); these follow the same rules: a request a person could send that adds something the app can't do yet, at most 80 characters, in plain words, possible on one computer, inside Morse's limits (README, Limits). A mix of sizes: a big new feature, a new panel or automation, a quick shortcut.",
+  "_about": "Ideas Morse types into an empty box when Morse's server can't write new ones (signed out, offline, out of asks), and the ones the website types. Morse's server writes the usual ones (src/agent/ideas.js) as each app's community wish list: features its people have asked for that the makers never built. These follow the same rules: never something the app already has, at most 80 characters, plain words, possible on one computer, inside Morse's limits (README, Limits). A mix of sizes: a big new feature, a new panel or automation, a quick shortcut.",
   "groups": [
     {
       "match": "ghostty|terminal|iterm|warp|alacritty|kitty|wezterm|hyper|konsole|tilix|powershell|cmd\\.exe",
@@ -18,11 +18,11 @@
       "ideas": [
         "Learn what I skip and build a daily mix without those songs",
         "Keep a diary of what I played each day and chart it by week",
-        "Show synced lyrics for the song that's playing",
-        "Show who wrote, produced and sampled the song that's playing",
+        "Remove unavailable songs from a playlist in one go",
+        "Warn me when shuffle plays a song I heard this hour",
         "Slow down any song for practice without changing its pitch",
         "Add a sleep timer that fades the music out",
-        "Save the song that's playing to a list with one shortcut"
+        "Show only the songs added to this playlist since I last looked"
       ]
     },
     {
@@ -33,7 +33,7 @@
         "Turn a thread into a task list with names and dates",
         "Warn me before I send a message that sounds harsh",
         "Translate messages into my language as they arrive",
-        "Remind me about this message in three hours",
+        "Let me schedule a message to repeat every Monday",
         "Show the time where each person is next to their name"
       ]
     },
@@ -43,7 +43,7 @@
         "Keep every page I read and let me search them by meaning later",
         "Track prices on pages I mark and tell me when they drop",
         "Sum up a long article in five lines at the top of the page",
-        "Group my open tabs by topic and close the ones I'm done with",
+        "Close tabs I haven't looked at in a week and keep a list",
         "Copy the page as a clean link with its title",
         "Hide comments on every site until I click to show them"
       ]
@@ -76,9 +76,9 @@
         "Explain any file in this project and how it connects to the rest",
         "Keep a log of what I worked on each day, from my changes",
         "Show which tests cover the function under my cursor",
-        "Write a commit message from my staged changes",
-        "Open the last file I closed with one shortcut",
-        "Show every TODO in this project in one list"
+        "Show which files I change together most, as a map",
+        "Warn me before I commit a file with a password in it",
+        "Show the slowest tests from my last run, slowest first"
       ]
     },
     {
@@ -88,7 +88,7 @@
         "Keep my receipts in one table I can search and total by month",
         "Draft a reply in my own style that I can edit before sending",
         "Show mail I sent that got no answer after three days",
-        "Snooze this email until Monday morning",
+        "Show which senders fill my inbox most, with a cleanup button",
         "Copy this thread as a clean summary I can paste anywhere"
       ]
     },
@@ -97,7 +97,7 @@
       "ideas": [
         "Write notes and action items from every meeting, kept by date",
         "Let me search what was said in last month's meetings",
-        "Show a live transcript next to the call",
+        "Show how long each person has talked in this meeting",
         "Show a countdown to the end of the meeting",
         "Mute and unmute with a key I choose",
         "Show each agenda topic with the time it has left"
@@ -117,9 +117,9 @@
     {
       "match": "photos|lightroom|pixelmator|preview",
       "ideas": [
-        "Find photos by what's in them, like a beach, a dog or a receipt",
+        "Find every photo of a receipt and add up the totals",
         "Group near-identical shots and pick the sharpest of each",
-        "Show a map of where my photos were taken",
+        "Find old screenshots and let me clear them in one go",
         "Write captions for the photos I select",
         "Rename the selected photos by date and place",
         "Copy this photo smaller, ready to send"
@@ -131,7 +131,7 @@
         "Plan my week around my tasks and block time for each one",
         "Chart how much of each week goes to meetings, month by month",
         "Warn me when two events overlap or have no gap between them",
-        "Show the travel time before events that have a place",
+        "Show how many hours of meetings I have left this week",
         "Show a countdown to my next event",
         "Copy my free times this week as text I can send"
       ]
@@ -143,7 +143,7 @@
         "Sort my Downloads folder into folders by type every night",
         "Show which folders take the most space as a chart",
         "Rename a batch of files with one pattern, with a preview first",
-        "Copy a file's full path with one shortcut",
+        "Show what's inside a zip file without opening it",
         "Show the size of every folder in the list"
       ]
     },

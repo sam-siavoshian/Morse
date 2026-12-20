@@ -115,7 +115,7 @@ export function checkStep(body, limits) {
   return { runId, step, model, context, input, images, kind, role };
 }
 
-// A batch of ideas: { app: { name, kind? }, reach?: { web, audio }, built?: [title], seen?: [idea], quick? }.
+// A batch of ideas: { app: { name, id?, kind? }, reach?: { web, audio }, built?: [title], seen?: [idea], quick? }.
 // Wrong shapes are refused; strings are then cleaned and cut (ideaFacts).
 export function checkIdeas(body) {
   const L = FACT_LIMITS;
@@ -126,6 +126,7 @@ export function checkIdeas(body) {
   }
   if (!obj(body.app) || typeof body.app.name !== "string" || !body.app.name.trim()) throw refuse.badRequest("the app has no name.");
   if (body.app.kind != null && typeof body.app.kind !== "string") throw refuse.badRequest("the app's kind isn't text.");
+  if (body.app.id != null && typeof body.app.id !== "string") throw refuse.badRequest("the app's id isn't text.");
   if (body.reach != null && !obj(body.reach)) throw refuse.badRequest("what Morse can reach wasn't an object.");
   if (body.quick != null && typeof body.quick !== "boolean") throw refuse.badRequest("quick must be true or false.");
   const strings = (v, n, what) => {

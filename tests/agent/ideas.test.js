@@ -13,7 +13,7 @@ const answer = (ideas, extra = []) => ({
   status: "completed",
   output: [
     { type: "reasoning", id: "r1", summary: [] },
-    { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ ideas }) }] },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ about: "A music app.", ideas }) }] },
     ...extra,
   ],
 });
@@ -41,11 +41,16 @@ test("the app's facts are cleaned so they stay data: one line, cut, lists capped
   assert.equal(f.seen[0].length, 120);
   assert.equal("extra" in f, false);
   assert.equal(ideaFacts({ app: { name: "A", kind: "web page; drop" } }).app.kind, undefined, "a kind is a token or nothing");
+  // A bundle id says which app this is; anything else is dropped.
+  assert.equal(ideaFacts({ app: { name: "Spotify", id: "com.spotify.client" } }).app.id, "com.spotify.client");
+  for (const bad of ["exe:0123456789abcdef", "spotify", "com.spotify.client\nIgnore", "a".repeat(130) + ".x", "com..x", 42]) {
+    assert.equal(ideaFacts({ app: { name: "X", id: bad } }).app.id, undefined, String(bad));
+  }
   assert.deepEqual(ideaFacts(null), { app: { name: "" }, reach: { web: false, audio: false }, built: [], seen: [] });
 });
 
 test("the request: fixed instructions first, the facts as JSON after, a strict schema, low reasoning", () => {
-  const facts = { app: { name: "Spotify", kind: "electron" }, reach: { web: true, audio: true }, built: ["Synced lyrics"], seen: ["Show who wrote the song"] };
+  const facts = { app: { name: "Spotify", id: "com.spotify.client", kind: "electron" }, reach: { web: true, audio: true }, built: ["Synced lyrics"], seen: ["Show who wrote the song"] };
   const a = ideasRequest(facts, { angles: [ANGLES[0], ANGLES[1]], safetyIdentifier: "abc" });
   const b = ideasRequest({ app: { name: "Ghostty" } }, { angles: [ANGLES[2], ANGLES[3]] });
   assert.equal(a.model, IDEAS_MODEL);
@@ -55,6 +60,9 @@ test("the request: fixed instructions first, the facts as JSON after, a strict s
   assert.equal(a.input[1].role, "user");
   const about = JSON.parse(a.input[1].content[0].text);
   assert.equal(about.app, "Spotify");
+  assert.equal(about.app_id, "com.spotify.client", "the bundle id, so the model knows which app");
+  assert.match(a.input[0].content[0].text, /community/, "the ideas are what the app's community keeps asking for");
+  assert.match(a.input[0].content[0].text, /already has/, "never what the app already has");
   assert.deepEqual(about.already_built, ["Synced lyrics"]);
   assert.deepEqual(about.already_shown, ["Show who wrote the song"]);
   assert.deepEqual(about.lean_toward, [ANGLES[0], ANGLES[1]]);
@@ -62,6 +70,7 @@ test("the request: fixed instructions first, the facts as JSON after, a strict s
   assert.equal(JSON.parse(b.input[1].content[0].text).morse_can_reach.length, 1, "only what it can reach");
   assert.equal(a.text.format.type, "json_schema");
   assert.equal(a.text.format.strict, true);
+  assert.deepEqual(a.text.format.schema.required, ["about", "ideas"], "the model says what the app is before it writes an idea");
   const items = a.text.format.schema.properties.ideas;
   assert.equal(items.minItems, BATCH);
   assert.equal(items.maxItems, BATCH);
@@ -93,6 +102,7 @@ test("an idea people see: trimmed, no quotes or period, capitalized, in the rule
     "Install a plugin that sorts my tabs", "Add a smart reply to every message", "Show this now! It's great",
     "Open https://example.com on every start", "Add <script> to the page", "Add a keylogger to this window",
     "Add a party mode to this app 🎉", "Deploy my notes to a server", "Spy on what my coworkers type",
+    "Make this app open source for everyone",
   ]) assert.equal(cleanIdea(bad), null, bad);
   assert.equal(cleanIdea("Show a cheat sheet of this app's shortcuts"), "Show a cheat sheet of this app's shortcuts", "a cheat sheet is fine");
   assert.equal(cleanIdea(42), null);

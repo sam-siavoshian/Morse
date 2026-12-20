@@ -100,7 +100,12 @@ export function createIdeas({
   }
 
   const factsFor = (target, st, built) => ({
-    app: { name: String(target?.name || "this app"), ...(typeof target?.kind === "string" ? { kind: target.kind } : {}) },
+    app: {
+      name: String(target?.name || "this app"),
+      // The bundle id, so the server knows which app this is; ideaFacts drops a hashed one.
+      ...(typeof target?.id === "string" && !target.id.startsWith("exe:") ? { id: target.id } : {}),
+      ...(typeof target?.kind === "string" ? { kind: target.kind } : {}),
+    },
     reach: { web: target?.capabilities?.web?.ok === true, audio: target?.capabilities?.audio?.ok === true },
     built: (Array.isArray(built) ? built : []).filter((b) => typeof b === "string" && b).slice(0, FACT_LIMITS.built),
     seen: [...st.queue, ...st.seen].slice(-FACT_LIMITS.seen),

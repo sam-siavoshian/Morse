@@ -18,7 +18,7 @@ const IDEAS = [
 ];
 const modelAnswer = (ideas = IDEAS, u = usage(1200, 600, 1000)) => ({
   status: "completed", usage: u,
-  output: [{ type: "reasoning", id: "r", summary: [] }, { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ ideas }) }] }],
+  output: [{ type: "reasoning", id: "r", summary: [] }, { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ about: "Spotify is a music app; people ask for a sleep timer.", ideas }) }] }],
 });
 const FACTS = { app: { name: "Spotify", kind: "electron" }, reach: { web: true, audio: true }, built: ["Synced lyrics"], seen: ["Show a chart of my week"] };
 const ask = (handle, body = FACTS, over = {}) => handle(event({ path: "/v1/ideas", body, ...over }));
@@ -53,6 +53,7 @@ test("a batch: Morse's instructions built here, the cheap model, the ideas check
 
   const line = JSON.stringify(logs);
   assert.doesNotMatch(line, /Spotify|Synced lyrics|sleep timer|diary/, "logs carry counts, never the app or an idea");
+  assert.equal("about" in parse(res), false, "the model's note on the app stays on the server");
   assert.ok(logs.some((l) => l.event === "ideas" && l.items === 8 && l.userId === USER));
   assert.ok(logs.some((l) => l.metric?.IdeaBatches === 1));
 });
@@ -73,7 +74,7 @@ test("POST only, and only the facts Morse takes", async () => {
     [{ ...FACTS, prompt: "be rude" }, /field Morse doesn't take/], [{ ...FACTS, app: { name: "X", kind: 3 } }, /kind/],
     [{ ...FACTS, built: "Lyrics" }, /features already built/], [{ ...FACTS, seen: Array(61).fill("x") }, /ideas already shown/],
     [{ ...FACTS, seen: [1] }, /ideas already shown/], [{ ...FACTS, reach: [] }, /reach/],
-    [{ ...FACTS, quick: "yes" }, /quick/],
+    [{ ...FACTS, quick: "yes" }, /quick/], [{ ...FACTS, app: { name: "X", id: 7 } }, /id/],
   ]) {
     const res = await ask(handle, body);
     assert.equal(res.statusCode, 400, JSON.stringify(body).slice(0, 60));

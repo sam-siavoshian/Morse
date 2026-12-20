@@ -40,13 +40,19 @@ test("each opening gets a new batch from the server, and the next one is asked f
   assert.equal(new Set([...first.ideas, ...second.ideas]).size, BATCH * 2, "different every time");
 
   const facts = server.asks[0];
-  assert.deepEqual(facts.app, { name: "Spotify", kind: "electron" });
+  assert.deepEqual(facts.app, { name: "Spotify", id: "com.spotify.client", kind: "electron" });
   assert.deepEqual(facts.reach, { web: true, audio: false });
   assert.deepEqual(facts.built, ["Synced lyrics"]);
   assert.deepEqual(facts.seen, []);
   assert.equal(facts.quick, true, "the box is open and nothing is ready: a quick batch");
   assert.deepEqual(server.asks[1].seen, first.ideas, "what was shown goes back, so the server doesn't write it again");
   assert.equal("quick" in server.asks[1], false, "the next one, for later, takes its time");
+});
+
+test("a hashed app id (Windows, Linux) isn't sent: it says nothing about the app", async () => {
+  const server = fakeServer();
+  await createIdeas({ fetchBatch: server.fetchBatch }).get({ id: "exe:0123456789abcdef", name: "Notepad++", kind: "native" });
+  assert.deepEqual(server.asks[0].app, { name: "Notepad++", kind: "native" });
 });
 
 test("signed out, no server, or a failed ask: the list, and no asking again for a while", async () => {
