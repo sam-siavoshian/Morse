@@ -19,9 +19,10 @@ You don't need to set it up. Morse starts it when a feature needs it.
 
 ## See what it's running
 
-Open the Morse window from the menu bar or tray icon. It lists every feature
-the Morse server runs, which app it's for, whether it's running, and the data
-it keeps. You can remove a feature there.
+Open the Morse window (the gear in the bar, or **Settings…** in the menu bar
+icon's menu) and go to **Features**. It lists your features by app, with the
+data each one keeps and the sites it reaches. Turn one off, or remove it.
+Server features no feature in your apps uses are listed last.
 
 ![The Morse server in the Morse window](screenshots/v2/window-backend-light.png)
 

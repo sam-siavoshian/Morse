@@ -201,18 +201,20 @@ describe("service units", { concurrency: true }, () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  test("settings: the Settings window's own switches, reduce motion and the welcome being done, are kept", async () => {
+  test("settings: the welcome being done is kept; reduce motion, gone from the Morse window, is dropped", async () => {
     const dir = await tmp("morse-set3-");
     const file = path.join(dir, "settings.json");
+    // A file from a Morse that still had "Reduce motion": the key goes, the rest stays.
+    await fs.writeFile(file, JSON.stringify({ reduceMotion: true, startAtLogin: true }));
     const s = createSettings({ file });
-    assert.equal((await s.resolved()).reduceMotion, false);
+    assert.equal("reduceMotion" in (await s.resolved()), false);
+    assert.equal((await s.resolved()).startAtLogin, true);
     assert.equal((await s.resolved()).loginSet, false);
-    const r = await s.set({ reduceMotion: true, loginSet: true });
-    assert.equal(r.reduceMotion, true);
+    const r = await s.set({ loginSet: true });
     assert.equal(r.loginSet, true);
     const back = await createSettings({ file }).load();
-    assert.deepEqual([back.reduceMotion, back.loginSet], [true, true]);
-    await assert.rejects(s.set({ reduceMotion: "yes" }), (e) => e.code === RPC.invalidParams);
+    assert.deepEqual([back.loginSet, "reduceMotion" in back], [true, false]);
+    await assert.rejects(s.set({ reduceMotion: true }), /Unknown setting: reduceMotion/);
     await assert.rejects(s.set({ loginSet: 1 }), (e) => e.code === RPC.invalidParams);
     await fs.rm(dir, { recursive: true, force: true });
   });

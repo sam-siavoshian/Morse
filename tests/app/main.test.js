@@ -37,7 +37,7 @@ const menuItem = (items, label) => {
 
 let overlay, accelerator, parts, settings;
 
-test("startup: hello, the tray and its menu, the shortcut, the overlay made hidden; quiet at login", async () => {
+test("startup: hello, the menu bar icon and its short menu, the shortcut, the overlay made hidden; quiet at login", async () => {
   await import("../../app/main.js");
   await host.waitFor("host.hello", undefined, { past: true });
   const tray = (await host.waitFor("tray.create", undefined, { past: true })).p;
@@ -52,8 +52,12 @@ test("startup: hello, the tray and its menu, the shortcut, the overlay made hidd
   assert.equal(made.transparent, true);
   assert.equal(made.alwaysOnTop, "screen-saver");
   assert.equal(made.allWorkspaces, true);
-  const menu = await until(() => host.callsOf("tray.setMenu").map((m) => m.items).find((items) => menuItem(items, "Quit Morse") && /over any app/.test(items[0].label)), "the tray menu once the service is up");
-  assert.ok(menuItem(menu, "Settings…") && menuItem(menu, "Open Morse here").enabled);
+  // Its menu (a right-click; any click on Linux): Settings and Quit, nothing
+  // else. A click on the icon opens Morse itself (below).
+  const menu = await until(() => host.callsOf("tray.setMenu").at(-1)?.items, "the menu bar icon's menu");
+  assert.deepEqual(menu.filter((i) => i.type !== "separator").map((i) => i.label),
+    [...(process.platform === "linux" ? ["Open Morse"] : []), "Settings…", "Quit Morse"]);
+  assert.equal(host.callsOf("tray.setMenu").length, 1, "set once: nothing in it changes");
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(host.windows.get(overlay).visible, false, "started at login: nothing shown");
   assert.equal(sentTo(overlay, "morse:open").length, 0);
@@ -201,7 +205,7 @@ test("morse:ideas: for the app the bar is over, never one the page names; the li
   assert.equal((await host.invoke(parts, "morse:ideas")).error, "blocked", "only the overlay asks");
 });
 
-test("Keep saves the change and puts the overlay away; the tray lists the new mod", async () => {
+test("Keep saves the change and puts the overlay away", async () => {
   const from = host.calls.length;
   const keptId = lastOpen().sessionId;
   host.ipc(overlay, "morse:keep", { title: "Tea timer" });
@@ -211,7 +215,7 @@ test("Keep saves the change and puts the overlay away; the tray lists the new mo
   const ended = Date.now() + 3000;
   while ((await sessionsOpen()).some((y) => y.id === keptId) && Date.now() < ended) await new Promise((r) => setTimeout(r, 20));
   assert.ok(!(await sessionsOpen()).some((y) => y.id === keptId), "keeping ends the session");
-  await until(() => host.calls.slice(from).some((c) => c.m === "tray.setMenu" && menuItem(c.p.items, "Your mods")?.submenu?.some((app) => app.submenu?.some((m) => m.label === "Tea timer"))), "the kept mod in the tray menu");
+  assert.equal(host.calls.slice(from).filter((c) => c.m === "tray.setMenu").length, 0, "the menu bar menu doesn't list features");
 });
 
 // What the overlay was sent from `from` on, on a channel.
@@ -294,13 +298,14 @@ test("macOS Accessibility: closing the overlay while waiting stops the wait", as
   delete host.answers["perm.accessibility"];
 });
 
-test("the Morse window: opened from the tray menu, shown when ready, and only it gets the settings channels", async () => {
+test("the Morse window: Settings… in the menu bar menu opens it on Settings, shown when ready, and only it gets the settings channels", async () => {
   const items = host.callsOf("tray.setMenu").at(-1).items;
   host.emit("tray.item", { id: menuItem(items, "Settings…").id });
   const made = (await host.waitFor("win.create", (p) => p.page === "settings", { past: true })).p;
   settings = made.id;
   assert.equal(made.show, false);
   assert.equal(made.title, "Morse");
+  assert.equal(made.query, "page=settings", "the Settings page: changes to Morse never restyle it, so their switch is always there");
   await host.waitFor("win.show", (p) => p.id === settings, { past: true });
   const list = await host.invoke(settings, "keys:list");
   assert.equal(list.ok, true);
@@ -310,16 +315,18 @@ test("the Morse window: opened from the tray menu, shown when ready, and only it
   assert.equal((await host.invoke(settings, "keys:set", { name: "", value: "x" })).error, "Give the key a name and paste the key.");
   host.ipc(settings, "settings:ready");
   await until(() => sentTo(settings, "settings:state").length, "the settings sent to the Morse window");
+  assert.equal(sentTo(settings, "settings:state").at(-1).hotkeyTaken, false, "the shortcut is Morse's");
+  assert.equal("reduceMotion" in sentTo(settings, "settings:state").at(-1), false, "Morse follows the computer's reduce motion");
   assert.equal(sentTo(settings, "update:state")[0].state, "off", "no update feed in a development run");
   // No value ever goes back to a page.
   for (const w of host.windows.values()) assert.doesNotMatch(JSON.stringify(w.sent), /secret-value-1234/);
-  // The tray's own Settings entry again: the same window comes forward.
+  // Settings… again: the same window comes forward.
   host.emit("tray.item", { id: menuItem(host.callsOf("tray.setMenu").at(-1).items, "Settings…").id });
   await until(() => host.callsOf("win.focus").some((p) => p.id === settings), "the Morse window focused");
   assert.equal(host.callsOf("win.create").filter((p) => p.page === "settings").length, 1);
 });
 
-test("changes to Morse itself: Morse first among the apps; its menu items, bar buttons and pages; one switch for all", async () => {
+test("changes to Morse itself: Morse first among the apps; its items, bar buttons and pages; one switch for all", async () => {
   // The picker lists Morse first, marked as Morse itself.
   const apps = (await host.invoke(overlay, "morse:apps")).value.apps;
   assert.equal(apps[0].name, "Morse");
@@ -338,27 +345,44 @@ test("changes to Morse itself: Morse first among the apps; its menu items, bar b
       { kind: "self", surface: "panel", key: "notes", title: "Notes", html: "<p>hi</p>" },
       { kind: "self", surface: "command", key: "sum", label: "Summarize", request: "summarize this" },
       { kind: "self", surface: "tray", key: "open", label: "Open notes", panel: "notes" },
+      { kind: "self", surface: "tray", key: "ask", label: "List my notes", request: "list my notes here" },
     ],
   } });
   const panelId = `${mod.id}:notes`;
-  // A menu item's id belongs to the menu last set, so each click reads the latest menu.
-  const lastMenu = () => host.callsOf("tray.setMenu").at(-1)?.items || [];
-  const menu = await until(() => menuItem(lastMenu(), "Open notes") && menuItem(lastMenu(), "Changes to Morse") && lastMenu(), "the change's item and the switch in the menu");
-  assert.equal(menuItem(menu, "Changes to Morse").type, "checkbox");
-  assert.equal(menuItem(menu, "Changes to Morse").checked, true);
-  // Each page gets its own share, and only it.
-  const toWindow = await until(() => sentTo(settings, "morse:self").find((p) => p.panels.length === 1), "the Morse window's share");
+  // Each page gets its own share, and only it. The items are the Morse
+  // window's now (the menu bar menu has none), without their requests.
+  const toWindow = await until(() => sentTo(settings, "morse:self").find((p) => p.panels.length === 1 && p.items?.length === 2), "the Morse window's share");
   assert.deepEqual(toWindow.panels.map((p) => [p.id, p.title, p.html]), [[panelId, "Notes", "<p>hi</p>"]]);
+  assert.deepEqual(toWindow.items.map((i) => [i.label, i.panel ?? null, "request" in i]), [["Open notes", panelId, false], ["List my notes", null, false]]);
   assert.match(toWindow.css, /outline/);
   assert.equal(toWindow.commands, undefined, "the window doesn't get the bar's buttons");
+  assert.doesNotMatch(JSON.stringify(sentTo(settings, "morse:self")), /list my notes here/, "a request stays in the shell");
   const toBar = await until(() => sentTo(overlay, "morse:self").find((p) => p.commands.length === 1), "the bar's share");
   assert.deepEqual(toBar.commands.map((x) => [x.label, x.request]), [["Summarize", "summarize this"]]);
   assert.equal(toBar.css, "", "window-only CSS stays out of the bar");
   assert.equal(toBar.panels, undefined, "the bar never gets a page's code");
+  assert.equal(toBar.items, undefined, "nor the window's items");
+  assert.equal(host.callsOf("tray.setMenu").length, 1, "the menu bar menu stays as it was");
 
-  // The menu item opens its page in the Morse window.
-  host.emit("tray.item", { id: menuItem(lastMenu(), "Open notes").id });
+  // An item that opens a page: the Morse window shows it.
+  const openId = toWindow.items[0].id;
+  host.ipc(settings, "features:action", { action: "self.run", id: openId });
   await until(() => sentTo(settings, "settings:page").some((p) => p.page === "panel" && p.id === panelId), "the page opened");
+  // An item that asks for something: the bar opens over the app the person was
+  // in (on macOS, the one behind the Morse window), and sends the request as typed.
+  assert.equal((await host.invoke(settings, "settings:set", { loginSet: true })).ok, true);
+  host.answers["app.frontmost"] = { pid: 4242, name: "Spotify", path: "/Applications/Spotify.app" };
+  host.ipc(settings, "features:action", { action: "self.run", id: toWindow.items[1].id });
+  await until(() => sentTo(overlay, "morse:run").some((r) => r.text === "list my notes here"), "the request sent to the bar");
+  host.ipc(overlay, "morse:close");
+  delete host.answers["app.frontmost"];
+  assert.equal((await host.invoke(settings, "settings:set", { loginSet: false })).ok, true);
+  // Only the Morse window runs them.
+  const runs = sentTo(overlay, "morse:run").length;
+  host.ipc(overlay, "features:action", { action: "self.run", id: toWindow.items[1].id });
+  host.ipc(parts, "features:action", { action: "self.run", id: toWindow.items[1].id });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(sentTo(overlay, "morse:run").length, runs);
 
   // Its bridge: the Morse window only, and only its own change's features (this one has none).
   assert.equal((await host.invoke(overlay, "self:bridge", { panel: panelId, req: {} })).error, "blocked");
@@ -368,19 +392,52 @@ test("changes to Morse itself: Morse first among the apps; its menu items, bar b
   assert.match(r.error, /isn't part of this page's change/);
   assert.equal((await host.invoke(settings, "self:bridge", { req: {} })).error, "Which page?");
 
-  // The switch: everything off (each page told), and back on.
-  host.emit("tray.item", { id: menuItem(lastMenu(), "Changes to Morse").id });
+  // The switch, in Settings: everything off (each page told), and back on.
+  assert.equal((await host.invoke(settings, "settings:set", { selfChanges: false })).ok, true);
   await until(() => sentTo(overlay, "morse:self").at(-1)?.on === false && sentTo(settings, "morse:self").at(-1)?.on === false, "both pages told it's off");
-  await until(() => menuItem(lastMenu(), "Changes to Morse")?.checked === false, "the switch unchecked");
-  assert.equal(menuItem(lastMenu(), "Open notes"), null, "its menu item went with it");
-  host.emit("tray.item", { id: menuItem(lastMenu(), "Changes to Morse").id });
+  assert.equal(sentTo(settings, "morse:self").at(-1).items.length, 0, "its items went with it");
+  assert.equal((await host.invoke(settings, "settings:set", { selfChanges: true })).ok, true);
   await until(() => sentTo(overlay, "morse:self").at(-1)?.on === true && sentTo(overlay, "morse:self").at(-1)?.commands.length === 1, "back on");
 
-  // Removed: gone from every page and the menu, and the switch with it.
+  // Removed: gone from every page.
   await c.call("mods.remove", { id: mod.id });
-  await until(() => sentTo(settings, "morse:self").at(-1)?.panels.length === 0, "the page gone");
-  await until(() => !menuItem(lastMenu(), "Changes to Morse"), "no switch without a change to Morse");
+  await until(() => sentTo(settings, "morse:self").at(-1)?.panels.length === 0 && sentTo(settings, "morse:self").at(-1)?.items.length === 0, "the page and items gone");
   c.close();
+});
+
+test("the Morse window's Features page: your features by app, turned off and on there; the server's leftovers apart", async () => {
+  const from = host.windows.get(settings).sent.length;
+  host.ipc(settings, "features:action", { action: "status" });
+  const state = await until(() => sentSince(settings, "morse:state", from).at(-1), "the Features page's state");
+  const tea = state.mods.find((m) => m.title === "Tea timer");
+  assert.ok(tea, "the feature kept above, listed");
+  assert.equal(tea.active !== false, true);
+  assert.equal(typeof state.backend.running, "boolean");
+  // Off, from the Morse window: the page is sent again, with it off.
+  host.ipc(settings, "features:action", { action: "mod.toggle", id: tea.id });
+  await until(() => sentSince(settings, "morse:state", from).some((s) => s.mods.find((m) => m.id === tea.id)?.active === false), "turned off");
+  host.ipc(settings, "features:action", { action: "mod.toggle", id: tea.id });
+  await until(() => sentSince(settings, "morse:state", from).at(-1)?.mods.find((m) => m.id === tea.id)?.active === true, "back on");
+  // A change made elsewhere (the overlay, the command line) shows here by itself.
+  const { createClient } = await import("../../src/service/client.js");
+  const c = createClient();
+  await c.open();
+  const n = sentSince(settings, "morse:state", from).length;
+  await c.call("mods.toggle", { id: tea.id, active: false });
+  await until(() => sentSince(settings, "morse:state", from).slice(n).some((s) => s.mods.find((m) => m.id === tea.id)?.active === false), "sent again on mods.changed");
+  await c.call("mods.toggle", { id: tea.id, active: true });
+  c.close();
+  // Only the Morse window can turn features off.
+  const before = sentSince(settings, "morse:state", from).length;
+  host.ipc(overlay, "features:action", { action: "mod.toggle", id: tea.id });
+  await new Promise((r) => setTimeout(r, 100));
+  const after = sentSince(settings, "morse:state", from).slice(before);
+  assert.ok(after.every((s) => s.mods.find((m) => m.id === tea.id)?.active !== false), "the overlay can't");
+  // Nonsense is ignored, and the page still gets its state.
+  const m = sentSince(settings, "morse:state", from).length;
+  host.ipc(settings, "features:action", { action: "mod.toggle", id: "" });
+  host.ipc(settings, "features:action", { action: "rm -rf" });
+  await until(() => sentSince(settings, "morse:state", from).length >= m + 2, "answered both");
 });
 
 test("the Morse window: Let Morse use your apps (macOS): where it is, and Allow waits until it's on", async () => {
@@ -412,7 +469,7 @@ test("the person closes the Morse window: its channels stop answering", async ()
   assert.equal((await host.invoke(settings, "keys:list")).error, "blocked");
 });
 
-test("Morse opened again (the Dock, Start): the Morse window comes up, and its Pick an app opens the overlay", async () => {
+test("Morse opened again (the Dock, Start) before the welcome is done: the Morse window comes up, once", async () => {
   const before = host.callsOf("win.create").filter((p) => p.page === "settings").length;
   host.emit("app.second-instance", { argv: ["Morse"] });
   await until(() => host.callsOf("win.create").filter((p) => p.page === "settings").length === before + 1, "the Morse window opened");
@@ -421,14 +478,9 @@ test("Morse opened again (the Dock, Start): the Morse window comes up, and its P
   host.emit("app.activate", {});
   await until(() => host.callsOf("win.focus").some((p) => p.id === win), "the Morse window focused");
   assert.equal(host.callsOf("win.create").filter((p) => p.page === "settings").length, before + 1);
-  // Its Pick an app: the overlay, on the list of open apps.
-  host.ipc(win, "morse:pick");
-  const pick = await until(() => sentTo(overlay, "morse:open").find((o) => o.pick), "the app picker");
-  assert.equal(pick.sessionId, null);
-  assert.equal(host.windows.get(overlay).visible, true);
-  // The overlay can't ask for it: only the Morse window's button.
+  // Its old Pick an app button is gone, and so is the channel.
   const picks = sentTo(overlay, "morse:open").filter((o) => o.pick).length;
-  host.ipc(overlay, "morse:pick");
+  host.ipc(win, "morse:pick");
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(sentTo(overlay, "morse:open").filter((o) => o.pick).length, picks);
 });
@@ -461,6 +513,31 @@ test("the Dock icon (activate) once the welcome is done: on macOS the overlay ov
   host.ipc(overlay, "morse:close");
   delete host.answers["app.frontmost"];
   // Before the welcome is done, the Dock icon opens the Morse window (above).
+  assert.equal((await host.invoke(win, "settings:set", { loginSet: false })).ok, true);
+});
+
+test("a click on the menu bar icon: the Morse window until the welcome is done, then the bar over the app in front, and again to put it away", async () => {
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  const win = host.callsOf("win.create").filter((p) => p.page === "settings").at(-1).id;
+  // Welcome not done: the Morse window (its welcome), not the bar.
+  const opens = sentTo(overlay, "morse:open").length;
+  const focused = host.callsOf("win.focus").filter((p) => p.id === win).length;
+  host.emit("tray.click", {});
+  await until(() => host.callsOf("win.focus").filter((p) => p.id === win).length > focused, "the Morse window");
+  assert.equal(sentTo(overlay, "morse:open").length, opens, "no bar yet");
+  // Welcome done: the bar over the app in front, like the shortcut, and no menu.
+  assert.equal((await host.invoke(win, "settings:set", { loginSet: true })).ok, true);
+  host.emit("win.event", { win, type: "blur" });
+  host.emit("tray.click", {});
+  const open = await until(() => sentTo(overlay, "morse:open").slice(opens).find((o) => o.sessionId), "the bar with a session");
+  assert.equal(open.target.name, "Spotify");
+  assert.equal(host.windows.get(overlay).visible, true);
+  assert.equal(host.callsOf("tray.popUp").length, 0, "the click never opens the menu");
+  // Clicked again while the bar is up and focused: put away, as the shortcut does.
+  await until(() => host.windows.get(overlay).focused, "the bar focused");
+  host.emit("tray.click", {});
+  await until(() => host.windows.get(overlay).visible === false, "put away");
   assert.equal((await host.invoke(win, "settings:set", { loginSet: false })).ok, true);
 });
 

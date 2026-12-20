@@ -46,7 +46,8 @@ the website.
 - Is the Morse app open? Look for its icon in your menu bar or tray. The
   shortcut only works while it's open.
 - On Linux, check the **screen** line in `morse doctor`.
-- Another app may use the same keys. To change them, set `hotkey` in
+- Another app may use the same keys: Settings shows **Taken** beside the
+  shortcut. To change them, set `hotkey` in
   `~/.morse/settings.json` (for example `"Ctrl+Alt+Space"`), then reopen the
   Morse app.
 

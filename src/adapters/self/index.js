@@ -21,8 +21,10 @@
 //       A button in Morse's bar, over any app: pressing it asks Morse for
 //       `request` there, as if the person typed it.
 //   { kind:"self", surface:"tray",    key, label, request? | panel? }
-//       An item in Morse's menu (the tray): it opens this mod's panel `panel`,
-//       or opens Morse over the app in front and asks for `request`.
+//       An item in the Morse window, under "Added to Morse" (the surface kept
+//       its old name from when these were in the menu bar menu): it opens this
+//       mod's panel `panel`, or opens Morse over the app the person was in and
+//       asks for `request`.
 //
 // What every applied part adds is kept in one surface (createSelfSurface),
 // whoever applied it (a session's preview or the watcher's saved mod). The

@@ -1,10 +1,12 @@
 // What the Morse window draws, from what the shell sends it.
 //
-// settings:state  the service's settings (settings.get), as today.
-// morse:state     { backend: { running, mode }, features: Feature[] }: the Morse
-//                 Backend and the features it hosts, sent in answer to
-//                 tray:action { action: "backend.status" | "backend.start" |
-//                 "backend.stop" | "feature.remove", id? }.
+// settings:state   the service's settings (settings.get), and hotkeyTaken.
+// morse:state      { backend: { running, mode }, features: Feature[], mods }:
+//                  the Morse Backend, the server features it hosts, and your
+//                  features in each app (mods.list). Sent in answer to
+//                  features:action { action: "status" | "backend.start" |
+//                  "backend.stop" | "feature.remove" | "mod.toggle" |
+//                  "mod.remove" | "self.run", id? }, and when they change.
 
 export interface Settings {
   effectiveHotkey?: string;
@@ -14,7 +16,8 @@ export interface Settings {
   transcription?: string;
   startAtLogin?: boolean;
   loginSet?: boolean;
-  reduceMotion?: boolean;
+  /** Another app holds the shortcut, so it doesn't open Morse (the shell says). */
+  hotkeyTaken?: boolean;
   /** "Share usage and crash reports": on unless set to false. */
   telemetry?: boolean;
   /** "Changes to Morse": the changes the person made to Morse itself, on unless set to false. */
@@ -49,7 +52,50 @@ export type Access = "on" | "off" | "waiting" | null;
 
 export const readAccess = (v: unknown): Access => (v === "on" || v === "off" || v === "waiting" ? v : null);
 
-export interface BackendView { backend: Backend; features: Feature[] }
+/** A feature in an app (a mod): what the person kept. */
+export interface Mod {
+  id: string;
+  title: string;
+  /** The app it is in; "Morse" for a change to Morse itself. */
+  app: string;
+  on: boolean;
+  /** Where it is in the app, in words ("Show me"). */
+  say?: string;
+  /** The server features it uses (its backend parts). */
+  server: string[];
+}
+
+export interface BackendView { backend: Backend; features: Feature[]; mods: Mod[] }
+
+const clip = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+
+/** One mod from mods.list, made safe to draw, or null. */
+export function readMod(m: any): Mod | null {
+  if (!m || typeof m !== "object" || typeof m.id !== "string" || !m.id) return null;
+  const parts = Array.isArray(m.parts) ? m.parts : [];
+  const say = clip(m.find?.say, 200);
+  return {
+    id: m.id.slice(0, 200),
+    title: clip(m.title, 120) || "Untitled",
+    app: m.match?.id === "morse" ? "Morse" : clip(m.match?.name, 80) || "Other apps",
+    on: m.active !== false,
+    ...(say ? { say } : {}),
+    server: parts.filter((x: any) => x?.kind === "backend" && typeof x.feature === "string").map((x: any) => x.feature.slice(0, 64)),
+  };
+}
+
+/** Your features, by app, in the order each app first shows up. */
+export function byApp(mods: Mod[]): [string, Mod[]][] {
+  const groups = new Map<string, Mod[]>();
+  for (const m of mods) (groups.get(m.app) ?? groups.set(m.app, []).get(m.app)!).push(m);
+  return [...groups.entries()];
+}
+
+/** Server features no feature in an app uses (left from one that was removed, or added by hand). */
+export function serverOnly(view: BackendView): Feature[] {
+  const used = new Set(view.mods.flatMap((m) => m.server));
+  return view.features.filter((f) => !used.has(f.id));
+}
 
 export const FEATURE_STATUS: Record<FeatureState, { tone: "live" | "neutral" | "info" | "attention" | "idle"; word: string }> = {
   running: { tone: "live", word: "Running" },
@@ -63,7 +109,9 @@ export const FEATURE_STATUS: Record<FeatureState, { tone: "live" | "neutral" | "
 export function readBackend(p: any): BackendView | null {
   if (!p || typeof p !== "object" || !p.backend) return null;
   const features = Array.isArray(p.features) ? p.features : [];
+  const mods = Array.isArray(p.mods) ? p.mods : [];
   return {
+    mods: mods.slice(0, 500).map(readMod).filter((m: Mod | null): m is Mod => !!m),
     backend: { running: !!p.backend.running, mode: p.backend.mode },
     features: features
       .filter((f: any) => f && f.id)
