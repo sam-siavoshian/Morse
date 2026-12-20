@@ -31,6 +31,12 @@ export const refuse = {
   summaryRate: () => r(429, "summary_rate", "Morse is summarizing faster than your account allows. Try again in a minute.", { retryAfter: 60 }),
   maxRunCredits: (n) => r(429, "max_request_credits", `This request reached its limit of ${n} credits. Start a new request to keep going.`),
 
+  // ideas (the empty box's examples; the app falls back to its own list on any of these)
+  ideasRate: () => r(429, "ideas_rate", "Morse is asking for ideas too often. Try again in a minute.", { retryAfter: 60 }),
+  ideasDaily: () => r(429, "ideas_daily", "That's all the new ideas for today. More tomorrow.", { retryAfter: 3600 }),
+  ideasBusy: () => r(503, "ideas_busy", "Morse can't write new ideas right now. Try again later.", { retryAfter: 600 }),
+  noIdeas: () => r(502, "no_ideas", "Morse's models didn't write any ideas. Try again."),
+
   // everyone
   busy: () => r(503, "busy", "Morse's models are busy right now. Try again later.", { retryAfter: 600 }),
 

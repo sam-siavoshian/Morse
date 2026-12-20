@@ -186,6 +186,21 @@ test("the list of sessions: the overlay's sessions with how each is going; End e
   await until(() => previews() > before, "the new change, done");
 });
 
+test("morse:ideas: for the app the bar is over, never one the page names; the list while Morse's server isn't there", async () => {
+  const shown = lastOpen();
+  assert.equal(shown.target?.name, "Spotify");
+  const got = await host.invoke(overlay, "morse:ideas", { app: "Ghostty", sessionId: "someone-else" });
+  assert.equal(got.ok, true);
+  assert.equal(got.value.source, "list", "no MORSE_CLOUD_URL in the fake: the list");
+  assert.equal(got.value.ideas.length, 8);
+  const { default: IDEAS } = await import("../../src/shared/ideas.json", { with: { type: "json" } });
+  const music = IDEAS.groups.find((g) => /spotify/.test(g.match)).ideas;
+  assert.ok(music.includes(got.value.ideas[0]), `Spotify's own ideas first, not Ghostty's: ${got.value.ideas[0]}`);
+  const again = await host.invoke(overlay, "morse:ideas");
+  assert.equal(again.value.ideas.filter((i) => got.value.ideas.includes(i)).length, 0, "the next opening, other ideas");
+  assert.equal((await host.invoke(parts, "morse:ideas")).error, "blocked", "only the overlay asks");
+});
+
 test("Keep saves the change and puts the overlay away; the tray lists the new mod", async () => {
   const from = host.calls.length;
   const keptId = lastOpen().sessionId;

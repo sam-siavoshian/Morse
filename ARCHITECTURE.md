@@ -283,6 +283,8 @@ can't use a Windows pipe or pose as one. Methods:
 (`reuse`: the overlay's open; a session already open on that app is picked up,
 with `resumed` and `view`, what the overlay needs to draw it again) ·
 `session.resume {sessionId}` (one the overlay opened, by id) · `session.list` · `session.close` ·
+`ideas.get {sessionId}` (ideas for the overlay's empty box, for that session's app: Morse's
+server writes them, `src/service/ideas.js`; the list in `src/shared/ideas.json` when it can't) ·
 `session.request {sessionId, text, attachments?}` · `session.cancel` ·
 `session.answer` · `mods.list` · `mods.save` · `mods.toggle` · `mods.remove` ·
 `mods.export` · `mods.import` · `backend.status` · `backend.start` ·
@@ -329,7 +331,9 @@ has its own page; this is the map.
 - **Morse's server** (`cloud/`): one model step per call, signed in with the
   Supabase session. It builds the instructions itself from `src/agent`, calls
   OpenAI with its own key, charges the step once, and keeps its own limits
-  (per request, per minute, per day). `cloud/README.md`.
+  (per request, per minute, per day). It also writes the ideas the overlay's
+  empty box types (`POST /v1/ideas`, `src/agent/ideas.js`): a cheap model,
+  free to the person, capped apart. `cloud/README.md`.
 - **Usage and crash reports** (`src/telemetry`): an allowlist of events and
   properties (`schema.js`), scrubbed errors (`scrub.js`), an install id until
   sign-in and the account id after (`identify`). One setting, `telemetry`,

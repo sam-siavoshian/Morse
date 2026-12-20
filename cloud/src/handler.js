@@ -21,6 +21,11 @@
 //                     role a helper's (src/agent/instructions.js ROLES), whose instructions
 //                     and tools the server picks. Helpers share the run's id and slot.
 //   POST /v1/run/end  { runId }: the request is over; give back its slot
+//   POST /v1/ideas    { app: { name, kind? }, reach?, built?, seen?, quick? }: a batch of ideas for
+//                     the empty box (src/agent/ideas.js), written by a cheap model. Free to the
+//                     person (not charged), so capped apart: limits.ideas and global.ideasDailyUsd.
+//                     quick: someone is waiting, so the model doesn't stop to think (QUICK_EFFORT).
+//                     Answer: { ideas: [{ text, size }] }                (sign-in required)
 //   GET  /v1/health   { ok: true }                   (no sign-in; per-IP limited)
 //
 // A step's answer: { runId, step, output, status, usage, charged, balance }
@@ -38,11 +43,12 @@
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { Refusal, refuse } from "./errors.js";
-import { readBody, checkStep } from "./validate.js";
+import { readBody, checkStep, checkIdeas } from "./validate.js";
 import { createGuard } from "./guard.js";
 import { silent } from "./log.js";
 import { instructionsText, roleInstructionsText, developerMessage, stepTools, briefingContext, ROLES } from "../../src/agent/instructions.js";
 import { creditsFor, costUsd, modelById, requestFor } from "../../src/agent/models.js";
+import { IDEAS_MODEL, IDEAS_EFFORT, QUICK_EFFORT, ideasRequest, readIdeas } from "../../src/agent/ideas.js";
 
 const json = (statusCode, value, headers = {}) => ({
   statusCode,
@@ -71,6 +77,14 @@ async function allDone(ps) {
   const bad = rs.find((r) => r.status === "rejected");
   if (bad) throw bad.reason;
 }
+
+// The model's own token counts for one call.
+const usageOf = (res) => ({
+  inputTokens: res?.usage?.input_tokens || 0,
+  cachedTokens: res?.usage?.input_tokens_details?.cached_tokens || 0,
+  cacheWriteTokens: res?.usage?.input_tokens_details?.cache_write_tokens || 0,
+  outputTokens: res?.usage?.output_tokens || 0,
+});
 
 // OpenAI's per-user abuse signal: a stable, one-way id, never the account id itself.
 const safetyId = (userId) => crypto.createHash("sha256").update(`morse:${userId}`).digest("hex").slice(0, 32);
@@ -167,12 +181,7 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
       throw e instanceof Refusal ? e : refuse.modelFailed();
     }
 
-    const usage = {
-      inputTokens: res.usage?.input_tokens || 0,
-      cachedTokens: res.usage?.input_tokens_details?.cached_tokens || 0,
-      cacheWriteTokens: res.usage?.input_tokens_details?.cache_write_tokens || 0,
-      outputTokens: res.usage?.output_tokens || 0,
-    };
+    const usage = usageOf(res);
     const credits = creditsFor(s.model, usage);
     const usd = costUsd(s.model, usage);
     let balance = null, charged = credits;
@@ -204,6 +213,40 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
     return { statusCode: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: answer };
   }
 
+  // The facts for a batch of ideas are small: a much lower cap than a step's.
+  const ideasLimits = { ...limits, input: { ...limits.input, maxRequestBytes: limits.ideas.maxRequestBytes, maxDecompressedBytes: limits.ideas.maxRequestBytes * 4 } };
+
+  // A batch of ideas for the empty box. Not charged: the caps (guard.ideas)
+  // keep what it costs Morse small. The account only has to exist and not be
+  // suspended; a person out of credits still sees ideas.
+  async function ideas(event, ip) {
+    const t0 = now();
+    const { userId } = await signedIn(event, ip);
+    const facts = checkIdeas(readBody(event, ideasLimits));
+    const [caps, acct] = await Promise.allSettled([guard.ideas(userId), accounts.state(userId)]);
+    if (caps.status === "rejected") throw caps.reason;
+    if (acct.status === "rejected") throw acct.reason;
+    if (!acct.value.exists) throw refuse.noAccount();
+    if (acct.value.suspended) throw refuse.suspended();
+
+    let res;
+    try {
+      const effort = facts.quick ? QUICK_EFFORT : IDEAS_EFFORT;
+      res = await respond(ideasRequest(facts, { effort, maxOutputTokens: limits.ideas.maxOutputTokens, safetyIdentifier: safetyId(userId) }), { timeoutMs: limits.ideas.timeoutSeconds * 1000 });
+    } catch (e) {
+      log({ event: "model_error", userId, model: IDEAS_MODEL, code: e?.code, cause: e?.cause ? JSON.stringify(e.cause) : undefined });
+      throw e instanceof Refusal ? e : refuse.modelFailed();
+    }
+    const usage = usageOf(res);
+    const usd = costUsd(IDEAS_MODEL, usage);
+    await guard.recordIdeas(usd);
+    const list = readIdeas(res, { seen: facts.seen });
+    log({ event: "ideas", userId, model: IDEAS_MODEL, status: list.length ? 200 : 502, ms: now() - t0, ...usage, usd: Math.round(usd * 1e6) / 1e6, items: list.length });
+    log.metric({ IdeaBatches: 1, CostUsd: usd });
+    if (!list.length) throw refuse.noIdeas();
+    return json(200, { ideas: list });
+  }
+
   async function endRun(event, ip) {
     const { userId } = await signedIn(event, ip);
     const body = readBody(event, limits);
@@ -224,6 +267,7 @@ export function createHandler({ limits, store, verify, accounts, respond, respon
         return json(200, { ok: true });
       }
       if (path === "/v1/step") { if (method !== "POST") throw refuse.method(); return await step(event, ip); }
+      if (path === "/v1/ideas") { if (method !== "POST") throw refuse.method(); return await ideas(event, ip); }
       if (path === "/v1/run/end") { if (method !== "POST") throw refuse.method(); return await endRun(event, ip); }
       await guard.ip(ip);
       throw refuse.notFound();

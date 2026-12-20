@@ -7,8 +7,15 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-## 2.1.6 (2026-12-20)
+## 2.1.7 (2026-12-20)
 
+- **New ideas every time you open Morse.** The empty box used to type the
+  same short list. Now Morse writes new ideas for the app in front of you each
+  time: the features that app's users have asked for and never got. A few big
+  ones, some new buttons and panels, and a quick shortcut or two. It leaves out
+  what the app already has, what you already built and what it showed you
+  lately. Press Tab to take the one on screen. Ideas are free and don't use
+  your credits. Signed out or offline, Morse shows its own list, now rewritten.
 - **The Dock icon opens Morse over your app.** Clicking Morse in the Dock now
   brings up the bar over the app you were just in, ready to type, instead of
   the Morse window. With no app open, it shows the list of apps to choose

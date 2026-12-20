@@ -11,11 +11,15 @@
 //                                               early, alongside other reads, and pass in
 //   await guard.release(userId, runId)          give the slot back
 //   await guard.record({ userId, runId, credits, usd })   after a step: add what it cost
+//   await guard.ideas(userId)                   a batch of ideas: per minute, per day, and everyone's ideas spend
+//   await guard.recordIdeas(usd)                after a batch: what it cost, in everyone's spend and the ideas'
 //   steps: peek(key) / claim(key) / finish(key, bytes) / abandon(key)
 //
 // Each refusal is a Refusal from errors.js. Keys:
 //   ip#<ip>#<minute>  rq#<user>#<minute>  st#<user>#<minute>  sm#<user>#<minute>   rate counters (field n)
 //   all#<date>        what OpenAI billed today, everyone (usd)
+//   id#<user>#<minute>  idd#<user>#<date>   ideas batches a minute, a day (field n)
+//   ideas#<date>      what the ideas cost today, everyone (usd; also counted in all#)
 //   run#<user>#<run>  this request's steps, summaries and credits
 //   slot#<user>#<i>   a concurrent-run slot: { runId, expiresAt }
 //   step#<user>#<run>#<n>  one step: running (claimUntil) or done (body)
@@ -66,6 +70,25 @@ export function createGuard({ store, limits, now = () => Date.now() }) {
       if (summary) { if ((run?.summaries || 0) >= limits.user.maxSummariesPerRequest) throw refuse.maxSummaries(limits.user.maxSummariesPerRequest); }
       else if ((run?.steps || 0) >= limits.user.maxStepsPerRequest) throw refuse.maxSteps(limits.user.maxStepsPerRequest);
       if ((run?.credits || 0) >= limits.user.maxCreditsPerRequest) throw refuse.maxRunCredits(limits.user.maxCreditsPerRequest);
+    },
+
+    // Ideas are free to the person, so they have their own caps: a minute and a
+    // day per person (counted when asked, so a refused one still counts), and
+    // a share of everyone's spend. The global reads go first: when the ideas'
+    // money is spent, nobody's counters move.
+    async ideas(userId) {
+      const [all, ideas] = await Promise.all([store.get(`all#${day()}`), store.get(`ideas#${day()}`)]);
+      if ((all?.usd || 0) >= limits.global.dailyUsd || (ideas?.usd || 0) >= limits.global.ideasDailyUsd) throw refuse.ideasBusy();
+      if (!(await counter(`id#${userId}#${minute()}`, limits.ideas.perMinute))) throw refuse.ideasRate();
+      const { ok } = await store.add(`idd#${userId}#${day()}`, { n: 1 }, { ttl: dayTtl(), cap: { field: "n", max: limits.ideas.perDay } });
+      if (!ok) throw refuse.ideasDaily();
+    },
+
+    async recordIdeas(usd) {
+      await Promise.all([
+        store.add(`all#${day()}`, { usd }, { ttl: dayTtl() }),
+        store.add(`ideas#${day()}`, { usd }, { ttl: dayTtl() }),
+      ]);
     },
 
     slotReads(userId) { return Promise.all(slotKeys(userId).map((k) => store.get(k))); },
