@@ -6,7 +6,10 @@
   "outputDirectory": "dist/pages",
   "trailingSlash": false,
   "redirects": [
-    { "source": "/site", "destination": "/", "permanent": true },
+    { "source": "/:path*", "has": [{ "type": "host", "value": "getmorse.vercel.app" }], "destination": "https://trymorse.xyz/:path*", "permanent": true },
+    { "source": "/:path*", "has": [{ "type": "host", "value": "usemorse.app" }], "destination": "https://trymorse.xyz/:path*", "permanent": true },
+    { "source": "/:path*", "has": [{ "type": "host", "value": "www.usemorse.app" }], "destination": "https://trymorse.xyz/:path*", "permanent": true },
+    { "source": "/site","destination": "/", "permanent": true },
     { "source": "/site/", "destination": "/", "permanent": true },
     { "source": "/site/index.html", "destination": "/", "permanent": true },
     { "source": "/site/privacy.html", "destination": "/privacy", "permanent": true },
