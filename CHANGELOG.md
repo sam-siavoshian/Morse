@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.4 (2026-12-19)
+
 - **Closing Morse no longer loses your work.** Esc, Close or the shortcut
   only put Morse away. It keeps working, and a change you haven't kept stays
   on the app. Press the shortcut over the same app and Morse is where you
