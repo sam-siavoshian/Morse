@@ -10,6 +10,8 @@
 //   DELETE /features/:id               unload; delete its code and all its data
 //   GET    /features/:id/logs[?limit]  recent log lines
 //   GET    /features/:id/jobs[?state]  its jobs
+//   POST   /features/:id/db            { sql?, params?, limit? }: its database's schema, or one
+//                                       read-only statement's rows (dbinspect.js)
 //   PUT    /keys                       { features: { id: { name: value } } }: the saved keys the
 //                                       person allowed each feature, held in memory only
 //   GET    /f/:id/_morse/events        pushes from ctx.push: long-poll JSON, or SSE
@@ -24,6 +26,7 @@ import { guard, hostOk, originOk } from "./auth.js";
 import crypto from "node:crypto";
 import { transcribeStatus } from "./transcribe.js";
 import { RESERVED_SEGMENT } from "./manifest.js";
+import { inspectDb } from "./dbinspect.js";
 
 export const VERSION = "2.1.3";
 const MGMT_BODY_CAP = 32 * 1024 * 1024;
@@ -205,6 +208,15 @@ export async function createServer(config) {
         const limit = Math.max(1, Math.min(500, Number(q.get("limit")) || 100));
         if (parts[2] === "logs") return sendJson(res, 200, { id, logs: sup.logs.slice(-limit) });
         return sendText(res, 200, `{"id":${JSON.stringify(id)},"jobs":${db.listJobsJson(id, { state: q.get("state"), limit })}}`);
+      }
+      if (parts.length === 3 && req.method === "POST" && parts[2] === "db") {
+        if (!sup) { req.resume(); return sendJson(res, 404, { error: `no feature "${id}"` }); }
+        let body;
+        try { body = JSON.parse((await readBody(req, KEYS_BODY_CAP)).toString("utf8") || "{}"); }
+        catch (e) { return sendJson(res, e.status || 400, { ok: false, error: e.status ? e.message : "body must be JSON" }); }
+        if (!sup.manifest.database) return sendJson(res, 404, { ok: false, error: `feature "${id}" has no database: add "database": true (or { "migrations": "migrations" }) to its feature.json` });
+        const out = await inspectDb(sup.deps.dbFile, { sql: body?.sql ?? null, params: body?.params || [], limit: body?.limit });
+        return sendJson(res, out.ok ? 200 : 400, { id, ...out });
       }
       return sendJson(res, 404, { error: "not found" });
     }

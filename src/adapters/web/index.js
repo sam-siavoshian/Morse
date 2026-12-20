@@ -53,6 +53,8 @@ import { createBackendBridge } from "./backend-bridge.js";
 import { createProgramBridge, PROGRAM_ACTIONS } from "./program-bridge.js";
 import { classify, writableUrl, normalizeWhere, reachesNewPages, matches, urlMatches, globsSource, screenCode, primaryTarget, resolvePageRef, PROTECTED_PAGE } from "./pages.js";
 import { createProgram } from "./program.js";
+import { createRecorder, pageEarlierRequests, earlierPatterns } from "./endpoints.js";
+import { pageTheme } from "./theme.js";
 import { Worker } from "node:worker_threads";
 import { TOO_SLOW, SCAN_MAX } from "./regex-scan.js";
 export { regexScan, TOO_SLOW } from "./regex-scan.js";
@@ -521,6 +523,21 @@ export async function attach(target, opts = {}) {
 
   // ---- listing -------------------------------------------------------------------
 
+  // The endpoints the app calls (endpoints.js): the first ask starts a
+  // recorder on that page, which keeps listening until Morse detaches; every
+  // ask returns what it heard, grouped. The first also lists what the page
+  // had fetched before (URLs only, from resource timing).
+  async function endpointsOf(p, s, query) {
+    if (!p.netlog || p.netlogSession !== s) { p.netlog = createRecorder(s); p.netlogSession = s; }
+    const first = !p.netlog.recording;
+    if (query.reset) p.netlog.reset();
+    await p.netlog.start();
+    const snap = p.netlog.snapshot({ filter: query.filter, limit: query.limit });
+    if (!first) return snap;
+    const r = await evaluate(s, `(${pageEarlierRequests.toString()})()`).catch(() => null);
+    return { ...snap, earlier: earlierPatterns(r?.result?.value || []), note: "Listening from now on: use the app (ui_act, or ask the person) and ask again to see each endpoint with its shapes and the code that calls it. `earlier` is what the page fetched before, URLs only." };
+  }
+
   async function listPages() {
     alive();
     const list = pageList();
@@ -606,6 +623,7 @@ export async function attach(target, opts = {}) {
         if (!sc.ok) throw new Error(sc.reason);
       }
       const s = await ready(p);
+      if (what === "endpoints") return endpointsOf(p, s, query);
       return inspect(s, query, { scriptsSettleMs: opts.scriptsSettleMs });
     },
 
@@ -656,6 +674,7 @@ export async function attach(target, opts = {}) {
       await root.send("Target.setDiscoverTargets", { discover: false }).catch(() => {});
       for (const p of pageList()) {
         if (!p.session) continue;
+        await p.netlog?.stop().catch(() => {});
         if (p.engaged) {
           await evaluate(p.session, DISPOSE_SOURCE).catch(() => {});
           await p.bridge?.dispose().catch(() => {});
@@ -743,6 +762,8 @@ async function inspect(session, query, { scriptsSettleMs } = {}) {
       const r = await session.send("Page.captureScreenshot", { format: "png" }, { timeoutMs: 15000 });
       return { mime: "image/png", base64: r.data };
     }
+    case "theme":
+      return { theme: (await ev(`(${pageTheme.toString()})(${JSON.stringify({ root: query.root || null, sample: query.sample || null })})`)).value };
     case "outline":
       return { outline: (await ev(`(${domOutline.toString()})(${Math.min(Number(query.depth) || 3, 6)}, ${JSON.stringify(query.root || "body")})`)).value };
     case "modules": {

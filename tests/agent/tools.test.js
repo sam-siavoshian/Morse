@@ -23,7 +23,7 @@ test("the model's tool list is exactly the tool table plus the workspace file to
   assert.deepEqual(tools.map((t) => t.name), [...TOOL_NAMES, ...FILE_TOOLS.map((t) => t.name)]);
   // The same bytes every time: the model's prompt cache keys on them.
   assert.equal(JSON.stringify(modelTools()), JSON.stringify(tools));
-  assert.equal(TOOL_NAMES.length, 39);
+  assert.equal(TOOL_NAMES.length, 42);
   for (const t of tools) {
     assert.deepEqual(Object.keys(t).sort(), ["description", "name", "parameters", "type"]);
     assert.equal(t.parameters.type, "object");
@@ -479,4 +479,27 @@ test("os_act delegates to the os adapter session without an approval prompt", as
   const res = await h.os_act({ surface: "device", verb: "midi-send", args: { notes: [{ note: 60 }] } });
   assert.deepEqual(res, { ok: true, sent: 2 });
   assert.deepEqual(osCalls[0], { surface: "device", verb: "midi-send", args: { notes: [{ note: 60 }] } });
+});
+
+test("web_endpoints, web_theme and backend_db reach their adapters with only their own arguments, fenced as app data", async () => {
+  const seen = [];
+  const { deps } = fakeDeps();
+  deps.sessions.web = { inspect: async (q) => { seen.push(q); return { endpoints: [] }; } };
+  const dbSeen = [];
+  deps.backend = { ...(deps.backend || {}), db: async (a) => { dbSeen.push(a); return { tables: [] }; } };
+  const h = createToolHandlers(deps);
+  await h.web_endpoints({ filter: "lyrics", reset: true, limit: 5, page: "p1", ignored: 1 });
+  assert.deepEqual(seen.at(-1), { what: "endpoints", page: "p1", filter: "lyrics", reset: true, limit: 5 });
+  await h.web_theme({ root: ".sidebar", sample: 800, what: "eval" });
+  assert.deepEqual(seen.at(-1), { what: "theme", root: ".sidebar", sample: 800 }, "web_theme can't be turned into another inspect");
+  await h.backend_db({ feature: "notes", sql: "SELECT 1", params: [1], limit: 3 });
+  assert.deepEqual(dbSeen.at(-1), { feature: "notes", sql: "SELECT 1", params: [1], limit: 3 });
+  await h.backend_db({ feature: "notes" });
+  assert.deepEqual(dbSeen.at(-1), { feature: "notes" });
+  await assert.rejects(h.backend_db({}), /feature/);
+  await assert.rejects(h.backend_db({ feature: "notes", params: "1" }), /list of values/);
+  for (const name of ["web_endpoints", "web_theme", "backend_db"]) {
+    assert.ok(APP_DATA_TOOLS.has(name), `${name} returns what the app or a feature holds`);
+    assert.ok(TOOL_DEFS.find((t) => t.name === name)?.label, `${name} has a plain-words label`);
+  }
 });

@@ -359,6 +359,8 @@ export function wrapBackend(m, { settings = null } = {}) {
     features: async () => ((await m.status()).running ? m.listFeatures() : []),
     // What Morse's models read back from a feature never holds a saved key.
     logs: async (feature) => { await ensureRunning(); return redactKeys(await m.logs(feature)); },
+    // A feature's stored data can hold what the person typed, never a saved key.
+    db: async (args) => { await ensureRunning(); return redactKeys(await m.db(args)); },
     // The manager answers { ok, status, headers (a plain object), body (already
     // parsed: JSON, text, or a note for binary) }; the agent gets status,
     // content type and body. A fetch Response (an older manager) is read too.

@@ -6,6 +6,7 @@
 // scripts, live evaluation, and network interception, exposing the same session
 // surface as Morse's Chromium CDP web adapter.
 
+import { pageTheme } from "./theme.js";
 import { EventEmitter } from "node:events";
 import { runNowSource, offSource } from "./kit.js";
 
@@ -186,6 +187,11 @@ export async function attachBidi(target, { endpoint, fetchImpl = fetch, WebSocke
     async inspect(query = {}) {
       const list = await listContexts();
       if (query.what === "pages") return { current: list[0]?.id || null, pages: list, windows: [] };
+      if (query.what === "theme") {
+        const r = await conn.send("script.evaluate", { expression: `JSON.stringify((${pageTheme.toString()})(${JSON.stringify({ root: query.root || null, sample: query.sample || null })}))`, target: { context: ctx }, awaitPromise: false });
+        return { theme: JSON.parse(r?.result?.value || "null") };
+      }
+      if (query.what === "endpoints") throw new Error("Listening to the app's requests works in Chromium-based apps; in Firefox, read the code that calls them with web_eval.");
       const ctx = query.page || list[0]?.id;
       if (!ctx) throw new Error("no Firefox browsing context found");
       if (query.what === "eval") {

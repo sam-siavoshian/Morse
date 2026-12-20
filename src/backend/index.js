@@ -15,6 +15,7 @@
 //   call(feature, path, init?) | call({ feature, path, method, body, headers })
 //                         -> { ok, status, headers, body }  (body: JSON value or text, bounded)
 //   logs(feature | { feature, limit }) -> [{ t, level, text }] | null
+//   db({ feature, sql?, params?, limit? }) -> its schema, or { columns, rows, more }
 //   url(), token()        (sync) the running instance's, or null
 //   dockerAvailable(), containerUser(info) (exported for tests)
 //
@@ -447,6 +448,18 @@ export async function logs(arg) {
   const res = await api(`/features/${encodeURIComponent(feature)}/logs?limit=${limit}`);
   if (res.status === 404) return null;
   return (await res.json().catch(() => ({}))).logs || [];
+}
+
+// One look inside a feature's database (backend/src/dbinspect.js): without
+// sql its schema, with sql one read-only statement's rows.
+export async function db({ feature, sql, params, limit } = {}) {
+  if (!ID_RE.test(String(feature || ""))) throw new Error(`not a feature id: ${JSON.stringify(feature)}`);
+  await ensureRunning();
+  const res = await api(`/features/${encodeURIComponent(feature)}/db`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(sql != null && { sql }), ...(params && { params }), ...(limit && { limit }) }) });
+  const out = await res.json().catch(() => ({}));
+  if (!out.ok) throw new Error(out.error || `HTTP ${res.status}`);
+  delete out.ok;
+  return out;
 }
 
 export async function call(feature, path_ = "/", init = {}) {
