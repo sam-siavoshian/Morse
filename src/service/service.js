@@ -137,6 +137,7 @@ export async function createService({
     "session.answer": (p) => session(p).answer(p),
     "session.keep": (p) => session(p).keep(p),
     "session.undo": (p) => session(p).undo(),
+    "session.show": (p) => session(p).show({ ...(p?.modId != null && { modId: p.modId }) }),
     "session.close": (p) => sessions.close(str(p, "sessionId")),
     "session.list": () => sessions.list(),
 

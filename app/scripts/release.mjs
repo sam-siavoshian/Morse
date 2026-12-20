@@ -306,6 +306,8 @@ function verifyStage() {
   try {
     cpSync(path.join(APP, "dist", "stage"), work, { recursive: true });
     for (const d of ["tests", "cloud"]) cpSync(path.join(ROOT, d), path.join(work, d), { recursive: true, filter: (p) => !p.split(path.sep).includes("node_modules") });
+    // The pages' source: a briefing test checks every landmark it names is on them.
+    cpSync(path.join(ROOT, "app", "renderer", "src"), path.join(work, "app", "renderer", "src"), { recursive: true });
     const files = ["agent", "telemetry"].flatMap((d) => readdirSync(path.join(work, "tests", d)).filter((f) => f.endsWith(".test.js")).map((f) => path.join("tests", d, f)));
     console.log(`release: checking the bundled dependencies with ${files.length} test files`);
     run(process.execPath, ["--test", "--test-reporter=dot", ...files], { cwd: work, env: { ...buildEnv(), MORSE_HOME: path.join(work, "home") } });

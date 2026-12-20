@@ -37,11 +37,12 @@ import { promises as fs } from "node:fs";
 import { paths } from "../shared/paths.js";
 import { buildBriefing } from "./briefing.js";
 import { createToolHandlers } from "./bridge.js";
-import { TOOL_DEFS } from "./tools.js";
+import { TOOL_DEFS, MAX_IMAGE_BASE64_CHARS } from "./tools.js";
 import { createChannel } from "./runners/channel.js";
 import openai from "./runners/openai.js";
 import cloud from "./runners/cloud.js";
 import { briefingContext } from "./instructions.js";
+import { fitImage } from "../shared/image.js";
 
 export { buildBriefing } from "./briefing.js";
 export { createToolHandlers } from "./bridge.js";
@@ -119,9 +120,13 @@ async function start({ request, attachments, deps, model, signal, emit, previews
 
   const savedMods = typeof deps.mods?.list === "function" ? await deps.mods.list().catch(() => []) : [];
   const briefing = buildBriefing({ target: deps.target, dossier: deps.dossier, mods: savedMods });
-  const images = (attachments || [])
+  // A picture the person attached: at most the size the model uses, so a big one
+  // doesn't fail the run at Morse's server (src/shared/image.js).
+  const images = (await Promise.all((attachments || [])
     .map((a) => ({ mime: a?.mime || a?.mimeType || "image/png", base64: a?.base64 || a?.data }))
-    .filter((a) => typeof a.base64 === "string" && /^image\/(png|jpeg|gif|webp)$/.test(a.mime));
+    .filter((a) => typeof a.base64 === "string" && /^image\/(png|jpeg|gif|webp)$/.test(a.mime))
+    .map((a) => fitImage(a).catch(() => a))))
+    .filter((a) => a.base64.length <= MAX_IMAGE_BASE64_CHARS);
 
   const handlers = createToolHandlers({ ...deps, workspace, emit, mods: previews.mods });
   const toolEvent = (e) => (e.type === "tool" ? toolLabel(e) : e);

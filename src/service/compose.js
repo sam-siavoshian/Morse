@@ -290,7 +290,7 @@ export function wrapMods(m, { store = m.createStore(), log = () => {} } = {}) {
     forTarget: async (target) => m.modsForTarget(await list(), target),
     isSafeToApply: (mod) => m.isSafeToApply(mod),
     // scope, targets and routes travel with the mod (createMod keeps only valid shapes; validateMod checks them).
-    create: ({ target, request, title, parts, scope, targets, routes }) => m.createMod({ request, title, parts, scope, targets, routes, match: m.matchFor(target), active: false }),
+    create: ({ target, request, title, parts, scope, targets, routes, find }) => m.createMod({ request, title, parts, scope, targets, routes, find, match: m.matchFor(target), active: false }),
     save: (mod) => store.save(check(mod)),
     async setActive(id, on) {
       let mod = { ...(await must(id)), active: !!on };

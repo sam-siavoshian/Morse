@@ -86,7 +86,9 @@ export function chosenModel(settings: Settings): string | undefined {
 }
 
 export interface ModPart { kind: "web" | "native" | "ui" | "backend"; feature?: string; title?: string; summary?: string; storage?: boolean }
-export interface Mod { id: string; title: string; request?: string; active?: boolean; parts?: ModPart[]; match?: { name?: string } }
+/** Where the person finds what a change added (the agent says; src/mods/schema.js normalizeFind). */
+export interface Find { say?: string; selector?: string }
+export interface Mod { id: string; title: string; request?: string; active?: boolean; parts?: ModPart[]; match?: { name?: string }; find?: Find }
 
 export interface Question { id?: string; question: string; choices?: string[] }
 export interface Permission {
@@ -122,7 +124,7 @@ export interface Permission {
   /** relaunch: a change kept from this session reopens the app the same way each time it starts. */
   again?: boolean;
 }
-export interface Preview { title: string; summary?: string; parts: ModPart[] }
+export interface Preview { title: string; summary?: string; parts: ModPart[]; where?: string }
 /**
  * code: "out_of_credits" when the run stopped for want of credits (the card
  * then offers to add some); "signed_out" when it needs a Morse account (the
@@ -251,7 +253,8 @@ function planFrom(steps: unknown): PlanStep[] | null {
 
 function previewFrom(event: AgentEvent): Preview {
   const mod = (event.mod || {}) as Partial<Mod>;
-  return { title: mod.title || event.summary || "Your new feature", summary: event.mod ? event.summary : undefined, parts: Array.isArray(mod.parts) ? mod.parts : [] };
+  const where = typeof mod.find?.say === "string" ? mod.find.say.trim().slice(0, 160) : "";
+  return { title: mod.title || event.summary || "Your new feature", summary: event.mod ? event.summary : undefined, parts: Array.isArray(mod.parts) ? mod.parts : [], ...(where && { where }) };
 }
 
 /** Open a screen on top of the session's own, remembering it for Back (only the first: mods from pick goes back to the session). */

@@ -26,6 +26,23 @@ version number with the date when you cut a release.
   finishes or hits a problem, a quiet notification says so. Click it to go
   back.
 
+## 2.1.2 (2026-12-18)
+
+- **Morse takes you to what it added.** Right after a change is ready, Morse
+  scrolls to it in the app and rings it for a moment (buttons and panels Morse
+  draws pulse), and the card says where it is. "Show me" on the card, and on
+  each feature in your list, does it again.
+
+## 2.1.1 (2026-12-18)
+
+- **Big pictures no longer stop a run.** A screenshot of a large window on a
+  Retina screen, or a big picture you attached, was too large for Morse's
+  server, and the run ended with "A picture is too large to send". Morse now
+  makes each picture at most 2048 pixels wide or tall, the most the model
+  uses, before sending it.
+
+## 2.1.0 (2026-12-18)
+
 - **Change Morse itself.** Morse is now always first in the list of apps, and
   pressing the shortcut in the Morse window opens Morse on Morse. Ask for a
   new look, a button in the bar that runs a request you use often, an item in

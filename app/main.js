@@ -140,7 +140,10 @@ async function reconnect() {
 }
 
 function onNotification(method, params) {
-  if (method === "session.event") {
+  if (method === "session.event" && params.event?.type === "locate") {
+    // "Show me" for parts Morse draws over the app: they pulse (app/parts.js). Not a step of the run.
+    parts?.pulse(params.event.overlayIds);
+  } else if (method === "session.event") {
     if (params.event?.type === "permission" && params.event.permission?.kind === "accessibility") return askAccessibility(params.sessionId, params.event);
     const shown = !!current && params.sessionId === current.sessionId;
     if (shown) {
@@ -595,6 +598,12 @@ function wireIpc() {
     refreshTray();
   });
   onOverlay("morse:undo", () => { if (sid()) quiet("session.undo", { sessionId: sid() }); });
+  // "Show me": point at the change (the preview, or a kept one by id) in the app.
+  onOverlay("morse:show", (p) => {
+    if (!sid()) return;
+    const modId = typeof p?.modId === "string" && p.modId.length <= 64 ? p.modId : null;
+    quiet("session.show", { sessionId: sid(), ...(modId && { modId }) });
+  });
   onOverlay("morse:close", () => hideOverlay());
   onOverlay("morse:settings", ({ page }) => openSettings(page === "account" ? "account" : undefined));
   onOverlay("morse:interactive", ({ on }) => setClickThrough(overlay, !on));

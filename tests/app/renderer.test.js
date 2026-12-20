@@ -1958,3 +1958,20 @@ test("parts: an interactive web overlay runs its code in the sandboxed frame, an
     assert.deepEqual(await o.last("parts:focus"), { id: "w1", on: false });
   });
 });
+
+test("Show me: the preview card gets where the change is; nothing when the agent didn't say", async () => {
+  const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
+  let s = reduce(initial, { type: "open", target: { name: "Chat" }, sessionId: "s1", settings: {} });
+  s = reduce(s, { type: "submit", text: "x", now: 0 });
+  const mod = { id: "m1", title: "Summary", parts: [{ kind: "web" }], find: { say: "  In the top bar, right of the info button  " } };
+  const shown = reduce(s, { type: "event", event: { type: "preview", mod } });
+  assert.equal(shown.preview.where, "In the top bar, right of the info button");
+  assert.equal(reduce(s, { type: "event", event: { type: "preview", mod: { ...mod, find: undefined } } }).preview.where, undefined);
+  // The pulse cue for Morse's own parts isn't a step of the run: the screen stays.
+  const after = reduce(shown, { type: "event", event: { type: "locate", overlayIds: ["a"] } });
+  assert.equal(after.screen, "preview");
+  // Both buttons are there: on the card and on each feature in the list.
+  const overlay = readFileSync(path.join(SRC, "overlay", "Overlay.tsx"), "utf8");
+  assert.match(overlay, /morse\.send\("morse:show"\)/);
+  assert.match(overlay, /morse\.send\("morse:show", \{ modId: m\.id \}\)/);
+});
