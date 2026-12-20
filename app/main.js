@@ -760,7 +760,9 @@ function wireIpc() {
   // The Morse window's Features page: the server, your features in each app
   // (on, off, removed), what changes to Morse added, and server features no
   // feature in an app uses any more.
+  const FEATURE_ACTIONS = new Set(["status", "backend.start", "backend.stop", "feature.remove", "mod.toggle", "mod.remove", "self.run"]);
   onSettings("features:action", async (e, { action, id } = {}) => {
+    if (!FEATURE_ACTIONS.has(action)) log("features:action", "unsupported", typeof action === "string" ? action.slice(0, 40) : typeof action);
     try {
       if (action === "backend.start") {
         // Start means run it: a server turned off in settings.json (backendMode: off) goes back to automatic.
@@ -778,7 +780,6 @@ function wireIpc() {
         const item = selfView.items.find((t) => t.id === id);
         if (item) runSelfItem(item).catch((err) => log("item", err?.message || err));
       }
-      else if (action !== "status") log("features:action", "unsupported", action);
     } catch (err) { log("features:action", action, err?.message || err); }
     e.sender.send("morse:state", await backendView());
     if (current) sendMods();

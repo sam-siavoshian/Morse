@@ -395,7 +395,7 @@ test("changes to Morse itself: Morse first among the apps; its items, bar button
   // The switch, in Settings: everything off (each page told), and back on.
   assert.equal((await host.invoke(settings, "settings:set", { selfChanges: false })).ok, true);
   await until(() => sentTo(overlay, "morse:self").at(-1)?.on === false && sentTo(settings, "morse:self").at(-1)?.on === false, "both pages told it's off");
-  assert.equal(sentTo(settings, "morse:self").at(-1).items.length, 0, "its items went with it");
+  await until(() => sentTo(settings, "morse:self").at(-1)?.items.length === 0, "its items went with it");
   assert.equal((await host.invoke(settings, "settings:set", { selfChanges: true })).ok, true);
   await until(() => sentTo(overlay, "morse:self").at(-1)?.on === true && sentTo(overlay, "morse:self").at(-1)?.commands.length === 1, "back on");
 
