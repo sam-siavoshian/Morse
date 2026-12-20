@@ -10,6 +10,16 @@ export const SITE = {
   url: "https://trymorse.xyz/",
   // Shown in the footer and on the legal pages when set. Leave empty to hide.
   contactEmail: "support@trymorse.xyz",
+  // Other names people search Morse by. "Morse" alone means Morse code to a
+  // search engine, so these tell it which Morse this is.
+  alternateNames: ["Morse app", "trymorse"],
+  // Other addresses that serve or once served the site. vercel.json sends
+  // each one to `url` for good, so search engines keep one copy of each page.
+  oldHosts: ["getmorse.vercel.app", "usemorse.app", "www.usemorse.app"],
+  // IndexNow lets Bing, Yandex, Seznam and Naver hear about a changed page
+  // right away (site/tools/indexnow.js, after each deploy). Not a secret: the
+  // site serves it at /<key>.txt to show the site is ours.
+  indexNowKey: "e5121135372dbaa86d95da674a720f92",
 };
 
 // Prices come from src/billing/plans.js, the one place plans and packs are

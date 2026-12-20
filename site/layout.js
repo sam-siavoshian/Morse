@@ -20,7 +20,14 @@ const NAV = [
 const GLYPHS = [["apple", "mac"], ["windows", "windows"], ["linux", "linux"]]
   .map(([icon, os]) => osIcon(icon, 16, `data-os-glyph="${os}"${os === "mac" ? "" : " hidden"}`)).join("");
 
-export function page({ path, title, description, body, current, version, scripts = [] }) {
+// Structured data (schema.org JSON-LD) that tells search engines and AI
+// assistants what a page is about. "<" is escaped so nothing in it can close
+// the script tag.
+export function jsonLd(data) {
+  return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>\n`;
+}
+
+export function page({ path, title, description, body, current, version, scripts = [], structured = [] }) {
   const url = SITE.url + path.replace(/^\//, "");
   const v = version ? `?v=${version}` : "";
   const nav = NAV.map(n => `<a class="nav-link${n.wide ? " wide" : ""}" href="${n.href}"${n.key && n.key === current ? ' aria-current="page"' : ""}>${n.label}</a>`).join("");
@@ -38,6 +45,7 @@ export function page({ path, title, description, body, current, version, scripts
 <meta name="theme-color" content="#fbfbfb" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0b0b0c" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
+<meta property="og:locale" content="en_US">
 <meta property="og:site_name" content="${SITE.name}">
 <meta property="og:url" content="${url}">
 <meta property="og:title" content="${esc(title)}">
@@ -56,7 +64,7 @@ export function page({ path, title, description, body, current, version, scripts
 <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/interdisplay-semibold.woff2" crossorigin>
 <link rel="stylesheet" href="/assets/site.css${v}">
 <script src="/assets/site.js${v}" defer></script>
-${scripts.map(s => `<script type="module" src="/assets/${esc(s)}${v}"></script>\n`).join("")}
+${scripts.map(s => `<script type="module" src="/assets/${esc(s)}${v}"></script>\n`).join("")}${structured.map(jsonLd).join("")}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -78,6 +86,7 @@ ${body}
     <nav class="foot-nav" aria-label="Footer">
       <a href="/pricing">Pricing</a>
       <a href="/download">Download</a>
+      <a href="/ideas"${current === "ideas" ? ' aria-current="page"' : ""}>Ideas</a>
       <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
       ${email}

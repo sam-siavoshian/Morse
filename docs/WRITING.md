@@ -40,6 +40,11 @@ Write for someone who uses apps, not someone who builds them.
 | hotkey | the shortcut |
 | self-host, server, backend (alone) | the Morse server, on your computer |
 
+**One exception, on the website.** People search for "mod", "modify" and
+"cheat menu" when they want what Morse does to games and apps. So the games
+page (`/ideas/ai-game-mods`) and page titles may use those words. Everywhere
+else, including the app and these docs, follow the table.
+
 ## Words people don't know
 
 Don't use these where people read. In `docs/dev/` they're fine.

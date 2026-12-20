@@ -5,11 +5,13 @@
 //   /            home          site/pages.js home()
 //   /pricing     pricing       prices from site/config.js PRICING
 //   /download    download      the install commands from site/config.js INSTALL
+//   /ideas       ideas         features to add, by app (site/idea-pages.js)
+//   /ideas/<x>   one idea      a feature people search for, and how to add it
 //   /terms       terms         rendered from docs/legal/terms.md
 //   /privacy     privacy       rendered from docs/legal/privacy.md
 //   /paid        paid          where people land after paying (not indexed)
 //
-// Also writes 404.html, sitemap.xml and robots.txt, copies site/assets, puts
+// Also writes 404.html, sitemap.xml, robots.txt, llms.txt and the IndexNow key, copies site/assets, puts
 // the install scripts (site/install.sh, site/install.ps1) at the root, where
 // the install commands fetch them, and writes the demos' frames (/demo/<id>.html,
 // not indexed) with the Morse overlay from app/ui.
@@ -21,12 +23,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SITE } from "./config.js";
 import { page } from "./layout.js";
+import { llmsTxt } from "./llms.js";
+import { IDEA_PAGES, ideaPage, ideasIndex } from "./idea-pages.js";
 import { home, pricing, download, paid, legal, DEMOS, demoFrame } from "./pages.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const INSTALL_SCRIPTS = ["install.sh", "install.ps1"];
 export const OVERLAY_FILES = ["overlay.js", "overlay.css"];
 const root = path.resolve(here, "..");
+
+const pageUrl = p => SITE.url + p.path.replace(/^\//, "");
 
 const LEGAL = [
   { slug: "terms", fallbackTitle: "Terms of service", description: "The terms for using Morse, the desktop app that builds features into apps on your own computer." },
@@ -55,7 +61,7 @@ export async function build({ out = path.join(root, "dist", "pages") } = {}) {
   await fs.mkdir(path.join(out, "demo"), { recursive: true });
   for (const d of DEMOS) await fs.writeFile(path.join(out, "demo", `${d.id}.html`), demoFrame(d, version));
 
-  const pages = [home(), pricing(), download(), paid()];
+  const pages = [home(), pricing(), download(), ideasIndex(), ...IDEA_PAGES.map(ideaPage), paid()];
   for (const l of LEGAL) {
     const file = path.join(root, "docs", "legal", `${l.slug}.md`);
     const markdown = await fs.readFile(file, "utf8").catch(() => `# ${l.fallbackTitle}\n\nThis document is being drafted.`);
@@ -77,16 +83,21 @@ export async function build({ out = path.join(root, "dist", "pages") } = {}) {
   };
   await fs.writeFile(path.join(out, "404.html"), page({ ...notFound, version }).replace("<head>", '<head>\n<meta name="robots" content="noindex">'));
 
-  const today = new Date().toISOString().slice(0, 10);
+  // No <lastmod>: every build would stamp today on every page, and search
+  // engines stop trusting a date that changes when the page doesn't.
+  const listed = pages.filter(p => !p.noindex);
   const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${pages.filter(p => !p.noindex).map(p => `  <url><loc>${SITE.url}${p.path.replace(/^\//, "")}</loc><lastmod>${today}</lastmod></url>`).join("\n")}
+${listed.map(p => `  <url><loc>${pageUrl(p)}</loc></url>`).join("\n")}
 </urlset>
 `;
   await fs.writeFile(path.join(out, "sitemap.xml"), sitemap);
   await fs.writeFile(path.join(out, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${SITE.url}sitemap.xml\n`);
+  // A short guide to Morse for AI assistants (llmstxt.org), and the IndexNow key.
+  await fs.writeFile(path.join(out, "llms.txt"), llmsTxt(listed.map(p => ({ ...p, url: pageUrl(p) }))));
+  await fs.writeFile(path.join(out, `${SITE.indexNowKey}.txt`), SITE.indexNowKey);
 
-  return { out, pages: pages.map(p => ({ path: p.path, file: p.file })) };
+  return { out, pages: pages.map(p => ({ path: p.path, file: p.file, url: pageUrl(p), indexed: !p.noindex })) };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
