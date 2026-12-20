@@ -235,6 +235,25 @@ export function readRestartNote(text, { version, now = Date.now() } = {}) {
   };
 }
 
+// Where the Morse window goes while the bar is on screen: above the bar, never
+// behind it (the bar floats over every window). Centred on the bar, inside the
+// work area. Without room for its whole height, it gets shorter (its pages
+// scroll), down to MIN_WINDOW_HEIGHT; below that, it sits at the top.
+// size { width, height }, bar and work: rects. null when one is missing.
+export const MIN_WINDOW_HEIGHT = 360;
+export function boundsAboveBar(size, bar, work, gap = 12) {
+  const rect = (r) => r && [r.x, r.y, r.width, r.height].every(Number.isFinite);
+  if (!rect({ x: 0, y: 0, ...size }) || !rect(bar) || !rect(work)) return null;
+  const width = Math.min(size.width, work.width);
+  const x = Math.round(Math.min(Math.max(bar.x + (bar.width - width) / 2, work.x), work.x + work.width - width));
+  const room = bar.y - gap - work.y;
+  const height = room >= size.height ? size.height : Math.max(Math.min(room, size.height), Math.min(MIN_WINDOW_HEIGHT, size.height));
+  const y = Math.round(Math.max(work.y, bar.y - gap - height));
+  return { x, y, width, height };
+}
+// Two rects overlap (touching edges don't).
+export const overlaps = (a, b) => !!a && !!b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
 // fn, run at most once at a time: calls that come in while it runs make it
 // run once more afterwards, not once each. The Morse window's Features page is
 // sent this way: an app starting with K saved mods sends K changes, and each
