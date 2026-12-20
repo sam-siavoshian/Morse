@@ -3,12 +3,13 @@
 Rules for anyone changing this repository, people and coding agents alike.
 `CLAUDE.md` points here.
 
-## Before the PR
+## Before pushing
 
-1. **Branch from `main`.** Group related work into one medium-size PR. Small
-   changes (docs, copy, a comment) can skip the PR and go straight to `main`,
-   but only once their checks pass locally. Note that `main`'s branch rules
-   only accept changes that come in through a PR.
+1. **Push straight to `main`.** No pull request and no Greptile review: a change
+   goes to `main` once its checks pass locally. A short-lived local branch is
+   fine for work in progress; bring it into `main` with a fast-forward or a
+   merge (no rebase of pushed commits, no force-push: `main`'s rules refuse
+   both). Commit in small steps with messages that say what changed and why.
 2. **Prove it works.**
    - Write a test that fails without the change and passes with it.
    - Anything a person goes through gets an end-to-end test: `tests/integration/`,
@@ -27,41 +28,26 @@ Rules for anyone changing this repository, people and coding agents alike.
 5. **Plain words.** Follow `docs/WRITING.md` and the kit's voice guide.
    `bun run test` scans docs and app text for jargon and hype words.
 
-## The PR
+## Pushing
 
-6. **Open it against `main`.** The PR body says how each of these was met:
-   - **It works:** the tests and screenshots that prove it.
-   - **Design system:** kit only, and `bun run check` is clean.
-   - **Easy to use:** what the person sees, in steps.
-   - **Plain words:** checked against `docs/WRITING.md`.
-7. **Watch it until it's done.**
-   - Read every review comment.
-   - Fix what's real, or answer why not.
-   - Resolve each thread.
-   - Repeat until every thread is resolved and `bun run check` and `bun run test`
-     (at the repo root) pass on your machine. There is no CI: these local runs
-     are the check. Bun only runs the scripts: the tests run on Node
-     (`node --test`), as Morse does.
-   - Greptile must score the PR 5/5 before merging.
-   - Never skip, disable or loosen a test to get green. Find the cause.
+6. **Run the checks on the current head.** `bun run check` and `bun run test`
+   (at the repo root) must pass. There is no CI: these local runs are the
+   check. Bun only runs the scripts: the tests run on Node (`node --test`), as
+   Morse does.
+   - Never push with a failing test, and never skip, disable or loosen one to
+     get green. Find the cause.
+7. **Bring your work up to date with `main` first.** Other people and agents
+   push to `main` too: fetch, merge `origin/main` in, run the checks again,
+   then push. If two changes touch the same thing, the second one is tested
+   again on top of the first.
 
-## Merging
+## After pushing
 
-8. **Bring the branch up to date with `main`.** Merge `main` in (no rebase, no
-   force-push), push, and run `bun run check` and `bun run test` again.
-9. **Merge into `main`** once both pass on the current head, every comment is
-   handled and Greptile gives 5/5.
-   - Never merge with a failing test, and never skip one.
-   - If two PRs touch the same thing, merge one. Then bring the other up to date
-     and run the tests again first.
-
-## After merging
-
-10. **Watch the release.**
-    - The website deploys from `main` through Vercel (`vercel.json`). Check the
-      new build is live and the site works, phone width included.
-    - Desktop releases reach users through auto-update, so a bad release
-      spreads by itself. Check it installs and updates on each OS before you
-      publish the feed.
-11. **If anything goes red after the merge,** fix it at once or roll it back,
-    and say what happened.
+8. **Watch the release.**
+   - The website deploys from `main` through Vercel (`vercel.json`). Check the
+     new build is live and the site works, phone width included.
+   - Desktop releases reach users through auto-update, so a bad release
+     spreads by itself. Check it installs and updates on each OS before you
+     publish the feed.
+9. **If anything goes red after the push,** fix it at once or roll it back,
+   and say what happened.
