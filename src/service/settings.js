@@ -1,7 +1,8 @@
 // Service settings, persisted at ~/.morse/settings.json (0600): the hotkey, the
-// model (the overlay's model menu), where the Morse Backend runs, voice transcription, start
+// model (the overlay's model menu), where the Morse Backend runs (no longer in
+// the Morse window: Automatic, or set here by hand), voice transcription, start
 // at login, whether Morse shares usage and crash reports (src/telemetry), the
-// Morse window's reduce motion and first-run welcome, whether the agent
+// Morse window's first-run welcome, whether the agent
 // works on autopilot (src/service/sessions.js autopilot), and whether the
 // changes the person made to Morse itself are on. Reads tolerate a
 // missing or corrupt file; writes are validated and atomic.
@@ -18,10 +19,9 @@ export const DEFAULTS = {
   transcription: "auto",
   startAtLogin: false,
   telemetry: true,         // "Share usage and crash reports": on by default; off sends nothing
-  reduceMotion: false,     // the Settings window's "Reduce motion"
   loginSet: false,         // the Morse window's first-run welcome is done
   autonomy: "auto",        // "auto": Morse's agent acts without asking (autopilot); "ask": a card for each command, file and permission
-  selfChanges: true,       // "Changes to Morse" in Morse's menu: off puts Morse back as shipped
+  selfChanges: true,       // "Changes to Morse" in the Morse window's Settings: off puts Morse back as shipped
 };
 
 // What each key accepts. An invalid value is refused, not stored.
@@ -43,7 +43,6 @@ const RULES = {
   transcription: (v) => ["auto", "local", "openai", "off"].includes(v),
   startAtLogin: (v) => typeof v === "boolean",
   telemetry: (v) => typeof v === "boolean",
-  reduceMotion: (v) => typeof v === "boolean",
   loginSet: (v) => typeof v === "boolean",
   autonomy: (v) => v === "auto" || v === "ask",
   selfChanges: (v) => typeof v === "boolean",

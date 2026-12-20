@@ -25,7 +25,6 @@ import {
 } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
-import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
 import { fit, useGrowToFit } from "../lib/grow";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
@@ -96,7 +95,6 @@ export function Overlay() {
     return () => { cancelAnimationFrame(frame); offs.forEach((off) => off()); };
   }, []);
 
-  useEffect(() => { applyMotion(s.settings.reduceMotion === true); }, [s.settings.reduceMotion]);
 
   // A request sent before the session was there goes once it is (or is dropped
   // when it couldn't open: the shell then says why).

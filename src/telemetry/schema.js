@@ -51,7 +51,7 @@ export const ENUMS = {
   runner: ["openai"],
   scope: ["change", "server_feature"],
   from: ["overlay", "window"],
-  setting: ["hotkey", "model", "backendMode", "transcription", "startAtLogin", "telemetry", "reduceMotion", "loginSet"],
+  setting: ["hotkey", "model", "backendMode", "transcription", "startAtLogin", "telemetry", "loginSet"],
   crash_kind: ["uncaught_exception", "unhandled_rejection", "render_process_gone", "reported"],
   process_type: ["service", "main", "renderer"],
   reason: ["abnormal-exit", "killed", "crashed", "oom", "launch-failed", "integrity-failure", "memory-eviction"],
