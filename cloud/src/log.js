@@ -4,7 +4,8 @@
 // Lines with `_aws` are CloudWatch Embedded Metric Format: CloudWatch turns
 // them into the metrics the alarms in template.yaml watch (namespace Morse,
 // no dimensions, so each is one metric): Steps, ServerErrors, Refusals,
-// ChargeFailures and CostUsd.
+// ChargeFailures and CostUsd. IdeaBatches (POST /v1/ideas) has no alarm of its
+// own: what ideas cost is in CostUsd, and global.ideasDailyUsd caps it.
 
 const ALLOWED = new Set([
   "event", "userId", "runId", "step", "model", "status", "code", "ms", "credits", "usd", "balance",

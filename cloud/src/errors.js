@@ -37,6 +37,12 @@ export const refuse = {
       ? "You've used today's limit. It resets at midnight UTC, or choose a plan in Morse's settings for a higher one."
       : "You've used today's limit. It resets at midnight UTC.", { retryAfter: 3600 }),
 
+  // ideas (the empty box's examples; the app falls back to its own list on any of these)
+  ideasRate: () => r(429, "ideas_rate", "Morse is asking for ideas too often. Try again in a minute.", { retryAfter: 60 }),
+  ideasDaily: () => r(429, "ideas_daily", "That's all the new ideas for today. More tomorrow.", { retryAfter: 3600 }),
+  ideasBusy: () => r(503, "ideas_busy", "Morse can't write new ideas right now. Try again later.", { retryAfter: 600 }),
+  noIdeas: () => r(502, "no_ideas", "Morse's models didn't write any ideas. Try again."),
+
   // everyone
   busy: () => r(503, "busy", "Morse's models are busy right now. Try again later.", { retryAfter: 600 }),
 

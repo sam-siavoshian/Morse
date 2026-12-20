@@ -23,7 +23,7 @@ import {
   ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
   ClipboardIcon, AppWindowIcon, SparklesIcon, LocateFixedIcon, MinusIcon, Maximize2Icon,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import { applyMotion } from "../lib/boot";
 import { morse } from "../lib/bridge";
@@ -31,10 +31,13 @@ import { fit, useGrowToFit } from "../lib/grow";
 import { AppIcon, Brand, brandFor } from "../lib/marks";
 import { selfCss, useSelf, useSelfStyle, type SelfCommand } from "../lib/self";
 import { SignInForm, type SignInAct } from "../lib/SignInForm";
-import { ideasFor, nextChangeIn, placeholderAt } from "./ideas";
+import { ideasStart, nextChangeIn, placeholderAt, roundEnd, TIMING } from "./ideas";
 import { chosenModel, initial, lowOnCredits, reduce, resetsIn, sessionStatus, usageOf, type AgentEvent, type Credits, type Mod, type ModelInfo, type ModPart, type Permission, type Screen, type SessionInfo, type State, type Target } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
+
+// True inside the hidden warm-up bar (Warmup, below): it must not ask the shell for anything.
+const Warming = createContext(false);
 
 export function Overlay() {
   const [s, dispatch] = useReducer(reduce, initial);
@@ -520,7 +523,9 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   useEffect(() => { prompt.current?.focus(); }, []);
   const usual = s.changing ? "What should change?" : `Add a feature to ${appName(s)}`;
   // While the box is empty, the placeholder types ideas for this app; Tab takes the one shown.
-  const idea = useIdeaPlaceholder(prompt, usual, s.target.name, !s.changing && !s.offline && !text);
+  // They're asked for once the session is there (the shell asks for its app), never while changing a feature.
+  const warming = useContext(Warming);
+  const idea = useIdeaPlaceholder(prompt, usual, s.target.name, !warming && !s.changing && !s.offline && !s.pending, !s.changing && !s.offline && !text);
   useGrowToFit(prompt, text, usual);
   const send = () => {
     const t = text.trim();
@@ -580,33 +585,73 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 }
 
 
+// New ideas after a round has gone by, at most this many times while the box stays open.
+const MORE_ROUNDS = 3;
+
 /**
  * The placeholder while the composer is empty: the usual words, then ideas
- * for this app typed and deleted one after another (ideas.ts). It runs only
- * while `on`; with reduced motion the ideas swap whole instead of typing.
+ * for this app typed and deleted one after another (ideas.ts). The ideas come
+ * from the shell once `ready` (morse:ideas: Morse's server writes them, a list
+ * stands in when it can't); after a round, new ones are asked for. Typing runs
+ * only while `on`; with reduced motion the ideas swap whole instead.
  * The words go straight onto the box, each at the moment they change, so
  * typing an idea redraws the box's placeholder and nothing else: no render of
  * the composer, and no timer while an idea is held. React's own placeholder
  * (the usual words) is put back when it stops. Returns the idea on screen, for Tab.
  */
-function useIdeaPlaceholder(ref: React.RefObject<HTMLTextAreaElement | null>, usual: string, app: string | undefined, on: boolean) {
-  const ideas = useMemo(() => ideasFor(app), [app]);
+function useIdeaPlaceholder(ref: React.RefObject<HTMLTextAreaElement | null>, usual: string, app: string | undefined, ready: boolean, on: boolean) {
+  const [ideas, setIdeas] = useState<string[]>([]);
   const reduced = useMemo(() => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches, []);
   const start = useRef(Date.now());
   const idea = useRef<string | null>(null);
   // The usual words as React last drew them: what the box shows again when the ideas stop.
   const drawn = useRef(usual);
   useLayoutEffect(() => { drawn.current = usual; }, [usual]);
+
+  // One ask at a time counts: a newer one, or the bar moving to another app, drops an older answer.
+  const asking = useRef(0);
+  const more = useRef(0);
+  const renewed = useRef<string[] | null>(null);
+  const ask = useCallback((then: (list: string[]) => void) => {
+    const n = ++asking.current;
+    morse.invoke("morse:ideas").then((r) => {
+      if (n !== asking.current) return;
+      const list = Array.isArray(r?.ideas) ? r.ideas.filter((x: unknown): x is string => typeof x === "string" && x.length > 0) : [];
+      if (list.length) then(list);
+    }, () => { /* no ideas: the usual words stay */ });
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    more.current = 0;
+    ask((list) => {
+      // Late (the usual words already had their time): delete them now, rather than part way through.
+      const late = Date.now() - start.current - TIMING.first;
+      if (late > 0) start.current += late;
+      setIdeas(list);
+    });
+    return () => { asking.current++; };
+  }, [ready, app, ask]);
+
   useEffect(() => {
     const el = ref.current;
     if (!on || !el) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const end = roundEnd(usual, ideas, { reduced });
     const step = () => {
       const ms = Date.now() - start.current;
+      // Every idea has had its turn: ask for new ones, and start them as they come.
+      if (ms >= end && renewed.current !== ideas && more.current < MORE_ROUNDS) {
+        renewed.current = ideas;
+        more.current++;
+        ask((list) => { start.current = Date.now() - ideasStart(usual, { reduced }); setIdeas(list); });
+      }
       const shown = placeholderAt(usual, ideas, ms, { reduced });
       idea.current = shown.idea;
       if (el.placeholder !== shown.text) { el.placeholder = shown.text; fit(el); }
-      timer = setTimeout(step, nextChangeIn(usual, ideas, ms, { reduced }));
+      // No ideas yet: nothing moves, so no timer (setTimeout would take Infinity as 0 and spin).
+      const wait = nextChangeIn(usual, ideas, ms, { reduced });
+      if (Number.isFinite(wait)) timer = setTimeout(step, wait);
     };
     step();
     return () => {
@@ -615,7 +660,7 @@ function useIdeaPlaceholder(ref: React.RefObject<HTMLTextAreaElement | null>, us
       if (el.placeholder !== drawn.current) el.placeholder = drawn.current;
       if (el.isConnected) fit(el);
     };
-  }, [ref, on, usual, ideas, reduced]);
+  }, [ref, on, usual, ideas, reduced, ask]);
   return idea;
 }
 
@@ -1245,10 +1290,12 @@ const noRun = (_text: string) => {};
 export function Warmup({ onDrawn }: { onDrawn: () => void }) {
   useEffect(() => { onDrawn(); }, [onDrawn]);
   return (
-    <Card variant="solid" radius="panel" padding="none" className="motion-enter w-full">
-      <Header screen={WARM_STATE.screen} target={WARM_STATE.target} hasMods={WARM_STATE.mods !== null} canMinimize dispatch={noop} />
-      <Body s={WARM_STATE} dispatch={noop} commands={NO_COMMANDS} run={noRun} />
-      <Working s={{ ...WARM_STATE, screen: "working" }} dispatch={noop} />
-    </Card>
+    <Warming.Provider value>
+      <Card variant="solid" radius="panel" padding="none" className="motion-enter w-full">
+        <Header screen={WARM_STATE.screen} target={WARM_STATE.target} hasMods={WARM_STATE.mods !== null} canMinimize dispatch={noop} />
+        <Body s={WARM_STATE} dispatch={noop} commands={NO_COMMANDS} run={noRun} />
+        <Working s={{ ...WARM_STATE, screen: "working" }} dispatch={noop} />
+      </Card>
+    </Warming.Provider>
   );
 }

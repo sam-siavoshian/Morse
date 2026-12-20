@@ -538,6 +538,13 @@ function wireIpc() {
       }))),
     };
   });
+  // Ideas for the empty box: always for the session the bar is showing, never an app the page names.
+  onOverlayHandle("morse:ideas", async () => {
+    const id = sid();
+    const got = id ? await quiet("ideas.get", { sessionId: id }) : null;
+    const ideas = (Array.isArray(got?.ideas) ? got.ideas : []).filter((i) => str(i, 200)).slice(0, 20);
+    return { ideas, source: got?.source === "model" ? "model" : "list" };
+  });
   // Work on another app, or another session: the one shown goes on, out of sight.
   onOverlay("morse:switch", ({ pid, sessionId }) => {
     if (str(sessionId, 200)) return openOverlay({ sessionId });

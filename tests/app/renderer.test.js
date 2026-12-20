@@ -125,24 +125,8 @@ test("billing in the models: out of credits is kept as a code, a signed-out bala
   assert.equal(keepWatching(null, 2000, a), false);
 });
 
-test("the placeholder's ideas: the app's own first, typed, held, deleted, round and round", async () => {
-  const { ideasFor, placeholderAt, TIMING } = await import(pathToFileURL(path.join(SRC, "overlay", "ideas.ts")).href);
-  const fixed = () => 0.5;
-  const ghostty = ideasFor("Ghostty", fixed);
-  assert.ok(ghostty.some((i) => /command fails/.test(i)), "a terminal gets terminal ideas");
-  assert.ok(ghostty.indexOf("Give this app an undo history it never had") > ghostty.findIndex((i) => /command/.test(i)), "its own ideas come before the ones for any app");
-  assert.ok(ideasFor("Spotify", fixed).some((i) => /lyrics/.test(i)));
-  assert.ok(ideasFor("Brave Browser", fixed).some((i) => /Fork a tab/.test(i)), "a browser gets browser ideas");
-  const unknown = ideasFor("Some App", fixed);
-  assert.ok(unknown.length >= 5 && unknown.every((i) => !/command fails|lyrics|tests/.test(i)), "an app Morse doesn't know gets ideas for any app");
-  assert.equal(new Set(ideasFor("Microsoft Teams", fixed)).size, ideasFor("Microsoft Teams", fixed).length, "no idea twice");
-  assert.notDeepEqual(ideasFor("Ghostty", () => 0.1), ideasFor("Ghostty", () => 0.9), "a different order each time");
-  // Every idea keeps to the voice and to Morse's limits.
-  for (const idea of [...ghostty, ...ideasFor("Slack Chrome Notes Excalidraw Code Mail Zoom Finder Calculator Spotify", Math.random)]) {
-    assert.doesNotMatch(idea, /!|\binject|\bhook\b|magic|unlock|supercharge|seamless|powerful|\bsmart\b|bypass|crack|paywall|premium for free|anti-?cheat|drm/i, idea);
-    assert.ok(idea.length <= 80, `fits the box: ${idea}`);
-  }
-
+test("the placeholder's ideas: typed, held, deleted, round and round; a round's end is when new ones are asked for", async () => {
+  const { placeholderAt, roundEnd, ideasStart, TIMING } = await import(pathToFileURL(path.join(SRC, "overlay", "ideas.ts")).href);
   const first = "Add a feature to Ghostty", ideas = ["Ab", "Cde"];
   assert.deepEqual(placeholderAt(first, ideas, 0), { text: first, idea: null }, "the usual words first");
   assert.equal(placeholderAt(first, ideas, TIMING.first + TIMING.erase * 3).text, first.slice(0, first.length - 3), "then deleted");
@@ -159,6 +143,15 @@ test("the placeholder's ideas: the app's own first, typed, held, deleted, round 
   assert.deepEqual(placeholderAt(first, [], 99_999), { text: first, idea: null });
   assert.deepEqual(placeholderAt(first, ideas, 10, { reduced: true }), { text: first, idea: null });
   assert.deepEqual(placeholderAt(first, ideas, TIMING.first + TIMING.swap + 1, { reduced: true }), { text: "Cde", idea: "Cde" }, "reduced motion: whole ideas, no typing");
+
+  // The round: from the first idea's pause to the last idea deleted.
+  assert.equal(ideasStart(first), start);
+  assert.equal(roundEnd(first, ideas), start + round);
+  assert.equal(placeholderAt(first, ideas, roundEnd(first, ideas) - 1).idea, "Cde", "the last idea is still going a moment before");
+  assert.deepEqual(placeholderAt(first, ideas, roundEnd(first, ideas)), { text: "", idea: null }, "and gone when the round ends");
+  assert.equal(roundEnd(first, []), Infinity, "no ideas: no round to end");
+  assert.equal(ideasStart(first, { reduced: true }), TIMING.first);
+  assert.equal(roundEnd(first, ideas, { reduced: true }), TIMING.first + 2 * TIMING.swap);
 });
 
 test("the placeholder wakes only when its words change, and never misses a change", async () => {
@@ -413,6 +406,14 @@ async function withPage(t, page, fn) {
 const JARGON = /\bbackend\b|\bdeploy|\bagent\b|\bruntime\b|\bmods?\b|\bpreview\b|capabilit|instrument/i;
 
 const open = (o, extra = {}) => o.emit("morse:open", { target: { name: "Spotify" }, capabilities: {}, settings: { effectiveHotkey: "Ctrl+Shift+Space" }, sessionId: "s1", ...extra });
+
+// What the shell answers to morse:ideas: each call takes the next list (the last one again once they run out).
+const TERMINAL_IDEAS = ["Explain any failed command in plain words and suggest the fix", "Show which files a command changed when it finishes", "Copy the last command's output with one shortcut"];
+const answerIdeas = (o, ...lists) => o.p.evaluate((lists) => {
+  let n = 0;
+  window.__answers = { ...window.__answers, "morse:ideas": () => ({ source: "model", ideas: lists[Math.min(n++, lists.length - 1)] }) };
+}, lists);
+const ideaAsks = async (o) => (await o.sent()).filter(([c]) => c === "morse:ideas");
 
 test("overlay: the bar, typed with the keyboard, sends the request", async (t) => {
   await withPage(t, "overlay", async (o) => {
@@ -879,6 +880,7 @@ test("overlay: when the open apps can't be listed, it says what to do instead", 
 
 test("overlay: an open bar nobody touches writes nothing to the page but its placeholder's next letter", async (t) => {
   await withPage(t, "overlay", async (o) => {
+    await answerIdeas(o, TERMINAL_IDEAS);
     await open(o, { target: { name: "Ghostty" } });
     await o.p.getByRole("textbox").waitFor();
     await o.p.waitForTimeout(300);
@@ -1506,10 +1508,14 @@ test("overlay: out of usage offers Get more usage (the Account page); signed out
 
 test("overlay: the empty box types ideas for the app; Tab takes the one shown; typing stops it", async (t) => {
   await withPage(t, "overlay", async (o) => {
+    await answerIdeas(o, TERMINAL_IDEAS);
     await open(o, { target: { name: "Ghostty" } });
     const box = o.p.getByRole("textbox");
     await box.waitFor();
     assert.equal(await box.getAttribute("placeholder"), "Add a feature to Ghostty", "the usual words first");
+    const asks = await ideaAsks(o);
+    assert.equal(asks.length, 1, "it asks the shell for ideas once");
+    assert.equal(asks[0][1], null, "naming no app: the shell asks for the one the bar is over");
     const seen = new Set();
     for (let i = 0; i < 60 && seen.size < 6; i++) { seen.add(await box.getAttribute("placeholder")); await o.p.waitForTimeout(150); }
     assert.ok(seen.size >= 6, `it types: ${[...seen].join(" | ")}`);
@@ -1522,6 +1528,7 @@ test("overlay: the empty box types ideas for the app; Tab takes the one shown; t
       if (a === b && b.length > 20 && !/^Add a feature/.test(b)) { shown = b; break; }
     }
     assert.ok(shown, "an idea shows whole");
+    assert.ok(TERMINAL_IDEAS.includes(shown), `the shell's idea: ${shown}`);
     await box.press("Tab");
     assert.equal(await box.inputValue(), shown, "Tab puts the idea shown in the box");
     assert.ok(await box.evaluate((el) => el === document.activeElement), "the box keeps the focus");
@@ -1532,6 +1539,55 @@ test("overlay: the empty box types ideas for the app; Tab takes the one shown; t
     await box.fill("");
     await box.press("Shift+Tab");
     assert.equal(await box.inputValue(), "", "Shift+Tab doesn't fill");
+  });
+});
+
+test("overlay: no ideas from the shell: the usual words stay, and nothing runs while they do", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await answerIdeas(o, []);
+    await open(o, { target: { name: "Ghostty" } });
+    const box = o.p.getByRole("textbox");
+    await box.waitFor();
+    const writes = await o.p.evaluate(async () => {
+      let n = 0;
+      const el = document.querySelector("textarea");
+      const mo = new MutationObserver((rs) => { n += rs.length; });
+      mo.observe(el, { attributes: true, attributeFilter: ["placeholder"] });
+      // A timer that spun (setTimeout(fn, Infinity) runs at once) would starve this one.
+      const t0 = performance.now();
+      await new Promise((r) => setTimeout(r, 2500));
+      mo.disconnect();
+      return { n, late: performance.now() - t0 - 2500 };
+    });
+    assert.equal(writes.n, 0, "the placeholder never changes");
+    assert.ok(writes.late < 200, `the page stays idle (a timer ran ${Math.round(writes.late)} ms late)`);
+    assert.equal(await box.getAttribute("placeholder"), "Add a feature to Ghostty");
+    assert.equal((await ideaAsks(o)).length, 1, "asked once, not again and again");
+  });
+});
+
+test("overlay: a bar drawn before its session asks for ideas only once the session is there", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await answerIdeas(o, TERMINAL_IDEAS);
+    await o.emit("morse:open", { target: { name: "Ghostty" }, capabilities: {}, settings: {}, sessionId: null, pending: true });
+    await o.p.getByRole("textbox").waitFor();
+    await o.p.waitForTimeout(300);
+    assert.equal((await ideaAsks(o)).length, 0, "no session yet: no ideas to ask for");
+    await o.emit("morse:session", { target: { name: "Ghostty" }, capabilities: {}, settings: {}, sessionId: "s1" });
+    await o.p.waitForFunction(() => window.__sent.some(([c]) => c === "morse:ideas"));
+    assert.equal((await ideaAsks(o)).length, 1);
+  });
+});
+
+test("overlay: once every idea has had its turn, the bar asks for new ones and types those", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await answerIdeas(o, ["Show the first idea"], ["Show the second idea"]);
+    await open(o, { target: { name: "Ghostty" } });
+    const box = o.p.getByRole("textbox");
+    await box.waitFor();
+    // One short idea: its round is over in about 5 s.
+    await o.p.waitForFunction(() => document.querySelector("textarea")?.placeholder === "Show the second idea", null, { timeout: 12_000, polling: 50 });
+    assert.equal((await ideaAsks(o)).length, 2, "one more ask, at the round's end");
   });
 });
 

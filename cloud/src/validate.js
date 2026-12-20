@@ -2,6 +2,8 @@
 //
 //   readBody(event, limits)   -> the parsed JSON body (base64 and gzip undone, sizes checked)
 //   checkStep(body, limits)   -> { runId, step, model, context, input, images, kind, role }
+//   checkIdeas(body)          -> the app's facts for a batch of ideas, cleaned (src/agent/ideas.js),
+//                                and quick: someone is waiting for this batch
 //
 // A step is { runId, step, model, context, input, kind?, role? }:
 //   runId    the app's id for one request (8-64 of A-Z a-z 0-9 _ -)
@@ -21,6 +23,7 @@ import zlib from "node:zlib";
 import { refuse } from "./errors.js";
 import { modelById } from "../../src/agent/models.js";
 import { ROLES } from "../../src/agent/instructions.js";
+import { ideaFacts, FACT_LIMITS } from "../../src/agent/ideas.js";
 
 const RUN_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -112,4 +115,26 @@ export function checkStep(body, limits) {
   return { runId, step, model, context, input, images, kind, role };
 }
 
-export default { readBody, checkStep, allowedModel };
+// A batch of ideas: { app: { name, kind? }, reach?: { web, audio }, built?: [title], seen?: [idea], quick? }.
+// Wrong shapes are refused; strings are then cleaned and cut (ideaFacts).
+export function checkIdeas(body) {
+  const L = FACT_LIMITS;
+  const obj = (v) => v && typeof v === "object" && !Array.isArray(v);
+  if (!obj(body)) throw refuse.badRequest("the app's facts weren't an object.");
+  for (const k of Object.keys(body)) {
+    if (!["app", "reach", "built", "seen", "quick"].includes(k)) throw refuse.badRequest(`it has a field Morse doesn't take (${String(k).slice(0, 40)}).`);
+  }
+  if (!obj(body.app) || typeof body.app.name !== "string" || !body.app.name.trim()) throw refuse.badRequest("the app has no name.");
+  if (body.app.kind != null && typeof body.app.kind !== "string") throw refuse.badRequest("the app's kind isn't text.");
+  if (body.reach != null && !obj(body.reach)) throw refuse.badRequest("what Morse can reach wasn't an object.");
+  if (body.quick != null && typeof body.quick !== "boolean") throw refuse.badRequest("quick must be true or false.");
+  const strings = (v, n, what) => {
+    if (v == null) return;
+    if (!Array.isArray(v) || v.length > n || v.some((x) => typeof x !== "string")) throw refuse.badRequest(`${what} must be a list of at most ${n} texts.`);
+  };
+  strings(body.built, L.built, "the features already built");
+  strings(body.seen, L.seen, "the ideas already shown");
+  return { ...ideaFacts(body), quick: body.quick === true };
+}
+
+export default { readBody, checkStep, checkIdeas, allowedModel };

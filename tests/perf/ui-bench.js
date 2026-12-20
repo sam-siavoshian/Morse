@@ -63,7 +63,12 @@ function bridge() {
     platform: "linux",
     on(c, f) { (ls[c] ||= []).push(f); return () => { ls[c] = ls[c].filter((x) => x !== f); }; },
     send(c, p) { window.__sent.push([c, p ?? null, performance.now()]); },
-    invoke(c, p) { window.__sent.push([c, p ?? null, performance.now()]); return Promise.resolve({ apps: [] }); },
+    invoke(c, p) {
+      window.__sent.push([c, p ?? null, performance.now()]);
+      // The empty box's ideas, as the shell hands them over (morse:ideas), so the bench sees it type.
+      if (c === "morse:ideas") return Promise.resolve({ source: "list", ideas: ["Explain any failed command in plain words and suggest the fix", "Show which files a command changed when it finishes", "Copy the last command's output with one shortcut"] });
+      return Promise.resolve({ apps: [] });
+    },
   };
   window.__emit = (c, p) => (ls[c] || []).forEach((f) => f(p));
 }

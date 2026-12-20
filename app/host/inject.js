@@ -78,6 +78,8 @@
 // morse:switch { pid } | { sessionId }: show the overlay for that app, or that session, instead.
 // morse:minimize { on }: shrink the overlay to its small bar, or bring it back (the shell answers morse:mini).
 // window.morse.invoke("morse:end", { sessionId }) → { ok }: end that session (stops it, takes back a change not kept).
+// window.morse.invoke("morse:ideas") → { ideas:[text], source:"model"|"list" }: ideas for the empty box, for the app
+//   the bar is open over (Morse's server writes them; the list in src/shared/ideas.json when it can't).
 // window.morse.invoke("self:bridge", { panel, req }) → what the Backend answered: a page added to
 //   the Morse window calls its own change's Backend features (Morse window only).
 // window.morse.platform: "darwin", "win32" or "linux".
@@ -103,9 +105,9 @@
     "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size", "morse:drag",
     "tray:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set", "parts:focus", "parts:bridge", "account:action",
     "update:restart", "update:check", "keys:list", "keys:set", "keys:remove", "morse:apps", "morse:switch",
-    "morse:accessibility", "perms:allow", "morse:pick", "morse:show", "self:bridge", "morse:minimize", "morse:end",
+    "morse:accessibility", "perms:allow", "morse:pick", "morse:show", "self:bridge", "morse:minimize", "morse:end", "morse:ideas",
   ]);
-  const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "parts:bridge", "morse:apps", "self:bridge", "morse:end"]);
+  const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "parts:bridge", "morse:apps", "self:bridge", "morse:end", "morse:ideas"]);
   const MAX = 1 << 20; // a message, serialized (the host and the shell refuse bigger ones too)
 
   // The host writes the platform in place of this token; without it, the web view's user agent says.

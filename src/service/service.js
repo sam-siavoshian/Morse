@@ -19,6 +19,7 @@ import { createCredits } from "../billing/credits.js";
 import { createAccount, accountCredits, accountMethods } from "../account/index.js";
 import { modelList, DEFAULT_MODEL, MARGIN, CREDIT_USD } from "../agent/models.js";
 import { createSessionManager } from "./sessions.js";
+import { createIdeas } from "./ideas.js";
 import { createWatcher } from "./watcher.js";
 import { createAttachments } from "./attach.js";
 import { doctor as runDoctor } from "./doctor.js";
@@ -62,6 +63,7 @@ export async function createService({
   sessionIdleMs,
   startedAt = Date.now(),
   telemetry = noopTelemetry(),   // src/telemetry; startDaemon passes the real one
+  ideas = null,                  // src/service/ideas.js; made here from the account when not given
   // What `shutdown` does once it has answered: the daemon (index.js) stops and
   // exits; in-process (tests, the shell's MORSE_FAKE) it just stops.
   onShutdown = null,
@@ -95,6 +97,10 @@ export async function createService({
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),
     notify: broadcast,
   });
+
+  // The ideas the bar's empty box types, written by Morse's server for the app in front.
+  const ideaSource = ideas || createIdeas({ account, log });
+  const builtIn = async (target) => (await comp.mods.forTarget(target).catch(() => [])).map((m) => m?.title).filter((t) => typeof t === "string" && t);
 
   const modsChanged = (type, modId) => { watcher.invalidate(); watcher.kick(); broadcast("mods.changed", { type, modId }); };
   const session = (p) => sessions.get(str(p, "sessionId"));
@@ -130,7 +136,12 @@ export async function createService({
     // The apps the overlay offers to switch to (each with a window on screen), Morse first.
     "targets.windowed": async () => self.list(await (comp.targets.windowed ? comp.targets.windowed() : comp.targets.list())),
 
-    "session.open": (p) => sessions.open({ pid: p.pid, reuse: p.reuse === true }),
+    async "session.open"(p) {
+      const opened = await sessions.open({ pid: p.pid, reuse: p.reuse === true });
+      // The bar is opening (only the bar reuses sessions): its first ideas start now.
+      if (p.reuse === true) ideaSource.warm(opened.target, { built: (opened.mods || []).map((m) => m?.title).filter(Boolean) });
+      return opened;
+    },
     "session.resume": (p) => sessions.resume(str(p, "sessionId")),
     "session.request": (p) => session(p).request(p),
     "session.cancel": (p) => session(p).cancel(),
@@ -140,6 +151,11 @@ export async function createService({
     "session.show": (p) => session(p).show({ ...(p?.modId != null && { modId: p.modId }) }),
     "session.close": (p) => sessions.close(str(p, "sessionId")),
     "session.list": () => sessions.list(),
+    // Ideas for the empty box over this session's app: { ideas: [text], source: "model" | "list" }.
+    async "ideas.get"(p) {
+      const s = session(p);
+      return ideaSource.get(s.target, { built: await builtIn(s.target) });
+    },
 
     "mods.list": () => comp.mods.list(),
     async "mods.save"(p) {
