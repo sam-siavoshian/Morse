@@ -104,12 +104,98 @@ test("pages are told apart by the window the host says they're in: the parts win
   assert.equal(host.windows.get(overlay).visible, true);
 });
 
+// What the service has open, asked on a connection of the test's own.
+async function sessionsOpen() {
+  const { createClient } = await import("../../src/service/client.js");
+  const c = createClient();
+  try { return await c.call("session.list"); } finally { c.close(); }
+}
+const lastOpen = () => sentTo(overlay, "morse:open").at(-1);
+
+test("Close puts the overlay away and Morse keeps the session; the shortcut over the same app brings it back as it was", async () => {
+  const shown = lastOpen();
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  const [open] = await sessionsOpen();
+  assert.equal(open?.id, shown.sessionId, "the session is still open");
+  assert.equal(open.hasPreview, true, "and the change waiting to be kept is still on the app");
+  const opens = sentTo(overlay, "morse:open").length;
+  host.emit("shortcut", { accelerator });
+  const back = await until(() => sentTo(overlay, "morse:open").slice(opens).find((o) => o.sessionId), "morse:open again");
+  assert.equal(back.sessionId, shown.sessionId, "the same session");
+  assert.equal(back.view.request, "add a tea timer");
+  assert.ok(back.view.events.some((e) => e.type === "preview"), "with what the overlay needs to draw the change to keep");
+  assert.equal((await sessionsOpen()).length, 1, "not a second one");
+});
+
+test("Minimize: a small bar in the corner of the screen, and back where it was; the shortcut brings it back too", async () => {
+  const full = { ...host.windows.get(overlay).bounds };
+  host.ipc(overlay, "morse:minimize", { on: true });
+  await until(() => sentTo(overlay, "morse:mini").at(-1)?.on === true, "morse:mini on");
+  // The fake display's work area is 1440×875 at (0, 25): bottom right, 24 in from each edge.
+  await until(() => host.windows.get(overlay).bounds.width === 360, "the small bar's width");
+  assert.deepEqual(host.windows.get(overlay).bounds, { x: 1056, y: 804, width: 360, height: 72 });
+  host.ipc(overlay, "morse:size", { height: 52 });
+  await until(() => host.windows.get(overlay).bounds.height === 52, "the bar's own height, smaller than the overlay ever is");
+  assert.equal(host.windows.get(overlay).bounds.y, 824, "keeping its bottom edge");
+  host.ipc(overlay, "morse:minimize", { on: false });
+  await until(() => sentTo(overlay, "morse:mini").at(-1)?.on === false, "morse:mini off");
+  await until(() => host.windows.get(overlay).bounds.width === full.width, "full size again");
+  assert.deepEqual(host.windows.get(overlay).bounds, full, "where it was");
+
+  // Minimized, then the shortcut in the same app (the person is working there): the whole overlay again.
+  host.ipc(overlay, "morse:minimize", { on: true });
+  await until(() => host.windows.get(overlay).bounds.width === 360, "minimized");
+  host.windows.get(overlay).focused = false; // the person clicked back into the app
+  host.emit("shortcut", { accelerator });
+  await until(() => sentTo(overlay, "morse:mini").at(-1)?.on === false, "brought back by the shortcut");
+  assert.deepEqual(host.windows.get(overlay).bounds, full);
+  assert.equal(host.windows.get(overlay).visible, true);
+});
+
+test("the list of sessions: the overlay's sessions with how each is going; End ends one, and the app gets a fresh one", async () => {
+  const shown = lastOpen();
+  const listed = await host.invoke(overlay, "morse:apps");
+  assert.equal(listed.ok, true);
+  const [x] = listed.value.sessions;
+  assert.equal(x.id, shown.sessionId);
+  assert.equal(x.name, "Spotify");
+  assert.equal(x.current, true, "the one on screen is marked");
+  assert.equal(x.state, "preview");
+  assert.equal(x.request, "add a tea timer");
+  assert.equal((await host.invoke(overlay, "morse:end", { sessionId: 42 })).value.ok, false, "an id is a string");
+  assert.equal((await host.invoke(overlay, "morse:end", { sessionId: "not-open" })).value.ok, false, "and one of the overlay's sessions");
+  // One the command line opened: not the overlay's to end.
+  const { createClient } = await import("../../src/service/client.js");
+  const cli = createClient();
+  const theirs = await cli.call("session.open", {});
+  assert.equal((await host.invoke(overlay, "morse:end", { sessionId: theirs.sessionId })).value.ok, false, "the command line's session is left alone");
+  assert.ok((await sessionsOpen()).some((y) => y.id === theirs.sessionId));
+  await cli.call("session.close", { sessionId: theirs.sessionId });
+  cli.close();
+  const opens = sentTo(overlay, "morse:open").length;
+  assert.equal((await host.invoke(overlay, "morse:end", { sessionId: x.id })).value.ok, true);
+  assert.deepEqual((await sessionsOpen()).filter((y) => y.id === x.id), [], "ended in the service");
+  const fresh = await until(() => sentTo(overlay, "morse:open").slice(opens).find((o) => o.sessionId), "a fresh session over the same app");
+  assert.notEqual(fresh.sessionId, x.id);
+  assert.equal(fresh.view.request, "", "nothing carried over");
+  // A request again, for Keep below.
+  const previews = () => sentTo(overlay, "session.event").filter((e) => e.event?.type === "done").length;
+  const before = previews();
+  host.ipc(overlay, "morse:submit", { text: "add a tea timer" });
+  await until(() => previews() > before, "the new change, done");
+});
+
 test("Keep saves the change and puts the overlay away; the tray lists the new mod", async () => {
   const from = host.calls.length;
+  const keptId = lastOpen().sessionId;
   host.ipc(overlay, "morse:keep", { title: "Tea timer" });
   await host.waitFor("win.hide", (p) => p.id === overlay, { past: false });
   await until(() => host.windows.get(overlay).visible === false, "the overlay hidden");
   assert.ok(sentTo(overlay, "morse:hide").length >= 1);
+  const ended = Date.now() + 3000;
+  while ((await sessionsOpen()).some((y) => y.id === keptId) && Date.now() < ended) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!(await sessionsOpen()).some((y) => y.id === keptId), "keeping ends the session");
   await until(() => host.calls.slice(from).some((c) => c.m === "tray.setMenu" && menuItem(c.p.items, "Your mods")?.submenu?.some((app) => app.submenu?.some((m) => m.label === "Tea timer"))), "the kept mod in the tray menu");
 });
 
@@ -126,6 +212,13 @@ test("macOS Accessibility already on: the tea timer above carried on, with no ca
 // Opens the overlay over the app in front and asks for a tea timer; resolves
 // with the overlay's sent-list index from just before the request.
 async function teaTimer() {
+  // A new session: closing the overlay only puts it away, so end the ones an
+  // earlier test left open (as End in the list of sessions does).
+  if (host.windows.get(overlay).visible) {
+    host.ipc(overlay, "morse:close");
+    await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  }
+  for (const x of await sessionsOpen()) if (x.reusable) assert.equal((await host.invoke(overlay, "morse:end", { sessionId: x.id })).value.ok, true);
   const opens = sentTo(overlay, "morse:open").length;
   host.emit("shortcut", { accelerator });
   await until(() => sentTo(overlay, "morse:open").slice(opens).some((o) => o.sessionId), "a new session");

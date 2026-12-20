@@ -521,9 +521,9 @@ test("the shell waits for the clipboard, whose writeText returns a promise", () 
 test("quitting never waits on the service for ever: each step that asks it has a deadline", () => {
   const main = read("main.js");
   const quit = main.slice(main.indexOf("async function quit()"), main.indexOf("app.whenReady()"));
-  assert.match(quit, /await bounded\(closeSession\(\), \d+\)/, "a service that stopped answering mustn't keep Morse open");
+  assert.match(quit, /await bounded\(endAll\(\), \d+\)/, "a service that stopped answering mustn't keep Morse open");
   assert.match(quit, /bounded\(ownService\.stop\(\), \d+\)/);
-  assert.doesNotMatch(quit, /await closeSession\(\);/);
+  assert.doesNotMatch(quit, /await endAll\(\);/);
   // The step's own error is swallowed, the deadline wins after ms, and its timer is cleared once either is done.
   assert.match(main, /const bounded = \(p, ms\) => \{[\s\S]{0,200}?setTimeout\(r, ms\)[\s\S]{0,120}?Promise\.race\(\[Promise\.resolve\(p\)\.catch\(\(\) => \{\}\), deadline\]\)\.finally\(\(\) => clearTimeout\(timer\)\)/);
 });
