@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 import { startTestService, collect } from "./helper.js";
 import { fakeTarget } from "./fakes.js";
 
+// The tests of a question waiting for the person turn autopilot off.
+const ASK = { autonomy: "ask" };
+
 async function overlaySession(t, opts) {
   const ctx = await startTestService(opts);
   t.after(ctx.stop);
@@ -54,7 +57,7 @@ test("the overlay's open picks up the session already open on that app; another 
 });
 
 test("drawn again mid-run: the request, the steps, the line, and the question still waiting, answerable by its id", async (t) => {
-  const s = await overlaySession(t);
+  const s = await overlaySession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "ask, then hide the sidebar" });
   const q = await s.c.waitFor("question");
 
@@ -88,7 +91,7 @@ test("drawn again mid-run: the request, the steps, the line, and the question st
 });
 
 test("drawn again after stop, undo and keep: stopped, undone, and nothing after a keep", async (t) => {
-  const s = await overlaySession(t);
+  const s = await overlaySession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "ask, then hide the sidebar" });
   await s.c.waitFor("question");
   await s.client.call("session.cancel", { sessionId: s.sessionId });
@@ -173,7 +176,7 @@ test("closing a session tells every subscriber, whoever closed it: the person, o
 });
 
 test("session.list: what the overlay's list shows, the last request in one line", async (t) => {
-  const s = await overlaySession(t);
+  const s = await overlaySession(t, ASK);
   await s.client.call("session.request", { sessionId: s.sessionId, text: "ask, then\n\nhide the sidebar" });
   await s.c.waitFor("question");
   const [x] = await s.client.call("session.list");
