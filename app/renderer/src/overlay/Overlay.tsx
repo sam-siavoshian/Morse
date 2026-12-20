@@ -17,7 +17,7 @@ import {
   ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, CircleDashedIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ServerIcon, SettingsIcon,
   ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
-  ClipboardIcon, AppWindowIcon, SparklesIcon,
+  ClipboardIcon, AppWindowIcon, SparklesIcon, LocateFixedIcon,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
@@ -876,6 +876,7 @@ function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   return <Settle>{[
     <SectionHeader key="h" level="step" inset={false} title={p.title} description={p.summary || `Try it in ${app}.`} />,
     p.parts.length ? <StepTrail key="parts" steps={p.parts.map((part, i) => partStep(part, app, s.target.icon, i))} size="compact" aria-label="What Morse added" /> : null,
+    p.where ? <StatusNote key="where" icon={<LocateFixedIcon />}>{p.where}</StatusNote> : null,
     <div key="actions" className="flex flex-wrap items-center gap-2">
       <Button
         ref={keep}
@@ -886,6 +887,7 @@ function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       >
         <CheckIcon /> Keep
       </Button>
+      <Button variant="outline" disabled={!!s.busy} onClick={() => morse.send("morse:show")}><LocateFixedIcon /> Show me</Button>
       <Button variant="outline" disabled={!!s.busy} onClick={() => dispatch({ type: "change" })}><PencilIcon /> Change</Button>
       <Button variant="ghost" loading={s.busy === "undo"} onClick={() => { dispatch({ type: "busy", busy: "undo" }); morse.send("morse:undo"); }}><Undo2Icon /> Undo</Button>
     </div>,
@@ -946,6 +948,7 @@ function Mods({ s, dispatch }: { s: State; dispatch: Dispatch }) {
             key={m.id}
             variant="item"
             title={m.title}
+            {...(m.find?.say ? { description: m.find.say } : {})}
             status={server || data ? (
               <>
                 {server ? <Badge variant="outline" size="sm"><ServerIcon /> Server</Badge> : null}
@@ -954,6 +957,7 @@ function Mods({ s, dispatch }: { s: State; dispatch: Dispatch }) {
             ) : undefined}
             control={
               <>
+                {on ? <IconButton label={`Show me ${m.title}`} size="sm" onClick={() => morse.send("morse:show", { modId: m.id })}><LocateFixedIcon /></IconButton> : null}
                 <Switch size="sm" checked={on} aria-label={`${m.title}: ${on ? "on" : "off"}`} onCheckedChange={() => morse.send("morse:mod", { action: "toggle", id: m.id })} />
                 <Menu>
                   <MenuTrigger render={<IconButton label={`More for ${m.title}`} size="sm"><EllipsisIcon /></IconButton>} />

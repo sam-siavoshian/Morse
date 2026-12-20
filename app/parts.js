@@ -190,6 +190,22 @@ export function createPartsLayer({
       redraw(key);
       if (prev && keyOf(prev) !== key) redraw(keyOf(prev));
     },
+    // "Show me": these parts pulse in the windows that draw them (ids no
+    // window draws are skipped).
+    pulse(ids) {
+      const want = new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === "string"));
+      const byKey = new Map();
+      for (const id of want) {
+        const p = shown.get(id);
+        if (!p) continue;
+        const k = keyOf(p);
+        byKey.set(k, [...(byKey.get(k) || []), id]);
+      }
+      for (const [k, list] of byKey) {
+        const w = windows.get(k);
+        if (w && !w.win.isDestroyed()) w.win.webContents.send("parts:pulse", { ids: list });
+      }
+    },
     // Everything the service has on screen, e.g. after (re)connecting.
     reset(payloads = []) {
       const keys = new Set([...shown.values()].map(keyOf));

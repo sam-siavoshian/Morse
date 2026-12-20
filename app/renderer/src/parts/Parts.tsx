@@ -7,7 +7,7 @@
 // says when the press starts and ends; the shell moves it from the OS pointer.
 // Everything is drawn from the kit; this file only composes it.
 
-import { Button, CardTitle, FloatingBar, GlassPanel, IconButton, StatusLabel, Switch } from "@sam/design-system";
+import { Button, CardTitle, FloatingBar, GlassPanel, IconButton, Pulse, StatusLabel, Switch } from "@sam/design-system";
 import {
   BookmarkIcon, CopyIcon, DownloadIcon, MinusIcon, PauseIcon, PlayIcon, PlusIcon, RefreshCwIcon, RotateCcwIcon, SaveIcon, SearchIcon, SendIcon,
   SparklesIcon, SquareArrowOutUpRightIcon, StarIcon, type LucideIcon,
@@ -36,6 +36,7 @@ const offEarly = morse.on("morse:parts", (p) => { early = validParts(p?.parts); 
 export function Parts() {
   const [parts, setParts] = useState<Part[]>(() => early ?? []);
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
+  const [pulses, setPulses] = useState<Record<string, number>>({});
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
   useEffect(() => {
@@ -43,6 +44,11 @@ export function Parts() {
     if (early) { setParts(early); early = null; }
     const offs = [
       morse.on("morse:parts", (p) => setParts(validParts(p?.parts))),
+      // "Show me": these parts pulse, so the person sees what was added.
+      morse.on("parts:pulse", (p) => {
+        const ids = Array.isArray(p?.ids) ? p.ids.filter((x: unknown): x is string => typeof x === "string") : [];
+        if (ids.length) setPulses((now) => { const n = { ...now }; for (const id of ids) n[id] = (n[id] || 0) + 1; return n; });
+      }),
       morse.on("parts:result", (r) => {
         if (!r || typeof r.id !== "string" || typeof r.key !== "string") return;
         const k = outcomeKey(r.id, r.key);
@@ -83,7 +89,7 @@ export function Parts() {
     <div ref={root}>
       {parts.map((p) => (
         <div key={p.id} className="absolute flex items-end justify-center" style={{ left: p.rect.x, top: p.rect.y, width: p.rect.width, height: p.rect.height }}>
-          <PartView part={p} outcomes={outcomes} onClick={click} />
+          <Pulse when={pulses[p.id]} className="h-full w-full items-end justify-center"><PartView part={p} outcomes={outcomes} onClick={click} /></Pulse>
         </div>
       ))}
     </div>
