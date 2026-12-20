@@ -217,7 +217,7 @@ static WINDOW_CLASS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 fn is_panel(nw: &NSWindow) -> bool {
     let c: *const AnyClass = nw.class();
-    c == KeyPanel::class() as *const AnyClass || c == NoKeyPanel::class() as *const AnyClass
+    std::ptr::eq(c, KeyPanel::class()) || std::ptr::eq(c, NoKeyPanel::class())
 }
 
 fn panel_class(focusable: bool) -> &'static AnyClass {
