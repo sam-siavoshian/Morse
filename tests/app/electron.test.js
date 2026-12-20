@@ -158,6 +158,21 @@ test("app: ready after host.hello; version, packaged, argv, login and update mar
   host.answers["app.pids"] = [11, 12, "x", -1];
   assert.deepEqual(await app.pids(), [process.pid, 11, 12]);
   assert.deepEqual(host.callsOf("app.setLoginItem"), [{ openAtLogin: true, args: ["--login"] }]);
+  // The app in front; besideMorse (and activate) only when asked, and only as true.
+  host.answers["app.frontmost"] = { pid: 4242, name: "Notes", path: "/System/Applications/Notes.app" };
+  assert.deepEqual(await app.frontmost(), { pid: 4242, name: "Notes", path: "/System/Applications/Notes.app" });
+  assert.deepEqual(host.callsOf("app.frontmost").at(-1), {});
+  await app.frontmost({ besideMorse: true, activate: true });
+  assert.deepEqual(host.callsOf("app.frontmost").at(-1), { besideMorse: true, activate: true });
+  await app.frontmost({ besideMorse: true });
+  assert.deepEqual(host.callsOf("app.frontmost").at(-1), { besideMorse: true });
+  await app.frontmost({ activate: true });
+  assert.deepEqual(host.callsOf("app.frontmost").at(-1), {}, "activate only with besideMorse");
+  await app.frontmost({ besideMorse: "yes", activate: 1 });
+  assert.deepEqual(host.callsOf("app.frontmost").at(-1), {});
+  host.answers["app.frontmost"] = { pid: -3, name: "x" };
+  assert.equal(await app.frontmost({ besideMorse: true }), null, "no app the host could name");
+  delete host.answers["app.frontmost"];
 });
 
 test("a window: made from its options and the setters before loadURL, on Morse's pages only", async () => {

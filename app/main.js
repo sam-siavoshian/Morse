@@ -92,8 +92,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Opening Morse again (the Dock, Applications, the Start menu, the AppImage)
 // while it runs: the Morse window comes forward, like any app's.
 // The host keeps one Morse running and tells this one.
-app.on("second-instance", () => showMorse());
-app.on("activate", () => showMorse()); // macOS: the Dock icon, or opening Morse.app again
+app.on("second-instance", () => showMorse().catch((e) => log("open", e?.message || e)));
+app.on("activate", () => showMorse().catch((e) => log("open", e?.message || e))); // macOS: the Dock icon, or opening Morse.app again: the overlay
 // Nothing but Morse's own pages, ever: a window loads only those (host/electron.js
 // pageFor), and the host refuses navigation, new windows and permission prompts.
 
@@ -289,13 +289,21 @@ async function sendMods() {
 }
 
 // Morse itself was opened (the Dock, Applications, the Start menu; not the
-// shortcut over an app): the Morse window, as any app opens its own. Its
-// "Pick an app" button (morse:pick) and the shortcut bring up the overlay.
-function showMorse() {
+// shortcut over an app). On macOS, the overlay over the app the person was in
+// (the host names it, and makes it the active app again: the Dock click made
+// Morse the active one), or the list of apps to pick from when there was none.
+// Elsewhere, and until the Morse window's welcome is done, the Morse window.
+async function showMorse() {
   // Before startup is done, the start itself decides (quietLaunch); macOS sends
   // "activate" on a first launch too, a login one included.
   if (quitting || !started) return;
-  openSettings();
+  if (!MAC || !(await quiet("settings.get"))?.loginSet) return openSettings();
+  const behind = await app.frontmost({ besideMorse: true, activate: true });
+  if (!behind || (await ownPids()).has(behind.pid)) return openPicker();
+  // Once macOS has made it the active app (a moment), so the overlay takes the
+  // keys after it, not before.
+  for (let i = 0; i < 20 && (await app.frontmost())?.pid !== behind.pid; i++) await sleep(15);
+  return openOverlay({ front: behind });
 }
 
 async function openPicker() {
@@ -333,9 +341,9 @@ const remember = (path, target) => {
 };
 
 // sessionId: show that session (picked from the list of sessions, or a
-// notification); else the one on `pid`, or on the app in front, picked up if
-// it is open already.
-async function openOverlay({ pid = null, sessionId = null } = {}) {
+// notification); else the one on `pid`, or on the app in front (`front`: the
+// one the host named already), picked up if it is open already.
+async function openOverlay({ pid = null, sessionId = null, front: given = null } = {}) {
   const t0 = performance.now();
   const seq = ++opening;
   const win = ensureOverlay();
@@ -348,8 +356,8 @@ async function openOverlay({ pid = null, sessionId = null } = {}) {
   // the bar waits for it, as before.
   // Read before the overlay shows and takes the focus: the Morse window in
   // front means the person wants to change Morse itself.
-  const morseInFront = !pid && !sessionId && morseWindowInFront();
-  const front = pid || sessionId ? null : await app.frontmost();
+  const morseInFront = !pid && !sessionId && !given && morseWindowInFront();
+  const front = given || (pid || sessionId ? null : await app.frontmost());
   if (seq !== opening) return;
   // The shortcut pressed over Morse: with the Morse window in front, change
   // Morse itself (the service opens Morse's own target for its pid). With none
@@ -1030,7 +1038,7 @@ app.whenReady().then(async () => {
   started = true;
   const stayHidden = quietLaunch({ argv: app.argv, openedAtLogin, restartMarkAt, uptimeS: os.uptime() });
   log("start", stayHidden ? "quietly (login or update)" : "opened by the person");
-  if (!stayHidden) showMorse();
+  if (!stayHidden) await showMorse().catch((e) => log("open", e?.message || e));
   else if (note?.reopen) openSettings(undefined, {}, { focus: note.reopen === "front" });
   if (note?.updated && Notification.isSupported()) {
     const n = new Notification({ title: `Morse updated to ${app.getVersion()}`, body: "Morse restarted to finish the update.", silent: true });

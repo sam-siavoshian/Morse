@@ -7,6 +7,18 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.6 (2026-12-20)
+
+- **The Dock icon opens Morse over your app.** Clicking Morse in the Dock now
+  brings up the bar over the app you were just in, ready to type, instead of
+  the Morse window. With no app open, it shows the list of apps to choose
+  from. The Morse window is still in the menu bar icon's menu.
+- **Morse works over full-screen apps again.** Opening Morse over an app in
+  full screen (the shortcut, the Dock, or the menu bar icon's "Open Morse
+  here") used to send you back to the desktop to see it. The bar and what
+  Morse draws over apps now appear right over the full-screen app, and the
+  app stays in front.
+
 ## 2.1.5 (2026-12-19)
 
 - **Updates install themselves.** Once a new Morse has downloaded, Morse

@@ -696,8 +696,11 @@ class App extends EventEmitter {
   // The app in front, as the OS knows it at once: { pid, name, path } or null
   // (Linux, or the host couldn't tell). Not Electron's: the host has it in
   // microseconds, where the service's lookup runs a program each time.
-  async frontmost() {
-    const f = await request("app.frontmost", {}).catch((e) => { log("frontmost", e?.message || e); return null; });
+  // besideMorse (macOS): when Morse itself is in front, the app the person was
+  // in instead; activate makes that app the active one again.
+  async frontmost({ besideMorse = false, activate = false } = {}) {
+    const opts = besideMorse === true ? { besideMorse: true, ...(activate === true && { activate: true }) } : {};
+    const f = await request("app.frontmost", opts).catch((e) => { log("frontmost", e?.message || e); return null; });
     if (!f || !Number.isInteger(f.pid) || f.pid <= 0) return null;
     const text = (v) => (typeof v === "string" && v ? v.slice(0, 4096) : null);
     return { pid: f.pid, name: text(f.name), path: text(f.path) };

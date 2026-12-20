@@ -41,7 +41,7 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 tar = { version = "0.4", default-features = false }
 lzma-rs = "0.3"
 libc = "0.2"
-objc2 = "0.6"
+objc2 = { version = "0.6", features = ["exception"] }
 block2 = "0.6"
 # Their default features are every class in the framework; unused ones cost
 # compile time only.

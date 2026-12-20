@@ -16,7 +16,17 @@ pub fn displays(app: &AppHandle) -> serde_json::Value {
     serde_json::Value::Array(ds.iter().map(|d| super::display_json(d, false)).collect())
 }
 
-pub fn style(_w: &WebviewWindow, _top: Top, _all_workspaces: bool) {}
+pub fn style(_w: &WebviewWindow, _top: Top, _all_workspaces: bool, _focusable: bool) {}
+
+/// Panels are macOS's (macos::make_panel); nothing to do here.
+pub fn panel_focusable(_w: &WebviewWindow, _focusable: bool) {}
+pub fn before_destroy(_w: &WebviewWindow) {}
+
+/// macOS only (macos::app_behind): Morse isn't made the active app by a click
+/// here in a way that hides the app the person was in.
+pub fn app_behind(_app: &AppHandle, _activate: bool) -> Option<super::Front> {
+    None
+}
 
 pub fn show_inactive(w: &WebviewWindow) {
     let w = w.clone();

@@ -418,6 +418,37 @@ test("Morse opened again (the Dock, Start): the Morse window comes up, and its P
   assert.equal(sentTo(overlay, "morse:open").filter((o) => o.pick).length, picks);
 });
 
+test("the Dock icon (activate) once the welcome is done: on macOS the overlay over the app the person was in, or the app list", async () => {
+  host.ipc(overlay, "morse:close");
+  const win = host.callsOf("win.create").filter((p) => p.page === "settings").at(-1).id;
+  assert.equal((await host.invoke(win, "settings:set", { loginSet: true })).ok, true);
+  const asks = [];
+  host.answers["app.frontmost"] = (p) => { asks.push(p); return { pid: 4242, name: "Spotify", path: "/Applications/Spotify.app" }; };
+  const from = sentTo(overlay, "morse:open").length;
+  const focused = host.callsOf("win.focus").filter((p) => p.id === win).length;
+  host.emit("app.activate", {});
+  if (process.platform !== "darwin") {
+    // Elsewhere the Morse window, as before.
+    await until(() => host.callsOf("win.focus").filter((p) => p.id === win).length > focused, "the Morse window");
+  } else {
+    const open = await until(() => sentTo(overlay, "morse:open").slice(from).find((o) => !o.pick && o.target?.name), "the overlay over the app behind Morse");
+    assert.equal(open.target.name, "Spotify");
+    assert.deepEqual(asks[0], { besideMorse: true, activate: true }, "the app the person was in, made active again");
+    assert.equal(host.callsOf("win.focus").filter((p) => p.id === win).length, focused, "not the Morse window");
+    await until(() => sentTo(overlay, "morse:session").some((o) => o.target?.name === "Spotify"), "the session over it");
+    // Nothing behind Morse (no other app has a window): the list of apps.
+    host.ipc(overlay, "morse:close");
+    host.answers["app.frontmost"] = () => null;
+    const picks = sentTo(overlay, "morse:open").filter((o) => o.pick).length;
+    host.emit("app.activate", {});
+    await until(() => sentTo(overlay, "morse:open").filter((o) => o.pick).length === picks + 1, "the app list");
+  }
+  host.ipc(overlay, "morse:close");
+  delete host.answers["app.frontmost"];
+  // Before the welcome is done, the Dock icon opens the Morse window (above).
+  assert.equal((await host.invoke(win, "settings:set", { loginSet: false })).ok, true);
+});
+
 test("the host knows the app in front: the bar is drawn at the shortcut, focused, and the session fills it in", async () => {
   host.ipc(overlay, "morse:close");
   await until(() => host.windows.get(overlay).visible === false, "the overlay put away");

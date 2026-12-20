@@ -196,7 +196,7 @@ pub fn create(h: &'static Host, p: &Map<String, Value>) -> Reply {
     if let Some((x, y)) = at {
         platform::set_win_bounds(&w, Rect::new(x, y, width, height));
     }
-    platform::style(&w, top, all_workspaces);
+    platform::style(&w, top, all_workspaces, focusable);
     if show {
         show_window(&w, focusable);
         set_shown(h, &label, true);
@@ -337,6 +337,7 @@ pub fn act(h: &'static Host, m: &str, p: &Map<String, Value>) -> Reply {
         }
         "win.blur" => platform::blur(&w),
         "win.destroy" => {
+            platform::before_destroy(&w);
             let _ = w.destroy();
         }
         _ => {}
@@ -381,6 +382,7 @@ pub fn set_focusable(h: &Host, p: &Map<String, Value>) -> Reply {
     let (_, w) = window(h, p)?;
     let focusable = p.bool_or("focusable", true);
     w.set_focusable(focusable).map_err(|e| e.to_string())?;
+    platform::panel_focusable(&w, focusable);
     if let Some(x) = lock(&h.wins).get_mut(w.label()) {
         x.focusable = focusable;
     }
