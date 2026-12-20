@@ -2,7 +2,7 @@
 // Copy rules (docs/WRITING.md): plain words, short sentences, sentence case,
 // numbers as digits, no exclamation marks.
 
-import { PRICING, INSTALL, AGENT_PROMPT } from "./config.js";
+import { SITE, PRICING, INSTALL, AGENT_PROMPT } from "./config.js";
 import { DEFAULT_MODEL, modelList } from "../src/agent/models.js";
 import { BAR_IDEAS } from "./ideas.js";
 import { escapeHtml as esc, renderMarkdown } from "./markdown.js";
@@ -13,10 +13,41 @@ const money = n => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 const count = n => n.toLocaleString("en-US");
 const cents = v => (v < 1 ? `$${v.toFixed(2)}` : money(v));
 
+// Who makes Morse and what the site is, for search engines (schema.org). The
+// WebSite name is what Google shows as the site's name in results; the
+// alternate names are what people type to find it.
+const ORG_ID = `${SITE.url}#organization`;
+export const organization = () => ({
+  "@type": "Organization", "@id": ORG_ID, name: SITE.name, url: SITE.url,
+  logo: `${SITE.url}assets/icon-512.png`, email: SITE.contactEmail,
+});
+const website = () => ({
+  "@type": "WebSite", "@id": `${SITE.url}#website`, name: SITE.name,
+  alternateName: SITE.alternateNames, url: SITE.url, publisher: { "@id": ORG_ID },
+});
+
+// Morse as an app: what it runs on and what it costs, prices from
+// src/billing/plans.js. No ratings or reviews: there are none to show yet.
+export function softwareApplication(description) {
+  const offer = (name, price, extra = {}) => ({ "@type": "Offer", name, price: String(price), priceCurrency: PRICING.currency, url: `${SITE.url}pricing`, ...extra });
+  return {
+    "@type": "SoftwareApplication", "@id": `${SITE.url}#app`, name: SITE.name, url: SITE.url, description,
+    applicationCategory: "UtilitiesApplication", operatingSystem: "macOS, Windows, Linux",
+    downloadUrl: `${SITE.url}download`, image: `${SITE.url}assets/og-image.jpg`, publisher: { "@id": ORG_ID },
+    offers: [
+      offer(`Free: ${count(PRICING.startingCredits)} credits to start`, 0),
+      ...PRICING.plans.map(p => offer(`${p.name}: ${count(p.credits)} credits a month`, p.price, {
+        priceSpecification: { "@type": "UnitPriceSpecification", price: String(p.price), priceCurrency: PRICING.currency, billingDuration: "P1M", referenceQuantity: { "@type": "QuantitativeValue", value: 1, unitCode: "MON" } },
+      })),
+    ],
+  };
+}
+export const graph = (...nodes) => [{ "@context": "https://schema.org", "@graph": nodes }];
+
 // The install command, with Copy, a Mac and Linux / Windows switch, and "Or
 // with your agent". site/assets/site.js makes the buttons work; without it
 // both commands show as text. tone: "glass" over the sky, "solid" elsewhere.
-function installBox(tone) {
+export function installBox(tone) {
   return `<div class="install install-${tone}" data-install data-unix="${esc(INSTALL.unix)}" data-windows="${esc(INSTALL.windows)}" data-prompt="${esc(AGENT_PROMPT)}">
       <div class="install-os" role="group" aria-label="Your computer" data-js hidden>
         <button type="button" data-os="unix" aria-pressed="true">${osIcon("apple", 15)}${osIcon("linux", 15)}Mac and Linux</button>
@@ -168,7 +199,7 @@ export function demoFrame(d, version) {
 `;
 }
 
-function demo(d) {
+export function demo(d) {
   return `<figure class="demo" id="demo-${d.id}">
         <figcaption class="demo-copy"><img class="demo-icon" src="/assets/img/apps/${d.icon}-lg.webp" width="112" height="112" alt=""><span class="demo-caption">${esc(d.caption)}</span><span class="visually-hidden"> ${esc(d.says)}</span></figcaption>
         <div class="scene scene-${d.id}">
@@ -176,6 +207,8 @@ function demo(d) {
         </div>
       </figure>`;
 }
+
+const HOME_DESCRIPTION = "Press a shortcut over any app on your Mac, Windows or Linux computer, say what's missing, and Morse builds it into your copy. Free credits to start.";
 
 export function home() {
   const body = `
@@ -205,8 +238,9 @@ export function home() {
     path: "/",
     file: "index.html",
     scripts: ["ideas.js"],
-    title: "Morse: move faster than the team that builds your apps",
-    description: "Press a shortcut over any app on your Mac, Windows or Linux computer, say what's missing, and Morse builds it into your copy.",
+    title: "Morse: modify any app with AI on Mac, Windows and Linux",
+    description: HOME_DESCRIPTION,
+    structured: graph(organization(), website(), softwareApplication(HOME_DESCRIPTION)),
     body,
   };
 }
@@ -288,7 +322,7 @@ export function pricing() {
     path: "/pricing",
     file: "pricing/index.html",
     current: "pricing",
-    title: "Pricing: Morse",
+    title: `Morse pricing: free to start, plans from ${money(cheapest)} a month`,
     description: `Morse plans start at ${money(cheapest)} a month. Credits pay for the AI model that builds your features, and you can add credit packs any time.`,
     body,
   };
@@ -340,7 +374,7 @@ export function download() {
     path: "/download",
     file: "download/index.html",
     current: "download",
-    title: "Get Morse for Mac, Windows and Linux",
+    title: "Download Morse for Mac, Windows and Linux",
     description: "Install Morse with one command on Mac, Windows or Linux. It checks the download, opens Morse, and Morse keeps itself up to date.",
     body,
   };
@@ -384,7 +418,8 @@ ${html}
     path: `/${slug}`,
     file: `${slug}/index.html`,
     current: slug,
-    title: `${heading}: Morse`,
+    // "Morse privacy policy" already names Morse; don't say it twice.
+    title: /\bMorse\b/.test(heading) ? heading : `${heading}: Morse`,
     description,
     body,
   };

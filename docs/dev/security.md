@@ -35,7 +35,8 @@ the money is Morse's.
 | Run up Morse's bill by asking for ideas over and over | Sign-in required (bad sign-ins count against the per-IP limit). Per person: `ideas.perMinute` and `ideas.perDay`. Everyone: `global.ideasDailyUsd`, and `global.dailyUsd` counts ideas too. A body over 16 KB is refused before it's read; the model writes at most 3,000 tokens |
 | A suspended account | Refused, like a step |
 | An idea that draws something on the page | It is only ever a textarea's placeholder or value, never HTML |
-| Ask for another app's ideas from the overlay | `morse:ideas` takes no app: the shell asks for the session the bar is showing, and only the overlay window can ask |
+| Ask for another app's ideas from the overlay | `morse:ideas` takes no app: the shell asks for the session the bar is showing (before it's open, for the app the host read in front: `ideas.peek` with its name and path from the host, never from the page), and only the overlay window can ask |
+| Plant ideas in `~/.morse/ideas.json` (the queues kept between restarts) | It is 0600 in the 0700 folder, so only the person's own account can write it. Each idea read back passes `cleanIdea` again, like one from the server; at most 40 apps, 16 waiting and 60 shown each, are read; a broken file is set aside and the ideas start again |
 | Read people's apps from the logs | The server logs ids and counts only, never the app's name, a title or an idea |
 
 ## The local service socket

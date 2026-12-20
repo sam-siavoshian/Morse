@@ -5,37 +5,52 @@
 //
 // placeholderAt says what the placeholder shows at a moment, so the timing is
 // a pure function the tests can check; roundEnd says when every idea has had
-// its turn, so the composer can ask for new ones.
+// its turn, so the composer can ask for new ones; continueWith swaps in better
+// ones mid-round without a jump.
 
 // The timing, in ms: a letter typed, a letter deleted, how long a whole idea
-// stays, and the pause before the next one starts.
-export const TIMING = { type: 38, erase: 16, hold: 2400, gap: 350, first: 1500, swap: 4000 };
+// stays, the pause after it, and (reduced motion) how long each shows whole.
+// The first idea starts typing at once: no words to read and delete first.
+export const TIMING = { type: 38, erase: 16, hold: 2400, gap: 350, swap: 4000 };
 
 /**
- * What the placeholder shows `ms` after the composer opened.
- * `first` (the usual "Add a feature to …") shows whole, then is deleted; then
- * each idea is typed, held, and deleted in turn, round and round. With reduced
- * motion each idea shows whole for TIMING.swap instead. `idea` is the one on
- * screen (whole), for Tab to use.
+ * What the placeholder shows `ms` after the ideas started. Each idea is typed,
+ * held, deleted, then a pause, round and round; `first` (the usual "Add a
+ * feature to …") shows only while there are no ideas. With reduced motion each
+ * idea shows whole for TIMING.swap instead. `idea` is the one on screen
+ * (whole), for Tab to use.
  */
 export function placeholderAt(first: string, ideas: string[], ms: number, { reduced = false } = {}): { text: string; idea: string | null } {
   const { text, idea } = phaseAt(first, ideas, ms, reduced);
   return { text, idea };
 }
 
-// One idea's turn: a pause, typed, held, deleted.
-const span = (s: string) => TIMING.gap + s.length * TIMING.type + TIMING.hold + s.length * TIMING.erase;
+// One idea's turn: typed, held, deleted, a pause.
+const span = (s: string, reduced: boolean) => (reduced ? TIMING.swap : s.length * TIMING.type + TIMING.hold + s.length * TIMING.erase + TIMING.gap);
+const roundOf = (ideas: string[], reduced: boolean) => ideas.reduce((sum, s) => sum + span(s, reduced), 0);
 
-/** The ms (after the composer opened) when the first idea starts: the usual words shown, then deleted. */
-export function ideasStart(first: string, { reduced = false } = {}): number {
-  return reduced ? TIMING.first : TIMING.first + first.length * TIMING.erase;
+/** The ms (after the ideas started) when the last idea of a round is gone: time for new ones. */
+export function roundEnd(ideas: string[], { reduced = false } = {}): number {
+  return ideas.length ? roundOf(ideas, reduced) : Number.POSITIVE_INFINITY;
 }
 
-/** The ms (after the composer opened) when the last idea of a round is gone: time for new ones. */
-export function roundEnd(first: string, ideas: string[], { reduced = false } = {}): number {
-  if (!ideas.length) return Number.POSITIVE_INFINITY;
-  if (reduced) return TIMING.first + ideas.length * TIMING.swap;
-  return ideasStart(first) + ideas.reduce((sum, s) => sum + span(s), 0);
+/**
+ * Better ideas came while these were showing: keep the one on screen (and
+ * those before it in this round), then the new ones. Returns the list and
+ * where in it `ms` now falls, so the idea on screen goes on without a jump.
+ */
+export function continueWith(ideas: string[], ms: number, fresh: string[], { reduced = false } = {}): { ideas: string[]; at: number } {
+  if (!ideas.length) return { ideas: [...fresh], at: 0 };
+  const at = Math.max(0, ms) % roundOf(ideas, reduced);
+  let t = at, i = 0;
+  for (; i < ideas.length - 1; i++) {
+    const turn = span(ideas[i] ?? "", reduced);
+    if (t < turn) break;
+    t -= turn;
+  }
+  const kept = ideas.slice(0, i + 1);
+  const seen = new Set(kept.map((x) => x.toLowerCase()));
+  return { ideas: [...kept, ...fresh.filter((x) => !seen.has(x.toLowerCase()))], at };
 }
 
 /**
@@ -52,29 +67,21 @@ function phaseAt(first: string, ideas: string[], ms: number, reduced: boolean): 
   // Every `step` ms within a span: the time until the next step.
   const tick = (t: number, step: number) => step - (t % step);
   if (!ideas.length) return { text: first, idea: null, next: Number.POSITIVE_INFINITY };
-  let t = Math.max(0, ms);
+  let t = Math.max(0, ms) % roundOf(ideas, reduced);
   if (reduced) {
-    if (t < TIMING.first) return { text: first, idea: null, next: TIMING.first - t };
-    const idea = ideas[Math.floor((t - TIMING.first) / TIMING.swap) % ideas.length] ?? first;
-    return { text: idea, idea, next: tick(t - TIMING.first, TIMING.swap) };
+    const idea = ideas[Math.floor(t / TIMING.swap)] ?? ideas[0] ?? first;
+    return { text: idea, idea, next: tick(t, TIMING.swap) };
   }
-  if (t < TIMING.first) return { text: first, idea: null, next: TIMING.first - t };
-  t -= TIMING.first;
-  const eraseFirst = first.length * TIMING.erase;
-  if (t < eraseFirst) return { text: first.slice(0, first.length - Math.floor(t / TIMING.erase)), idea: null, next: tick(t, TIMING.erase) };
-  t -= eraseFirst;
-  const round = ideas.reduce((sum, s) => sum + span(s), 0);
-  t %= round;
   for (const idea of ideas) {
     const len = idea.length;
-    if (t < TIMING.gap) return { text: "", idea: null, next: TIMING.gap - t };
-    t -= TIMING.gap;
     if (t < len * TIMING.type) return { text: idea.slice(0, Math.floor(t / TIMING.type) + 1), idea, next: tick(t, TIMING.type) };
     t -= len * TIMING.type;
     if (t < TIMING.hold) return { text: idea, idea, next: TIMING.hold - t };
     t -= TIMING.hold;
     if (t < len * TIMING.erase) return { text: idea.slice(0, len - Math.floor(t / TIMING.erase)), idea, next: tick(t, TIMING.erase) };
     t -= len * TIMING.erase;
+    if (t < TIMING.gap) return { text: "", idea: null, next: TIMING.gap - t };
+    t -= TIMING.gap;
   }
   return { text: "", idea: null, next: 1 };
 }

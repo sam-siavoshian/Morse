@@ -24,6 +24,7 @@ export const paths = {
   imports: path.join(HOME, "imports"),        // server parts of imported changes, until the person turns them on
   settings: path.join(HOME, "settings.json"),
   credits: path.join(HOME, "credits.json"),
+  ideas: path.join(HOME, "ideas.json"),       // the empty box's ideas waiting for each app (0600)
   account: path.join(HOME, "account.json"),     // the Morse account's session (0600)
   installId: path.join(HOME, "install-id"),   // anonymous, random; the only id usage reports carry before sign-in
   logs: path.join(HOME, "logs"),

@@ -39,6 +39,21 @@ version number with the date when you cut a release.
   money owed even when no note says "invoice". It runs on your computer,
   inside the feature's own storage.
 
+- **The first idea shows the moment the bar opens.** The empty box used to
+  show "Add a feature to …" for a second and a half, and the first time you
+  opened an app it waited on Morse's server for 2 to 4 seconds more. Now an
+  idea starts typing in the bar's first frame. Morse keeps the ideas it has
+  waiting for each app, so they're ready after a restart or an update too. The
+  first time you open an app with Morse, it starts with its own list, and
+  Morse's server's ideas follow from the second one on.
+
+- **Ideas on the website.** New pages show how to add the features people
+  search for most: Spotify lyrics translation, live translation in Zoom and
+  Teams, iMessage and Discord translation, scheduled messages in WhatsApp
+  and Discord, a Spotify sleep timer, and cheat menus for games. A page of
+  ideas for every kind of app is linked from the foot of every page. The
+  site's old addresses now lead to trymorse.xyz.
+
 ## 2.1.8 (2026-12-20)
 
 - **The menu bar icon opens Morse.** Clicking Morse in the menu bar now opens

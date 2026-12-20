@@ -303,6 +303,9 @@ with `resumed` and `view`, what the overlay needs to draw it again) ·
 `session.resume {sessionId}` (one the overlay opened, by id) · `session.list` · `session.close` ·
 `ideas.get {sessionId}` (ideas for the overlay's empty box, for that session's app: Morse's
 server writes them, `src/service/ideas.js`; the list in `src/shared/ideas.json` when it can't) ·
+`ideas.peek {name, path}` (the bar's first ideas before its session is open, for the app the
+shell read in front, from what the service keeps in `~/.morse/ideas.json`; never waits on the
+server, so they go with `morse:open` and the bar's first frame types one) ·
 `session.request {sessionId, text, attachments?}` · `session.cancel` ·
 `session.answer` · `mods.list` · `mods.save` · `mods.toggle` · `mods.remove` ·
 `mods.export` · `mods.import` · `backend.status` · `backend.start` ·

@@ -1,6 +1,6 @@
 {
   "name": "morse-cli",
-  "version": "0.3.36",
+  "version": "0.3.37",
   "description": "Add the features your apps are missing. Press a shortcut over any app, describe a feature, and Morse builds it, in the app on your computer.",
   "license": "UNLICENSED",
   "private": true,

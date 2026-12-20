@@ -10,40 +10,34 @@
 // seconds instead.
 
 // The app's timing, in ms (TIMING in ideas.ts; tests/site/site.test.js checks they agree).
-export const TIMING = { type: 38, erase: 16, hold: 2400, gap: 350, first: 1500, swap: 4000 };
+export const TIMING = { type: 38, erase: 16, hold: 2400, gap: 350, swap: 4000 };
 
 // What the box shows `ms` after it started, and which idea that is (an index
-// into `ideas`, or -1 while `first` shows). The text is exactly what the
-// app's placeholderAt shows at that moment. The index also covers the pause
-// before an idea, so the app name can change while the box is empty.
+// into `ideas`, or -1 with no ideas). The text is exactly what the app's
+// placeholderAt shows at that moment: the first idea types at once, and each
+// is followed by a pause. The pause after an idea already carries the next
+// one's index, so the app name can change while the box is empty.
 export function typingAt(first, ideas, ms, { reduced = false } = {}) {
   if (!ideas.length) return { text: first, index: -1 };
+  const span = (s) => (reduced ? TIMING.swap : s.length * TIMING.type + TIMING.hold + s.length * TIMING.erase + TIMING.gap);
+  let t = Math.max(0, ms) % ideas.reduce((sum, s) => sum + span(s), 0);
   if (reduced) {
-    if (ms < TIMING.first) return { text: first, index: -1 };
-    const index = Math.floor((ms - TIMING.first) / TIMING.swap) % ideas.length;
+    const index = Math.floor(t / TIMING.swap) % ideas.length;
     return { text: ideas[index], index };
   }
-  let t = Math.max(0, ms);
-  if (t < TIMING.first) return { text: first, index: -1 };
-  t -= TIMING.first;
-  const eraseFirst = first.length * TIMING.erase;
-  if (t < eraseFirst) return { text: first.slice(0, first.length - Math.floor(t / TIMING.erase)), index: -1 };
-  t -= eraseFirst;
-  const span = (s) => TIMING.gap + s.length * TIMING.type + TIMING.hold + s.length * TIMING.erase;
-  t %= ideas.reduce((sum, s) => sum + span(s), 0);
   for (let index = 0; index < ideas.length; index++) {
     const idea = ideas[index];
     const len = idea.length;
-    if (t < TIMING.gap) return { text: "", index };
-    t -= TIMING.gap;
     if (t < len * TIMING.type) return { text: idea.slice(0, Math.floor(t / TIMING.type) + 1), index };
     t -= len * TIMING.type;
     if (t < TIMING.hold) return { text: idea, index };
     t -= TIMING.hold;
     if (t < len * TIMING.erase) return { text: idea.slice(0, len - Math.floor(t / TIMING.erase)), index };
     t -= len * TIMING.erase;
+    if (t < TIMING.gap) return { text: "", index: (index + 1) % ideas.length };
+    t -= TIMING.gap;
   }
-  return { text: "", index: -1 };
+  return { text: "", index: 0 };
 }
 
 function shuffle(list, random) {

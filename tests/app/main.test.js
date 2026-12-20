@@ -516,6 +516,33 @@ test("the Dock icon (activate) once the welcome is done: on macOS the overlay ov
   assert.equal((await host.invoke(win, "settings:set", { loginSet: false })).ok, true);
 });
 
+test("morse:ideas while the bar's session opens: at once, for the app the host read in front, never one the page names", async () => {
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
+  host.answers["app.frontmost"] = { pid: 4242, name: "Spotify", path: "/Applications/Spotify.app" };
+  // Hold the shell between the session coming back and the bar being given it:
+  // app.pids is asked before the bar shows, then again once the session is open.
+  let n = 0, release;
+  const held = new Promise((r) => { release = r; });
+  host.answers["app.pids"] = () => (++n === 1 ? [] : held.then(() => []));
+  const opens = sentTo(overlay, "morse:open").length, sessions = sentTo(overlay, "morse:session").length;
+  host.emit("shortcut", { accelerator });
+  const early = await until(() => sentTo(overlay, "morse:open")[opens], "the bar, drawn before its session");
+  assert.equal(early.pending, true);
+  await until(() => n >= 2, "the session open, the shell holding");
+  const got = await host.invoke(overlay, "morse:ideas", { app: "Ghostty", path: "/Applications/Ghostty.app" });
+  assert.equal(got.ok, true);
+  assert.equal(sentTo(overlay, "morse:session").length, sessions, "answered with no session yet");
+  assert.equal(got.value.ideas.length, 8);
+  const { default: IDEAS } = await import("../../src/shared/ideas.json", { with: { type: "json" } });
+  const music = IDEAS.groups.find((g) => /spotify/.test(g.match)).ideas;
+  assert.ok(music.includes(got.value.ideas[0]), `Spotify's ideas, from the app in front, not the page's Ghostty: ${got.value.ideas[0]}`);
+  release();
+  delete host.answers["app.pids"];
+  await until(() => sentTo(overlay, "morse:session")[sessions], "the session for the bar");
+  delete host.answers["app.frontmost"];
+});
+
 test("a click on the menu bar icon: the Morse window until the welcome is done, then the bar over the app in front, and again to put it away", async () => {
   host.ipc(overlay, "morse:close");
   await until(() => host.windows.get(overlay).visible === false, "the overlay put away");
@@ -554,6 +581,15 @@ test("the host knows the app in front: the bar is drawn at the shortcut, focused
   assert.equal(early[0].pending, true);
   assert.equal(early[0].sessionId, null);
   assert.equal(early[0].target.name, "Spotify", "the app's name from the host, at once");
+  // Its first ideas: with it, when the service had them within a few ms; else handed over on its first ask.
+  const firstIdeas = early[0].ideas?.ideas || [];
+  const { default: IDEAS_JSON } = await import("../../src/shared/ideas.json", { with: { type: "json" } });
+  const spotifyIdeas = IDEAS_JSON.groups.find((g) => /spotify/.test(g.match)).ideas;
+  if (firstIdeas.length) {
+    assert.equal(firstIdeas.length, 8);
+    assert.ok(spotifyIdeas.includes(firstIdeas[0]), `the app in front's: ${firstIdeas[0]}`);
+    assert.equal(early[0].ideas.source, "list", "no Morse's server in the fake: the list");
+  }
   assert.ok(session.sessionId);
   assert.equal(session.target.name, "Spotify");
   assert.equal(session.target.pid, 4242, "the session is on the app the host named");
