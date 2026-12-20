@@ -27,44 +27,13 @@ export interface ModelInfo {
   credits: { input: number; output: number } | null;
 }
 export interface Catalog { models: ModelInfo[]; defaultModel: string }
-/** Today's use of Morse's models against the day's limit, from Morse's server, and when that day (UTC) starts again. */
-export interface Today { used: number; limit: number; resetsAt: string }
 /**
+ * The account's credits: there is no day limit, so the balance is all there is to spend.
  * needsSignIn: accounts are set up but the person is signed out, so this balance can't be spent: ask them to sign in.
- * today: missing when Morse's server couldn't say (the usage meter hides).
  */
-export interface Credits { balance: number; spent?: number; needsSignIn?: boolean; today?: Today }
+export interface Credits { balance: number; spent?: number; needsSignIn?: boolean }
 
-/**
- * What the usage meter shows: how much of what can be used today is used, in
- * percent, and when more comes. What can be used today is the day's limit, or
- * less when the account runs out first; then waiting won't bring more
- * (resetsAt null) and the way on is adding more.
- */
-export interface Usage { percent: number; resetsAt: string | null }
-export function usageOf(c?: Credits | null, now = Date.now()): Usage | null {
-  const t = c?.today;
-  if (!c || c.needsSignIn || !Number.isFinite(c.balance) || !t) return null;
-  if (!(Number.isFinite(t.used) && t.used >= 0 && Number.isFinite(t.limit) && t.limit > 0 && Date.parse(t.resetsAt) > now)) return null;
-  const leftToday = Math.max(0, t.limit - t.used);
-  const balance = Math.max(0, c.balance);
-  const runsOutFirst = balance <= 0 || balance < leftToday;
-  const left = Math.min(leftToday, balance);
-  const whole = t.used + left;
-  // 100 only when nothing is left; a little use shows as 1, not 0.
-  const percent = left <= 0 ? 100 : t.used <= 0 ? 0 : Math.min(99, Math.max(1, Math.round((t.used / whole) * 100)));
-  return { percent, resetsAt: runsOutFirst ? null : t.resetsAt };
-}
-
-/** "Resets in 5 hr 12 min": when the day's limit starts again, from now. */
-export function resetsIn(resetsAt: string, now = Date.now()): string {
-  const min = Math.max(0, Math.ceil((Date.parse(resetsAt) - now) / 60_000));
-  if (min < 1) return "Resets in under a minute";
-  const h = Math.floor(min / 60), m = min % 60;
-  return `Resets in ${h ? `${h} hr${m ? ` ${m} min` : ""}` : `${m} min`}`;
-}
-
-/** Below this many credits the composer's credits label becomes "Add credits". */
+/** Below this many credits the composer's credits label becomes "Buy credits". */
 export const LOW_CREDITS = 10;
 export const lowOnCredits = (c?: Credits | null) => !!c && !c.needsSignIn && Number.isFinite(c.balance) && c.balance < LOW_CREDITS;
 
@@ -397,12 +366,11 @@ export function reduce(s: State, a: Action): State {
         case "preview":
           return { ...s, screen: "preview", preview: previewFrom(e), changing: null, busy: null };
         case "done": {
-          // A run on Morse's models says what it cost; the balance and today's usage follow.
+          // A run on Morse's models says what it cost; the balance follows.
           const spent = Number(e.usage?.credits);
           if (Number.isFinite(spent) && spent > 0 && s.settings.credits) {
             const c = s.settings.credits;
-            const today = c.today ? { ...c.today, used: Math.round((c.today.used + spent) * 100) / 100 } : undefined;
-            s = { ...s, settings: { ...s.settings, credits: { ...c, balance: Math.round((c.balance - spent) * 100) / 100, ...(today && { today }) } } };
+            s = { ...s, settings: { ...s.settings, credits: { ...c, balance: Math.round((c.balance - spent) * 100) / 100 } } };
           }
           return e.mod
             ? { ...s, screen: "preview", preview: previewFrom(e), busy: null, changing: null }
