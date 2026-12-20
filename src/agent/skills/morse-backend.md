@@ -145,6 +145,7 @@ repeat (idempotent)**. A throw retries with backoff until `attempts` run out.
 | member | what |
 |---|---|
 | `ctx.db` | the feature's own SQLite (`node:sqlite` `DatabaseSync`), synchronous: `prepare(sql).run/get/all(...)`, `exec(sql)`. Only with `database` declared. Full-text search works: `CREATE VIRTUAL TABLE notes_fts USING fts5(body)` in a migration, then `... WHERE notes_fts MATCH ?`. Look inside it with `backend_db` |
+| `ctx.vectors(name, { embed? })` | search by meaning, kept in `ctx.db` (needs `database`): `put(id, vector, meta)`, `putMany([{ id, vector, meta }])`, `search(vector, { limit, filter(meta, id), minScore })` → `[{ id, score, meta }]` nearest first, `get`, `delete`, `count`, `clear`. `putText(id, text, meta)` and `searchText(query, opts)` make the vectors with `embed(texts) -> vectors`: by default `ctx.ai.embed` (needs `"local_ai"`); with the person's key, pass an `embed` that calls the service through `ctx.fetch`. Fast to about 100,000 vectors |
 | `ctx.kv` | `get/set/delete/list(prefix)`; JSON values, 1 MiB each, 64 MiB/feature |
 | `ctx.blob` | `put/get/delete/list(prefix)`; Buffers, 64 MiB each |
 | `ctx.jobs` | `schedule(job, payload, { at\|delayMs, key, attempts }) -> id`; a `key` replaces that key's pending job. `cancel/get/list` |

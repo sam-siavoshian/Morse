@@ -71,9 +71,11 @@ export function buildRes(rid, emit) {
 
 // ctx. `call(op, args, transfer?)` is the RPC to the parent. Reads answer
 // with JSON text (or null), parsed here, in the feature's own thread.
+import { vectorStore } from "./vectors.js";
 const parsed = (p) => p.then((s) => (s == null ? null : JSON.parse(s)));
 export function buildCtx({ id, limits, call, emitLog, signal, db }) {
-  return {
+  const collections = new Map();
+  const ctx = {
     id, limits, signal,
     log: (...args) => emitLog("info", args),
     get db() {
@@ -145,7 +147,17 @@ export function buildCtx({ id, limits, call, emitLog, signal, db }) {
       chat: (opts = {}) => call("ai.chat", opts),
       embed: (opts = {}) => call("ai.embed", opts),
     },
+    // Search by meaning over vectors kept in ctx.db (vectors.js). embed:
+    // texts -> vectors, for putText/searchText; by default the local model.
+    vectors: (name, opts = {}) => {
+      const embed = typeof opts.embed === "function" ? opts.embed : (texts) => ctx.ai.embed({ input: texts, ...(opts.model && { model: opts.model }) });
+      const k = `${name}\u0000${typeof opts.embed === "function" ? "own" : opts.model || ""}`;
+      if (typeof opts.embed === "function") return vectorStore(ctx.db, name, { embed });
+      if (!collections.has(k)) collections.set(k, vectorStore(ctx.db, name, { embed }));
+      return collections.get(k);
+    },
   };
+  return ctx;
 }
 
 function lower(h) { const o = {}; for (const [k, v] of Object.entries(h && typeof h === "object" ? h : {})) o[String(k).toLowerCase()] = String(v); return o; }

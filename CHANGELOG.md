@@ -35,6 +35,9 @@ version number with the date when you cut a release.
   and everything it saved: before each new version of it, and once a day
   when something changed, for a week. If an update to a feature loses
   data, Morse can put the feature back as it was.
+- **Features can search by meaning.** A feature can find the note about
+  money owed even when no note says "invoice". It runs on your computer,
+  inside the feature's own storage.
 
 ## 2.1.8 (2026-12-20)
 
