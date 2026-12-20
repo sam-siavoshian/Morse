@@ -151,6 +151,12 @@ One interface, three implementations. An adapter is a *write path*.
   change the tool result says so, and the session follows the app once it is
   reopened (same executable, new process). The agent's recipe for native code
   is the `morse-native` skill (`src/agent/skills/morse-native.md`).
+  A `view` action (`src/adapters/native/view.js`) builds UI inside the
+  app's own window with its own toolkit (GTK 3 today): buttons, labels,
+  entries, toggles and groups next to a widget from `inspect what=widgets`,
+  built on the app's main loop. Their events run the mod's code in the app
+  with the kit plus `view.set/get/show`; revert and detach wait until the
+  widgets are gone, so no callback outlives the script.
 - **ui** — the OS accessibility tree (read and drive any app's UI) and overlay
   parts Morse draws over the target window. Works on everything; the fallback
   when neither of the others can attach.
@@ -212,6 +218,10 @@ gets a feature the app's own backend does not have.
   when present, else an API the user configured), `kv`, `blob`, `jobs`.
 - Manager (`src/backend`): `ensureRunning()`, `status()`, `stop()`,
   `deployFeature(dir)`, `removeFeature(id)`, `url()`, `token()`.
+- An exported mod (`.morse.json`, `src/mods/io.js`) carries the files of each
+  backend part's feature, so a full-stack feature is one file. Import keeps
+  them in `~/.morse/imports/<mod>/<feature>/` and the backend part deploys
+  them from there when the mod is turned on.
 - A mod's client part reaches its feature through Morse as `morse.backend(id)`,
   never with the URL or token in hand. Both client adapters route it: the web
   page shim (`src/adapters/web/backend-bridge.js`) and native-injected Frida
@@ -243,10 +253,14 @@ agent CLI, no MCP server, no other provider.
   without running anything; `mod_preview` and `backend_deploy_feature` run the
   same check first and refuse code with errors. After a preview with web
   parts, what their code threw while running comes back with the line
-  (`web_inspect what=errors`). `target_info`, `dossier`, `web_inspect`, `web_eval`, `native_inspect`,
+  (`web_inspect what=errors`). `target_info`, `dossier`, `web_inspect`, `web_eval`, `web_endpoints` (the
+  app's own requests by URL pattern, with shapes and the code that sent each,
+  never values), `web_theme` (its colours with their CSS variables, fonts and
+  own classes), `native_inspect`,
   `native_hook`, `native_find_function`, `native_function_code`,
   `native_resolve`, `native_call`, `native_events`, `ui_tree`, `ui_act`,
-  `screenshot`, `backend_deploy_feature`, `backend_call`, `backend_logs`,
+  `screenshot`, `backend_deploy_feature`, `backend_call`, `backend_logs`, `backend_db`
+  (a feature's schema, or one read-only query in a process stopped after 3 s),
   `code_check`, `mod_preview` (apply live, unsaved), `mod_revert`, `mod_save`,
   `report` (progress line shown in the overlay), `ask_user`, and the host
   tools `host_run`, `host_read`, `host_write`. On autopilot (the `autonomy`

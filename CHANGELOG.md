@@ -7,6 +7,26 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Changes to native apps go inside their window.** In an app built with
+  GTK (many Linux apps), the buttons, fields and labels Morse adds now sit in
+  the app's own toolbar or panel, drawn like the app's own controls in its
+  light or dark look, and they move with the window. Clicking one can run
+  the app's own functions and reach your Morse Backend. Mac and Windows apps
+  still get the bar's panel over the window for now.
+- **Morse learns how the app talks to its server.** While building a
+  feature, Morse can now hear which addresses the app calls, what it sends
+  and what comes back (never the content itself), and which part of the app
+  called each one. Features it builds can answer the app in its own shape, so
+  the app's own screens show them.
+- **New parts match the app's look.** Morse reads the app's colours, fonts
+  and its own button and field styles before it draws anything new.
+- **Morse can check what a feature saved.** It can look in a feature's
+  database while building, so it sees what was stored, without changing it.
+- **Sharing a feature shares all of it.** An exported feature now includes
+  the part that runs on your Morse Backend, so it works on the other
+  computer. It still arrives turned off. Features that would run commands
+  or open your folders can't be shared this way.
+
 ## 2.1.7 (2026-12-20)
 
 - **New ideas every time you open Morse.** The empty box used to type the

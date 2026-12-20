@@ -139,7 +139,7 @@ repeat (idempotent)**. A throw retries with backoff until `attempts` run out.
 
 | member | what |
 |---|---|
-| `ctx.db` | the feature's own SQLite (`node:sqlite` `DatabaseSync`), synchronous: `prepare(sql).run/get/all(...)`, `exec(sql)`. Only with `database` declared |
+| `ctx.db` | the feature's own SQLite (`node:sqlite` `DatabaseSync`), synchronous: `prepare(sql).run/get/all(...)`, `exec(sql)`. Only with `database` declared. Full-text search works: `CREATE VIRTUAL TABLE notes_fts USING fts5(body)` in a migration, then `... WHERE notes_fts MATCH ?`. Look inside it with `backend_db` |
 | `ctx.kv` | `get/set/delete/list(prefix)`; JSON values, 1 MiB each, 64 MiB/feature |
 | `ctx.blob` | `put/get/delete/list(prefix)`; Buffers, 64 MiB each |
 | `ctx.jobs` | `schedule(job, payload, { at\|delayMs, key, attempts }) -> id`; a `key` replaces that key's pending job. `cancel/get/list` |
