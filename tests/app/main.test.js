@@ -572,6 +572,9 @@ test("the bar's Settings button: the Morse window opens above the bar, not behin
   const { overlaps } = await import("../../app/shell.js");
   host.emit("shortcut", { accelerator });
   await until(() => host.windows.get(overlay).visible, "the bar up");
+  // The bar's card reports its height, as the page does: the window follows it.
+  host.ipc(overlay, "morse:size", { height: 220 });
+  await until(() => host.windows.get(overlay).bounds.height === 220, "the bar its real size");
   const win = host.callsOf("win.create").filter((p) => p.page === "settings").at(-1).id;
   // The person left the Morse window right where the bar is (the host knows; the shell asks it).
   host.windows.get(win).bounds = { ...host.windows.get(overlay).bounds };
