@@ -8,17 +8,19 @@
 //             { kind:"replace",  retType, argTypes, body }
 //             { kind:"advanced", script }               // returns its own cleanup
 //             { kind:"call", retType, argTypes, args,    // call the function in the
-//               thread?, when?, every?, times?, undo? } } // process (see agent.js)
+//               thread?, when?, every?, times?, undo? }  // process (see agent.js)
+//             { kind:"view", anchor?, place?, elements, js? } } // UI inside the app's window (view.js)
 //
 // The onEnter/onLeave/body/script strings are evaluated *inside the target* by
 // the agent. An advanced action's target is optional (when given, the script
 // receives the resolved `address`).
 
 import { parsePattern } from "./sigscan.js";
+import { validateView } from "./view.js";
 
 export const TARGET_KINDS = ["export", "signature", "offset", "method"];
 export const METHOD_RUNTIMES = ["objc", "swift", "jvm", "clr", "qt", "dart"];
-export const ACTION_KINDS = ["observe", "replace", "advanced", "call", "webview"];
+export const ACTION_KINDS = ["observe", "replace", "advanced", "call", "webview", "view"];
 export const WEBVIEW_ENGINES = ["auto", "webview2", "wkwebview", "webkit2gtk"];
 export const CALL_THREADS = ["any", "main"];
 
@@ -37,7 +39,7 @@ export function validateNativePart(part) {
   if (part.kind !== "native") bad(`native part kind must be "native", got ${JSON.stringify(part.kind)}`);
 
   const t = part.target;
-  const targetOptional = part.action && (part.action.kind === "advanced" || part.action.kind === "webview");
+  const targetOptional = part.action && (part.action.kind === "advanced" || part.action.kind === "webview" || part.action.kind === "view");
   if (t == null && targetOptional) { /* optional for advanced / webview */ }
   else if (!t || typeof t !== "object") bad("native part needs a target");
   else if (!TARGET_KINDS.includes(t.kind)) bad(`target.kind must be one of ${TARGET_KINDS.join(", ")}`);
@@ -91,6 +93,8 @@ export function validateNativePart(part) {
     }
   } else if (a.kind === "advanced") {
     if (typeof a.script !== "string" || !a.script.trim()) bad("advanced action needs a script (instrumentation body that returns a cleanup function)");
+  } else if (a.kind === "view") {
+    for (const e of validateView(a).errors) bad(e);
   } else if (a.kind === "webview") {
     if (!a.css && !a.js) bad("webview action needs css and/or js");
     if (a.css != null && typeof a.css !== "string") bad("webview action css must be a string");

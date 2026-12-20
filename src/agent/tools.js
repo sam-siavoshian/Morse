@@ -276,9 +276,11 @@ export const TOOL_DEFS = [
       "Read the running native process through Frida. what=modules (default) | exports (module, filter?) | " +
       "imports (module) | ranges (protection?) | read (address, length ≤ 4096) | scan (module, pattern: byte " +
       "signature like '48 8b ?? e8') | objc-classes (filter?) | objc-methods (class) | hooks (every installed hook " +
-      "with its hits and errors). `limit` caps list sizes. Read-only.",
+      "with its hits and errors) | widgets (the app's own window as its UI toolkit sees it: each widget's type, name, " +
+      "label and direction, `depth` levels deep; pick an anchor for a view part here). `limit` caps list sizes. Read-only.",
     inputSchema: obj({
-      what: str("Which query.", { enum: ["modules", "exports", "imports", "ranges", "read", "scan", "objc-classes", "objc-methods", "hooks"] }),
+      what: str("Which query.", { enum: ["modules", "exports", "imports", "ranges", "read", "scan", "objc-classes", "objc-methods", "hooks", "widgets"] }),
+      depth: int("How deep to read the widget tree, 1-14 (widgets; default 8)."),
       module: str("Module name."),
       filter: str("Case-insensitive regex on names."),
       address: str("Address, 0x-hex (read)."),

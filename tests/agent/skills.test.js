@@ -95,5 +95,8 @@ test("the native skill teaches the find → observe → trigger → confirm → 
   assert.match(s, /If the app dies,[\s\S]*Morse follows the new process/);
   for (const k of ["morse.fn(", "morse.call(", "morse.cstr(", "morse.str(", "morse.main(", "morse.state", "morse.backend(", "morse.overlay.set("]) assert.ok(s.includes(k), k);
   assert.match(s, /add a `ui` overlay part to the same `mod_preview`[\s\S]*morse\.overlay\.set\("total"/);
+  assert.match(s, /native_inspect what=widgets/, "it says how to find where a view goes");
+  assert.match(s, /kind:"view", anchor:/, "UI inside the app's window comes first");
+  assert.ok(s.indexOf('kind:"view"') < s.indexOf("add a `ui` overlay part"), "the overlay is the fallback");
   assert.ok(skillsText().includes("SKILL: changing a native app's running code"), "every runner gets it in the instructions");
 });
