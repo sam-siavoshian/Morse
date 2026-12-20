@@ -176,17 +176,26 @@ export interface State {
    * nothing was added, and it may say it couldn't be done.
    */
   notice: { text: string; tone: "neutral" | "done" | "reply" } | null;
+  /** The empty box's first ideas, sent with the bar (morse:open) so its first frame types one; null: it asks. */
+  ideas: { list: string[]; source: "model" | "list" } | null;
 }
 
 export const initial: State = {
   screen: "closed", offline: false, pending: false, held: null, mini: false, returnTo: null, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
   line: "", plan: [], startedAt: 0, question: null, permission: null, preview: null, error: null, mods: null, busy: null, notice: null,
+  ideas: null,
 };
 
 export type AgentEvent = { type: string; [k: string]: any };
 
+/** The ideas morse:open came with, as the box may show them: up to 20 short lines. */
+function firstIdeas(v: { ideas?: unknown; source?: unknown } | null | undefined): State["ideas"] {
+  const list = Array.isArray(v?.ideas) ? v.ideas.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 200).slice(0, 20) : [];
+  return list.length ? { list, source: v?.source === "model" ? "model" : "list" } : null;
+}
+
 export type Action =
-  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean; pending?: boolean; view?: SessionView | null; mini?: boolean }
+  | { type: "open"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; pick?: boolean; pending?: boolean; view?: SessionView | null; mini?: boolean; ideas?: { ideas?: unknown; source?: unknown } | null }
   | { type: "mini"; on: boolean }
   /** The session for a bar drawn pending: what the service knows of the app, and the session (null: it couldn't open), with its view when it was open already. */
   | { type: "session"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; view?: SessionView | null }
@@ -277,6 +286,7 @@ export function reduce(s: State, a: Action): State {
         target: a.target || {},
         caps: a.capabilities || {},
         settings: { ...s.settings, ...(a.settings || {}) },
+        ideas: a.pick ? null : firstIdeas(a.ideas),
       };
       return a.view && !a.pick && a.sessionId ? resumed(opened, a.view) : opened;
     }

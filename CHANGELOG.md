@@ -7,6 +7,14 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **The first idea shows the moment the bar opens.** The empty box used to
+  show "Add a feature to …" for a second and a half, and the first time you
+  opened an app it waited on Morse's server for 2 to 4 seconds more. Now an
+  idea starts typing in the bar's first frame. Morse keeps the ideas it has
+  waiting for each app, so they're ready after a restart or an update too. The
+  first time you open an app with Morse, it starts with its own list, and
+  Morse's server's ideas follow from the second one on.
+
 ## 2.1.7 (2026-12-20)
 
 - **New ideas every time you open Morse.** The empty box used to type the

@@ -99,7 +99,7 @@ export async function createService({
   });
 
   // The ideas the bar's empty box types, written by Morse's server for the app in front.
-  const ideaSource = ideas || createIdeas({ account, log });
+  const ideaSource = ideas || createIdeas({ account, log, file: paths.ideas });
   const builtIn = async (target) => (await comp.mods.forTarget(target).catch(() => [])).map((m) => m?.title).filter((t) => typeof t === "string" && t);
 
   const modsChanged = (type, modId) => { watcher.invalidate(); watcher.kick(); broadcast("mods.changed", { type, modId }); };
@@ -139,7 +139,7 @@ export async function createService({
     async "session.open"(p) {
       const opened = await sessions.open({ pid: p.pid, reuse: p.reuse === true });
       // The bar is opening (only the bar reuses sessions): its first ideas start now.
-      if (p.reuse === true) ideaSource.warm(opened.target, { built: (opened.mods || []).map((m) => m?.title).filter(Boolean) });
+      if (p.reuse === true) ideaSource.warm(opened.target, { built: (opened.mods || []).map((m) => m?.title).filter(Boolean) })?.catch?.(() => {});
       return opened;
     },
     "session.resume": (p) => sessions.resume(str(p, "sessionId")),
@@ -151,6 +151,13 @@ export async function createService({
     "session.show": (p) => session(p).show({ ...(p?.modId != null && { modId: p.modId }) }),
     "session.close": (p) => sessions.close(str(p, "sessionId")),
     "session.list": () => sessions.list(),
+    // The first ideas, while the bar's session is still opening: for the app the
+    // shell read in front (its name and path, from the host), never waiting on
+    // the server. { ideas: [text], source: "model" | "list" }.
+    "ideas.peek": (p) => ideaSource.peek({
+      name: typeof p?.name === "string" ? p.name.slice(0, 200) : "",
+      path: typeof p?.path === "string" && p.path.length <= 4096 ? p.path : "",
+    }),
     // Ideas for the empty box over this session's app: { ideas: [text], source: "model" | "list" }.
     async "ideas.get"(p) {
       const s = session(p);
@@ -385,6 +392,7 @@ export async function createService({
       offSelf();
       await withTimeout(sessions.closeAll(), 8000, "closing sessions", log);
       await withTimeout(watcher.stop(), 8000, "reverting mods", log);
+      await withTimeout(Promise.resolve(ideaSource.flush?.()).catch(() => {}), 2000, "keeping the ideas", log);
       for (const s of connections) { try { s.destroy(); } catch {} }
       connections.clear(); subscribers.clear();
       if (listener) await listener.close();

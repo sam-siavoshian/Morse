@@ -374,11 +374,11 @@ test("the bar types exactly what the app's empty box types, with the app's timin
       assert.equal(typingAt(first, ideas, ms, { reduced }).text, app.placeholderAt(first, ideas, ms, { reduced }).text, `at ${ms} ms${reduced ? ", reduced motion" : ""}`);
     }
   }
-  // The index says whose app to show, also in the pause before an idea.
-  assert.equal(typingAt(first, ideas, 0).index, -1);
-  const pause = SITE_TIMING.first + first.length * SITE_TIMING.erase + 10;
-  assert.deepEqual(typingAt(first, ideas, pause), { text: "", index: 0 });
-  assert.equal(typingAt(first, [], 99_999).text, first);
+  // The first idea types at once; the index says whose app to show, also in the pause before an idea.
+  assert.deepEqual(typingAt(first, ideas, 0), { text: "E", index: 0 });
+  const pause = ideas[0].length * (SITE_TIMING.type + SITE_TIMING.erase) + SITE_TIMING.hold + 10;
+  assert.deepEqual(typingAt(first, ideas, pause), { text: "", index: 1 }, "the pause after the first idea already shows the second one's app");
+  assert.deepEqual(typingAt(first, [], 99_999), { text: first, index: -1 });
 });
 
 test("the bar's order shows every idea once, changes app every time, and starts with the first kind", () => {

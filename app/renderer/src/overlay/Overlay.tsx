@@ -32,7 +32,7 @@ import { AppIcon, Brand, brandFor } from "../lib/marks";
 import { selfCss, useSelf, useSelfStyle, type SelfCommand } from "../lib/self";
 import { SignInForm, type SignInAct } from "../lib/SignInForm";
 import { creditCount } from "../settings/model";
-import { ideasStart, nextChangeIn, placeholderAt, roundEnd, TIMING } from "./ideas";
+import { continueWith, nextChangeIn, placeholderAt, roundEnd } from "./ideas";
 import { chosenModel, initial, lowOnCredits, reduce, sessionStatus, type AgentEvent, type Credits, type Mod, type ModelInfo, type ModPart, type Permission, type Screen, type SessionInfo, type State, type Target } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
@@ -526,7 +526,7 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   // While the box is empty, the placeholder types ideas for this app; Tab takes the one shown.
   // They're asked for once the session is there (the shell asks for its app), never while changing a feature.
   const warming = useContext(Warming);
-  const idea = useIdeaPlaceholder(prompt, usual, s.target.name, !warming && !s.changing && !s.offline && !s.pending, !s.changing && !s.offline && !text);
+  const idea = useIdeaPlaceholder(prompt, usual, s.ideas, !warming && !s.changing && !s.offline, !s.pending, !s.changing && !s.offline && !text);
   useGrowToFit(prompt, text, usual);
   const send = () => {
     const t = text.trim();
@@ -590,18 +590,24 @@ function Composer({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 const MORE_ROUNDS = 3;
 
 /**
- * The placeholder while the composer is empty: the usual words, then ideas
- * for this app typed and deleted one after another (ideas.ts). The ideas come
- * from the shell once `ready` (morse:ideas: Morse's server writes them, a list
- * stands in when it can't); after a round, new ones are asked for. Typing runs
- * only while `on`; with reduced motion the ideas swap whole instead.
+ * The placeholder while the composer is empty: ideas for this app, typed and
+ * deleted one after another (ideas.ts), from the moment the bar shows. The
+ * usual words show only until the first ideas come. The bar asks the shell
+ * once it can (`ready`, morse:ideas), unless the bar came with them (`given`,
+ * from morse:open: then its first frame already types one), even while its session is still opening
+ * (`session` false): the shell then answers at once from what the service has
+ * for this app. If that was the list, it asks again once the session is open,
+ * and ideas from Morse's server take over after the idea on screen. After a
+ * round, new ones are asked for. Typing runs only while `on`; with reduced
+ * motion the ideas swap whole instead.
  * The words go straight onto the box, each at the moment they change, so
  * typing an idea redraws the box's placeholder and nothing else: no render of
  * the composer, and no timer while an idea is held. React's own placeholder
  * (the usual words) is put back when it stops. Returns the idea on screen, for Tab.
+ * The composer is drawn anew each time the bar opens, so this starts afresh too.
  */
-function useIdeaPlaceholder(ref: React.RefObject<HTMLTextAreaElement | null>, usual: string, app: string | undefined, ready: boolean, on: boolean) {
-  const [ideas, setIdeas] = useState<string[]>([]);
+function useIdeaPlaceholder(ref: React.RefObject<HTMLTextAreaElement | null>, usual: string, given: State["ideas"], ready: boolean, session: boolean, on: boolean) {
+  const [ideas, setIdeas] = useState<string[]>(() => given?.list ?? []);
   const reduced = useMemo(() => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches, []);
   const start = useRef(Date.now());
   const idea = useRef<string | null>(null);
@@ -609,47 +615,74 @@ function useIdeaPlaceholder(ref: React.RefObject<HTMLTextAreaElement | null>, us
   const drawn = useRef(usual);
   useLayoutEffect(() => { drawn.current = usual; }, [usual]);
 
-  // One ask at a time counts: a newer one, or the bar moving to another app, drops an older answer.
-  const asking = useRef(0);
+  // The ideas showing (for an answer that comes mid-round) and where they came from.
+  const shown = useRef<string[]>(given?.list ?? []);
+  const source = useRef<"model" | "list" | null>(given?.source ?? null);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const show = useCallback((list: string[], src: "model" | "list", at = 0) => {
+    shown.current = list;
+    source.current = src;
+    start.current = Date.now() - at;
+    setIdeas(list);
+  }, []);
+  const ask = useCallback(() => morse.invoke("morse:ideas").then(
+    (r) => ({
+      list: Array.isArray(r?.ideas) ? r.ideas.filter((x: unknown): x is string => typeof x === "string" && x.length > 0) : [],
+      source: (r?.source === "model" ? "model" : "list") as "model" | "list",
+    }),
+    () => ({ list: [] as string[], source: "list" as const }), // no ideas: the usual words stay
+  ), []);
+
+  // The first ideas, as soon as the bar can ask: they start typing the moment they come.
+  const first = useRef<Promise<void> | null>(given ? Promise.resolve() : null);
+  const early = useRef(!!given); // the first ideas came before the session was open
+  useEffect(() => {
+    if (!ready || first.current) return;
+    early.current = !session;
+    first.current = ask().then(({ list, source: src }) => {
+      if (live.current && list.length && !shown.current.length) show(list, src);
+    });
+  }, [ready, session, ask, show]);
+
+  // The first ask went before the session was open, and brought the list (or
+  // nothing): now it's open, ask again, for ideas from Morse's server. They
+  // follow the idea on screen.
+  const upgraded = useRef(false);
+  useEffect(() => {
+    if (!ready || !session || upgraded.current || !first.current || !early.current) return;
+    upgraded.current = true;
+    Promise.resolve(first.current).then(() => {
+      if (!live.current || source.current === "model") return;
+      return ask().then(({ list, source: src }) => {
+        if (!live.current || !list.length) return;
+        if (!shown.current.length) return show(list, src);
+        if (src !== "model" || source.current === "model") return;
+        const next = continueWith(shown.current, Date.now() - start.current, list, { reduced });
+        show(next.ideas, "model", next.at);
+      });
+    });
+  }, [ready, session, ask, show, reduced]);
+
   const more = useRef(0);
   const renewed = useRef<string[] | null>(null);
-  const ask = useCallback((then: (list: string[]) => void) => {
-    const n = ++asking.current;
-    morse.invoke("morse:ideas").then((r) => {
-      if (n !== asking.current) return;
-      const list = Array.isArray(r?.ideas) ? r.ideas.filter((x: unknown): x is string => typeof x === "string" && x.length > 0) : [];
-      if (list.length) then(list);
-    }, () => { /* no ideas: the usual words stay */ });
-  }, []);
-
-  useEffect(() => {
-    if (!ready) return;
-    more.current = 0;
-    ask((list) => {
-      // Late (the usual words already had their time): delete them now, rather than part way through.
-      const late = Date.now() - start.current - TIMING.first;
-      if (late > 0) start.current += late;
-      setIdeas(list);
-    });
-    return () => { asking.current++; };
-  }, [ready, app, ask]);
-
-  useEffect(() => {
+  // Before the frame is painted, so the bar's first frame already shows the idea's first letter.
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!on || !el) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const end = roundEnd(usual, ideas, { reduced });
+    const end = roundEnd(ideas, { reduced });
     const step = () => {
       const ms = Date.now() - start.current;
       // Every idea has had its turn: ask for new ones, and start them as they come.
       if (ms >= end && renewed.current !== ideas && more.current < MORE_ROUNDS) {
         renewed.current = ideas;
         more.current++;
-        ask((list) => { start.current = Date.now() - ideasStart(usual, { reduced }); setIdeas(list); });
+        ask().then(({ list, source: src }) => { if (live.current && list.length && shown.current === ideas) show(list, src); });
       }
-      const shown = placeholderAt(usual, ideas, ms, { reduced });
-      idea.current = shown.idea;
-      if (el.placeholder !== shown.text) { el.placeholder = shown.text; fit(el); }
+      const now = placeholderAt(usual, ideas, ms, { reduced });
+      idea.current = now.idea;
+      if (el.placeholder !== now.text) { el.placeholder = now.text; fit(el); }
       // No ideas yet: nothing moves, so no timer (setTimeout would take Infinity as 0 and spin).
       const wait = nextChangeIn(usual, ideas, ms, { reduced });
       if (Number.isFinite(wait)) timer = setTimeout(step, wait);
@@ -661,7 +694,7 @@ function useIdeaPlaceholder(ref: React.RefObject<HTMLTextAreaElement | null>, us
       if (el.placeholder !== drawn.current) el.placeholder = drawn.current;
       if (el.isConnected) fit(el);
     };
-  }, [ref, on, usual, ideas, reduced, ask]);
+  }, [ref, on, usual, ideas, reduced, ask, show]);
   return idea;
 }
 

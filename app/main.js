@@ -53,6 +53,13 @@ if (process.env.MORSE_HOME) app.setPath("userData", path.join(process.env.MORSE_
 let overlay = null, tray = null, settingsWin = null, client = null, ownService = null, parts = null, updater = null;
 let current = null;          // { sessionId, target } of the session the overlay shows; null while it's put away
 let mini = null;             // minimized: { full }, the bounds the overlay goes back to
+let earlyFront = null;       // { name, path, first, given } of the app in front while the bar's session opens: its first ideas
+const IDEAS_WAIT_MS = 8;     // how long the bar may wait for its first ideas (they're at hand, or it goes without)
+// What the overlay is given of an ideas answer: up to 20 short strings, and where they came from.
+const ideasReply = (got) => ({
+  ideas: (Array.isArray(got?.ideas) ? got.ideas : []).filter((i) => str(i, 200)).slice(0, 20),
+  source: got?.source === "model" ? "model" : "list",
+});
 const known = new Map();     // sessionId -> { name } of the overlay's sessions, for notifications (the service says when one closes)
 let lastCredits = null;      // the last credits balance the service gave, shown at once when the overlay opens
 let hotkey = "", hotkeyOk = true, quitting = false, quitStarted = false, quitDone = false;
@@ -348,6 +355,7 @@ async function openOverlay({ pid = null, sessionId = null, front: given = null }
   const seq = ++opening;
   const win = ensureOverlay();
   current = null; mini = null; stopAsking(); // the session shown goes on, out of sight
+  earlyFront = null;
   // The app in front, from the host, read before the overlay shows (so it's
   // the person's app, not Morse). With it the bar is drawn at once, and the
   // session opens behind it while the person types: the service's own
@@ -365,6 +373,13 @@ async function openOverlay({ pid = null, sessionId = null, front: given = null }
   // moment ago), there is nothing in front to change, so pick an app; Morse is
   // first on that list.
   if (front && (await ownPids()).has(front.pid) && !morseInFront) return openPicker();
+  const seen = (front?.path && seenApps.get(front.path)) || null; // this app, as its last session named it
+  // The bar's first ideas, for this app, from what the service has at hand
+  // (ideas.peek: a few ms, never the network), asked while the screen is read
+  // so they come with the bar and its first frame already types one.
+  if (front) {
+    earlyFront = { name: seen?.name || front.name || "", path: front.path || "", first: quiet("ideas.peek", { name: seen?.name || front.name || "", path: front.path || "" }), given: false };
+  }
   await screen.update().catch((e) => log("screen", e?.message || e));
   if (seq !== opening) return;
   win.setBounds(overlayBoundsFor({ screen }, null).bounds);
@@ -372,14 +387,18 @@ async function openOverlay({ pid = null, sessionId = null, front: given = null }
   if (!win.isVisible()) win.showInactive();
   const early = !!front;
   if (early) {
-    const known = (front.path && seenApps.get(front.path)) || null;
+    // Not there within a few ms: the bar goes without them, and morse:ideas hands these over.
+    const first = earlyFront && ideasReply(await Promise.race([earlyFront.first, new Promise((r) => setTimeout(r, IDEAS_WAIT_MS))]));
+    if (seq !== opening) return;
+    if (first?.ideas.length) earlyFront.given = true;
     win.focus(); // so the person can type straight away
     win.webContents.send("morse:open", {
-      target: { name: known?.name || front.name || "", ...(known?.icon ? { icon: known.icon } : {}) },
+      target: { name: seen?.name || front.name || "", ...(seen?.icon ? { icon: seen.icon } : {}) },
       capabilities: {},
       settings: { ...(lastSettings || {}), ...(lastCredits ? { credits: lastCredits } : {}) },
       sessionId: null,
       pending: true,
+      ...(first?.ideas.length ? { ideas: first } : {}),
     });
   }
   const tShown = performance.now();
@@ -549,11 +568,15 @@ function wireIpc() {
     };
   });
   // Ideas for the empty box: always for the session the bar is showing, never an app the page names.
+  // Before the session is open, for the app read in front at the shortcut, from what the service
+  // has at hand (ideas.peek), so the first idea types as the bar appears.
   onOverlayHandle("morse:ideas", async () => {
     const id = sid();
-    const got = id ? await quiet("ideas.get", { sessionId: id }) : null;
-    const ideas = (Array.isArray(got?.ideas) ? got.ideas : []).filter((i) => str(i, 200)).slice(0, 20);
-    return { ideas, source: got?.source === "model" ? "model" : "list" };
+    if (id) return ideasReply(await quiet("ideas.get", { sessionId: id }));
+    if (!earlyFront) return ideasReply(null);
+    // The ones asked for with the bar, if they came too late to go with it; then the next.
+    if (!earlyFront.given) { earlyFront.given = true; return ideasReply(await earlyFront.first); }
+    return ideasReply(await quiet("ideas.peek", { name: earlyFront.name, path: earlyFront.path }));
   });
   // Work on another app, or another session: the one shown goes on, out of sight.
   onOverlay("morse:switch", ({ pid, sessionId }) => {
