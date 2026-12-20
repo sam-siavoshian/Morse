@@ -11,10 +11,13 @@ blocks, so it can be weighed against the rest.
 |---|---|---|
 | Client part in a web app | JS and CSS in the app's page, the kit, `morse.backend(id)` | `src/adapters/web` |
 | Client part in a native app | hooks, calls into the app's functions, `morse.backend(id)` | `src/adapters/native` |
-| UI inside a native app's window | GTK 3 widgets built with the app's own toolkit (new, see below) | `src/adapters/native/view.js` |
+| UI inside a native app's window | GTK 3, AppKit or Win32 controls, built with the app's own toolkit | `src/adapters/native/view*.js` |
 | UI over any app | the bar's overlay parts: buttons, text, timers, a web view | `src/adapters/ui` |
 | A server | routes, one worker per feature, limits, logs | `backend/` |
-| A database | its own SQLite file, migrations, `ctx.db` | `backend/src/worker.js` |
+| A database | its own SQLite file, migrations, `ctx.db`, full-text search | `backend/src/worker.js` |
+| Search by meaning | `ctx.vectors`: put vectors or text, find the nearest | `backend/src/vectors.js` |
+| Backups | code and data before each version and daily; restore | `backend/src/backups.js` |
+| Notifications | `ctx.notify`: a system notification, app open or not | `backend/src/registry.js`, `src/service/feature-notes.js` |
 | Storage | `ctx.kv`, `ctx.blob` (64 MiB a blob) | `backend/src/store.js` |
 | Work later | `ctx.jobs` with retries, `schedules` every N minutes | `backend/src/scheduler.js` |
 | Live updates to the app | `ctx.push`, the event feed, a WebSocket | `backend/src/server.js` |
@@ -37,8 +40,9 @@ blocks, so it can be weighed against the rest.
 - **UI inside a native app's window** (a `view` action). Real toolkit
   widgets in the app's own layout, which follow its theme and move with the
   window with no delay. Their clicks run the feature's code in the app: the
-  app's own functions and the Morse Backend. GTK 3 only so far. A test
-  app's toolbar before, and after a click, in its light and dark themes:
+  app's own functions and the Morse Backend. GTK 3, AppKit (Mac) and Win32
+  controls (Windows); see "Built since" below. A test GTK app's toolbar
+  before, and after a click, in its light and dark themes:
 
   ![Before](../screenshots/v2/native-view-before.png)
   ![After a click, light](../screenshots/v2/native-view-after.png)
@@ -50,30 +54,35 @@ blocks, so it can be weighed against the rest.
   code, migrations and settings. Import keeps it aside until the person turns
   the change on.
 
+## Built since
+
+- **In-window UI on macOS and Windows.** The `view` action builds with
+  AppKit through the Objective-C runtime (`view-appkit.js`): in a stack
+  view beside the anchor, held beside it by Auto Layout, or in the title bar
+  with no anchor. On Windows (`view-win32.js`) it makes BUTTON, STATIC and
+  EDIT child controls in the app's font, beside the anchor, and lays them out
+  again after each resize. Both are tested against a simulated runtime
+  (`tests/adapters/helpers/frida-fake.js`). **They still need one run on a
+  real Mac and a real Windows PC**: this container is Linux. Mac apps with
+  the hardened runtime go through the shadow copy (`src/targets/shadow.js`).
+  Apps that draw their own controls (Qt, WPF, WinUI, Electron, games) still
+  get the overlay.
+- **Notifications from a feature** (`ctx.notify`, the `notify` capability).
+  Shown by the Morse app as a system notification, or by the service itself
+  when no app is open. Five a minute at most. A click opens the Features page.
+- **Backups.** A feature's code and data (database, kv, blobs), before each
+  new version, once a day when it changed, and on request; kept a week.
+  Restore puts code and data back together (`backend_backups`).
+- **Search by meaning** (`ctx.vectors`). A vector index in the feature's own
+  database, with text in and out through `ctx.ai.embed` or the feature's own
+  embedding call.
+
 ## Still missing
 
-Ordered by how many features each one blocks.
+These need Morse's own server (`cloud/`) and the person's account, so they
+change what Morse runs for everyone, not only on the person's computer.
 
-### 1. In-window UI on macOS and Windows
-
-The view action builds in GTK 3 apps only. Most of the apps people use are
-AppKit (macOS) or Win32 and WinUI (Windows) apps, and there Morse still
-draws over the window.
-
-- **Blocks:** anything that should look like part of a native app: a button
-  in Finder's toolbar, a field in a Windows app's dialog.
-- **Needs:**
-  - **macOS:** an AppKit builder in the agent (`NSStackView`, `NSButton`,
-    `NSTextField` through `objc_msgSend`) on the main queue. Most Mac apps
-    are signed with the hardened runtime, which refuses an attach, so this
-    goes with the shadow copy (`src/targets/shadow.js`).
-  - **Windows:** a Win32 builder (child `BUTTON`, `STATIC` and `EDIT`
-    windows, the app's font from `WM_GETFONT`, its clicks from a subclassed
-    parent). Where nothing can attach, a window Morse owns can be made a
-    child of the app's window with `SetParent`, so it still moves with it.
-- **Testing:** each one needs its OS to test on. This container is Linux.
-
-### 2. A way in from the internet
+### 1. A way in from the internet
 
 The Morse Backend listens on `127.0.0.1` only. Nothing outside the
 computer can reach a feature.
@@ -85,7 +94,7 @@ computer can reach a feature.
   the person's computer over a connection the computer opens. Each one is
   signed and limited, and can be turned off.
 
-### 3. Sync between computers, and sharing with other people
+### 2. Sync between computers, and sharing with other people
 
 Each feature's data lives on one computer.
 
@@ -94,9 +103,10 @@ Each feature's data lives on one computer.
 - **Needs:** data stored on Morse's server per account (Supabase is already
   there), a feature setting saying which tables sync, and rules for who can
   read them. Conflicts need a rule too: the last write wins per row, or
-  append-only tables.
+  append-only tables. Backups can also move a feature's data to a new
+  computer once this exists.
 
-### 4. Signing in to outside services for the person
+### 3. Signing in to outside services for the person
 
 A feature can use a key the person pastes in. It can't do the "Sign in with
 Google" step that most services need (OAuth).
@@ -108,43 +118,16 @@ Google" step that most services need (OAuth).
   (`src/keys`) and from there to the feature as a secret, refreshed when it
   runs out. Each provider needs an app registration of its own.
 
-### 5. Model calls paid with Morse credits
+### 4. Model calls paid with Morse credits
 
 A feature can call OpenAI or Anthropic only with the person's own key, or
 use a local model. It can't spend the credits the person already has.
 
 - **Blocks:** summaries, smart replies, "explain this", tagging: features
-  for people who never made an API key.
-- **Needs:** a `ctx.ai(...)` call (a new `ai` capability) that goes through
-  Morse's server (`cloud/`), charged and limited like the agent's own steps.
-
-### 6. Notifications from a feature
-
-A job can run while the app is closed, but it can only tell the person
-when the app's client part is open to receive the push.
-
-- **Blocks:** reminders, "the price dropped", "your build failed".
-- **Needs:** `ctx.notify({ title, body })`, which the service shows as a
-  system notification. Clicking it opens the app.
-
-### 7. Search over what a feature stored
-
-SQLite's full-text search (FTS5) already works in `ctx.db`, and the
-backend skill now says so. There is nothing for search by meaning.
-
-- **Blocks:** "find the message about money owed" when no message says
-  "invoice": search by meaning, across notes or messages.
-- **Needs:** an embedding call (with `ctx.ai`, or a local model) and a small
-  vector index in SQLite.
-
-### 8. Backups and moving a feature's data
-
-The one-file export carries a feature's code, not its data, and nothing
-backs the data up.
-
-- **Blocks:** moving to a new computer, undoing a bad migration.
-- **Needs:** an export of `<feature>.sqlite` and its blobs, made on a
-  schedule and before each migration, kept for a few days.
+  for people who never made an API key. Search by meaning without a local
+  model.
+- **Needs:** a model call through Morse's server (`cloud/`), charged and
+  limited like the agent's own steps.
 
 ## Decisions for you
 
