@@ -1066,7 +1066,7 @@ test("the Morse window: first run, your features by app and the server, settings
     // Settings: only what's needed. A choice saves, and says so.
     await o.p.getByRole("radio", { name: "Settings" }).click();
     await o.p.getByRole("switch", { name: "Start Morse when you sign in" }).click();
-    assert.deepEqual(await o.last("settings:set"), { startAtLogin: true });
+    assert.deepEqual(await o.last("settings:set"), { startAtLogin: false }, "turned on in the welcome above; off here");
     await o.p.getByText("Saved").waitFor();
     assert.equal(await o.p.getByRole("switch", { name: "Reduce motion" }).count(), 0, "Morse follows the computer's reduce motion");
     assert.equal(await o.p.getByText("Run the server with").count(), 0, "the server runs the way that works; Start and Stop are on Features");
