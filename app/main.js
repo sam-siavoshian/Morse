@@ -28,7 +28,7 @@
 import { app, BrowserWindow, Tray, Menu, Notification, nativeImage, globalShortcut, ipcMain, clipboard, screen, shell, autoUpdater, systemPreferences } from "./host/electron.js";
 import os from "node:os";
 import path from "node:path";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { createOverlayWindow, overlayBoundsFor, draggedBounds, miniBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, boundsAboveBar, overlaps, savedWindowBounds, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, quietLaunch, restartNote, readRestartNote } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
@@ -926,8 +926,10 @@ function saveSettingsBounds(win) {
   if (!win || win.isDestroyed()) return;
   const b = win.getBounds();
   if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return;
-  try { writeFileSync(settingsBoundsFile(), JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height }), { mode: 0o600 }); }
-  catch (e) { log("window", e?.message || e); }
+  try {
+    mkdirSync(path.dirname(settingsBoundsFile()), { recursive: true, mode: 0o700 });
+    writeFileSync(settingsBoundsFile(), JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height }), { mode: 0o600 });
+  } catch (e) { log("window", e?.message || e); }
 }
 // While the bar is on screen, where the Morse window goes so the bar doesn't
 // cover it (shell.js boundsAboveBar); null when the bar is away.
