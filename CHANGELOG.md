@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.9 (2026-12-20)
+
 - **A smaller app list.** Choosing an app is now one short list you can type
   in. Apps where Morse is working show how it's going, with a check on the one
   on screen and an X to end it. Press the app's name at the top to open the
@@ -28,8 +30,6 @@ version number with the date when you cut a release.
   and Discord, a Spotify sleep timer, and cheat menus for games. A page of
   ideas for every kind of app is linked from the foot of every page. The
   site's old addresses now lead to trymorse.xyz.
-
-## 2.1.8 (2026-12-20)
 
 - **The menu bar icon opens Morse.** Clicking Morse in the menu bar now opens
   the bar over the app you're in, like the shortcut. Click it again to put the
