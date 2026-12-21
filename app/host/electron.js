@@ -719,6 +719,13 @@ class App extends EventEmitter {
     const text = (v) => (typeof v === "string" && v ? v.slice(0, 4096) : null);
     return { pid: f.pid, name: text(f.name), path: text(f.path) };
   }
+  // Make the app with this pid the active one, its windows in front (macOS;
+  // false elsewhere, or when it couldn't).
+  async activateApp(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    const r = await request("app.activate", { pid }).catch((e) => { log("activate", e?.message || e); return null; });
+    return r?.activated === true;
+  }
   // The OS's icon for a file or app, at 32 px (Electron's "normal").
   async getFileIcon(file, { size = "normal" } = {}) {
     const px = { small: 16, normal: 32, large: 48 }[size] || 32;

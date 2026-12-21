@@ -284,6 +284,7 @@ written there that isn't a request goes to stderr instead.
 | `app.pids` | `{}` | `[pid…]` (the host, its web view processes it can name) |
 | `perm.accessibility` | `{ ask? }` | `{ trusted }`: may Morse use other apps' controls (macOS's Accessibility; `true` elsewhere). With `ask`, when not: Morse is added to that list in System Settings and the list opens |
 | `app.frontmost` | `{ besideMorse?, activate? }` | `{ pid, name?, path? }` of the app in front, or `null` (Linux, or none). `besideMorse` (macOS): when Morse itself is in front (a click on its Dock icon), the app whose window is in front of all but Morse's (from the window list), made the active app again with `activate`. macOS: `NSWorkspace.frontmostApplication`; Windows: the foreground window's process. Microseconds, where the service's own lookup runs `osascript` or PowerShell, so the shell draws the bar at the shortcut and opens the session behind it |
+| `app.activate` | `{ pid }` | `{ activated }`: that app made the active one, its windows in front ("Show me" takes the person to it). macOS: `NSRunningApplication.activate`; `false` elsewhere, and for a pid with no app. Never Morse's own pid |
 | `app.quit` | `{}` | the host exits after replying |
 | `update.check` | `{ url? }` | `{ available, version? }` (`url`: a development build only; a release build checks the feed it was built with) |
 | `update.download` | `{}` | `null` (progress as events) |

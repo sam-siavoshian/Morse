@@ -459,10 +459,27 @@ export const TOOL_DEFS = [
           "and rings it, and the overlay shows `say` with a Show me button. say: plain words, at most 160 characters, naming " +
           "the spot as the person sees it (\"In the chat's top bar, right of the info button\"; for a shortcut or a menu item, " +
           "how to reach it). selector: for a web part, a CSS selector of the element you added (one your css or js gives " +
-          "it, e.g. [data-morse-summary]). The result's `find.found` says whether Morse found it: false means fix the selector.",
+          "it, e.g. [data-morse-summary]). steps: when the element isn't on the page the app usually shows (a settings page, " +
+          "a dialog, a menu), the way there, in order, so Show me opens it: { go: a path or address of this app, e.g. " +
+          "\"/settings/profile\" } opens that page; { click: a CSS selector } clicks a tab or menu button. Morse runs them only " +
+          "when the element isn't open already (in any tab). The result's `find.found` says whether Morse found it: false " +
+          "means fix the selector or the steps.",
         properties: {
           say: str("Where it is, in plain words (at most 160 characters)."),
           selector: str("Web parts: a CSS selector of the element you added (at most 300 characters)."),
+          steps: {
+            type: "array",
+            maxItems: 4,
+            description: "Web parts: the way to the element from the page the app opens on, at most 4 steps, each { go } or { click }.",
+            items: {
+              type: "object",
+              properties: {
+                go: str("A path or address of this app to open (same site only)."),
+                click: str("A CSS selector of a tab, button or menu item to click."),
+              },
+              additionalProperties: false,
+            },
+          },
         },
         required: ["say"],
         additionalProperties: false,

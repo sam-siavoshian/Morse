@@ -171,6 +171,14 @@ pub fn dispatch(h: &'static Host, gen: u64, req: Request) {
             let front = if mine && p.bool_or("besideMorse", false) { platform::app_behind(&h.app, p.bool_or("activate", false)) } else { front };
             Ok(front.map(|f| f.json()).unwrap_or(Value::Null))
         }
+        // { pid } -> { activated }: that app made the active one, its windows in
+        // front (macOS; false elsewhere). Never Morse's own pid.
+        "app.activate" => match p.get("pid").and_then(Value::as_u64) {
+            Some(pid) if pid > 0 && pid <= u32::MAX as u64 && pid as u32 != std::process::id() => {
+                Ok(json!({ "activated": platform::activate_app(&h.app, pid as u32) }))
+            }
+            _ => Err("pid must be a process id".into()),
+        },
         "app.quit" => {
             answer(Ok(Value::Null));
             shell::quit_requested(h);

@@ -7,6 +7,17 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Show me takes you to the feature.** Press Show me on a feature and Morse
+  moves out of the way into the corner, brings the app to the front, finds
+  the tab the feature is in, opens the page or menu it lives in when it
+  isn't open, and rings it. When there's nothing on screen to point at (a
+  shortcut, a change inside the app's code), Morse says where it is instead.
+
+- **The list of apps opens at once.** Morse keeps the list of open apps
+  ready, so the dropdown shows it the moment it opens and refreshes it
+  behind the scenes. On macOS it reads the open apps from the system
+  directly instead of asking System Events, which was slower.
+
 ## 2.1.15 (2026-12-20)
 
 - **Morse is open source.** The code is under the GNU Affero General Public

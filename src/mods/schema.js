@@ -53,16 +53,31 @@ export function newId() {
 // Where the person finds what a mod added, so Morse can take them to it
 // (src/service/find.js): `say`, plain words the overlay shows ("In the chat's
 // top bar, next to the info button"); `selector`, for a web part, the CSS
-// selector of the element it added. Kept short; anything else is dropped.
+// selector of the element it added; `steps`, for one that isn't on the page
+// the app opens on, the way there, in order: { go } opens another page of the
+// same app (a path or an address on the same site), { click } clicks an
+// element (a tab, a menu button) by its CSS selector. Kept short; anything
+// else is dropped.
 export const FIND_SAY_MAX = 160;
 export const FIND_SELECTOR_MAX = 300;
+export const FIND_GO_MAX = 500;
+export const FIND_STEPS_MAX = 4;
+const findLine = (v, max) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+function findStep(x) {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+  const keys = Object.keys(x).filter((k) => k === "go" || k === "click");
+  if (keys.length !== 1) return null;
+  const v = findLine(x[keys[0]], keys[0] === "go" ? FIND_GO_MAX : FIND_SELECTOR_MAX);
+  return v ? { [keys[0]]: v } : null;
+}
 export function normalizeFind(f) {
   if (!f || typeof f !== "object") return undefined;
-  const line = (v, max) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
-  const say = line(f.say, FIND_SAY_MAX);
-  const selector = line(f.selector, FIND_SELECTOR_MAX);
+  const say = findLine(f.say, FIND_SAY_MAX);
+  const selector = findLine(f.selector, FIND_SELECTOR_MAX);
+  // The way there leads to the element: without a selector it has nothing to show.
+  const steps = selector && Array.isArray(f.steps) ? f.steps.map(findStep).filter(Boolean).slice(0, FIND_STEPS_MAX) : [];
   if (!say && !selector) return undefined;
-  return { ...(say && { say }), ...(selector && { selector }) };
+  return { ...(say && { say }), ...(selector && { selector }), ...(steps.length && { steps }) };
 }
 
 export function createMod({ id, title, request, match, targets, scope, routes, parts, active, createdAt, find } = {}) {
@@ -160,6 +175,17 @@ export function validateMod(mod) {
     else {
       if (f.say != null && (typeof f.say !== "string" || f.say.length > FIND_SAY_MAX)) bad(`mod.find.say must be a string of at most ${FIND_SAY_MAX} characters`);
       if (f.selector != null && (typeof f.selector !== "string" || f.selector.length > FIND_SELECTOR_MAX)) bad(`mod.find.selector must be a string of at most ${FIND_SELECTOR_MAX} characters`);
+      if (f.steps != null) {
+        const ok = Array.isArray(f.steps) && f.steps.length <= FIND_STEPS_MAX && f.steps.every((x) => {
+          if (!x || typeof x !== "object" || Array.isArray(x)) return false;
+          const keys = Object.keys(x);
+          if (keys.length !== 1) return false;
+          if (keys[0] === "go") return typeof x.go === "string" && x.go.length > 0 && x.go.length <= FIND_GO_MAX;
+          if (keys[0] === "click") return typeof x.click === "string" && x.click.length > 0 && x.click.length <= FIND_SELECTOR_MAX;
+          return false;
+        });
+        if (!ok) bad(`mod.find.steps must be at most ${FIND_STEPS_MAX} steps, each { go } or { click }`);
+      }
     }
   }
   if (!Array.isArray(mod.parts)) bad("mod.parts must be an array");

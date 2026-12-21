@@ -59,6 +59,12 @@ pub fn app_behind(_app: &AppHandle, _activate: bool) -> Option<super::Front> {
     None
 }
 
+/// macOS only (macos::activate_app): here the overlay is put away, and the app
+/// it was over is the one in front.
+pub fn activate_app(_app: &AppHandle, _pid: u32) -> bool {
+    false
+}
+
 pub fn show_inactive(w: &WebviewWindow) {
     let Some(h) = hwnd(w) else { return };
     let app = w.app_handle().clone();

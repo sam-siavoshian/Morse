@@ -173,6 +173,15 @@ test("app: ready after host.hello; version, packaged, argv, login and update mar
   host.answers["app.frontmost"] = { pid: -3, name: "x" };
   assert.equal(await app.frontmost({ besideMorse: true }), null, "no app the host could name");
   delete host.answers["app.frontmost"];
+  // Show me brings the app with the change to the front: by pid, a real one only.
+  assert.equal(await app.activateApp(4242), true);
+  assert.deepEqual(host.callsOf("app.activate").at(-1), { pid: 4242 });
+  const asks = host.callsOf("app.activate").length;
+  for (const bad of [0, -1, 1.5, "4242", null]) assert.equal(await app.activateApp(bad), false);
+  assert.equal(host.callsOf("app.activate").length, asks, "nothing asked for a pid that isn't one");
+  host.answers["app.activate"] = () => { throw new Error("no such app"); };
+  assert.equal(await app.activateApp(4243), false, "the host couldn't: false, not a throw");
+  delete host.answers["app.activate"];
 });
 
 test("a window: made from its options and the setters before loadURL, on Morse's pages only", async () => {

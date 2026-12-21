@@ -911,6 +911,60 @@ test("overlay: the app's name in the header switches to another app, while Morse
   });
 });
 
+test("overlay: the app list opens with the list kept ready, then the one read again", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await o.p.evaluate(() => {
+      window.__answers = { "morse:apps": (p) => (p?.cached
+        ? { apps: [{ pid: 7, name: "Figma" }], fresh: false }
+        : new Promise((r) => setTimeout(() => r({ apps: [{ pid: 7, name: "Figma" }, { pid: 8, name: "Notes" }], fresh: true }), 400))) };
+    });
+    await open(o);
+    await o.emit("morse:mods", { mods: [] });
+    await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
+    await o.p.getByRole("menuitem", { name: "Figma" }).waitFor({ timeout: 300 });
+    assert.equal(await o.p.getByRole("menuitem", { name: "Notes" }).count(), 0, "the kept list, at once");
+    assert.equal(await o.p.getByText("Finding your open apps…").count(), 0, "no wait for it");
+    await o.p.getByRole("menuitem", { name: "Notes" }).waitFor();
+    const asks = (await o.sent()).filter(([c]) => c === "morse:apps").map(([, p]) => p);
+    assert.deepEqual(asks, [{ cached: true }, null], "the kept one, then a new one");
+    // A list read just now (none was kept): not asked for twice.
+    await o.p.keyboard.press("Escape");
+    await o.p.evaluate(() => { window.__sent.length = 0; window.__answers = { "morse:apps": () => ({ apps: [{ pid: 9, name: "Mail" }], fresh: true }) }; });
+    await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
+    await o.p.getByRole("menuitem", { name: "Mail" }).waitFor();
+    await o.p.waitForTimeout(100);
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:apps").length, 1);
+  });
+});
+
+test("overlay: Show me takes the person to a feature; with nothing to point at, it says where it is", async (t) => {
+  await withPage(t, "overlay", async (o) => {
+    await open(o);
+    await o.emit("morse:mods", { mods: [
+      { id: "m1", title: "Word count", active: true, parts: [{ kind: "web" }], find: { say: "Under the editor", selector: "#wc", steps: [{ go: "/editor" }] } },
+      { id: "m2", title: "Quick hotkey", active: true, parts: [{ kind: "native" }], find: { say: "Press Cmd+Shift+L" } },
+      { id: "m3", title: "Timer", active: true, parts: [{ kind: "ui" }] },
+    ] });
+    await o.p.getByRole("button", { name: "Features in Spotify" }).click();
+    await o.p.getByRole("button", { name: "Show me Word count" }).click();
+    assert.deepEqual(await o.last("morse:show"), { modId: "m1" });
+    // Not found on screen: the shell brings the overlay back and says so.
+    await o.emit("morse:shown", { found: false, modId: "m1", say: "Under the editor" });
+    await o.p.getByText(/couldn’t find “Word count” on screen\. Under the editor/).waitFor();
+    await o.emit("morse:shown", { found: true, modId: "m3", say: null });
+    await o.p.getByText(/couldn’t find/).waitFor({ state: "detached" });
+    // Nothing on screen to point at (code inside the app): said at once, the overlay stays.
+    const shows = (await o.sent()).filter(([c]) => c === "morse:show").length;
+    await o.p.getByRole("button", { name: "Show me Quick hotkey" }).click();
+    await o.p.getByText(/couldn’t find “Quick hotkey” on screen\. Press Cmd\+Shift\+L/).waitFor();
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:show").length, shows, "not asked to point at what isn't on screen");
+    // A part Morse draws over the app: it pulses.
+    await o.p.getByRole("button", { name: "Show me Timer" }).click();
+    assert.deepEqual(await o.last("morse:show"), { modId: "m3" });
+    assert.doesNotMatch(await o.text(), JARGON);
+  });
+});
+
 test("overlay: when the open apps can't be listed, it says what to do instead", async (t) => {
   await withPage(t, "overlay", async (o) => {
     await o.p.evaluate(() => { window.__answers = { "morse:apps": () => Promise.reject(new Error("blocked")) }; });

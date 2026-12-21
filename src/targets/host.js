@@ -178,7 +178,12 @@ function realProc(platform, run, env) {
         return s.size ? s : null;
       };
       if (platform === "darwin") {
-        return pids(run("osascript", ["-e", 'tell application "System Events" to get unix id of every process whose background only is false']));
+        // Launch Services (lsappinfo): every app with a Dock icon or a menu bar
+        // item, in one call of well under a tenth of a second that needs no
+        // Automation permission. System Events took several times as long
+        // (and starts itself first); it answers only when lsappinfo can't.
+        return parseLsappinfo(run("/usr/bin/lsappinfo", ["list"], { timeout: 4000 }) || "")
+          || pids(run("osascript", ["-e", 'tell application "System Events" to get unix id of every process whose background only is false']));
       }
       if (platform === "win32") {
         return pids(run("powershell", psArgs("Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.Id }"), { timeout: 10000 }));
@@ -222,6 +227,19 @@ export function parsePs(text) {
     if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), uid: Number(m[3]), exe: "", cmd: m[4].trimEnd() });
   }
   return out;
+}
+
+// `lsappinfo list` → the pids of the apps a person can see and switch to (a
+// Set), or null when it lists none. Foreground: a Dock icon; UIElement: a menu
+// bar item or a window without a Dock icon (what System Events calls "not
+// background only"). BackgroundOnly apps are left out.
+export function parseLsappinfo(text) {
+  const out = new Set();
+  for (const line of String(text).split("\n")) {
+    const m = /^\s*pid = (\d+)\b.*\btype="(Foreground|UIElement)"/.exec(line);
+    if (m) out.add(Number(m[1]));
+  }
+  return out.size ? out : null;
 }
 
 // `ps -o pid=,comm=` → Map(pid → executable path).

@@ -55,7 +55,17 @@ export function chosenModel(settings: Settings): string | undefined {
 
 export interface ModPart { kind: "web" | "native" | "ui" | "backend"; feature?: string; title?: string; summary?: string; storage?: boolean }
 /** Where the person finds what a change added (the agent says; src/mods/schema.js normalizeFind). */
-export interface Find { say?: string; selector?: string }
+export interface Find { say?: string; selector?: string; steps?: ({ go: string } | { click: string })[] }
+/**
+ * Can Show me point at it on screen: a web part with the element's selector
+ * (ringed in the page), or a part Morse draws over the app (it pulses). Other
+ * kinds (native, os, audio, backend) have nothing to point at: the overlay says
+ * where it is in words, and stays.
+ */
+export function pointable(parts: ModPart[] | undefined, find: Find | undefined): boolean {
+  const kinds = (parts || []).map((p) => (p as { kind?: string })?.kind);
+  return kinds.includes("ui") || (!!find?.selector && kinds.includes("web"));
+}
 export interface Mod { id: string; title: string; request?: string; active?: boolean; parts?: ModPart[]; match?: { name?: string }; find?: Find }
 
 export interface Question { id?: string; question: string; choices?: string[] }
@@ -92,7 +102,7 @@ export interface Permission {
   /** relaunch: a change kept from this session reopens the app the same way each time it starts. */
   again?: boolean;
 }
-export interface Preview { title: string; summary?: string; parts: ModPart[]; where?: string }
+export interface Preview { title: string; summary?: string; parts: ModPart[]; where?: string; /** Show me can point at it (pointable). */ pointable?: boolean }
 /**
  * code: "out_of_credits" when the run stopped for want of credits (the card
  * then offers to add some); "signed_out" when it needs a Morse account (the
@@ -177,12 +187,14 @@ export interface State {
   notice: { text: string; tone: "neutral" | "done" | "reply" } | null;
   /** The empty box's first ideas, sent with the bar (morse:open) so its first frame types one; null: it asks. */
   ideas: { list: string[]; source: "model" | "list" } | null;
+  /** Show me found nothing on screen: which change (null: the preview), and where it is, in words. */
+  lost: { modId: string | null; say: string } | null;
 }
 
 export const initial: State = {
   screen: "closed", offline: false, pending: false, held: null, mini: false, returnTo: null, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
   line: "", plan: [], startedAt: 0, question: null, permission: null, preview: null, error: null, mods: null, busy: null, notice: null,
-  ideas: null,
+  ideas: null, lost: null,
 };
 
 export type AgentEvent = { type: string; [k: string]: any };
@@ -215,6 +227,8 @@ export type Action =
   | { type: "show-mods"; mods?: Mod[] }
   | { type: "hide" }
   | { type: "dismiss-notice" }
+  /** What Show me did (morse:shown): found nothing, the overlay says where it is instead. */
+  | { type: "shown"; found: boolean; modId?: string | null; say?: string | null }
   | { type: "render"; state: Screen; data?: Partial<State> };
 
 /** The plan as the overlay may draw it: short titles with a known state (the service checks it too). */
@@ -230,7 +244,8 @@ function planFrom(steps: unknown): PlanStep[] | null {
 function previewFrom(event: AgentEvent): Preview {
   const mod = (event.mod || {}) as Partial<Mod>;
   const where = typeof mod.find?.say === "string" ? mod.find.say.trim().slice(0, 160) : "";
-  return { title: mod.title || event.summary || "Your new feature", summary: event.mod ? event.summary : undefined, parts: Array.isArray(mod.parts) ? mod.parts : [], ...(where && { where }) };
+  const parts = Array.isArray(mod.parts) ? mod.parts : [];
+  return { title: mod.title || event.summary || "Your new feature", summary: event.mod ? event.summary : undefined, parts, ...(where && { where }), pointable: pointable(parts, mod.find) };
 }
 
 /** Open a screen on top of the session's own, remembering it for Back (only the first: mods from pick goes back to the session). */
@@ -334,9 +349,11 @@ export function reduce(s: State, a: Action): State {
     case "mods":
       return { ...s, mods: a.mods };
     case "show-mods":
-      return { ...aside(s, "mods"), mods: a.mods ?? s.mods ?? [] };
+      return { ...aside(s, "mods"), mods: a.mods ?? s.mods ?? [], lost: null };
+    case "shown":
+      return { ...s, lost: a.found ? null : { modId: typeof a.modId === "string" ? a.modId : null, say: typeof a.say === "string" ? a.say.trim().slice(0, 160) : "" } };
     case "hide":
-      return { ...s, screen: "closed", busy: null, mini: false, returnTo: null };
+      return { ...s, screen: "closed", busy: null, mini: false, returnTo: null, lost: null };
     case "render":
       return { ...s, ...(a.data || {}), screen: a.state };
     case "events":
@@ -369,7 +386,7 @@ export function reduce(s: State, a: Action): State {
         case "permission":
           return { ...s, screen: "permission", permission: { ...(e.permission || {}), id: e.id } };
         case "preview":
-          return { ...s, screen: "preview", preview: previewFrom(e), changing: null, busy: null };
+          return { ...s, screen: "preview", preview: previewFrom(e), changing: null, busy: null, lost: null };
         case "done": {
           // A run on Morse's models says what it cost; the balance follows.
           const spent = Number(e.usage?.credits);

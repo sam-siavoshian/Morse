@@ -607,6 +607,21 @@ pub fn app_behind(app: &AppHandle, activate: bool) -> Option<super::Front> {
     .flatten()
 }
 
+/// Make the app with this pid the active one, its windows in front ("Show me"
+/// takes the person to the app a change is in). false when no such app runs,
+/// or it is one without windows of its own (a background agent).
+pub fn activate_app(app: &AppHandle, pid: u32) -> bool {
+    on_main(app, move || {
+        let Some(ra) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid as libc::pid_t) else { return false };
+        if ra.activationPolicy() == NSApplicationActivationPolicy::Prohibited {
+            return false;
+        }
+        #[allow(deprecated)]
+        ra.activateWithOptions(NSApplicationActivationOptions::empty())
+    })
+    .unwrap_or(false)
+}
+
 pub fn file_icon(app: &AppHandle, path: &str, size: u32) -> Option<String> {
     if !std::path::Path::new(path).is_absolute() || path.len() > 4096 {
         return None;

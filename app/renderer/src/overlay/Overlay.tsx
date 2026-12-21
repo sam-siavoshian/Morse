@@ -31,7 +31,7 @@ import { selfCss, useSelf, useSelfStyle, type SelfCommand } from "../lib/self";
 import { SignInForm, type SignInAct } from "../lib/SignInForm";
 import { creditCount } from "../settings/model";
 import { continueWith, nextChangeIn, placeholderAt, roundEnd } from "./ideas";
-import { chosenModel, initial, lowOnCredits, reduce, sessionStatus, type AgentEvent, type Credits, type Mod, type ModelInfo, type ModPart, type Permission, type Screen, type SessionInfo, type State, type Target } from "./model";
+import { chosenModel, initial, lowOnCredits, pointable, reduce, sessionStatus, type AgentEvent, type Credits, type Mod, type ModelInfo, type ModPart, type Permission, type Screen, type SessionInfo, type State, type Target } from "./model";
 
 const appName = (s: State) => s.target.name || "this app";
 
@@ -85,6 +85,7 @@ export function Overlay() {
       morse.on("morse:mods", then((p) => dispatch({ type: "mods", mods: p?.mods || [] }))),
       morse.on("morse:credits", then((p) => p?.credits && dispatch({ type: "settings", patch: { credits: p.credits } }))),
       morse.on("morse:show-mods", then((p) => dispatch({ type: "show-mods", mods: p?.mods }))),
+      morse.on("morse:shown", then((p) => dispatch({ type: "shown", found: p?.found === true, modId: p?.modId ?? null, say: p?.say ?? null }))),
       morse.on("morse:hide", then(() => dispatch({ type: "hide" }))),
       morse.on("morse:mini", then((p) => dispatch({ type: "mini", on: p?.on === true }))),
       morse.on("morse:render", then((p) => p?.state && dispatch({ type: "render", state: p.state, data: p.data }))),
@@ -243,8 +244,9 @@ interface Choice { key: string; name: string; icon?: string; pid?: number; self?
  * The app list: a small dropdown from the app's name in the header, over the
  * overlay. Type to narrow it, arrows and Enter, or a press. Morse itself is
  * first, then the apps Morse has a session in (how each is going, a check on
- * the one on screen, and an X to end it), then the other open apps. It asks the
- * shell for the apps each time it opens, so the list is never stale.
+ * the one on screen, and an X to end it), then the other open apps. As it
+ * opens it shows the list the shell keeps ready (read moments ago), then the one
+ * the shell reads again, so it is there at once and never stays stale.
  */
 function AppSwitcher({ label, opened = false, children }: { label: string; opened?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(opened);
@@ -258,20 +260,25 @@ function AppSwitcher({ label, opened = false, children }: { label: string; opene
     // Closed, the list is dropped: opened again, it never shows an app or session that's gone.
     if (!open) { setChoices(null); setFailed(false); return; }
     let live = true;
-    morse.invoke("morse:apps").then(
+    const show = (r: any) => {
+      const sessions: SessionInfo[] = Array.isArray(r?.sessions) ? r.sessions : [];
+      const busy = new Set(sessions.map((x) => x.pid));
+      // An app with a session is listed once, as its session.
+      const apps: AppChoice[] = Array.isArray(r?.apps) ? r.apps.filter((a: AppChoice) => !busy.has(a.pid)) : [];
+      const app = (a: AppChoice): Choice => ({ key: a.self ? "morse" : `app:${a.pid}`, name: a.name, icon: a.icon, pid: a.pid, ...(a.self && { self: true }) });
+      setFailed(false);
+      setChoices([
+        ...apps.filter((a) => a.self).map(app),
+        ...sessions.map((x): Choice => ({ key: `session:${x.id}`, name: x.name || "An app", icon: x.icon, session: x })),
+        ...apps.filter((a) => !a.self).map(app),
+      ]);
+    };
+    morse.invoke("morse:apps", { cached: true }).then(
       (r) => {
         if (!live) return;
-        const sessions: SessionInfo[] = Array.isArray(r?.sessions) ? r.sessions : [];
-        const busy = new Set(sessions.map((x) => x.pid));
-        // An app with a session is listed once, as its session.
-        const apps: AppChoice[] = Array.isArray(r?.apps) ? r.apps.filter((a: AppChoice) => !busy.has(a.pid)) : [];
-        const app = (a: AppChoice): Choice => ({ key: a.self ? "morse" : `app:${a.pid}`, name: a.name, icon: a.icon, pid: a.pid, ...(a.self && { self: true }) });
-        setFailed(false);
-        setChoices([
-          ...apps.filter((a) => a.self).map(app),
-          ...sessions.map((x): Choice => ({ key: `session:${x.id}`, name: x.name || "An app", icon: x.icon, session: x })),
-          ...apps.filter((a) => !a.self).map(app),
-        ]);
+        show(r);
+        // The kept list: the new one follows. Not read: the one shown stays.
+        if (r?.fresh === false) morse.invoke("morse:apps").then((f) => { if (live) show(f); }, () => {});
       },
       () => { if (live) { setFailed(true); setChoices([]); } },
     );
@@ -1083,7 +1090,9 @@ function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   return <Settle>{[
     <SectionHeader key="h" level="step" inset={false} title={p.title} description={p.summary || `Try it in ${app}.`} />,
     p.parts.length ? <StepTrail key="parts" steps={p.parts.map((part, i) => partStep(part, app, s.target.icon, i))} size="compact" aria-label="What Morse added" /> : null,
-    p.where ? <StatusNote key="where" icon={<LocateFixedIcon />}>{p.where}</StatusNote> : null,
+    s.lost && !s.lost.modId
+      ? <StatusNote key="where" icon={<LocateFixedIcon />}>{lostText(s.lost.say || p.where || "")}</StatusNote>
+      : p.where ? <StatusNote key="where" icon={<LocateFixedIcon />}>{p.where}</StatusNote> : null,
     <div key="actions" className="flex flex-wrap items-center gap-2">
       <Button
         ref={keep}
@@ -1094,7 +1103,7 @@ function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       >
         <CheckIcon /> Keep
       </Button>
-      <Button variant="outline" disabled={!!s.busy} onClick={() => morse.send("morse:show")}><LocateFixedIcon /> Show me</Button>
+      <Button variant="outline" disabled={!!s.busy} onClick={() => (p.pointable ? morse.send("morse:show") : dispatch({ type: "shown", found: false, modId: null, say: p.where || null }))}><LocateFixedIcon /> Show me</Button>
       <Button variant="outline" disabled={!!s.busy} onClick={() => dispatch({ type: "change" })}><PencilIcon /> Change</Button>
       <Button variant="ghost" loading={s.busy === "undo"} onClick={() => { dispatch({ type: "busy", busy: "undo" }); morse.send("morse:undo"); }}><Undo2Icon /> Undo</Button>
     </div>,
@@ -1127,10 +1136,17 @@ function Failed({ s, dispatch }: { s: State; dispatch: Dispatch }) {
 
 // ---------------------------------------------------------------- this app's features
 
+/** Show me found nothing on screen: say so, and where it is in words. */
+function lostText(say: string, title?: string): string {
+  const what = title ? `“${title}”` : "it";
+  return say ? `Morse couldn’t find ${what} on screen. ${say}` : `Morse couldn’t find ${what} on screen. It may be on a page or in a menu that isn’t open.`;
+}
+
 function Mods({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const app = appName(s);
   const mods = s.mods || [];
   const [removing, setRemoving] = useState<Mod | null>(null);
+  const lost = s.lost?.modId ? mods.find((m) => m.id === s.lost?.modId) : undefined;
   if (!mods.length) {
     return <Settle>{[
       <EmptyState
@@ -1145,6 +1161,7 @@ function Mods({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   }
   return <Settle>{[
     <SectionHeader key="h" level="step" inset={false} icon={<BlocksIcon />} title="Features" />,
+    lost ? <StatusNote key="lost" icon={<LocateFixedIcon />}>{lostText(s.lost?.say || lost.find?.say || "", lost.title)}</StatusNote> : null,
     <ListGroup key="list">
       {mods.map((m) => {
         const on = m.active !== false;
@@ -1164,7 +1181,7 @@ function Mods({ s, dispatch }: { s: State; dispatch: Dispatch }) {
             ) : undefined}
             control={
               <>
-                {on ? <IconButton label={`Show me ${m.title}`} size="sm" onClick={() => morse.send("morse:show", { modId: m.id })}><LocateFixedIcon /></IconButton> : null}
+                {on ? <IconButton label={`Show me ${m.title}`} size="sm" onClick={() => (pointable(m.parts, m.find) ? morse.send("morse:show", { modId: m.id }) : dispatch({ type: "shown", found: false, modId: m.id, say: m.find?.say || null }))}><LocateFixedIcon /></IconButton> : null}
                 <Switch size="sm" checked={on} aria-label={`${m.title}: ${on ? "on" : "off"}`} onCheckedChange={() => morse.send("morse:mod", { action: "toggle", id: m.id })} />
                 <Menu>
                   <MenuTrigger render={<IconButton label={`More for ${m.title}`} size="sm"><EllipsisIcon /></IconButton>} />

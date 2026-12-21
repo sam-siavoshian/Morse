@@ -1,10 +1,15 @@
 // "Show me": take the person to what a change added.
 //
-// A mod can say where it is (mod.find: { say, selector }, src/mods/schema.js).
+// A mod can say where it is (mod.find: { say, selector, steps }, src/mods/schema.js).
 // Morse then points at it in the running app:
-//   - a web part's element (find.selector): scrolled into view and ringed for a
-//     moment, in the page itself, by a short script that adds nothing lasting
-//     (the ring removes itself; the selector is passed as data, never as code);
+//   - a web part's element (find.selector): looked for on the page the person
+//     is on, then on the program's other pages (another tab or window, brought
+//     to the front); found, it is scrolled into view and ringed for a moment, in
+//     the page itself, by a short script that adds nothing lasting (the ring
+//     removes itself; the selector is passed as data, never as code). Open
+//     nowhere, find.steps is the way there, on the page in front: open a page of
+//     the app ({ go }), click a tab or a menu ({ click }), then it is ringed once
+//     it shows;
 //   - the buttons and panels Morse draws over the app (ui parts): they pulse,
 //     in Morse's own parts window (app/parts.js, parts:pulse).
 // Other kinds (native, os, audio, backend) have nothing on screen to point at:
@@ -12,12 +17,10 @@
 
 export const RING_MS = 2600;
 
-// The page script: find the element (also inside open shadow roots, bounded),
-// bring it into view and ring it. Returns { found, visible }.
-export function locateSource(selector, { ringMs = RING_MS } = {}) {
-  return `(() => {
-  const sel = ${JSON.stringify(String(selector))};
-  const find = () => {
+// The page code that finds the element: by selector, also inside open shadow
+// roots (bounded). Returns the element, null, or { bad: true } for a selector
+// that isn't valid CSS. `sel` is a string literal the caller declared.
+const FIND_CODE = `  const find = () => {
     try { const hit = document.querySelector(sel); if (hit) return hit; } catch (e) { return { bad: true }; }
     const roots = [document.documentElement];
     let seen = 0;
@@ -35,7 +38,14 @@ export function locateSource(selector, { ringMs = RING_MS } = {}) {
     }
     return null;
   };
-  const el = find();
+`;
+
+// The page script: find the element, bring it into view and ring it.
+// Returns { found, visible }, or { found: false, error? }; nothing is drawn then.
+export function locateSource(selector, { ringMs = RING_MS } = {}) {
+  return `(() => {
+  const sel = ${JSON.stringify(String(selector))};
+${FIND_CODE}  const el = find();
   if (!el || el.bad) return { found: false, ...(el && el.bad ? { error: "not a valid CSS selector" } : {}) };
   const reduce = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   try { el.scrollIntoView({ block: "center", inline: "nearest", behavior: reduce ? "auto" : "smooth" }); } catch (e) {}
@@ -65,6 +75,43 @@ export function locateSource(selector, { ringMs = RING_MS } = {}) {
 })()`;
 }
 
+// A step on the way: click the element (a tab, a menu button), once it shows.
+// Returns { found }, or { found: false, error? } with nothing clicked.
+export function clickSource(selector) {
+  return `(() => {
+  const sel = ${JSON.stringify(String(selector))};
+${FIND_CODE}  const el = find();
+  if (!el || el.bad) return { found: false, ...(el && el.bad ? { error: "not a valid CSS selector" } : {}) };
+  try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (e) {}
+  if (typeof el.click !== "function") return { found: false, error: "not something to click" };
+  el.click();
+  return { found: true };
+})()`;
+}
+
+// A step on the way: open another page of the same app (a path, or a full
+// address on the same site). Another site, another scheme (javascript:, data:)
+// or, for a local file, one outside the page's own folder is refused.
+// Returns { ok, same? } or { ok: false, error }.
+export function goSource(to) {
+  return `(() => {
+  const to = ${JSON.stringify(String(to))};
+  let u;
+  try { u = new URL(to, location.href); } catch (e) { return { ok: false, error: "not an address" }; }
+  if (u.protocol !== location.protocol || u.host !== location.host) return { ok: false, error: "only a page of this app" };
+  if (u.protocol === "file:" && !u.pathname.startsWith(location.pathname.replace(/[^/]*$/, ""))) return { ok: false, error: "only a page of this app" };
+  if (u.href === location.href) return { ok: true, same: true };
+  location.assign(u.href);
+  return { ok: true };
+})()`;
+}
+
+const READY_SOURCE = `(() => ({ ready: document.readyState === "complete" }))()`;
+
+export const STEP_WAIT_MS = 4000;
+export const FIND_STEPS_RUN_MAX = 4;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 /** The overlay ids a transaction drew (its ui parts), for the parts window to pulse. */
 export function overlayIdsOf(tx) {
   return (tx?.parts || []).filter((p) => p?.adapter === "ui" && typeof p.handle?.id === "string").map((p) => p.handle.id);
@@ -74,23 +121,19 @@ export function overlayIdsOf(tx) {
  * Point at a mod in the running app.
  * mod: { find?, parts }, tx: its applied transaction, sessions: { web? },
  * pulse(overlayIds): Morse's own parts pulse.
+ * timeoutMs: the most one page may take to answer; waitMs: the most a step's
+ * page, and then the element, may take to show.
  * -> { shown: "web"|"overlay"|null, found?, error?, say? }
  */
-export async function showMod({ mod, tx, sessions, pulse = () => {}, timeoutMs = 2000 }) {
+export async function showMod({ mod, tx, sessions, pulse = () => {}, timeoutMs = 2000, waitMs = STEP_WAIT_MS }) {
   const say = mod?.find?.say;
   const out = { shown: null, ...(say && { say }) };
   const selector = mod?.find?.selector;
   const web = sessions?.web;
   if (selector && web && typeof web.inspect === "function" && (mod.parts || []).some((p) => p?.kind === "web")) {
-    let timer;
-    // Through the adapter's own eval (its page checks apply), on the page the person is looking at.
-    const r = await Promise.race([
-      Promise.resolve(web.inspect({ what: "eval", expression: locateSource(selector), awaitPromise: false })).catch(() => null),
-      new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
-    ]).finally(() => clearTimeout(timer));
-    const v = r && typeof r === "object" ? r.value : null;
-    out.found = !!v?.found;
-    if (v?.error) out.error = String(v.error);
+    const r = await showOnWeb({ web, selector, steps: mod.find.steps, timeoutMs, waitMs });
+    out.found = !!r.found;
+    if (r.error) out.error = String(r.error);
     if (out.found) out.shown = "web";
   }
   const ids = overlayIdsOf(tx);
@@ -99,4 +142,74 @@ export async function showMod({ mod, tx, sessions, pulse = () => {}, timeoutMs =
     out.shown ??= "overlay";
   }
   return out;
+}
+
+// One page script, through the adapter's own eval (its page checks apply), on
+// `page` (an id; none: the page the person is on). Its value, or null when the
+// page didn't answer in time or the call failed.
+async function evalOn(web, page, expression, timeoutMs) {
+  let timer;
+  const r = await Promise.race([
+    Promise.resolve().then(() => web.inspect({ what: "eval", expression, awaitPromise: false, ...(page && { page }) })).catch(() => null),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+  ]).finally(() => clearTimeout(timer));
+  const v = r && typeof r === "object" ? r.value : null;
+  return v && typeof v === "object" ? v : null;
+}
+
+// The program's pages the person can see and Morse may script: the one in front
+// first. null when the adapter can't list them (then only the page in front).
+async function pagesOf(web, timeoutMs) {
+  let timer;
+  const r = await Promise.race([
+    Promise.resolve().then(() => web.inspect({ what: "pages" })).catch(() => null),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+  ]).finally(() => clearTimeout(timer));
+  if (!Array.isArray(r?.pages)) return null;
+  const ok = r.pages.filter((p) => p && typeof p.id === "string" && (p.type === "page" || p.type === "webview") && p.access === "write");
+  if (!ok.length) return null;
+  return [...ok.filter((p) => p.current), ...ok.filter((p) => !p.current)].slice(0, 30);
+}
+
+// Ask until `done(value)`, at most waitMs. The last value (null: no answer).
+async function waitFor(ask, done, waitMs) {
+  const until = Date.now() + waitMs;
+  for (let gap = 100; ; gap = Math.min(gap * 2, 400)) {
+    const v = await ask();
+    if (done(v) || Date.now() + gap > until) return v;
+    await sleep(gap);
+  }
+}
+
+async function showOnWeb({ web, selector, steps, timeoutMs, waitMs }) {
+  const ring = (page) => evalOn(web, page, locateSource(selector), timeoutMs);
+  // Open somewhere already: the page in front, then another tab or window.
+  const pages = await pagesOf(web, timeoutMs);
+  for (const p of pages || [null]) {
+    const v = await ring(p?.id);
+    if (v?.error) return { found: false, error: v.error }; // a selector that isn't valid is bad on every page
+    if (!v?.found) continue;
+    if (p && !p.current && typeof web.program === "function") await web.program({ kind: "focus", page: p.id }).catch(() => {});
+    return { found: true };
+  }
+  // Open nowhere: the way there, on the page in front.
+  const way = Array.isArray(steps) ? steps.slice(0, FIND_STEPS_RUN_MAX) : [];
+  if (!way.length) return { found: false };
+  const page = pages?.[0]?.id || null;
+  for (const step of way) {
+    if (typeof step?.go === "string") {
+      const v = await evalOn(web, page, goSource(step.go), timeoutMs);
+      if (!v?.ok) return { found: false, error: `couldn't open ${step.go}${v?.error ? `: ${v.error}` : ""}` };
+      if (!v.same) {
+        await sleep(250); // the page it was on goes first
+        await waitFor(() => evalOn(web, page, READY_SOURCE, timeoutMs), (r) => r?.ready === true, waitMs);
+      }
+    } else if (typeof step?.click === "string") {
+      const v = await waitFor(() => evalOn(web, page, clickSource(step.click), timeoutMs), (r) => !!(r?.found || r?.error), waitMs);
+      if (!v?.found) return { found: false, error: `couldn't find ${step.click} to click${v?.error ? `: ${v.error}` : ""}` };
+      await sleep(150); // what it opens has a moment to show
+    }
+  }
+  const v = await waitFor(() => ring(page), (r) => !!(r?.found || r?.error), waitMs);
+  return { found: !!v?.found, ...(v?.error && { error: v.error }) };
 }
