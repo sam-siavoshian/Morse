@@ -105,13 +105,13 @@ pub fn handle(h: &'static Host, _gen: u64, m: &str, p: &Map<String, Value>, answ
         "update.install" => {
             let restart = p.bool_or("restart", false);
             let background = p.bool_or("background", false);
-            let ready = lock(&h.updates.bytes).is_some() && lock(&h.updates.found).is_some();
-            if !ready {
+            let Some(update) = pending(h) else {
                 return answer(Err("no update has been downloaded".into()));
-            }
+            };
             answer(Ok(Value::Null));
             if restart {
-                shell::restart_for_update(h, if background { Relaunch::Background } else { Relaunch::Front });
+                // The update goes with the restart: the shell ending resets this state.
+                shell::restart_for_update(h, if background { Relaunch::Background } else { Relaunch::Front }, update);
             } else {
                 h.updates.on_quit.store(true, Ordering::SeqCst);
             }
@@ -168,21 +168,39 @@ async fn download(h: &Host, update: &Update) -> Reply {
     Ok(Value::Null)
 }
 
+/// A downloaded update, ready to install: what was found and its checked bytes.
+pub struct Pending {
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // macOS installs the bytes itself (mac::install)
+    update: Update,
+    bytes: Arc<Vec<u8>>,
+}
+
+/// The update downloaded for the version found, if there is one.
+fn pending(h: &Host) -> Option<Pending> {
+    let update = lock(&h.updates.found).clone()?;
+    let (version, bytes) = lock(&h.updates.bytes).clone()?;
+    (version == update.version).then_some(Pending { update, bytes })
+}
+
 /// Install what was downloaded. On Windows the installer takes over and the
 /// process ends here. Returns whether something was installed.
 pub fn install(h: &Host, relaunch: Relaunch) -> Result<bool, String> {
-    let (Some(update), Some((_, bytes))) = (lock(&h.updates.found).clone(), lock(&h.updates.bytes).clone()) else { return Ok(false) };
+    let Some(p) = pending(h) else { return Ok(false) };
+    install_pending(&p, relaunch)?;
+    Ok(true)
+}
+
+pub fn install_pending(p: &Pending, relaunch: Relaunch) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let _ = update;
-        mac::install(&bytes, relaunch)?;
+        mac::install(&p.bytes, relaunch)?;
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = relaunch;
-        update.install(bytes.as_slice()).map_err(|e| e.to_string())?;
+        p.update.install(p.bytes.as_slice()).map_err(|e| e.to_string())?;
     }
-    Ok(true)
+    Ok(())
 }
 
 /// The shell asked to install on quit (update.install { restart: false }).

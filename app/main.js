@@ -1037,8 +1037,9 @@ async function startUpdater({ failedVersion = null } = {}) {
     onChange: () => sendUpdate(),
     onReady: ({ next }) => {
       if (!Notification.isSupported()) return;
-      const n = new Notification({ title: `Morse ${next} is ready`, body: "It installs when you quit Morse. To install it now, choose Restart to update in Settings.", silent: true });
-      n.on("click", () => openSettings("settings"));
+      // Shown when Morse can't restart into it by itself: a click restarts now.
+      const n = new Notification({ title: `Morse ${next} is ready`, body: "Click to restart into it now. Otherwise it installs when you quit Morse.", silent: true });
+      n.on("click", () => { updater?.restart().catch?.((e) => log("update", e?.message || e)); });
       n.show();
     },
   });

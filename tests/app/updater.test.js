@@ -145,24 +145,18 @@ test("Restart to update installs at once when Morse isn't working", async () => 
   assert.equal(au.installs.length, 1);
 });
 
-test("no restart while Morse is working: it waits, then restarts when the request is done", async () => {
-  const { u, au, timers, prepared, setBusy } = setup();
+test("the person's Restart to update restarts at once, even while Morse is working: nothing else to answer or wait for", async () => {
+  const asked = [];
+  const { u, au, timers, prepared } = setup({ isBusy: async (o) => { asked.push(o); return true; } });
   au.outcome = "update";
   await u.check();
   au.finishDownload();
-  setBusy(true);
-  assert.equal(await u.restart(), false);
-  assert.equal(u.view().restartPending, true, "the row says it will restart when Morse is done");
-  assert.deepEqual(au.installs, []);
-  assert.deepEqual(prepared, [], "the service isn't touched while it works");
-  await timers.fire();
-  assert.deepEqual(au.installs, [], "still working: still waiting");
-  assert.equal(timers.pending.length, 1);
-  assert.equal(await u.restart(), false, "asking again doesn't stack another wait");
-  assert.equal(timers.pending.length, 1);
-  setBusy(false);
-  await timers.fire();
-  assert.deepEqual(au.installs, [[true, true]]);
+  assert.equal(await u.restart(), true);
+  assert.deepEqual(asked, [], "not even asked whether Morse is busy");
+  assert.deepEqual(prepared, [{ restart: true }], "the service is stopped first");
+  assert.deepEqual(au.installs, [[true, true]], "installed, and Morse opens again in front");
+  assert.equal(u.view().restartPending, false);
+  assert.equal(timers.pending.length, 0, "no wait");
 });
 
 test("the service can still refuse at the last moment; a failed install puts things back", async () => {
@@ -204,13 +198,14 @@ test("the service can still refuse at the last moment; a failed install puts thi
   assert.equal(await d.u.restart(), true, "not stuck installing");
   assert.deepEqual(d.au.installs, [[true, true]]);
 
-  // isBusy itself failing counts as busy: never restart on a guess.
-  const c = setup({ isBusy: async () => { throw new Error("socket closed"); } });
+  // isBusy itself failing counts as busy: the automatic restart never goes on a guess.
+  const c = setup({ autoRestart: true, isBusy: async () => { throw new Error("socket closed"); } });
   c.au.outcome = "update";
   await c.u.check();
   c.au.finishDownload();
-  assert.equal(await c.u.restart(), false);
+  await new Promise((r) => setImmediate(r));
   assert.deepEqual(c.au.installs, []);
+  assert.equal(c.u.view().restartPending, true);
 });
 
 test("quitting installs a ready update only if the service could stop", async () => {
@@ -285,27 +280,27 @@ test("autoRestart waits while the person uses Morse, then restarts when it's fre
   assert.deepEqual(t.prepared, [{ restart: true, auto: true }]);
 });
 
-test("autoRestart waiting: the person's own Restart now takes over (in front, without the Morse-window check)", async () => {
+test("autoRestart waiting: the person's own Restart now takes over at once, in front, busy or not", async () => {
   const t = autoSetup();
   t.setBusy(true);
   await downloaded(t);
-  t.setBusy(false);
-  assert.equal(await t.u.restart(), true);
-  assert.deepEqual(t.asked.at(-1), {}, "the person asked: only real work holds it back");
+  const asks = t.asked.length;
+  assert.equal(await t.u.restart(), true, "still busy, and it restarts: the person asked");
+  assert.equal(t.asked.length, asks, "not asked whether Morse is busy");
   assert.deepEqual(t.au.installs, [[true, true]], "opens in front");
   assert.deepEqual(t.prepared, [{ restart: true }]);
   await t.timers.fire(); // the old wait fires: nothing more
   assert.equal(t.au.installs.length, 1);
 
-  // A wait the person started stays theirs when the timer fires.
+  // The person's restart refused at the last moment (the service couldn't stop): the retry stays theirs.
   const m = autoSetup();
   m.setBusy(true);
   await downloaded(m);
-  assert.equal(await m.u.restart(), false, "working: the person's restart waits too");
-  m.setBusy(false);
+  m.setPrepare(false);
+  assert.equal(await m.u.restart(), false);
+  m.setPrepare(true);
   await m.timers.fire();
-  assert.deepEqual(m.asked.at(-1), {});
-  assert.deepEqual(m.au.installs, [[true, true]]);
+  assert.deepEqual(m.au.installs, [[true, true]], "in front, as the person's");
 });
 
 test("autoRestart: the service refusing at the last moment waits and tries again, still in the background", async () => {
