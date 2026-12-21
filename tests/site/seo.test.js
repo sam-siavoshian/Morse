@@ -216,10 +216,14 @@ test("each idea page says how to add it, with the shortcut for the computers its
     const text = visible(await read(`ideas/${p.slug}/index.html`)).replace(/\s+/g, " ");
     const request = p.request.replace(/&/g, " ").replace(/'/g, " ").replace(/\s+/g, " ");
     assert.ok(text.replace(/'/g, " ").includes(request), `${p.slug} shows the request to type`);
-    assert.ok(text.includes("Option + Space"), p.slug);
-    assert.equal(text.includes("Ctrl + Shift + Space"), !p.mac, `${p.slug}: the Windows and Linux shortcut only for apps on Windows and Linux`);
+    assert.equal(text.includes("Option + Space"), p.os !== "windows", `${p.slug}: the Mac shortcut only for apps on a Mac`);
+    assert.equal(text.includes("Ctrl + Shift + Space"), p.os !== "mac", `${p.slug}: the Windows and Linux shortcut only for apps on Windows and Linux`);
     for (const idea of p.ideas) assert.ok(text.replace(/'/g, " ").includes(idea.replace(/'/g, " ")), `${p.slug}: ${idea}`);
-    for (const o of IDEA_PAGES.filter(o => o !== p)) assert.ok((await read(`ideas/${p.slug}/index.html`)).includes(`href="/ideas/${o.slug}"`), `${p.slug} links to ${o.slug}`);
+    const src = await read(`ideas/${p.slug}/index.html`);
+    for (const o of IDEA_PAGES.filter(o => o !== p && o.app === p.app)) assert.ok(src.includes(`href="/ideas/${o.slug}"`), `${p.slug} links to ${o.slug}, for the same app`);
+    const links = [...src.matchAll(/href="\/ideas\/([a-z0-9-]+)"/g)].map(m => m[1]).filter(s => s !== p.slug);
+    assert.ok(new Set(links).size >= Math.min(3, IDEA_PAGES.length - 1), `${p.slug} links to other idea pages`);
+    assert.ok(src.includes(`href="/ideas#app-`), `${p.slug} links back to its app on /ideas`);
     assert.match(await read(`ideas/${p.slug}/index.html`), /class="install install-solid" data-install/, "ends with the install command");
   }
 });
@@ -354,4 +358,39 @@ test("/llms-full.txt has the words of every indexed page, and no page code", asy
 test("htmlToText keeps headings, lists and words, and drops code, buttons and hidden text", () => {
   const t = htmlToText('<header>top</header><main><h1>Hi</h1><p>One &amp; two</p><ul><li>a</li><li>b</li></ul><button>Copy</button><span class="visually-hidden">hidden</span><script>x()</script><iframe src="/demo/x.html"></iframe></main><footer>foot</footer>');
   assert.equal(t, "## Hi\n\nOne & two\n\n- a\n- b");
+});
+
+test("every idea page answers searches people make, and no two pages answer the same one", () => {
+  const seen = new Map();
+  for (const p of IDEA_PAGES) {
+    assert.ok(Array.isArray(p.searches) && p.searches.length >= 1, `${p.slug} names the searches it answers`);
+    for (const q of p.searches) {
+      assert.match(q, /^[a-z0-9 '+&.-]+$/, `${p.slug}: "${q}" is written the way people type`);
+      assert.ok(!seen.has(q), `"${q}" is on both ${seen.get(q)} and ${p.slug}`);
+      seen.set(q, p.slug);
+    }
+    assert.ok(["all", "mac", "windows"].includes(p.os), p.slug);
+    assert.ok(p.parts.length >= 1 && p.parts.every(([k, t]) => ["app", "server", "data"].includes(k) && t.length > 15), `${p.slug} says what you get`);
+    assert.ok(p.notes.length >= 1, `${p.slug} has notes of its own`);
+  }
+});
+
+test("no idea page reads like another with the app name swapped", () => {
+  const words = s => new Set(s.toLowerCase().replace(/[^a-z ]/g, " ").split(/\s+/).filter(w => w.length > 3));
+  const own = p => words([p.lead, p.request, ...p.parts.map(x => x[1]), ...p.notes].join(" ").replaceAll(p.app.toLowerCase(), ""));
+  const all = IDEA_PAGES.map(p => [p.slug, own(p)]);
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+    const [a, A] = all[i], [b, B] = all[j];
+    const shared = [...A].filter(w => B.has(w)).length / Math.min(A.size, B.size);
+    assert.ok(shared < 0.6, `${a} and ${b} share ${Math.round(shared * 100)}% of their words`);
+  }
+});
+
+test("each app on /ideas has its own heading, and every idea page is listed under its app", async () => {
+  const hub = await read("ideas/index.html");
+  for (const p of IDEA_PAGES) {
+    const id = `app-${p.app.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+    const section = hub.split(`id="${id}"`)[1]?.split("<h3")[0] ?? "";
+    assert.ok(section.includes(`href="/ideas/${p.slug}"`), `${p.slug} is under ${p.app}`);
+  }
 });
