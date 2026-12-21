@@ -19,18 +19,27 @@ export function createBarAside({ bar, frontmost, setClickThrough, platform = pro
   const later = (ms) => { clearTimeout(timer); timer = setTimeout(back, ms); timer.unref?.(); };
   const pointer = () => { const w = bar(); if (w && !w.isDestroyed()) setClickThrough(w, clicking.size > 0 || !wanted); };
 
-  // The bar can have the keyboard again. True when it had it before.
-  function release() {
+  // The bar can have the keyboard again.
+  function over() {
     clearTimeout(timer); timer = null; typing.clear();
     const was = keys; keys = null;
-    if (!was || was.win.isDestroyed()) return false;
-    was.win.setFocusable(true);
-    return was.focused;
+    if (was && !was.win.isDestroyed()) was.win.setFocusable(true);
+    return was;
+  }
+  // The person opened, closed or resized the bar, and the caller gives it the
+  // keyboard. While keys are still going to the app that has to wait for them.
+  function release() {
+    const had = !!keys?.focused;
+    if (keys && typing.size) keys.asked = true;
+    else over();
+    return had;
   }
   // The keyboard back to the bar, unless the person went to another app or put the bar away.
   async function back() {
-    const was = keys;
-    if (!release() || !was.win.isVisible()) return;
+    const was = over();
+    if (!was || was.win.isDestroyed() || !was.win.isVisible()) return;
+    if (was.asked) return was.win.focus();
+    if (!was.focused) return;
     const pid = await front();
     if (!keys && pid === was.pid && !was.win.isDestroyed() && was.win.isVisible()) was.win.focus();
   }
@@ -63,11 +72,13 @@ export function createBarAside({ bar, frontmost, setClickThrough, platform = pro
     /** An action ended. */
     end(id) {
       clicked(id);
-      if (typing.delete(id) && !typing.size && keys) later(backMs);
+      if (typing.delete(id) && !typing.size && keys) keys.asked ? back() : later(backMs);
     },
     /** The page wants the pointer, or clicks can pass through the bar. */
     interactive(on) { wanted = !!on; pointer(); },
-    /** The person opened, closed or resized the bar: it can have the keyboard now. True when it had it before. */
+    /** The person opened, closed or resized the bar. True when it had the keyboard before it stepped aside. */
     release,
+    /** The service is gone, and what it was typing with it. */
+    reset() { over(); for (const id of [...clicking.keys()]) clicked(id); },
   };
 }

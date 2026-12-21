@@ -69,15 +69,41 @@ test("the keyboard isn't taken when the bar didn't have it, the person is in ano
   }
 });
 
-test("the person opens the bar meanwhile: it can have the keyboard now, and nothing takes it later", async () => {
+test("the person opens the bar once the keys are through: it can have the keyboard now, and nothing takes it later", async () => {
   const { win, aside, did } = setup();
   await aside.start("a", "keys");
+  aside.end("a");
   assert.equal(aside.release(), true, "it had the keyboard before");
   assert.equal(win.can, true);
-  aside.end("a");
   await tick(70);
   assert.equal(did.includes("focus"), false, "the caller does that");
   assert.equal(aside.release(), false);
+});
+
+test("the person opens the bar while keys are still going to the app: it gets the keyboard when they are through, not before", async () => {
+  const { win, front, aside } = setup();
+  win.focused = false;
+  await aside.start("a", "keys");
+  await aside.start("b", "keys");
+  assert.equal(aside.release(), false);
+  win.focus(); // what the caller does next
+  assert.equal(win.focused, false, "a Return on its way can't reach Keep");
+  aside.end("a");
+  win.focus();
+  assert.equal(win.focused, false);
+  front.pid = 8; // wherever they are now: they asked for it
+  aside.end("b");
+  assert.equal(win.focused, true, "at once");
+});
+
+test("the service goes away mid-action: everything is the bar's again", async () => {
+  const { win, aside } = setup();
+  aside.interactive(true);
+  await aside.start("a", "keys");
+  await aside.start("b", "click");
+  aside.reset();
+  assert.equal(win.can, true);
+  assert.equal(win.through, false);
 });
 
 test("an action that never ends doesn't leave the bar without keyboard and pointer", async () => {

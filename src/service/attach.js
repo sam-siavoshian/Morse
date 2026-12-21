@@ -44,7 +44,7 @@ export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, 
     if (!slot) {
       const adapter = comp.adapters.get(name);
       if (!adapter) throw new Error(`Morse has no ${name} adapter`);
-      slot = { refs: 0, promise: name === "ui" && aside ? adapter.attach(target, { aside }) : adapter.attach(target) };
+      slot = { refs: 0, promise: (name === "ui" || name === "os") && aside ? adapter.attach(target, { aside }) : adapter.attach(target) };
       pool.set(key, slot);
       slot.promise.then(
         (s) => {

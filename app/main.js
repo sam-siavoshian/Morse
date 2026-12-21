@@ -149,7 +149,7 @@ async function reconnect() {
   if (reconnecting) return; reconnecting = true;
   log("service connection lost; reconnecting");
   known.clear(); // the service's sessions went with it
-  barAside.release();
+  barAside.reset();
   if (current) { overlay?.webContents.send("session.event", { event: { type: "error", message: "Morse restarted, so this request stopped.", hint: "Press the shortcut again." } }); current = null; }
   for (let delay = 200; !quitting; delay = Math.min(delay * 2, 5000)) {
     try { await connectService(); hotkey = ""; await syncHotkey(); sendFeatures(); break; }

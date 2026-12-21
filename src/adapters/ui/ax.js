@@ -247,9 +247,14 @@ export function nodeAtPosition(tree, pos, { includeRoot = false } = {}) {
   return best;
 }
 
+// opts.aside(what, fn), for clicks at a point and for keys: runs fn with Morse's
+// bar out of their way (src/service/aside.js). It is here, not in the callers, so
+// none can forget it. Without a service there is no bar.
+const noBar = (_what, fn) => fn();
+
 // Click directly at a window-relative (default) or screen-absolute position { x, y }.
 // Used for unnamed controls or canvas/nib items that do not expose AXPress.
-export async function clickAtPosition(target, pos, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null } = {}) {
+export async function clickAtPosition(target, pos, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null, aside = noBar } = {}) {
   if (ownWindows(target)) return unavailable(OWN_WINDOWS);
   if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
     return { ok: false, reason: "clickAtPosition needs finite numeric { x, y }" };
@@ -262,6 +267,10 @@ export async function clickAtPosition(target, pos, { platform = target?.platform
     x = Math.round(b.bounds.x + pos.x);
     y = Math.round(b.bounds.y + pos.y);
   }
+  return aside("click", () => clickAt(x, y, { platform, run }));
+}
+
+async function clickAt(x, y, { platform, run }) {
   if (platform === "darwin") {
     const jxa = `ObjC.import("CoreGraphics");
 var p = { x: ${x}, y: ${y} };
@@ -468,7 +477,7 @@ const KEY_COMBO = /^[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*( [A-Za-z0-9_]+(\+[A-Za-z0-9_
 // what the caller saw at that path; when the app's controls moved since, the
 // action refuses instead of pressing something else. Succeeds only when the
 // platform reports it did it.  { ok } | { ok:false, reason, unavailable? }
-export async function performAction(target, action, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null } = {}) {
+export async function performAction(target, action, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null, aside = noBar } = {}) {
   if (ownWindows(target)) return unavailable(OWN_WINDOWS);
   if (!ACTION_KINDS.includes(action?.kind)) return { ok: false, reason: `ui action must be one of ${ACTION_KINDS.join(", ")}` };
   const pathless = PATHLESS.has(action.kind) && action.path == null;
@@ -484,6 +493,11 @@ export async function performAction(target, action, { platform = target?.platfor
   const expect = action.expect && typeof action.expect === "object" ? { role: action.expect.role ?? null, name: action.expect.name ?? null } : null;
   const axAction = typeof action.axAction === "string" && action.axAction ? action.axAction : null;
   const a = JSON.stringify({ kind: action.kind, path: pathless ? null : action.path, value: action.value == null ? null : String(action.value), ...(axAction && { axAction }), ...(expect && { expect }), ...(keys != null && { keys, host: hostPid() }) });
+  const send = () => sendAction(target, action, a, { platform, run, helper, cache });
+  return PATHLESS.has(action.kind) ? aside("keys", send) : send();
+}
+
+async function sendAction(target, action, a, { platform, run, helper, cache }) {
   const pid = String(target.pid);
   let out;
   if (platform === "darwin") out = helper ? await run(helper, ["act", pid, a]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_ACT, pid, a]);
@@ -708,7 +722,7 @@ function single(el) {
 }
 function run(argv) { var w = win(Number(argv[0])); return w ? JSON.stringify(shape(w, 0, single(w))) : ""; }`;
 
-const JXA_BOUNDS = `${JXA_PRELUDE}
+export const JXA_BOUNDS = `${JXA_PRELUDE}
 function run(argv) { var w = win(Number(argv[0])); if (!w) return ""; var p = w.position(), s = w.size(); return JSON.stringify({ x: p[0], y: p[1], w: s[0], h: s[1] }); }`;
 
 const JXA_ACT = `${JXA_PRELUDE}
@@ -742,8 +756,10 @@ function run(argv) {
     if (barHasKeys(a.host)) return "Morse's bar still had the keyboard; nothing was typed";
     var f = safe(function () { return p.attributes.byName("AXFocusedUIElement").value(); });
     if ((f && secure(f)) || (a.path && secure(el))) return "refused: Morse doesn't type into password fields";
-    if (a.kind === "type") se.keystroke(a.keys);
-    else for (var j = 0; j < a.keys.length; j++) { var c = a.keys[j]; if (c.code != null) se.keyCode(c.code, { using: c.using }); else se.keystroke(c.char, { using: c.using }); }
+    // The person may open the bar while this types, so it is looked at again before each piece (a new line on its own).
+    var parts = a.kind === "type" ? a.keys.match(/[\\r\\n]|[^\\r\\n]{1,20}/g) : a.keys;
+    for (var j = 0; j < parts.length; j++) { var c = parts[j]; if (j && barHasKeys(a.host)) return "Morse's bar took the keyboard, so it stopped typing part of the way";
+      if (a.kind === "type") se.keystroke(c); else if (c.code != null) se.keyCode(c.code, { using: c.using }); else se.keystroke(c.char, { using: c.using }); }
   }
   return "ok";
 }`;

@@ -3,6 +3,9 @@
 import "../helpers/home.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createAttachments } from "../../src/service/attach.js";
+import osAdapter from "../../src/adapters/os/index.js";
+import { JXA_BOUNDS } from "../../src/adapters/ui/ax.js";
 import { createAside } from "../../src/service/aside.js";
 import { createClient } from "../../src/service/client.js";
 import { startTestService } from "./helper.js";
@@ -63,4 +66,25 @@ test("over the socket: only the Morse app is asked, and the agent's key waits fo
   assert.equal((await done).type, "done");
   assert.deepEqual(order, ["aside for keys", "ready", "key Return", "over"]);
   assert.deepEqual(cli, [], "a command line that listens has no bar");
+});
+
+test("the adapters that press an app's controls both get it; a blind click through the os surface waits for the bar too", async () => {
+  const got = {};
+  const adapter = (name) => ({ async attach(_t, opts) { got[name] = opts; return { on() {}, async detach() {} }; } });
+  const aside = () => {};
+  const pool = createAttachments({ comp: { adapters: { get: adapter } }, aside });
+  for (const name of ["ui", "os", "web"]) await pool.acquire({ id: "a", pid: 1 }, name);
+  assert.deepEqual(got, { ui: { aside }, os: { aside }, web: undefined });
+
+  const order = [];
+  const session = await osAdapter.attach({ name: "Calc", pid: 7, platform: "darwin" }, {
+    platform: "darwin", axRun: async (_f, a) => {
+      if (a[3] === JXA_BOUNDS) return JSON.stringify({ x: 0, y: 0, w: 400, h: 300 });
+      if (!a.at(-1).includes("CGEventPost")) return null;
+      order.push("click"); return "ok";
+    },
+    aside: async (what, fn) => { order.push(`aside ${what}`); return fn(); },
+  });
+  await session.apply({ kind: "os", surface: "ui-action", verb: "click", args: { position: { x: 5, y: 6 } } });
+  assert.deepEqual(order, ["aside click", "click"]);
 });

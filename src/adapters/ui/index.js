@@ -53,9 +53,8 @@ export async function probe(target, { platform = target?.platform || process.pla
 //       aside(what, fn) (run fn with Morse's bar out of the way of "keys" or a "click").
 export async function attach(target, opts = {}) {
   // cache: the window this session follows (X11), so following it is cheap.
-  const env = { run: opts.run, helper: opts.helper || null, cache: {}, ...(opts.platform ? { platform: opts.platform } : {}) };
+  const env = { run: opts.run, helper: opts.helper || null, aside: opts.aside, cache: {}, ...(opts.platform ? { platform: opts.platform } : {}) };
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
-  const aside = opts.aside || ((_what, fn) => fn());
   const emitter = new EventEmitter();
   const overlays = new Map(); // id -> overlay
   const backends = new Map(); // feature -> { url, token }
@@ -313,7 +312,7 @@ export async function attach(target, opts = {}) {
           if (node) p = node.path;
         }
         if (!p && kind === "press") {
-          const c = await aside("click", () => clickAtPosition(target, a.position, env));
+          const c = await clickAtPosition(target, a.position, env);
           if (!c.ok) throw Object.assign(new Error(c.reason), c.unavailable ? { code: "unavailable" } : {});
           const id = `ui-act-${++seq}-${Date.now().toString(36)}`;
           return { handle: { adapter: name, id, oneShot: true }, position: c.position };
@@ -330,8 +329,7 @@ export async function attach(target, opts = {}) {
     if (node?.secret && kind !== "press" && kind !== "focus") throw new Error("Morse doesn't read or fill password fields");
     const expect = a.expect || (node ? { role: node.role, name: node.name } : null);
     const before = kind === "setValue" ? node : null;
-    const go = () => performAction(target, { kind, path: p, value: a.value, ...(a.axAction && { axAction: a.axAction }), ...(expect && { expect }) }, env);
-    const r = kind === "type" || kind === "key" ? await aside("keys", go) : await go();
+    const r = await performAction(target, { kind, path: p, value: a.value, ...(a.axAction && { axAction: a.axAction }), ...(expect && { expect }) }, env);
     if (!r.ok) throw Object.assign(new Error(r.reason), r.unavailable ? { code: "unavailable" } : {});
     const id = `ui-act-${++seq}-${Date.now().toString(36)}`;
     if (kind === "setValue") return { handle: { adapter: name, id, restore: { path: p, value: before?.value ?? "" } } };
