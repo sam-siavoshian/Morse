@@ -13,6 +13,8 @@ version number with the date when you cut a release.
   or a panel could end Morse at once. When that happened on the way into an
   update, the update wasn't installed and Morse stayed closed until you opened
   it. The bar and panels now close cleanly.
+- **Show me says where a feature is when there's nothing to point at.** In
+  2.1.19 that message never reached the bar, so nothing seemed to happen.
 
 ## 2.1.19 (2026-12-21)
 
