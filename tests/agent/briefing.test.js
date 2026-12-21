@@ -20,15 +20,55 @@ test("states the situation, the role, the full-stack objective and the tools", (
   assert.match(b, /pressed the Morse shortcut/);
   assert.match(b, /request is the message that follows/);
   assert.match(b, /You work within Morse, not on your own/);
-  // The three pieces of a feature, and cosmetic as the small case.
+  // The three pieces of a feature. A change of look is no small case set
+  // apart: it is code in the app's own UI, like anything else.
   assert.match(b, /client part/); assert.match(b, /Morse Backend feature/); assert.match(b, /\*\*data\*\*/);
-  assert.match(b, /a cosmetic change is a client part alone/);
+  assert.match(b, /a change of look is code too: CSS, toolkit or drawing code in every layer of the app's own UI/);
+  assert.doesNotMatch(b, /cosmetic/);
   assert.match(b, /any kind of binary/);
   // Tools and how far they reach.
   assert.match(b, /REA studied the app/);
   assert.doesNotMatch(b, /\(MCP\)|Claude|Codex/);
   assert.match(b, /Aim high, then prove it/);
   assert.match(b, /web_modules/);
+});
+
+// Seen for real: asked for a glass look in a browser, an agent went to the
+// browser's settings, wrote a theme as an extension and loaded it. The briefing
+// read "always find a working surface", and nothing in it said how a request
+// becomes engineering work, or that the app's own options are not a way in.
+test("the role is the app's engineer: understand, engineering steps, architecture, then code", () => {
+  const b = buildBriefing({ target: spotify, dossier: { summary: "IPC bridge spotifyBridge" }, mods: [] });
+  assert.match(b, /You are the engineer who builds what the person asked into this app/);
+  assert.match(b, /"If I were on this app's team, with its source, how would I build this\?"/);
+  assert.match(b, /REA and the inspect tools stand in for the source, the adapters put your code in the running program/);
+  const moves = ["**Understand the request**", "**Turn it into engineering steps**", "**Learn the architecture those steps touch**", "**Implement each step as code**"].map((s) => b.indexOf(s));
+  assert.ok(moves.every((i, k) => i > 0 && (k === 0 || i > moves[k - 1])), `the four moves, in order: ${moves}`);
+  assert.match(b, /what draws each part, where its data comes from, where its state lives/);
+  assert.match(b, /SKILL: engineering it: from the request to the build" section below first/, "points at the skill, to read first");
+  // The whole request, about the app and not what it shows (seen for real: a
+  // website restyled in place of the browser).
+  assert.match(b, /\*\*The whole request\.\*\* The app's own interface \(bars, tabs, menus, its own pages\) is not what it shows \(a website in a tab\); a smaller, easier thing in its place is not a delivery/);
+  // The method comes before the tools and before the build steps.
+  assert.ok(moves[3] < b.indexOf("## Your tools") && moves[3] < b.indexOf("## How to build it"));
+});
+
+test("build it, never configure it: the app's own settings, themes and extensions are not a way to deliver", () => {
+  for (const target of [spotify, preview, { name: "Brave Browser", kind: "browser", capabilities: { web: { ok: true }, native: { ok: true }, ui: { ok: true } } }]) {
+    const b = buildBriefing({ target });
+    assert.match(b, /## Build it; never configure it/);
+    assert.match(b, /The app's own settings, preferences, themes, extensions \(add-ons, plugins\), flags, launch switches and settings files are \*\*never\*\* how a request is delivered/);
+    assert.match(b, /don't change, install, write or load them, and don't send the person to them/);
+    assert.match(b, /If the app's options could do it, they would not have asked Morse/);
+    // What stays open: reading, and a switch of Morse's own in the app's settings screen.
+    assert.match(b, /Read them to learn; add your own control to the app's settings screen when the feature needs a switch/);
+    assert.match(b, /a request ends with a `mod_preview` of your code or a plain account of what stopped you/);
+    // Pressing the app's controls is for studying and testing.
+    assert.match(b, /`ui_act` presses the app's own controls: to study it and to test, never to deliver/);
+    // The words that sent an agent looking for any door at all are gone.
+    assert.doesNotMatch(b, /always find a working surface|by any means/);
+    assert.match(b, /there is always a way to put code in the program/);
+  }
 });
 
 test("walks through building, deploying, wiring and verifying all three pieces", () => {

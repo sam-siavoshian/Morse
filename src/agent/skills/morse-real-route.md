@@ -1,5 +1,9 @@
 # Building it the real way
 
+Work the request as the engineering skill says first: understand it, list the
+engineering steps, learn the architecture they touch. This skill is how each
+step is then built well.
+
 The person asked for a feature in an app they already use. The feature is
 only as good as how much it feels like the app always had it. A box that
 looks like the app's own view, filled from a lookup that often finds nothing,

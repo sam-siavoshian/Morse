@@ -1,8 +1,8 @@
 // The skills Morse gives the model, and the one place they are read from.
 //
 // A "skill" is a self-contained teaching document (a Markdown file beside this
-// one) that the agent reads when it needs that knowledge: the Morse Backend,
-// native code, and the program capability. They ride in the model's
+// one) that the agent reads when it needs that knowledge: how a request is
+// engineered, the Morse Backend, native code, and the program capability. They ride in the model's
 // instructions after the briefing (instructions.js instructionsText, and the
 // local runner's developer message), each under a "SKILL:" heading the
 // briefing points at. Add a skill here and every runner, and Morse's server,
@@ -16,6 +16,12 @@ const DIR = fileURLToPath(new URL(".", import.meta.url));
 
 // The catalogue. `when` is the one-line trigger the briefing shows.
 export const SKILLS = [
+  {
+    id: "morse-engineering",
+    title: "engineering it: from the request to the build",
+    file: "morse-engineering.md",
+    when: "always, first: understand the request, turn it into engineering steps, learn the app's architecture, build each step as code; never through the app's own settings, themes or extensions",
+  },
   {
     id: "morse-real-route",
     title: "building it the real way",

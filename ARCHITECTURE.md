@@ -245,7 +245,24 @@ agent CLI, no MCP server, no other provider.
   every skill (`skills/*.md`), as the first `developer` item of each step, so
   OpenAI's prompt cache keeps them. The briefing says what Morse is, that the
   agent works *inside Morse*, the target (TargetContext + dossier summary,
-  fenced as app data), the objective and the tools.
+  fenced as app data), the objective and the tools. Its role is the app's
+  engineer: understand the request, turn it into engineering steps, learn the
+  architecture those steps touch, implement each step as code (the first
+  skill, `skills/morse-engineering.md`).
+- **Build, never configure** (`build-only.js`): a request is delivered as code
+  Morse puts in the running program, never through the app's own settings,
+  themes, extensions, flags or settings files. The tools refuse those doors:
+  stores and extension or flag pages (`web_open`, `web_program`), page code
+  that installs an extension or writes the program's preferences (`web_eval`,
+  parts), commands that load an extension or write a settings store
+  (`host_run`), an extension's manifest and files in a program's own data
+  folders (`host_write`, `workspace_write`). And the loop checks how a run
+  delivered: an agent that acted on the app (`ui_act`, `host_run`, …) and
+  ends with no preview on the app is told once to put back what it changed
+  and build it, or to say what stopped it. In a browser, the page list and a
+  preview also say what the browser's own interface is (its own pages, open or
+  not, and the bars its code draws), so a website in a tab is not changed in
+  its place.
 - **Tools**: the `morse` tools (`tools.js`, handled by `bridge.js`
   createToolHandlers) plus five file tools confined to a per-session
   workspace under `~/.morse/work/<session>/` (the Backend's contract and a

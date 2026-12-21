@@ -8,6 +8,12 @@ entering its process).
 Never stop before trying a write. If an inside attach fails (for example, macOS
 rejects Frida on a hardened binary), move straight to the outside surfaces.
 
+A surface is a place your code or your feature's actions go in. The app's own
+settings, preferences, themes, extensions, flags and settings files are not
+surfaces: a request is never delivered through them (the engineering skill,
+§5). The outside surfaces below carry what your feature does; they are not a
+way to switch what the app already offers.
+
 ## 1. System web views (`via: "webview"`)
 
 For Tauri, WebView2, WKWebView, and WebKitGTK, write a normal `web` part with
@@ -90,7 +96,9 @@ When the process lock holds, write through the surfaces the app already accepts:
   - `verb: "virtual-mic"`: publish a virtual microphone input device.
 - **Unnamed controls (`ui_act` / `surface: "ui-action"`)**: target controls by
   `path`, by `identifier` (`AXIdentifier` / `AutomationId` from nibs), or by
-  window-relative `position: { x, y }`.
+  window-relative `position: { x, y }`. For an action your feature performs
+  (press Export when its button is pressed), for making the app run code you
+  are studying, and for testing; never to set the app's own settings.
 
 ## 5. Interactive web overlays (`kind: "ui"`, `overlay.mode = "web"`)
 
@@ -195,7 +203,11 @@ progress line first. Keys and sign-ins (`~/.ssh`, `~/.aws`, keychains, ...)
 and Morse's own folder are never read or written, and places that run
 programs by themselves (shell startup files, login items and launch agents,
 autostart, cron, git hooks and config) are never written; commands don't get
-Morse's keys or tokens. `host_write` copies a file it changes to
+Morse's keys or tokens. A command that loads, installs or packs an extension of
+an app, or writes an app's or the system's settings (`defaults write`,
+`gsettings set`, `dconf write`, the registry), is refused, and so is a file
+written where a program keeps its own settings and data: Morse builds the
+request as code. `host_write` copies a file it changes to
 `~/.morse/backups/` first (kept 30 days); its result's `backup.restore` is the
 command that puts the file back. A command's long output comes back as its start
 and its end. Keep feature folders in the session workspace with the
