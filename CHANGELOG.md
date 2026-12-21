@@ -13,6 +13,10 @@ version number with the date when you cut a release.
   credits run out.
 - **No more stray \*\* in the bar.** What Morse says when it's done could show
   the marks an AI puts around bold words. The bar now shows only the words.
+- **Panels Morse adds over an app aren't blank on a Mac.** A panel with a
+  search box, a list or a form showed its title and nothing else, and so did
+  a page Morse added to its own window. macOS refused to run the page inside.
+  Both now show and work.
 
 ## 2.1.16 (2026-12-20)
 

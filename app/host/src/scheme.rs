@@ -26,7 +26,10 @@ pub const CSP_FRAMING: &str = "default-src 'none'; script-src 'self'; style-src 
 /// interactive overlay part): its own opaque origin (sandbox), so it can't
 /// reach the page that framed it or that page's window.morse; no network;
 /// and eval, because the code arrives as a message, not a file.
-pub const FRAME_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
+/// frame.js is named by its address too (macOS and Linux, then Windows): in an
+/// opaque origin WebKit's 'self' matches nothing on a custom scheme, so the
+/// script was refused and every panel was blank.
+pub const FRAME_CSP: &str = "default-src 'none'; script-src 'self' morse-app://localhost/frame.js http://morse-app.localhost/frame.js 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
 
 /// The CSP a response to `path` carries.
 pub fn csp_for(path: &str) -> &'static str {
