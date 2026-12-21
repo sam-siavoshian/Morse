@@ -7,6 +7,20 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse builds what you ask for. It no longer reaches for the app's own
+  settings.** Asked for a glass look in a browser, Morse once went to the
+  browser's settings and installed a theme. Now it treats every request the
+  way an engineer on that app would: it works out what you mean, breaks it
+  into steps, learns how the app is built, and writes the feature into the
+  app itself, with a switch of its own where the app keeps its switches. It
+  never installs an extension or a theme, never changes the app's settings
+  for you, and never sends you to them. If part of a request can't be
+  built, Morse says what it tried.
+- **A request about a browser is about the browser.** Morse now builds for
+  the browser's own pages (settings, new tab, history, downloads) and the
+  bars around them, not for the website that happens to be open in the tab.
+  A page pattern written with the browser's own name (`brave://settings`)
+  reaches the same pages as `chrome://settings`.
 - **Changes to native apps go inside their window.** The buttons, fields
   and labels Morse adds now sit in the app's own toolbar or panel, made of
   the app's own controls, in its light or dark look, and they move with the

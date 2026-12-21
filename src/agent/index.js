@@ -13,6 +13,7 @@
 //   mods { list, preview, revert, save }
 //   backend { deployFeature, call, logs } | null
 //   ask({ question, choices })    asks the person; resolves with the answer
+//   hasPreview()?                 whether a change is on the app now (build-only.js's delivery check)
 //   model?                        the model picked in the overlay's model menu
 //   account?, cloudUrl?           the Morse account and Morse's server: with both (or
 //                                 MORSE_CLOUD_URL), each step runs through the server (runners/cloud.js)
@@ -141,7 +142,7 @@ async function start({ request, attachments, deps, model, signal, emit, previews
       result = await cloud.runCloud({
         handlers, workspace, request, images, history: state.input || [],
         context: briefingContext({ target: deps.target, dossier: deps.dossier, mods: savedMods }),
-        model, signal, emit: out, account: deps.account, url: deps.cloudUrl, fetch: deps.fetch, ...deps.limits,
+        model, signal, emit: out, account: deps.account, url: deps.cloudUrl, fetch: deps.fetch, hasPreview: deps.hasPreview, ...deps.limits,
       });
     } catch (e) {
       // As below: a run that stopped part way keeps its conversation.
@@ -160,7 +161,7 @@ async function start({ request, attachments, deps, model, signal, emit, previews
   try {
     result = await openai.runOpenAI({
       handlers, workspace, briefing, request, images, history: state.input || [],
-      model, signal, emit: out, credits: deps.credits, apiKey: deps.openaiKey, baseUrl: deps.modelsUrl, fetch: deps.fetch, ...deps.limits,
+      model, signal, emit: out, credits: deps.credits, apiKey: deps.openaiKey, baseUrl: deps.modelsUrl, fetch: deps.fetch, hasPreview: deps.hasPreview, ...deps.limits,
     });
   } catch (e) {
     // A run that stopped part way (out of steps) keeps its conversation, so a

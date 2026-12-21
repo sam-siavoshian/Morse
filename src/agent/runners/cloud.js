@@ -139,7 +139,8 @@ export async function runCloud(ctx) {
           try {
             const res = await post(ctx, base, "/v1/step", payload, await t.get(), signal);
             // The main agent's last turn: the server freed the run's slot. A helper's or a summary's doesn't.
-            if (kind === "step" && role === "main" && !res.output?.some?.((o) => o?.type === "function_call")) ended = true;
+            // (It takes the slot again if the agent goes on after Morse's delivery check, loop.js.)
+            if (kind === "step" && role === "main") ended = !res.output?.some?.((o) => o?.type === "function_call");
             return res;
           } catch (e) {
             // A step that's still running on the server (its answer was lost) is waited for here, longer.

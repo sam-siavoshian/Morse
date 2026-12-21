@@ -126,3 +126,17 @@ test("program actions: undo handles, refusals, and only safe site permissions", 
   assert.deepEqual(prog.live(), []);
   assert.ok(p2.handle);
 });
+
+test("a browser's own pages match under any of its names", () => {
+  // Brave shows brave://settings and serves chrome://settings; a pattern with
+  // either name has to reach the page, or a part silently lands nowhere.
+  assert.equal(globToRegExp("brave://settings*").test("chrome://settings/appearance"), true);
+  assert.equal(globToRegExp("chrome://*").test("brave://newtab/"), true);
+  assert.equal(globToRegExp("edge://history").test("chrome://history"), true);
+  assert.equal(urlMatches({ url: ["brave://*"] }, "chrome://downloads/"), true);
+  assert.equal(resolvePageRef("brave://settings", [{ id: "p", url: "chrome://settings/" }])?.id, "p");
+  // Websites and other schemes are untouched by this.
+  assert.equal(globToRegExp("brave://*").test("https://brave.com/"), false);
+  assert.equal(globToRegExp("https://chrome.example/*").test("https://brave.example/x"), false);
+  assert.equal(globToRegExp("chrome-extension://*").test("chrome://settings"), false);
+});

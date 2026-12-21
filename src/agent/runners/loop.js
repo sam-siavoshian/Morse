@@ -16,8 +16,12 @@
 //
 //   runToolLoop({ handlers, workspace, request, images?, history?, signal?, emit,
 //                 maxSteps?, maxToolCalls?, maxToolCallsPerStep?, maxMs?,
-//                 maxCredits?, maxOutputTokens?, model, step, systemPrompt?, contextWindow? })
+//                 maxCredits?, maxOutputTokens?, model, step, systemPrompt?, contextWindow?,
+//                 hasPreview?, deliveryCheck? })
 //     contextWindow  overrides the model's (models.js contextWindow): tests, a host
+//     hasPreview()   whether a preview is on the app now (the service knows): an agent that
+//                    acted on the app and ends without one is told once to build it
+//                    (build-only.js); deliveryCheck:false turns that off
 //     -> Promise<{ input, summary, usage }>
 //
 //   step({ input, index, signal, maxOutputTokens, kind, role, systemPrompt })
@@ -49,6 +53,7 @@ import { MorseModel, createRunState, withRetry, RETRY_DELAYS_MS } from "./morse-
 import { imageData, repairMessages, responsesToMessages } from "./convert.js";
 import { checkFile } from "../code-check.js";
 import { searchWorkspace } from "../workspace-search.js";
+import { refuseFile, watchDelivery, undelivered, DELIVERY_NUDGE } from "../build-only.js";
 
 export { withRetry, RETRY_DELAYS_MS };
 
@@ -91,6 +96,7 @@ export function fileHandlers(workspace) {
       const abs = writable(workspace, p);
       const text = String(content ?? "");
       if (text.length > MAX_FILE) throw new ToolError("Files are limited to 1 MB.");
+      notAnExtension(abs, text);
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, text);
       return { written: p, bytes: Buffer.byteLength(text), ...await checked(abs, p) };
@@ -120,6 +126,7 @@ export function fileHandlers(workspace) {
         replaced += e.all ? count : 1;
       }
       if (text.length > MAX_FILE) throw new ToolError("The edited file would be larger than 1 MB. Nothing was changed.");
+      notAnExtension(abs, text);
       await fs.writeFile(abs, text);
       return { edited: p, edits: list.length, replaced, bytes: Buffer.byteLength(text), ...await checked(abs, p) };
     },
@@ -131,6 +138,13 @@ export function fileHandlers(workspace) {
       catch (e) { throw new ToolError(e?.message || String(e)); }
     },
   };
+}
+
+// Morse builds a feature as code in the running program, never as an extension
+// of the app (build-only.js): an extension's manifest isn't written here either.
+function notAnExtension(abs, text) {
+  const reason = refuseFile(abs, text, { outside: false });
+  if (reason) throw new ToolError(reason);
 }
 
 // A file path in the workspace the agent may write (not the folder itself).
@@ -282,7 +296,9 @@ const textOf = (message) => (message?.content || [])
 export async function runToolLoop(ctx) {
   const { handlers, workspace, request, images = [], history = [], signal, emit = () => {}, model, step } = ctx;
   const run = createRunState({ step, model, limits: ctx, signal, retryDelaysMs: ctx.retryDelaysMs, sleep: ctx.sleep });
-  const tools = morseTools({ ...handlers, ...fileHandlers(workspace) });
+  // How this run delivers (build-only.js): a preview of Morse's own code, or not.
+  const delivery = watchDelivery(handlers);
+  const tools = morseTools({ ...delivery.handlers, ...fileHandlers(workspace) });
   const contextWindow = Number.isFinite(ctx.contextWindow) && ctx.contextWindow > 0 ? ctx.contextWindow : contextWindowOf(model);
   const agent = new Agent({
     name: "morse",
@@ -298,15 +314,28 @@ export async function runToolLoop(ctx) {
     ...images.map((i) => imageData(`data:${i.mime};base64,${i.base64}`)).filter(Boolean).map(imageBlock),
     new TextBlock(String(request ?? "")),
   ];
-  try {
-    let result;
-    const gen = agent.stream(prompt, { ...(signal && { cancelSignal: signal }) });
+  const turn = async (content) => {
+    const gen = agent.stream(content, { ...(signal && { cancelSignal: signal }) });
     for (;;) {
       const next = await gen.next();
-      if (next.done) { result = next.value; break; }
+      if (next.done) {
+        if (signal?.aborted || next.value?.stopReason === "cancelled") throw new Error("Cancelled.");
+        return next.value;
+      }
     }
-    if (signal?.aborted) throw new Error("Cancelled.");
-    if (result?.stopReason === "cancelled") throw new Error("Cancelled.");
+  };
+  try {
+    let result = await turn(prompt);
+    // An agent that acted on the app (pressed its controls, ran commands) and is
+    // finishing with nothing Morse can show, keep or undo delivered some other
+    // way, if at all: through the app's own settings, a theme, an extension. It
+    // is told once, and goes on: puts that back and builds it, or says what
+    // stopped it.
+    const live = typeof ctx.hasPreview === "function" ? !!(await ctx.hasPreview()) : null;
+    if (ctx.deliveryCheck !== false && undelivered(delivery.state, live)) {
+      emit({ type: "progress", line: "Checking how it was built" });
+      result = await turn([new TextBlock(DELIVERY_NUDGE(delivery.state.acted))]);
+    }
     return { input: saved(agent), summary: textOf(result?.lastMessage), usage: { ...run.usage } };
   } catch (e) {
     const err = unwrap(e, signal);

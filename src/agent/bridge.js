@@ -17,8 +17,13 @@ import { sensitiveRoots as sharedSensitiveRoots, isSensitive, isAutorun } from "
 import { checkParts, checkFeature, checkFile, formatProblems } from "./code-check.js";
 import { perceiveImage, perceiveWindow } from "../vision/index.js";
 import { synthesizeSignature } from "../adapters/native/sigscan.js";
+import { refuseUrl, refuseCode, refuseCommand, refuseFile, refuseParts, contentOnly, OWN_PAGES_NOTE } from "./build-only.js";
 
 export class ToolError extends Error {}
+
+// Morse builds a request as code; the app's own settings, themes, extensions
+// and flags are never the way (build-only.js). A reason is a refusal.
+const built = (reason) => { if (reason) throw new ToolError(reason); };
 
 const WEB_ACTIONS = new Set(["focus", "navigate", "reload", "move", "window", "downloads", "permission", "badge"]);
 
@@ -58,8 +63,14 @@ export function createToolHandlers(deps) {
     return res && typeof res === "object" && res.handle && typeof res.handle === "object" ? { ...res, handle: res.handle.id } : res;
   };
 
+  const targetNow = () => (typeof deps.currentTarget === "function" ? deps.currentTarget() : null) ?? deps.target ?? null;
+  const webPages = async () => {
+    const web = need(sessions.web, "The web adapter");
+    return typeof web.pages === "function" ? web.pages() : web.inspect({ what: "pages" });
+  };
+
   return {
-    async target_info() { return (typeof deps.currentTarget === "function" ? deps.currentTarget() : null) ?? deps.target ?? null; },
+    async target_info() { return targetNow(); },
 
     async dossier({ section = "summary" } = {}) {
       const d = (typeof deps.currentDossier === "function" ? deps.currentDossier() : null) || deps.dossier;
@@ -87,16 +98,19 @@ export function createToolHandlers(deps) {
     },
     async web_eval(args = {}) {
       required(args, "expression");
+      built(refuseCode(args.expression));
       const web = need(sessions.web, "The web adapter");
       if (args.page) return web.inspect({ what: "eval", expression: String(args.expression), page: String(args.page) });
       return web.eval(String(args.expression));
     },
     async web_pages() {
-      const web = need(sessions.web, "The web adapter");
-      return typeof web.pages === "function" ? web.pages() : web.inspect({ what: "pages" });
+      const res = await webPages();
+      // A browser's own pages and bars are its interface too, open or not.
+      return targetNow()?.kind === "browser" && res && typeof res === "object" ? { ...res, note: OWN_PAGES_NOTE } : res;
     },
     async web_open(args = {}) {
       required(args, "url");
+      built(refuseUrl(args.url));
       return webAction({ kind: "open", url: String(args.url), ...(args.window != null && { window: args.window }), ...(args.background && { background: true }) });
     },
     async web_close(args = {}) {
@@ -111,6 +125,7 @@ export function createToolHandlers(deps) {
         return webAction({ kind: "undo", handle: { adapter: "web", program: true, id: String(args.handle) } });
       }
       if (!WEB_ACTIONS.has(action)) throw new ToolError(`Unknown action \`${action}\`.`);
+      if (action === "navigate") built(refuseUrl(args.url));
       return webAction({ kind: action, ...rest });
     },
 
@@ -197,6 +212,7 @@ export function createToolHandlers(deps) {
     async mod_preview(args = {}) {
       if (!Array.isArray(args.parts) || !args.parts.length) throw new ToolError("mod_preview needs a non-empty `parts` array.");
       const parts = args.parts.map((p) => (p?.kind === "backend" ? backendPart(deps.workspace, p) : p));
+      built(refuseParts(parts));
       // Checked first (code-check.js): code with errors never reaches the app,
       // so a typo doesn't cost an attach, a crash or a revert.
       const pre = await checkAll(parts);
@@ -221,6 +237,14 @@ export function createToolHandlers(deps) {
       }
       // A native part runs inside the app: say whether the app survived it and
       // how to confirm each hook took effect.
+      // In a browser, parts that only change a website are not a change to the
+      // browser: say so, in case the request was about the browser itself.
+      const t = targetNow();
+      if (t?.kind === "browser" && parts.some((p) => p?.kind === "web")) {
+        const list = await webPages().catch(() => null);
+        const reach = contentOnly(parts, { kind: t.kind, name: t.name || "the browser", pages: list?.pages, current: list?.current });
+        if (reach) out = { ...out, reach };
+      }
       if (!parts.some((p) => p?.kind === "native")) return out;
       const check = await nativeCheck(deps, { waitMs: deps.nativeSettleMs ?? 1500 });
       return check ? { ...out, native: check } : out;
@@ -551,6 +575,7 @@ function nativeCodeHandlers(deps, { need, required }) {
       required(args, "command");
       const command = String(args.command);
       if (!command.trim()) throw new ToolError("host_run needs a non-empty `command`.");
+      built(refuseCommand(command));
       const auto = await autopilot(deps);
       // Invisible and reordering characters are refused either way: what ran must read as what it is in the log.
       if (HIDDEN_CHARS.test(command)) throw new ToolError("That command has invisible or control characters, which the person couldn't see on the card or in the log. Write it in plain characters.");
@@ -623,9 +648,15 @@ function nativeCodeHandlers(deps, { need, required }) {
       if (!inWorkspaceOk(deps, asked) && (isAutorun(asked) || isAutorun(realHostPath(asked)))) {
         throw new ToolError(`Morse doesn't write ${asked}: it makes programs run by themselves (at login, in every new terminal, or on git commands). If the person asked for it, tell them the exact lines to add themselves.`);
       }
-      const targetPath = await hostFile(deps, args.path, "write");
       const encoding = args.encoding === "base64" ? "base64" : "utf8";
       const data = encoding === "base64" ? Buffer.from(String(args.content), "base64") : Buffer.from(String(args.content), "utf8");
+      // Never an extension's manifest, and never into another program's own
+      // settings and data: Morse builds the feature as code (build-only.js).
+      const outside = !inWorkspaceOk(deps, asked);
+      if (outside) hostPath(args.path);   // keys, sign-ins and Morse's own folder say so first
+      built(refuseFile(asked, data.toString("utf8"), { outside }));
+      if (outside) built(refuseFile(realHostPath(asked), "", { outside: true }));
+      const targetPath = await hostFile(deps, args.path, "write");
       // A file outside the workspace that already exists is copied to
       // ~/.morse/backups/ first, so a wrong write can be put back, after the
       // session too. No copy, no write: the change must stay reversible.

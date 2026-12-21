@@ -657,6 +657,9 @@ class Session {
       // (or allowed at once on autopilot, and logged).
       approveHost: (p) => { live(); return this.askPermission({ kind: "host", ...p }); },
       autopilot: () => this.autopilot(),
+      // Whether a change is on the app now: a run that acted on the app and ends
+      // without one didn't build what was asked (src/agent/build-only.js).
+      hasPreview: () => !!this.preview,
       sessions: {
         web: {
           inspect: async (q) => (await web()).inspect(q || {}),   // { what?, selector?, at?, fields? }: the adapter reads it
