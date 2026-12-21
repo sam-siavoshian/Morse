@@ -7,6 +7,15 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.22 (2026-12-21)
+
+- **Morse no longer presses its own Keep.** While checking its work on a Mac,
+  Morse types in the app under its bar. The bar still had the keyboard, so
+  those keys went to the bar, and a Return there kept the feature before you
+  had tried it. The bar now lets go of the keyboard while Morse types and lets
+  clicks through while Morse clicks, and takes them back right after. If it
+  can't, Morse types nothing.
+
 ## 2.1.21 (2026-12-21)
 
 - **The bar shows when you open Morse.** Opened by hand, Morse could put its
