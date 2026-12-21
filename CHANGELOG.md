@@ -7,10 +7,25 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.20 (2026-12-20)
+
 - **Morse no longer quits by itself while updating on a Mac.** Closing its bar
   or a panel could end Morse at once. When that happened on the way into an
   update, the update wasn't installed and Morse stayed closed until you opened
   it. The bar and panels now close cleanly.
+
+## 2.1.19 (2026-12-21)
+
+- **Show me takes you to the feature.** Press Show me on a feature and Morse
+  moves out of the way into the corner, brings the app to the front, finds
+  the tab the feature is in, opens the page or menu it lives in when it
+  isn't open, and rings it. When there's nothing on screen to point at (a
+  shortcut, a change inside the app's code), Morse says where it is instead.
+
+- **The list of apps opens at once.** Morse keeps the list of open apps
+  ready, so the dropdown shows it the moment it opens and refreshes it
+  behind the scenes. On macOS it reads the open apps from the system
+  directly instead of asking System Events, which was slower.
 
 ## 2.1.18 (2026-12-21)
 

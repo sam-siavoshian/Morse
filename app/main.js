@@ -137,6 +137,8 @@ async function connectService() {
   parts?.reset(await quiet("ui.overlays") || []);
   // And what the changes to Morse itself add, already on.
   applySelf(await quiet("self.state"));
+  // The open apps, read now, so the first dropdown of apps opens with them.
+  readAppsAhead();
 }
 
 // The daemon went away (it crashed, or was restarted): start it again and pick
@@ -324,6 +326,7 @@ async function showMorse() {
 
 async function openPicker() {
   log("overlay", "choose an app");
+  readAppsAhead(); // the dropdown opens at once: the list it asks for is on its way
   opening++; // an open still waiting on its session gives it back
   const win = ensureOverlay();
   current = null; mini = null; stopAsking(); // the session shown goes on, out of sight
@@ -457,6 +460,7 @@ async function openOverlay({ pid = null, sessionId = null, front: given = null }
     const ax = (open.view?.events || []).findLast((x) => x?.type === "permission" && x.permission?.kind === "accessibility");
     if (ax) askAccessibility(open.sessionId, ax);
     log("shortcut→overlay", `${(tShown - t0).toFixed(1)}ms`, early ? "(bar drawn)" : "", "· session open", `${(performance.now() - t0).toFixed(1)}ms`);
+    readAppsAhead(); // the dropdown of apps opens with them
   } catch (e) {
     if (seq !== opening) return;
     // A session picked from a notification or the list that ended meanwhile: choose again.
@@ -472,6 +476,39 @@ async function openOverlay({ pid = null, sessionId = null, front: given = null }
 
 // The app's own icon beside its name in the overlay (app-icon.js says how).
 const appIcon = createAppIcon({ getFileIcon: (file) => app.getFileIcon(file, { size: "normal" }) });
+
+// ---- the app list -------------------------------------------------------------
+// The open apps the overlay can switch to (each with a window on screen), with
+// their icons; Morse itself first (the service lists it so); its processes
+// aren't apps of their own. Reading them takes a fifth of a second or more
+// (every process, the windows, each app's bundle, and a new app's icon), so the
+// last list is kept (appsReady) and read again ahead of time: as the service
+// connects and after each overlay opens. The dropdown shows the kept one at
+// once, then the new one. One reading at a time; a second ask joins it.
+let appsReady = null; // { apps, at }
+let appsReading = null;
+const iconOf = (t) => Promise.resolve().then(() => appIcon(t)).catch(() => undefined);
+function listApps() {
+  appsReading ??= (async () => {
+    const own = await ownPids();
+    const listed = await quiet("targets.windowed");
+    const apps = await Promise.all((listed || [])
+      .filter((a) => a.kind === "morse" || !(a.pids?.length ? a.pids : [a.pid]).some((p) => own.has(p)))
+      .slice(0, 60)
+      .map(async (a) => ({
+        pid: a.pid,
+        name: String(a.name || "").slice(0, 120),
+        ...(a.kind === "morse" && { self: true }),
+        icon: await iconOf(a),
+      })));
+    // The service didn't answer: the last list stays, rather than none.
+    if (listed || !appsReady) appsReady = { apps, at: Date.now() };
+    return appsReady.apps;
+  })().finally(() => { appsReading = null; });
+  return appsReading;
+}
+// Read the list ahead of time, out of the way of what's being done now.
+const readAppsAhead = () => { listApps().catch((e) => log("apps", e?.message || e)); };
 
 // End a session: its run stops and a change not kept is taken back (the service).
 async function endSession(sessionId) {
@@ -566,27 +603,21 @@ function wireIpc() {
   const sid = () => current?.sessionId;
   const onOverlayHandle = (channel, fn) => ipcMain.handle(channel, (e, p) => { if (!fromOverlay(e)) throw new Error("blocked"); return fn(p || {}); });
 
-  // The open apps the overlay can switch to (each with a window on screen),
-  // Morse itself first (the service lists it so); its processes aren't apps of their own.
-  // And the overlay's sessions, newest first.
-  onOverlayHandle("morse:apps", async () => {
-    const own = await ownPids();
-    const [listed, open] = await Promise.all([quiet("targets.windowed"), quiet("session.list")]);
-    const apps = (listed || []).filter((a) => a.kind === "morse" || !(a.pids?.length ? a.pids : [a.pid]).some((p) => own.has(p))).slice(0, 60);
+  // The open apps the overlay can switch to, and the overlay's sessions (see
+  // appList). { cached: true }: the last list at once, if there is one (the
+  // dropdown shows it as it opens, then asks again). fresh: this list was just read.
+  onOverlayHandle("morse:apps", async ({ cached } = {}) => {
+    const ready = cached === true ? appsReady : null;
+    const [apps, open] = await Promise.all([ready ? ready.apps : listApps(), quiet("session.list")]);
     const sessions = (open || []).filter((x) => x.reusable).slice(0, 20);
     for (const x of sessions) known.set(x.id, { name: x.target?.name || "" });
-    const icon = (t) => Promise.resolve().then(() => appIcon(t)).catch(() => undefined);
     return {
-      apps: await Promise.all(apps.map(async (a) => ({
-        pid: a.pid,
-        name: String(a.name || "").slice(0, 120),
-        ...(a.kind === "morse" && { self: true }),
-        icon: await icon(a),
-      }))),
+      apps,
       sessions: await Promise.all(sessions.map(async (x) => ({
-        id: x.id, pid: x.target?.pid, name: String(x.target?.name || "").slice(0, 120), icon: await icon(x.target || {}),
+        id: x.id, pid: x.target?.pid, name: String(x.target?.name || "").slice(0, 120), icon: await iconOf(x.target || {}),
         state: x.state, request: String(x.request || "").slice(0, 120), current: x.id === current?.sessionId,
       }))),
+      fresh: !ready,
     };
   });
   // Ideas for the empty box: always for the session the bar is showing, never an app the page names.
@@ -660,11 +691,22 @@ function wireIpc() {
     sendFeatures();
   });
   onOverlay("morse:undo", () => { if (sid()) quiet("session.undo", { sessionId: sid() }); });
-  // "Show me": point at the change (the preview, or a kept one by id) in the app.
-  onOverlay("morse:show", (p) => {
-    if (!sid()) return;
+  // "Show me": take the person to the change (the preview, or a kept one by
+  // id). The overlay goes small into the corner, out of the way; the app comes
+  // to the front (macOS); the service finds the change (another tab, the page
+  // and menu it is in: src/service/find.js) and rings it. Nothing found on
+  // screen: the overlay comes back and says where it is, in words.
+  onOverlay("morse:show", async (p) => {
+    const shown = current;
+    if (!shown) return;
     const modId = typeof p?.modId === "string" && p.modId.length <= 64 ? p.modId : null;
-    quiet("session.show", { sessionId: sid(), ...(modId && { modId }) });
+    minimize();
+    if (Number.isInteger(shown.target?.pid) && !(await ownPids()).has(shown.target.pid)) await app.activateApp(shown.target.pid);
+    const r = await quiet("session.show", { sessionId: shown.sessionId, ...(modId && { modId }) });
+    log("show", r?.shown || "nothing on screen", r?.error || "");
+    if (current !== shown || !overlay || overlay.isDestroyed()) return; // the overlay moved on meanwhile
+    if (!r?.shown) await expand();
+    overlay.webContents.send("morse:shown", { found: !!r?.shown, modId, say: typeof r?.say === "string" ? r.say : null });
   });
   onOverlay("morse:close", () => hideOverlay());
   onOverlay("morse:settings", ({ page }) => openSettings(page === "account" ? "account" : "settings"));

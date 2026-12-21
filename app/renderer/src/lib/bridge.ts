@@ -3,7 +3,7 @@
 // app/host/src/allow.rs). These are the channels it allows.
 
 export type FromMain =
-  | "morse:open" | "morse:session" | "session.event" | "morse:mods" | "morse:credits" | "morse:show-mods" | "morse:hide" | "morse:parts"
+  | "morse:open" | "morse:session" | "session.event" | "morse:mods" | "morse:credits" | "morse:show-mods" | "morse:shown" | "morse:hide" | "morse:parts"
   | "morse:render" | "morse:state" | "settings:state" | "parts:result" | "settings:page" | "account:state" | "update:state" | "keys:changed"
   | "morse:accessibility" | "perms:state"
   | "morse:self" | "morse:run" | "parts:pulse" | "morse:mini";

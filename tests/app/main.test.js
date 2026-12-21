@@ -116,6 +116,47 @@ async function sessionsOpen() {
 }
 const lastOpen = () => sentTo(overlay, "morse:open").at(-1);
 
+test("the app list is kept ready: the dropdown gets it at once, then reads it again", async () => {
+  const ready = await host.invoke(overlay, "morse:apps", { cached: true });
+  assert.equal(ready.ok, true);
+  assert.equal(ready.value.fresh, false, "read ahead of time (at connect, and after the overlay opened)");
+  assert.ok(ready.value.apps.some((a) => a.name === "Slack"));
+  assert.ok(ready.value.sessions.some((x) => x.current), "its sessions are read now, never kept");
+  const fresh = await host.invoke(overlay, "morse:apps");
+  assert.equal(fresh.value.fresh, true);
+  assert.deepEqual(fresh.value.apps.map((a) => a.name), ready.value.apps.map((a) => a.name));
+  // Two asks at once read the apps once, and both get them.
+  const [a, b] = await Promise.all([host.invoke(overlay, "morse:apps"), host.invoke(overlay, "morse:apps")]);
+  assert.deepEqual(a.value.apps, b.value.apps);
+});
+
+test("Show me: the overlay goes small into the corner, the app comes to the front, the change is pointed at", async () => {
+  const full = { ...host.windows.get(overlay).bounds };
+  const shown = sentTo(overlay, "morse:shown").length;
+  const activated = host.callsOf("app.activate").length;
+  host.ipc(overlay, "morse:show");
+  await until(() => sentTo(overlay, "morse:mini").at(-1)?.on === true, "the overlay out of the way");
+  const [asked] = await until(() => host.callsOf("app.activate").slice(activated).length && host.callsOf("app.activate").slice(activated), "the app brought to the front");
+  assert.equal(asked.pid, lastOpen().target.pid);
+  const r = await until(() => sentTo(overlay, "morse:shown")[shown], "what Show me did");
+  assert.deepEqual(r, { found: true, modId: null, say: null }, "the tea timer Morse draws pulses");
+  assert.equal(sentTo(overlay, "morse:mini").at(-1).on, true, "found: the overlay stays out of the way");
+  host.ipc(overlay, "morse:minimize", { on: false });
+  await until(() => host.windows.get(overlay).bounds.width === full.width, "back");
+
+  // Nothing on screen to point at (a change not running): the overlay comes back and says so.
+  host.ipc(overlay, "morse:show", { modId: "mod_nope" });
+  const miss = await until(() => sentTo(overlay, "morse:shown")[shown + 1], "what Show me did");
+  assert.deepEqual(miss, { found: false, modId: "mod_nope", say: null });
+  assert.equal(sentTo(overlay, "morse:mini").at(-1).on, false);
+  assert.deepEqual(host.windows.get(overlay).bounds, full, "where it was");
+  // A modId that isn't one: the preview instead, never a lookup by a bad id.
+  host.ipc(overlay, "morse:show", { modId: "x".repeat(65) });
+  assert.equal((await until(() => sentTo(overlay, "morse:shown")[shown + 2], "Show me")).modId, null);
+  host.ipc(overlay, "morse:minimize", { on: false });
+  await until(() => host.windows.get(overlay).bounds.width === full.width, "back");
+});
+
 test("Close puts the overlay away and Morse keeps the session; the shortcut over the same app brings it back as it was", async () => {
   const shown = lastOpen();
   host.ipc(overlay, "morse:close");
