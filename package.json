@@ -2,7 +2,7 @@
   "name": "morse-cli",
   "version": "0.3.42",
   "description": "Add the features your apps are missing. Press a shortcut over any app, describe a feature, and Morse builds it, in the app on your computer.",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "homepage": "https://trymorse.xyz/",

@@ -7,10 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-- **Morse's code has a public license.** Anyone can read, run, change and
-  share the code for noncommercial use, under the PolyForm Noncommercial
-  License 1.0.0. Selling it or using it in a business needs permission. The
-  app you download is still yours to use at work, under the terms of service.
+- **Morse is open source.** The code is under the GNU Affero General Public
+  License v3.0: use it, change it and share it, at work too. If you share a
+  changed version or run it for others, offer them its code. The terms of
+  service say the same, and now cover only your account, credits and Morse's
+  online services.
 
 - **The website answers the question first.** Each idea page now starts by
   saying whether the app already does it on a computer, how, and where that

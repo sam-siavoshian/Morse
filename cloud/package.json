@@ -2,7 +2,7 @@
   "name": "morse-cloud",
   "version": "0.1.0",
   "private": true,
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "AGPL-3.0-only",
   "description": "Morse's hosted models: the server side of the agent's loop, on AWS Lambda.",
   "type": "module",
   "engines": {
