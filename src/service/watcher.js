@@ -35,6 +35,8 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
   let ticks = 0;
   let chain = Promise.resolve();  // passes and adopts run one at a time
 
+  const LOST_MAX = 3;
+
   const serial = (fn) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
   const partsKey = (mod) => JSON.stringify(mod.parts || []);
   const keyOf = (t) => `${t.id}:${t.pid}`;
@@ -149,10 +151,24 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     entry.sessions = {};
   }
 
+  // The connection went while a mod went on, or right after: it may be the mod.
+  // It counts as a crash if the app dies of it (exited, from entry.lost), waits
+  // retryMs before the next try, and is turned off once it happened LOST_MAX times.
+  async function lostWith(entry, modId, at) {
+    entry.lost.set(modId, at);
+    entry.unreachable.set(modId, Date.now());
+    const n = (entry.losses.get(modId) || 0) + 1;
+    entry.losses.set(modId, n);
+    if (n < LOST_MAX) return;
+    entry.losses.delete(modId);
+    await comp.mods.setActive(modId, false).catch(() => {});
+    modsCache = null;
+    emit({ type: "mod.disabled", modId, targetId: entry.target.id, reason: `${entry.target.name} dropped its connection to Morse each time this went on` });
+  }
+
   // An adapter session that detached while its app still runs took what was
   // applied through it along: forget both, so the mods go on again through a
-  // new one. One lost right after it was applied waits retryMs first (it may be
-  // what broke the connection), and still counts if the app dies of it (exited).
+  // new one.
   async function dropDead(entry) {
     if (!entry.dead.size) return;
     const dead = new Set(entry.dead);
@@ -160,8 +176,9 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     for (const [id, rec] of [...entry.applied]) {
       if (!Object.values(rec.sessions).some((s) => dead.has(s))) continue;
       log("watcher: lost", id, "the connection to", entry.target.name, "closed");
-      if (Date.now() - rec.at < crashWindowMs) { entry.lost.set(id, rec.at); entry.unreachable.set(id, Date.now()); }
       await revertOne(entry, id);
+      if (Date.now() - rec.at < crashWindowMs) await lostWith(entry, id, rec.at);
+      else entry.losses.delete(id);
     }
     for (const [name, p] of Object.entries(entry.sessions)) {
       const lease = await p.catch(() => null);
@@ -173,7 +190,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
 
   // Put one mod on. `before` runs once, when the app is reached and the mod is
   // about to go on (keep: the preview comes off then).
-  async function applyOne(entry, mod, { recheck, before, again = true }) {
+  async function applyOne(entry, mod, { recheck, before }) {
     let sessions;
     try { sessions = await sessionsFor(entry, mod); }
     catch (e) {
@@ -194,11 +211,9 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     } catch (e) {
       log("watcher: apply", mod.id, e?.message || e);
       if (Object.values(sessions).some((s) => entry.dead.has(s))) {
-        // The connection was gone, not the mod broken: once more through a new
-        // one now, then later, as for any app out of reach.
+        // The connection went, which may not be the mod's doing: later, through a new one.
         await dropDead(entry);
-        if (again) return applyOne(entry, mod, { recheck, again: false });
-        entry.unreachable.set(mod.id, Date.now());
+        await lostWith(entry, mod.id, Date.now());
         return;
       }
       // Safe start: a mod that can't apply is turned off rather than retried forever.
@@ -212,7 +227,7 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
   // adopting: { id, before }, the mod a session is handing over.
   async function reconcile(target, wanted, { recheck = false, adopting = null } = {}) {
     let entry = tracked.get(keyOf(target));
-    if (!entry) { entry = { target, sessions: {}, applied: new Map(), unreachable: new Map(), dead: new Set(), lost: new Map() }; tracked.set(keyOf(target), entry); }
+    if (!entry) { entry = { target, sessions: {}, applied: new Map(), unreachable: new Map(), dead: new Set(), lost: new Map(), losses: new Map() }; tracked.set(keyOf(target), entry); }
     entry.target = target;
     await dropDead(entry);
     // A pass got to the handed-over mod first, on top of its preview: again, without it.

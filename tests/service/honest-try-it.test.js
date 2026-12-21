@@ -144,28 +144,54 @@ test("watcher: the app dropped the connection: the saved feature goes on again t
   assert.deepEqual(watcher.appliedTo("app:spotify"), ["kept1"]);
 });
 
-test("watcher: the connection gone in the middle of putting a feature on is not the feature's fault", async (t) => {
+test("watcher: the connection gone while a feature goes on: tried again later through a new one, not turned off for it", async (t) => {
   const comp = fakeComposition();
   await comp.mods.save(saved());
   const apply = comp.mods.apply;
   let n = 0;
   comp.mods.apply = async (...a) => { if (n++ === 0) await comp.adapters._drop("web"); return apply(...a); };
-  const { stop } = await startTestService({ composition: comp, watchInterval: 30 });
-  t.after(stop);
-  await waitUntil(() => comp.adapters._page("app:spotify").length === 1, 2000, "on, at the second try");
+  const watcher = createWatcher({ comp, attachments: createAttachments({ comp }), retryMs: 60 });
+  t.after(() => watcher.stop());
+  await watcher.tick();
+  assert.equal(comp.adapters._page("app:spotify").length, 0);
   assert.equal((await comp.mods.get("kept1")).active, true);
+  await watcher.tick();
+  assert.equal(n, 1, "not at once: it may be what broke the connection");
+  await new Promise((r) => setTimeout(r, 80));
+  await watcher.tick();
+  assert.equal(comp.adapters._page("app:spotify").length, 1);
 });
 
-test("watcher: a feature that takes the connection down each time isn't put on again and again", async (t) => {
+test("watcher: a feature that takes the connection down every time is turned off after three", async (t) => {
   const comp = fakeComposition();
   await comp.mods.save(saved());
   const apply = comp.mods.apply;
   let n = 0;
-  comp.mods.apply = async (...a) => { n++; const tx = await apply(...a); setTimeout(() => comp.adapters._drop("web"), 5); return tx; };
-  const { stop } = await startTestService({ composition: comp, watchInterval: 20 });
-  t.after(stop);
-  await new Promise((r) => setTimeout(r, 400));
-  assert.equal(n, 1, "it waits before the next try");
+  comp.mods.apply = async (...a) => { n++; const tx = await apply(...a); await comp.adapters._drop("web"); return tx; };
+  const off = [];
+  const watcher = createWatcher({ comp, attachments: createAttachments({ comp }), retryMs: 20, emit: (e) => { if (e.type === "mod.disabled") off.push(e); } });
+  t.after(() => watcher.stop());
+  for (let i = 0; i < 12 && !off.length; i++) { await watcher.tick(); await new Promise((r) => setTimeout(r, 25)); }
+  assert.equal(n, 3);
+  assert.equal((await comp.mods.get("kept1")).active, false);
+  assert.match(off[0].reason, /dropped its connection/);
+});
+
+test("watcher: an app that dies while a feature goes on counts as a crash of it", async (t) => {
+  const targets = [fakeTarget()];
+  const comp = fakeComposition({ targets });
+  await comp.mods.save(saved());
+  comp.mods.apply = async () => { await comp.adapters._drop("web"); throw new Error("the web adapter is detached"); };
+  const watcher = createWatcher({ comp, attachments: createAttachments({ comp }) });
+  t.after(() => watcher.stop());
+  for (const crashes of [1, 2]) {
+    await watcher.tick();
+    targets.length = 0;
+    await watcher.tick();
+    assert.equal((await comp.mods.get("kept1"))._state.crashes, crashes);
+    targets.push(fakeTarget());
+  }
+  assert.equal(comp.mods.isSafeToApply(await comp.mods.get("kept1")), false, "two of them turn it off");
 });
 
 test("watcher: an app that closes its connection and then dies still counts as a crash of what was just put on", async (t) => {
@@ -227,28 +253,29 @@ test("an app that can't be reached after a reopen is reopened once per request, 
   assert.equal(reopened, 2, "a new request may try once more");
 });
 
-test("a web feature kept while the app was still open from an earlier reopen comes back after a restart too; an app nobody let Morse reopen never is", async (t) => {
+test("a web feature kept while the app was still open from Morse's own reopen comes back after a restart too, on autopilot only", async (t) => {
   const keep = async (s) => {
     await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
     await s.c.waitFor("done");
     return s.client.call("session.keep", { sessionId: s.sessionId });
   };
-  // Reachable without Morse's doing: on autopilot or not, nobody said yes to a reopen.
+  // Reachable without Morse's doing: never reopened for it.
   assert.equal((await keep(await openSession(t))).reopen, undefined);
 
-  // Reopened for a request that was undone; the next session finds it reachable.
-  const first = await openSession(t, { fakes: { webNeedsRelaunch: true } });
-  await first.client.call("session.request", { sessionId: first.sessionId, text: "hide the sidebar" });
-  await first.c.waitFor("done");
-  await first.client.call("session.undo", { sessionId: first.sessionId });
-  await first.client.call("session.close", { sessionId: first.sessionId });
-  assert.equal(first.composition.targets._calls.relaunch.length, 1);
-  const { sessionId } = await first.client.call("session.open", { reuse: true });
-  assert.equal((await keep({ ...first, sessionId, c: collect(first.client, sessionId) })).reopen, true);
-  assert.equal(first.composition.targets._calls.relaunch.length, 1, "no second reopen for it");
-
-  // Or that OK is on another feature kept for this app.
-  const comp = fakeComposition();
-  await comp.mods.save(saved({ reopen: true }));
-  assert.equal((await keep(await openSession(t, { autonomy: "ask", composition: comp }))).reopen, true);
+  for (const autonomy of ["auto", "ask"]) {
+    // Reopened for a request that was undone; the next session finds it reachable.
+    const first = await openSession(t, { autonomy, fakes: { webNeedsRelaunch: true } });
+    await first.client.call("session.request", { sessionId: first.sessionId, text: "hide the sidebar" });
+    if (autonomy === "ask") {
+      const p = await first.c.waitFor("permission");
+      await first.client.call("session.answer", { sessionId: first.sessionId, id: p.id, grant: true });
+    }
+    await first.c.waitFor("done");
+    await first.client.call("session.undo", { sessionId: first.sessionId });
+    await first.client.call("session.close", { sessionId: first.sessionId });
+    const { sessionId } = await first.client.call("session.open", { reuse: true });
+    const kept = await keep({ ...first, sessionId, c: collect(first.client, sessionId) });
+    assert.equal(kept.reopen, autonomy === "auto" ? true : undefined, `${autonomy}: that OK was for the change that was undone`);
+    assert.equal(first.composition.targets._calls.relaunch.length, 1, "no second reopen for it");
+  }
 });

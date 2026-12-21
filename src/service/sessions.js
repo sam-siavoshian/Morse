@@ -161,7 +161,7 @@ export function createSessionManager({
   idleMs = 30 * 60_000, dossierWaitMs = 20_000, telemetry = noopTelemetry(),
 }) {
   const sessions = new Map();
-  const reopenedApps = new Set(); // apps (target ids) the person let a session reopen, for every later session
+  const reopenedApps = new Set(); // apps ("<adapter>:<target id>") a session reopened, known to every later one
 
   // reuse: the overlay's open. A session already open on this app (one the
   // overlay opened) is picked up instead of starting another, with what the
@@ -434,9 +434,9 @@ class Session {
       if (this._refused.has(name)) throw refused;
       if (!(await this.askPermission({ kind: "relaunch", app: this.target.name, message: probe.reason, again: true }))) { this._refused.add(name); throw refused; }
       this._reopened.add(name);
-      if (this.target.id) this.reopenedApps.add(`${name}:${this.target.id}`);
       this.emit({ type: "progress", line: `Reopening ${oneLine(this.target.name, 60)}` });
       await this.relaunch(probe.relaunch, adapter).catch((e) => { throw stuck(e); });
+      if (this.target.id) this.reopenedApps.add(`${name}:${this.target.id}`);
       probe = await adapter.probe(this.target);
     }
     if (!probe.ok && probe.needsShadowRelaunch && isShadowEligible(this.target).ok) {
@@ -1318,15 +1318,16 @@ class Session {
 
   // A kept web feature whose app was reachable already because Morse reopened
   // it for an earlier request: started the usual way next time, the app is out
-  // of reach again, and the feature would never come back. The OK given for
-  // this app then (to an earlier session, or for a feature kept from it) stands
-  // for this one too. An app nobody let Morse reopen never is: another window
-  // of it, started on its own, would be closed and opened again for this.
+  // of reach again, and the feature would never come back. On autopilot, which
+  // answers yes to that card by itself, this feature gets the same yes (logged).
+  // When Morse asks, an OK stands only for the change it was given for. An app
+  // Morse never reopened isn't reopened for this either: another window of it,
+  // started on its own, would be closed.
   async mayReopenFor(mod) {
     if (self.is(this.target) || !(mod.parts || []).some((p) => p && adapterForPart(p) === "web")) return false;
-    if (this.reopenedApps.has(`web:${this.target.id}`)) return true;
-    const others = await this.comp.mods.forTarget(this.target).catch(() => []);
-    return (others || []).some((m) => m?.reopen === true);
+    if (!this.reopenedApps.has(`web:${this.target.id}`) || !(await this.autopilot())) return false;
+    auditAutopilot({ session: this.id, app: this.target?.name || null, permission: { kind: "relaunch", app: this.target?.name, again: true } });
+    return true;
   }
 
   // The Morse Backend features this session's agent deployed new, for a change
