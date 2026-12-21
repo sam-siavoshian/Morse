@@ -261,7 +261,8 @@ agent CLI, no MCP server, no other provider.
   ends with no preview on the app is told once to put back what it changed
   and build it, or to say what stopped it. A run that touched nothing and
   ends with nothing showing is asked once too: an answer that tells the
-  person how to use what the app already has is not a delivery. In a browser, the page list and a
+  person how to use what the app already has, or offers to do the feature's
+  job once by hand in the chat, is not a delivery. In a browser, the page list and a
   preview also say what the browser's own interface is (its own pages, open or
   not, and the bars its code draws), so a website in a tab is not changed in
   its place. The last steps of a request are the main agent's (`limits.js`,

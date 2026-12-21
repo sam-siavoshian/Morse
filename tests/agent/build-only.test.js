@@ -382,6 +382,12 @@ test("an agent that answers a request for a feature with how to use what the app
   assert.match(nudge, /^\(From Morse, not the person\.\) You are about to finish without building anything: there is no `mod_preview`/);
   assert.match(nudge, /telling them how to do it themselves, or where the app already has something like it \(a menu item, a shortcut, a setting\), is not an answer/);
   assert.match(nudge, /What the app already has is where you start/);
+  // Seen for real: asked to add a feature to Morse that watches how the person uses
+  // their apps and suggests features, an agent offered to watch one task if shown it.
+  for (const text of [nudge, DELIVERY_NUDGE(["host_run"])]) {
+    assert.match(text, /Neither is offering to do the feature's job once, by hand, in this chat, asking them to show or do something first, or describing what you could build: they asked for it to be built in, and to stay\./);
+    assert.match(text, /telling them how to do it themselves, or where the app already has something like it/);
+  }
   assert.match(nudge, /If the person only asked a question, and not for anything to be added or changed, give your answer again/);
 
   // A question is answered again, and the run ends: one note, never two.

@@ -126,6 +126,8 @@ ${target.kind === "morse" ? `## This app is Morse itself
 
 The person picked Morse, the app you work inside, to change it: its look, its bar, pages and items of its own in the Morse window, features of its own. Build it like any feature (a Backend feature when it needs a server or storage), with the client parts made of self parts (step 4). Its saved changes come back each time Morse starts, and the person can switch all of them off in the Morse window's Settings ("Changes to Morse").
 
+A feature for Morse is built in full, like one for any app: its place in Morse (a panel in the Morse window, a tray item that opens it, a button in the bar) and a Backend feature that does its work, on a schedule when it watches something (\`host_exec\` for what the computer can tell it, a model for what has to be worked out). Never do the feature's job once, by hand, in this chat in its place.
+
 ` : ""}## This app
 
 - Name: ${inline("app name", target.name || "unknown", 120)}

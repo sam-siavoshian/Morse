@@ -7,10 +7,17 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.14 (2026-12-20)
+
 - **Choosing an app is a small dropdown.** The app's name at the top of the
   bar opens a short list over the bar, with a search field: Morse, your
   sessions and your open apps. Before, the list took over the whole bar.
   Opened with no app behind it, Morse shows the same dropdown, open.
+- **A feature you ask for in Morse itself gets built too.** Asked for a
+  feature that watches how you use your apps and suggests what to add to
+  them, Morse once offered to watch one task if you showed it one. Now it
+  builds the page in the Morse window and the part that does the work, and
+  it no longer offers to do a feature's job once by hand in the chat.
 
 ## 2.1.13 (2026-12-20)
 
@@ -24,7 +31,6 @@ is the first release with these changes.
   looking at Settings it comes back in front on the new version. The row says
   "Waiting for Morse to finish…" while a request runs, and Restart now still
   restarts at once.
-||||||| 43f6c43b
 - **Morse builds what you ask for. It no longer reaches for the app's own
   settings.** Asked for a glass look in a browser, Morse once went to the
   browser's settings and installed a theme. Now it treats every request the

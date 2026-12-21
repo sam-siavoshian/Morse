@@ -30,6 +30,7 @@
 //      MORSE_E2E_MAX_MIN  stop the agent after this many minutes (default 40)
 //      MORSE_E2E_MODEL    which of Morse's models (default gpt-6.2-sol)
 //      MORSE_E2E_SHOTS    where screenshots go (default: the out folder)
+//      MORSE_E2E_APP      "morse": the request is for Morse itself (as picked in the bar)
 
 import { spawn, execFileSync } from "node:child_process";
 import { promises as fs, existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
@@ -45,6 +46,7 @@ const OUT = process.env.MORSE_E2E_OUT || path.join(os.tmpdir(), `morse-e2e-built
 const SHOTS = process.env.MORSE_E2E_SHOTS || path.join(OUT, "shots");
 const MAX_MIN = Number(process.env.MORSE_E2E_MAX_MIN) || 40;
 const MODEL = process.env.MORSE_E2E_MODEL || "gpt-6.2-sol";
+const ON_MORSE = process.env.MORSE_E2E_APP === "morse";
 const HOME = path.join(OUT, "home");
 const PROFILE = path.join(OUT, "chromium-profile");
 mkdirSync(HOME, { recursive: true }); mkdirSync(SHOTS, { recursive: true });
@@ -229,7 +231,7 @@ async function main() {
     for (const [text] of FOREIGN) await fetch(`${SITE}/api/entries`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
   }
 
-  start(process.execPath, [path.join(ROOT, "src/service/index.js")], { out: path.join(OUT, "service.out") });
+  const service = start(process.execPath, [path.join(ROOT, "src/service/index.js")], { out: path.join(OUT, "service.out") });
   await until("the Morse service", async () => (await ping({ socketPath: SOCK })).up);
   const client = createClient({ socketPath: SOCK });
   await client.open();
@@ -248,7 +250,8 @@ async function main() {
   const events = [];
   const usage = [];
   const waiters = new Set();
-  const { sessionId: sid, target } = await client.call("session.open", { pid: pid0 });
+  // MORSE_E2E_APP=morse: the person picked Morse itself in the bar (the service's own process).
+  const { sessionId: sid, target } = await client.call("session.open", { pid: ON_MORSE ? service.pid : pid0 });
   log("session", sid, target?.name, target?.kind, JSON.stringify(Object.fromEntries(Object.entries(target?.capabilities || {}).map(([k, v]) => [k, v?.ok]))));
   client.on((method, params) => {
     if (method !== "session.event" || params.sessionId !== sid) return;
@@ -296,7 +299,31 @@ async function main() {
   // ---- the checks
   check("the run ended with a change Morse can keep or undo (a preview of its code)", end.type === "done" && !!end.mod, end.summary || end.message || end.type);
   const parts = preview?.parts || [];
-  check("the change is made of code parts", parts.some((p) => ["web", "native", "ui"].includes(p.kind)), JSON.stringify(parts.map((p) => p.kind)));
+  check("the change is made of code parts", parts.some((p) => ["web", "native", "ui", "self"].includes(p.kind)), JSON.stringify(parts.map((p) => p.kind)));
+  if (ON_MORSE) {
+    // Seen for real: asked for a feature in Morse that watches how the person
+    // uses their apps and suggests features for them, Morse offered to watch
+    // one task if shown it, and built nothing.
+    const said = String(end.summary || end.message || "");
+    check("the answer is not an offer to do it once by hand, or a question back", !/show me (one|a|the) task|if you('d| would) like|let me know|I can watch|tell me which|haven.t added anything/i.test(said), said);
+    const selfParts = parts.filter((p) => p.kind === "self");
+    check("it has a place in Morse: a page in the Morse window", selfParts.some((p) => p.surface === "panel"), JSON.stringify(selfParts.map((p) => [p.surface, p.key, p.title || p.label])));
+    check("it has the feature that does the work: a Morse Backend feature", parts.some((p) => p.kind === "backend"), JSON.stringify(parts.filter((p) => p.kind === "backend")));
+    const state = await client.call("self.state").catch((e) => ({ error: e.message }));
+    check("the page is in Morse now", (state.panels || []).length > 0, JSON.stringify((state.panels || []).map((x) => x.title || x.key)).slice(0, 300));
+    // The feature's own files: does something feed it by itself (a job on a schedule), and does it look at the apps in use?
+    const featureIds = parts.filter((p) => p.kind === "backend").map((p) => p.feature);
+    const files = [];
+    for (const id of featureIds) for (const base of [path.join(workRoot, readdirSync(workRoot).find((d) => existsSync(path.join(workRoot, d, id))) || "", id)]) {
+      if (!existsSync(base)) continue;
+      for (const f of readdirSync(base)) if (/\.(js|json|sql)$/.test(f)) files.push(readFileSync(path.join(base, f), "utf8"));
+    }
+    // (and what the agent wrote, from its own tool calls, in case the folder is gone)
+    for (const c of calls) if (c.name === "workspace_write" || c.name === "workspace_edit") files.push(JSON.stringify(c.input));
+    const code = files.join("\n");
+    check("it keeps watching by itself: a job on a schedule", /"jobs"|ctx\.jobs\.schedule|setInterval|"schedule"|"every"/.test(code), `${files.length} files, ${code.length} characters`);
+    check("it reads which app is in front from the computer", /xdotool|xprop|wmctrl|osascript|lsappinfo|GetForegroundWindow|ctx\.exec|host_exec/.test(code), (code.match(/xdotool|xprop|wmctrl|osascript|lsappinfo|GetForegroundWindow|ctx\.exec|host_exec/g) || []).slice(0, 8).join(", "));
+  }
   const after = profileFacts();
   log("profile after", after);
   check("no extension or theme was added to the browser", after.added.length === before.added.length && after.onDisk.length === before.onDisk.length && after.themeId === before.themeId, JSON.stringify(after));

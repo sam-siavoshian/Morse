@@ -224,8 +224,37 @@ it is covered by `tests/agent/build-only.test.js`.
 Messages itself is a Mac app and was not run: this container is Linux. What
 ran is the same agent, briefing and tools on a page in Chromium.
 
-Five glass runs and one translation run, about $2.50 of tokens (runs 14 and 15
-ended on an error and reported no cost; each used 60 steps).
+A third request a person really made, with Morse itself picked in the bar:
+"add a feature to Morse that watches me using my apps and gives me
+suggestions on what features to add to those apps with Morse". Morse had
+offered to watch one task if the person showed it one, and built nothing.
+
+```bash
+MORSE_E2E_APP=morse node demo/e2e-real/run-built.mjs "Add a feature to Morse that watches me using my apps and gives me suggestions on what features to add to those apps with Morse"
+```
+
+| Run | Request | AI's time | Steps | Checks | Cost | What happened |
+|---|---|---|---|---|---|---|
+| 18 | the request above, on Morse itself | 2.7 min | 37 | **13/13** | $0.36 | nothing |
+
+What it built, from the preview and the files it wrote: an "App Ideas" page
+in the Morse window and a tray item that opens it (two `self` parts), and a
+backend feature, `app-ideas`, with a job every 15 seconds that asks the
+computer which app is in front (`host_exec`), a database of daily totals per
+app kept for seven days, and routes to start and pause tracking, clear what
+it kept, dismiss an idea and make one. Tracking is off until the person
+starts it, and it keeps app names only. Its own suggestions work with no
+model; more are written by a local model when the computer has one (no key
+for a hosted model is saved in this container).
+
+Not seen: the page on screen. The desktop shell was not running here, so the
+driver checked that the page is in Morse's state (`self.state`) and read the
+feature's files; the agent itself called the feature's routes and saw
+Chromium's use turn into suggestions.
+
+Five glass runs, one translation run and one on Morse itself, about $2.90 of
+tokens (runs 14 and 15 ended on an error and reported no cost; each used 60
+steps).
 
 ## Bugs found in Morse, and the fixes
 
