@@ -216,7 +216,9 @@ export function demo(d) {
       </figure>`;
 }
 
-const HOME_DESCRIPTION = "Press a shortcut over any app on Mac, Windows or Linux. Web, native, .NET, canvas, terminals, 3D games, 60fps vision, virtual mic and local AI, built locally.";
+// What Google shows under the link: the words people search with, not a list
+// of how Morse works (that's further down the page).
+const HOME_DESCRIPTION = "Press a shortcut over any app on your Mac, Windows or Linux computer, say what's missing, and Morse builds it into your copy. Free credits to start.";
 
 const CAPABILITIES = [
   {

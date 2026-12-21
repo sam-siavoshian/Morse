@@ -394,3 +394,11 @@ test("each app on /ideas has its own heading, and every idea page is listed unde
     assert.ok(section.includes(`href="/ideas/${p.slug}"`), `${p.slug} is under ${p.app}`);
   }
 });
+
+test("no keywords tag (search engines ignore it), and the home page's description fits in a search result", async () => {
+  for (const p of pages) assert.doesNotMatch(await read(p.file), /<meta name="keywords"/i, p.path);
+  const home = await read("index.html");
+  const desc = /<meta name="description" content="([^"]*)"/.exec(home)[1];
+  assert.ok(desc.length <= 160, `${desc.length} characters`);
+  assert.match(desc, /any app/i, "says what Morse does in the words people search");
+});
