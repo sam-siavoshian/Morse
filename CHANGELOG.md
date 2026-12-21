@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.15 (2026-12-20)
+
 - **Morse is open source.** The code is under the GNU Affero General Public
   License v3.0: use it, change it and share it, at work too. If you share a
   changed version or run it for others, offer them its code. The terms of
