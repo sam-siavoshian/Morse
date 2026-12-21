@@ -12,7 +12,7 @@ import { listen, probe, connectAuthed } from "../../src/service/transport.js";
 import { createSettings, validHotkey } from "../../src/service/settings.js";
 import { doctor } from "../../src/service/doctor.js";
 import { installLoginItem } from "../../src/service/cli.js";
-import { toolLabel, oneLine, titleFrom, nativeQuery } from "../../src/service/sessions.js";
+import { toolLabel, oneLine, titleFrom, nativeQuery, summaryOf } from "../../src/service/sessions.js";
 import { isMain } from "../../src/shared/is-main.js";
 import { RPC } from "../../src/service/errors.js";
 
@@ -416,4 +416,12 @@ describe("service units", { concurrency: true }, () => {
     const me = await calls.call("fromPid", [process.pid], direct);
     assert.ok(me && !me.error, JSON.stringify(me));
   });
+});
+
+test("the closing words are shown without Markdown's marks, and keep everything that isn't one", () => {
+  assert.equal(summaryOf("Done.\n\nTurn it off in Settings under **Discover Weekly: Albums**."), "Turn it off in Settings under Discover Weekly: Albums.");
+  assert.equal(summaryOf("Press `Cmd+K`, see [the list](https://example.com/a), it's *quick* and __bold__."), "Press Cmd+K, see the list, it's quick and bold.");
+  assert.equal(summaryOf("## Ready\n- Opens with Cmd+B\n- Closes with Esc"), "Ready Opens with Cmd+B Closes with Esc");
+  for (const same of ["2 * 3 * 4 = 24", "my_file_name.txt and *.js files", "5 ** 2", "a - b", "#1 pick", "Cost: $5 (was $6)"]) assert.equal(summaryOf(same), same);
+  assert.equal(summaryOf(""), "");
 });
