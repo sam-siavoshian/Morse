@@ -45,8 +45,20 @@ export function limiter(over = {}) {
       return ok;
     },
     get steps() { return steps; },
+    get stepsLeft() { return Math.max(0, lim.steps - steps); },
     get toolCalls() { return calls; },
   };
 }
+
+// The last steps of a request are the main agent's: to preview what works and
+// say what is missing. Helpers share the request's steps, and a run once spent
+// all 60 on helpers studying an app and ended with nothing shown. (Small caps,
+// as tests use, reserve nothing.)
+export const reserveOf = (steps) => (steps >= 20 ? 8 : 0);
+export const RUN_WRAP = (left) =>
+  `(From Morse, not the person.) This request has ${left} steps left, and helpers' steps count. Send no more helpers. ` +
+  "If nothing is previewed yet, `mod_preview` what works now: a request that runs out of steps with no preview leaves the person nothing. " +
+  "Then end with what is built, what is missing and what you tried.";
+export const HELPER_NO_STEPS = "This request is nearly out of steps, and the rest are kept for the preview. This helper stopped before it reported.";
 
 export const TOO_MANY_CALLS = (perStep) => `Not run: at most ${perStep} tool calls run in one step. Call fewer at a time.`;

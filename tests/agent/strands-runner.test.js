@@ -108,6 +108,50 @@ test("a helper has its own step cap: told to report two steps before it, its too
   assert.ok(r.usage.steps < 30, `the request still had room (${r.usage.steps} steps used)`);
 });
 
+// Seen for real: asked for a glass look in a browser, helpers spent all 60 of
+// the request's steps studying its native code, and the run ended with nothing
+// shown. The last steps are the main agent's, and it is told when they are near.
+test("near the end of the request's steps the main agent is told once, so it previews what works", async () => {
+  let previews = 0, toldAt = null, mainSteps = 0;
+  const r = await runToolLoop(base({
+    handlers: { web_inspect: async () => ({}), mod_preview: async () => { previews++; return { handle: "p1", applied: true }; } },
+    request: "make it glass", maxSteps: 20,
+    async step({ input }) {
+      mainSteps++;
+      const told = /This request has (\d+) steps left, and helpers' steps count/.exec(JSON.stringify(input));
+      if (!told) return answer(call("web_inspect", { selector: "x" }));   // studies for ever
+      toldAt ??= { step: mainSteps, left: Number(told[1]) };
+      if (!previews) return answer(call("mod_preview", { parts: [{ kind: "web", css: "main{backdrop-filter:blur(8px)}" }] }));
+      const times = JSON.stringify(input).match(/steps left, and helpers' steps count/g).length;
+      return says(`Built the pages; the bars are missing. Told ${times} time(s).`);
+    },
+  }));
+  assert.deepEqual(toldAt, { step: 11, left: 10 }, "told with the reserve and two more steps to go");
+  assert.equal(previews, 1);
+  assert.equal(r.summary, "Built the pages; the bars are missing. Told 1 time(s).");
+  assert.ok(r.usage.steps < 20);
+});
+
+test("the request's last steps stay with the main agent: a helper that keeps going is stopped before them", async () => {
+  let previews = 0, helperSteps = 0, helperSaid = "";
+  const r = await runToolLoop(base({
+    handlers: { web_inspect: async () => ({}), mod_preview: async () => { previews++; return { handle: "p1", applied: true }; } },
+    request: "make it glass", maxSteps: 20,
+    async step({ input, role }) {
+      if (role === "explore") { helperSteps++; return answer(call("web_inspect", { selector: "x" })); }   // never reports
+      const outs = outputs(input);
+      if (!outs.length) return answer(call("subagent", { task: "read the native code", agent_type: "explore" }));
+      if (!previews) { helperSaid = outs.map((o) => String(o.output)).join("\n"); return answer(call("mod_preview", { parts: [{ kind: "web", css: "main{backdrop-filter:blur(8px)}" }] })); }
+      return says("Built what could be built.");
+    },
+  }));
+  assert.equal(r.summary, "Built what could be built.", "the request ended with a preview, not at the step cap");
+  assert.equal(previews, 1);
+  assert.equal(helperSteps, 11, "the helper ran until 8 of the 20 steps were left");
+  assert.match(helperSaid, /nearly out of steps, and the rest are kept for the preview/);
+  assert.ok(r.usage.steps <= 20);
+});
+
 test("too many tool calls in one turn: the rest are refused with Morse's words, the request goes on", async () => {
   let ran = 0;
   const r = await runToolLoop(base({

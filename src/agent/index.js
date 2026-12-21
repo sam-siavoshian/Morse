@@ -84,7 +84,9 @@ export function runAgent({ request, attachments = [], deps, signal, model } = {}
     } catch (e) {
       reason = ac.signal.aborted ? "abort" : null;
       emit({ type: "error", message: ac.signal.aborted ? "Cancelled." : e?.message || String(e),
-        ...((e?.code === "out_of_credits" || e?.code === "signed_out") && { code: e.code }), ...(e?.usage && { usage: e.usage }) });
+        ...((e?.code === "out_of_credits" || e?.code === "signed_out") && { code: e.code }),
+        // A request stopped at one of its own caps (limits.js): which one.
+        ...(e?.name === "LimitError" && { limit: e.code }), ...(e?.usage && { usage: e.usage }) });
       emit({ type: "exit", code: null, reason: reason || "error" });
     } finally {
       // A run that was stopped (cancel, idle, timeout, isolation guard) leaves

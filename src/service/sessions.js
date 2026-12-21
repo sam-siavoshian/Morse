@@ -146,6 +146,7 @@ function summaryOf(text) {
   const paras = String(text || "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
   return oneLine(paras.pop() || "", 280);
 }
+export const STOPPED_WITH_A_CHANGE = "What it built so far is showing in the app: try it, then keep it or undo it. Ask again to carry on.";
 // A mod title from the request it came from.
 export function titleFrom(request) {
   const t = oneLine(request, 60);
@@ -1100,6 +1101,16 @@ class Session {
       }
       case "error":
         if (!this.turn) return;
+        // Stopped at a cap (steps, time, actions) with a change already showing
+        // in the app: the person gets that change, to try and keep or undo,
+        // and is told Morse stopped before it finished. Not a bare error with
+        // the change left in the app and no way to keep or undo it.
+        if (ev.limit && this.preview) {
+          this.runEnded(ev.usage);
+          this.endTurn({ type: "done", summary: oneLine(`${ev.message || "Morse stopped before it finished."} ${STOPPED_WITH_A_CHANGE}`, 280), mod: this.preview.mod, stoppedEarly: true,
+            ...(ev.usage && typeof ev.usage === "object" ? { usage: ev.usage } : {}) });
+          return;
+        }
         this.runFailed(ev);
         this.endTurn({ type: "error", message: oneLine(ev.message || "The agent hit an error", 300),
           // A code the overlay acts on (out of credits: a way to add some; signed out: a way to
