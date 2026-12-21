@@ -32,6 +32,8 @@ export const APP_PAGES = [
 ].map(p => ({ ...p, path: HUBS[p.app], slug: HUBS[p.app].split("/").pop() }));
 
 const STATUS = { missing: "Not there", partial: "Partly", exists: "Built in" };
+// "Not on a computer... it's in the phone app" isn't "partly" to someone at a computer.
+const statusOf = a => (a.status === "partial" && /^Not\b/.test(a.answer) && /phone/i.test(a.answer) ? "Phone only" : STATUS[a.status]);
 
 const crumbs = (name, path) => ({
   "@type": "BreadcrumbList",
@@ -62,7 +64,7 @@ export function appPage(a) {
     ${answerSection(a.slug)}<h2 id="list-title">Feature by feature</h2>
     <div class="table-wrap"><table>
       <thead><tr><th>Question</th><th>In ${esc(a.app)}</th><th>Add it</th></tr></thead>
-      <tbody>${pages.map(p => `<tr><th scope="row">${esc(ANSWERS[p.slug].question)}</th><td>${STATUS[ANSWERS[p.slug].status]}</td><td><a href="/ideas/${p.slug}">${esc(p.h1)}</a></td></tr>`).join("")}</tbody>
+      <tbody>${pages.map(p => `<tr><th scope="row">${esc(ANSWERS[p.slug].question)}</th><td>${statusOf(ANSWERS[p.slug])}</td><td><a href="/ideas/${p.slug}">${esc(p.h1)}</a></td></tr>`).join("")}</tbody>
     </table></div>
     <p>Each page says what ${esc(a.app)} does itself, the way to do it without Morse, and how to add it with Morse.</p>
     <h2>Something else missing?</h2>

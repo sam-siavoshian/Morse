@@ -3,7 +3,9 @@
 // docs/screenshots/site/. With --webkit it also checks the phone layout in
 // WebKit for sideways scrolling.
 //
-//   node site/tools/screenshots.js [--webkit] [--out <dir>] [--scale 1|2]
+//   node site/tools/screenshots.js [--webkit] [--out <dir>] [--scale 1|2] [--only /apps]
+//
+// --only shoots just the pages whose address starts with it.
 //
 // Needs Playwright (require("playwright")) and its Chromium; WebKit for
 // --webkit. If WebKit is installed somewhere else than Chromium, pass its
@@ -48,7 +50,9 @@ export function serve(dir) {
 }
 
 async function main() {
-  const { out, pages } = await build();
+  const built = await build();
+  const { out } = built;
+  const pages = built.pages.filter(p => p.path.startsWith(opt("--only", "/")));
   const { server, base } = await serve(out);
   await fs.mkdir(OUT, { recursive: true });
   const name = p => (p.path === "/" ? "home" : p.path.slice(1));

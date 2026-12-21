@@ -16,7 +16,7 @@ import { IDEA_PAGES } from "../../site/idea-pages.js";
 import { IDEA_GROUPS, ANY_APP } from "../../site/ideas.js";
 import { DOCS, docLink, docImage } from "../../site/docs-pages.js";
 import { COMPARE_PAGES, SOURCES_CHECKED } from "../../site/compare-pages.js";
-import { renderMarkdown, inline } from "../../site/markdown.js";
+import { renderMarkdown, inline, escapeHtml } from "../../site/markdown.js";
 import { htmlToText } from "../../site/llms.js";
 import { ANSWERS, ANSWERS_CHECKED } from "../../site/answers.js";
 import { APP_PAGES } from "../../site/app-pages.js";
@@ -417,7 +417,7 @@ test("every idea page first answers whether the app does it itself, before it me
     assert.ok(a, `${p.slug} has no answer in site/answers.js`);
     const src = await read(`ideas/${p.slug}/index.html`);
     assert.ok(src.indexOf('id="answer"') > 0 && src.indexOf('id="answer"') < src.indexOf('id="how-title"'), `${p.slug}: the answer comes first`);
-    assert.ok(plain(src).includes(a.answer), `${p.slug} shows its answer`);
+    assert.ok(src.includes(`<p>${escapeHtml(a.answer)}</p>`), `${p.slug} shows its answer`);
     assert.ok(src.includes(`checked ${ANSWERS_CHECKED}`) || src.includes(`Checked ${ANSWERS_CHECKED}`), `${p.slug} says when it was checked`);
   }
 });
@@ -466,6 +466,7 @@ test("what an app is missing: every feature with its status, linked both ways", 
     }
     assert.ok((await read("ideas/index.html")).includes(`href="${a.path}"`), a.path);
   }
+  assert.match(await read("apps/spotify/index.html"), /translate Spotify lyrics on a computer\?<\/th><td>Phone only<\/td>/, "in the phone app isn't partly on a computer");
   assert.ok((await read("how-to-modify-apps/index.html")).includes("don't allow changing them"), "the how-to says when an app's terms say no");
 });
 
