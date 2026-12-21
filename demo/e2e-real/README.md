@@ -252,7 +252,26 @@ driver checked that the page is in Morse's state (`self.state`) and read the
 feature's files; the agent itself called the feature's routes and saw
 Chromium's use turn into suggestions.
 
-Five glass runs, one translation run and one on Morse itself, about $2.90 of
+### No cap on a request's steps
+
+Runs 14 and 15 ended at the 60 steps a request then had, one with nothing
+shown. The owner asked for the cap to go: a request runs until the work is
+done, the person stops it, or the credits run out (`src/agent/limits.js`).
+The glass request again, with no cap:
+
+```bash
+node demo/e2e-real/run-built.mjs
+```
+
+| Run | Change since the run before | AI's time | Steps | Checks | Cost | What happened |
+|---|---|---|---|---|---|---|
+| 19 | no cap on steps, actions or minutes | 6.2 min | 79 | 11/12 | $0.82 | The run went past the old 60 steps and ended by itself with a preview: a backend part and a web part, the glass look on the browser's own pages, Undo clean. The switch it built ("Glass appearance", a `cr-toggle` it adds to the settings page's top bar) was not on a settings page opened fresh after the run, so the switch check failed. The run before with a passing switch (16) put it in the Appearance list. |
+
+The cap was not what decided this run: it stopped at 79 steps because it
+judged the work done. The missing switch on a fresh page is the agent's own
+miss, and it reported the switch as working.
+
+Six glass runs, one translation run and one on Morse itself, about $3.70 of
 tokens (runs 14 and 15 ended on an error and reported no cost; each used 60
 steps).
 
