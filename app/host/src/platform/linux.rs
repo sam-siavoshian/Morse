@@ -18,7 +18,8 @@ pub fn displays(app: &AppHandle) -> serde_json::Value {
 
 pub fn style(_w: &WebviewWindow, _top: Top, _all_workspaces: bool, _focusable: bool) {}
 
-/// Panels are macOS's (macos::make_panel); nothing to do here.
+/// Panels are macOS's (macos::window_init); nothing to do here.
+pub fn next_window_is_panel(_on: bool) {}
 pub fn panel_focusable(_w: &WebviewWindow, _focusable: bool) {}
 pub fn before_destroy(_w: &WebviewWindow) {}
 

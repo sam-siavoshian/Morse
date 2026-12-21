@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse no longer quits by itself while updating on a Mac.** Closing its bar
+  or a panel could end Morse at once. When that happened on the way into an
+  update, the update wasn't installed and Morse stayed closed until you opened
+  it. The bar and panels now close cleanly.
+
 ## 2.1.18 (2026-12-21)
 
 - **Morse gets into Chrome and other apps macOS locks.** On a Mac, most apps

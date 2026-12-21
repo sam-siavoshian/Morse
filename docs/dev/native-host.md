@@ -333,12 +333,14 @@ the pointer enter its panel and never leave, and go on taking every click.
 - macOS: Morse is a regular app, in the Dock and Cmd-Tab. macOS puts a
   regular app's windows over another app's fullscreen Space only when they
   are non-activating panels, so each `allWorkspaces` window (the overlay, the
-  parts windows) is made one when it's created: its class becomes an NSPanel
-  subclass (`MorseKeyPanel`, or `MorseNoKeyPanel` while not focusable;
-  `win.setFocusable` moves it between them), the non-activating style is
-  added and the WindowServer told (`_setPreventsActivation:`), and it doesn't
-  hide when Morse isn't the active app. It gets its own class back just before
-  it's destroyed. Window level NSScreenSaverWindowLevel for "screen-saver",
+  parts windows) is one from its start: its class becomes an NSPanel subclass
+  (`MorsePanel`) before the window is initialised (a hook on NSWindow's init),
+  and never changes again. AppKit and WebKit watch a window from its init on,
+  and a class changed under them throws when they stop: up to 2.1.17 that
+  could end Morse as it closed its windows, on the way into an update. Then
+  the non-activating style is added and the WindowServer told
+  (`_setPreventsActivation:`), and it doesn't hide when Morse isn't the active
+  app. Window level NSScreenSaverWindowLevel for "screen-saver",
   NSFloatingWindowLevel for "floating"; collection behaviour canJoinAllSpaces |
   fullScreenAuxiliary | ignoresCycle for `allWorkspaces`; `showInactive`
   orders front without activating Morse; `focus` makes a panel key without
