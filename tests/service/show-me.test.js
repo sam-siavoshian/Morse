@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import path from "node:path";
-import { locateSource, clickSource, goSource, showMod, overlayIdsOf, RING_MS } from "../../src/service/find.js";
+import { locateSource, clickSource, goSource, showMod, overlayIdsOf, webIdsOf, RING_MS } from "../../src/service/find.js";
 import { createMod, validateMod, normalizeFind, FIND_SAY_MAX, FIND_STEPS_MAX } from "../../src/mods/schema.js";
 import { createSessionManager } from "../../src/service/sessions.js";
 import { createAttachments } from "../../src/service/attach.js";
@@ -135,7 +135,7 @@ function program({ pages, has, script = () => null }) {
   const focused = [];
   const web = {
     async inspect(q) {
-      if (q.what === "pages") return { pages };
+      if (q.what === "pages") return { pages: typeof pages === "function" ? pages() : pages };
       asked.push({ page: q.page ?? null, expression: q.expression });
       const custom = script(q);
       if (custom !== null) return { value: custom };
@@ -145,23 +145,27 @@ function program({ pages, has, script = () => null }) {
   };
   return { web, asked, focused };
 }
+// The change's web part is w1; it runs on chat.example's pages, not the bank's.
+const TX = { parts: [{ adapter: "web", handle: { id: "w1", ids: ["w1#css", "w1#js"] } }] };
 const PAGES = [
-  { id: "inbox", type: "page", access: "write", current: true, url: "https://chat.example/inbox" },
-  { id: "devtools", type: "page", access: "none" },
-  { id: "worker", type: "service_worker", access: "write" },
-  { id: "settings", type: "page", access: "write", url: "https://chat.example/settings" },
+  { id: "inbox", type: "page", access: "write", current: true, url: "https://chat.example/inbox", parts: ["w1"] },
+  { id: "bank", type: "page", access: "write", url: "https://bank.example/", parts: ["other"] },
+  { id: "devtools", type: "page", access: "none", parts: ["w1"] },
+  { id: "worker", type: "service_worker", access: "write", parts: ["w1"] },
+  { id: "settings", type: "page", access: "write", url: "https://chat.example/settings", parts: ["w1"] },
 ];
 
 test("showMod: open in another tab, Morse looks there too and brings that tab to the front", async () => {
   const mod = { find: { say: "Settings, top", selector: "#sum" }, parts: [{ kind: "web", js: "1" }] };
-  const { web, asked, focused } = program({ pages: PAGES, has: (page) => page === "settings" });
-  assert.deepEqual(await showMod({ mod, sessions: { web } }), { shown: "web", say: "Settings, top", found: true });
-  assert.deepEqual(asked.map((a) => a.page), ["inbox", "settings"], "the page in front first; only pages Morse may script");
+  const { web, asked, focused } = program({ pages: PAGES, has: (page) => page === "settings" || page === "bank" });
+  assert.deepEqual(await showMod({ mod, tx: TX, sessions: { web } }), { shown: "web", say: "Settings, top", found: true });
+  assert.deepEqual(asked.map((a) => a.page), ["inbox", "settings"], "the page in front first; only the change's own pages Morse may script, never another site's tab");
+  assert.deepEqual([...webIdsOf(TX)], ["w1"]);
   assert.deepEqual(focused, [{ kind: "focus", page: "settings" }]);
 
   // On the page in front: nothing else is touched.
   const front = program({ pages: PAGES, has: (page) => page === "inbox" });
-  assert.equal((await showMod({ mod, sessions: { web: front.web } })).found, true);
+  assert.equal((await showMod({ mod, tx: TX, sessions: { web: front.web } })).found, true);
   assert.deepEqual(front.asked.map((a) => a.page), ["inbox"]);
   assert.deepEqual(front.focused, []);
 });
@@ -180,7 +184,7 @@ test("showMod: open nowhere, Morse follows the way there on the page in front, t
     },
   });
   const mod = { find: { say: "Settings, under More", selector: "#sum", steps: [{ go: "/settings" }, { click: "#more" }] }, parts: [{ kind: "web", js: "1" }] };
-  assert.deepEqual(await showMod({ mod, sessions: { web } }), { shown: "web", say: "Settings, under More", found: true });
+  assert.deepEqual(await showMod({ mod, tx: TX, sessions: { web } }), { shown: "web", say: "Settings, under More", found: true });
   assert.deepEqual(done, ["go", "click"]);
   assert.ok(asked.slice(2).every((a) => a.page === "inbox"), "the way there is on the page in front");
   assert.match(asked.find((a) => a.expression.includes("location.assign")).expression, /"\/settings"/);
@@ -188,12 +192,27 @@ test("showMod: open nowhere, Morse follows the way there on the page in front, t
   // A step that can't be done: said, so the agent fixes it; nothing after it runs.
   const stuck = program({ pages: PAGES, has: () => false, script: (q) => (q.expression.includes("el.click()") ? { found: false } : q.expression.includes("location.assign") ? { ok: false, error: "only a page of this app" } : null) });
   const away = { ...mod, find: { ...mod.find, steps: [{ go: "https://elsewhere.example/" }, { click: "#more" }] } };
-  assert.deepEqual(await showMod({ mod: away, sessions: { web: stuck.web }, waitMs: 100 }), { shown: null, say: "Settings, under More", found: false, error: "couldn't open https://elsewhere.example/: only a page of this app" });
+  assert.deepEqual(await showMod({ mod: away, tx: TX, sessions: { web: stuck.web }, waitMs: 100 }), { shown: null, say: "Settings, under More", found: false, error: "couldn't open https://elsewhere.example/: only a page of this app" });
   assert.ok(!stuck.asked.some((a) => a.expression.includes("el.click()")));
   const noMenu = { ...mod, find: { ...mod.find, steps: [{ click: "#more" }] } };
   const t0 = Date.now();
-  assert.deepEqual(await showMod({ mod: noMenu, sessions: { web: stuck.web }, waitMs: 300 }), { shown: null, say: "Settings, under More", found: false, error: "couldn't find #more to click" });
+  assert.deepEqual(await showMod({ mod: noMenu, tx: TX, sessions: { web: stuck.web }, waitMs: 300 }), { shown: null, say: "Settings, under More", found: false, error: "couldn't find #more to click" });
   assert.ok(Date.now() - t0 < 1500, "it waits for the element a while, not forever");
+
+  // A page the change doesn't run on after the step: nothing more is done there.
+  let left = false;
+  const off = program({
+    pages: () => PAGES.map((p) => (p.id === "inbox" && left ? { ...p, parts: [] } : p)),
+    has: () => false,
+    script: (q) => (q.expression.includes("location.assign") ? ((left = true), { ok: true }) : q.expression.includes("readyState") ? { ready: true } : q.expression.includes("el.click()") ? { found: true } : null),
+  });
+  assert.deepEqual(await showMod({ mod, tx: TX, sessions: { web: off.web }, waitMs: 100 }), { shown: null, say: "Settings, under More", found: false, error: "the change doesn't run on /settings" });
+  assert.ok(!off.asked.some((a) => a.expression.includes("el.click()")), "no click on a page that isn't the change's");
+
+  // No page of the change's open (only another site's): nothing is clicked or opened anywhere.
+  const elsewhere = program({ pages: PAGES.filter((p) => p.id === "bank"), has: () => true, script: () => null });
+  assert.deepEqual(await showMod({ mod, tx: TX, sessions: { web: elsewhere.web }, waitMs: 100 }), { shown: null, say: "Settings, under More", found: false });
+  assert.deepEqual(elsewhere.asked, []);
 });
 
 test("the way there: another page of the same app only; a click on the element named, as data", () => {

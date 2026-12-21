@@ -3,8 +3,9 @@
 // A mod can say where it is (mod.find: { say, selector, steps }, src/mods/schema.js).
 // Morse then points at it in the running app:
 //   - a web part's element (find.selector): looked for on the page the person
-//     is on, then on the program's other pages (another tab or window, brought
-//     to the front); found, it is scrolled into view and ringed for a moment, in
+//     is on, then on the program's other pages the change runs on (another tab
+//     or window, brought to the front; never another site's); found, it is
+//     scrolled into view and ringed for a moment, in
 //     the page itself, by a short script that adds nothing lasting (the ring
 //     removes itself; the selector is passed as data, never as code). Open
 //     nowhere, find.steps is the way there, on the page in front: open a page of
@@ -112,6 +113,17 @@ export const STEP_WAIT_MS = 4000;
 export const FIND_STEPS_RUN_MAX = 4;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** The ids of the web parts a transaction applied: the pages they run on are the change's own. */
+export function webIdsOf(tx) {
+  const ids = new Set();
+  for (const p of tx?.parts || []) {
+    if (p?.adapter !== "web" || !p.handle) continue;
+    if (typeof p.handle.id === "string") ids.add(p.handle.id);
+    for (const x of Array.isArray(p.handle.ids) ? p.handle.ids : []) if (typeof x === "string") ids.add(x.split("#")[0]);
+  }
+  return ids;
+}
+
 /** The overlay ids a transaction drew (its ui parts), for the parts window to pulse. */
 export function overlayIdsOf(tx) {
   return (tx?.parts || []).filter((p) => p?.adapter === "ui" && typeof p.handle?.id === "string").map((p) => p.handle.id);
@@ -131,7 +143,7 @@ export async function showMod({ mod, tx, sessions, pulse = () => {}, timeoutMs =
   const selector = mod?.find?.selector;
   const web = sessions?.web;
   if (selector && web && typeof web.inspect === "function" && (mod.parts || []).some((p) => p?.kind === "web")) {
-    const r = await showOnWeb({ web, selector, steps: mod.find.steps, timeoutMs, waitMs });
+    const r = await showOnWeb({ web, selector, steps: mod.find.steps, partIds: webIdsOf(tx), timeoutMs, waitMs });
     out.found = !!r.found;
     if (r.error) out.error = String(r.error);
     if (out.found) out.shown = "web";
@@ -157,17 +169,20 @@ async function evalOn(web, page, expression, timeoutMs) {
   return v && typeof v === "object" ? v : null;
 }
 
-// The program's pages the person can see and Morse may script: the one in front
-// first. null when the adapter can't list them (then only the page in front).
-async function pagesOf(web, timeoutMs) {
+// The pages the change runs on (its web parts are applied there: the element it
+// added can be nowhere else), that the person can see and Morse may script:
+// the one in front first. Never another site's tab: Show me looks, clicks and
+// opens pages only where the change's own code already runs. null when the
+// adapter can't list its pages.
+async function pagesOf(web, partIds, timeoutMs) {
   let timer;
   const r = await Promise.race([
     Promise.resolve().then(() => web.inspect({ what: "pages" })).catch(() => null),
     new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
   ]).finally(() => clearTimeout(timer));
   if (!Array.isArray(r?.pages)) return null;
-  const ok = r.pages.filter((p) => p && typeof p.id === "string" && (p.type === "page" || p.type === "webview") && p.access === "write");
-  if (!ok.length) return null;
+  const ok = r.pages.filter((p) => p && typeof p.id === "string" && (p.type === "page" || p.type === "webview") && p.access === "write"
+    && Array.isArray(p.parts) && p.parts.some((id) => partIds.has(id)));
   return [...ok.filter((p) => p.current), ...ok.filter((p) => !p.current)].slice(0, 30);
 }
 
@@ -181,10 +196,11 @@ async function waitFor(ask, done, waitMs) {
   }
 }
 
-async function showOnWeb({ web, selector, steps, timeoutMs, waitMs }) {
+async function showOnWeb({ web, selector, steps, partIds, timeoutMs, waitMs }) {
   const ring = (page) => evalOn(web, page, locateSource(selector), timeoutMs);
   // Open somewhere already: the page in front, then another tab or window.
-  const pages = await pagesOf(web, timeoutMs);
+  // An adapter that can't list its pages: the page in front only, and no way there.
+  const pages = await pagesOf(web, partIds, timeoutMs);
   for (const p of pages || [null]) {
     const v = await ring(p?.id);
     if (v?.error) return { found: false, error: v.error }; // a selector that isn't valid is bad on every page
@@ -192,10 +208,12 @@ async function showOnWeb({ web, selector, steps, timeoutMs, waitMs }) {
     if (p && !p.current && typeof web.program === "function") await web.program({ kind: "focus", page: p.id }).catch(() => {});
     return { found: true };
   }
-  // Open nowhere: the way there, on the page in front.
+  // Open nowhere: the way there, on the change's page in front (another page of
+  // the same site only: goSource), as long as the change still runs there.
   const way = Array.isArray(steps) ? steps.slice(0, FIND_STEPS_RUN_MAX) : [];
-  if (!way.length) return { found: false };
-  const page = pages?.[0]?.id || null;
+  const page = pages?.[0]?.id;
+  if (!way.length || !page) return { found: false };
+  const stillOurs = async () => ((await pagesOf(web, partIds, timeoutMs)) || []).some((p) => p.id === page);
   for (const step of way) {
     if (typeof step?.go === "string") {
       const v = await evalOn(web, page, goSource(step.go), timeoutMs);
@@ -203,6 +221,8 @@ async function showOnWeb({ web, selector, steps, timeoutMs, waitMs }) {
       if (!v.same) {
         await sleep(250); // the page it was on goes first
         await waitFor(() => evalOn(web, page, READY_SOURCE, timeoutMs), (r) => r?.ready === true, waitMs);
+        // The new page is outside where the change runs: nothing more is done there.
+        if (!(await stillOurs())) return { found: false, error: `the change doesn't run on ${step.go}` };
       }
     } else if (typeof step?.click === "string") {
       const v = await waitFor(() => evalOn(web, page, clickSource(step.click), timeoutMs), (r) => !!(r?.found || r?.error), waitMs);
