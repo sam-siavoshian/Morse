@@ -30,9 +30,10 @@ import os from "node:os";
 import path from "node:path";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { createOverlayWindow, overlayBoundsFor, draggedBounds, miniBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, boundsAboveBar, overlaps, quietLaunch, restartNote, readRestartNote } from "./shell.js";
+import { createOverlayWindow, overlayBoundsFor, draggedBounds, miniBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, boundsAboveBar, overlaps, savedWindowBounds, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, quietLaunch, restartNote, readRestartNote } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createAppIcon } from "./app-icon.js";
+import { appOf, createFeatureIcons } from "./feature-apps.js";
 import { createAccessibility } from "./accessibility.js";
 import { createClient, ping } from "../src/service/client.js";
 import { createSettings } from "../src/service/settings.js";
@@ -825,11 +826,23 @@ function wireIpc() {
 }
 
 async function backendView() {
-  const [status, mods] = await Promise.all([quiet("backend.status"), quiet("mods.list")]);
+  const [status, list] = await Promise.all([quiet("backend.status"), quiet("mods.list")]);
   const running = !!status?.running;
   const features = running ? (await quiet("backend.features") || []) : [];
-  return { backend: { running, mode: status?.mode || undefined }, features, mods: Array.isArray(mods) ? mods : [] };
+  // Each feature with the app it is in (feature-apps.js), and the icons found
+  // so far; the rest are looked for after, and the page is sent again with them.
+  const mods = (Array.isArray(list) ? list : []).map((m) => { const a = appOf(m); return { ...m, appKey: a.key, appName: a.name }; });
+  const apps = groupApps(mods.map(appOf));
+  featureIcons.resolve(apps).then((found) => { if (found) sendFeatures(); }, (e) => log("icons", e?.message || e));
+  return { backend: { running, mode: status?.mode || undefined }, features, mods, icons: featureIcons.known(apps) };
 }
+// One app per group, the one that says the most about where its icon is (a bundle id first).
+function groupApps(apps) {
+  const best = new Map();
+  for (const a of apps) { const had = best.get(a.key); if (!had || (!had.bundleId && a.bundleId)) best.set(a.key, a); }
+  return [...best.values()];
+}
+const featureIcons = createFeatureIcons({ appIcon: (t) => appIcon(t) });
 // The Features page again, when it is open: a feature was kept, turned on or
 // off, or removed. One at a time; changes meanwhile send it once more.
 const sendFeatures = coalesce(async () => {
@@ -901,15 +914,32 @@ async function openFromMenuBar() {
 // ---- the Morse window --------------------------------------------------------
 // page: "settings", "account", or "panel" with { id } (a page a change to Morse added).
 // focus false: shown behind the app in front (put back after an update).
-const SETTINGS_SIZE = { width: 720, height: 600 };
+// The Morse window is an ordinary window: it opens at this size, the person
+// can make it bigger or (down to the minimum) smaller and move it, and it opens
+// where they left it next time (morse-window.json beside the shell's other files).
+const SETTINGS_SIZE = { width: 960, height: 700 };
+const settingsBoundsFile = () => path.join(app.getPath("userData"), "morse-window.json");
+function savedSettingsBounds() {
+  try { return savedWindowBounds(readFileSync(settingsBoundsFile(), "utf8"), screen.getAllDisplays()); } catch { return null; }
+}
+function saveSettingsBounds(win) {
+  if (!win || win.isDestroyed()) return;
+  const b = win.getBounds();
+  if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return;
+  try { writeFileSync(settingsBoundsFile(), JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height }), { mode: 0o600 }); }
+  catch (e) { log("window", e?.message || e); }
+}
 // While the bar is on screen, where the Morse window goes so the bar doesn't
 // cover it (shell.js boundsAboveBar); null when the bar is away.
 const barUp = () => !!(overlay && !overlay.isDestroyed() && overlay.isVisible());
 function settingsBoundsBesideBar(current) {
   if (!barUp()) return null;
   const bar = overlay.getBounds();
-  if (current && !overlaps(current, bar)) return null; // already clear of it: leave it where the person put it
-  return boundsAboveBar(SETTINGS_SIZE, bar, screen.getDisplayNearestPoint({ x: bar.x + bar.width / 2, y: bar.y })?.workArea);
+  // current: where the window is (or will be). Already clear of the bar: leave it where the person put it.
+  const placed = current && Number.isFinite(current.x) && Number.isFinite(current.y);
+  if (placed && !overlaps(current, bar)) return null;
+  const size = current && Number.isFinite(current.width) && Number.isFinite(current.height) ? { width: current.width, height: current.height } : SETTINGS_SIZE;
+  return boundsAboveBar(size, bar, screen.getDisplayNearestPoint({ x: bar.x + bar.width / 2, y: bar.y })?.workArea);
 }
 function openSettings(page, extra = {}, { focus = true } = {}) {
   if (settingsWin && !settingsWin.isDestroyed()) {
@@ -929,7 +959,12 @@ function openSettings(page, extra = {}, { focus = true } = {}) {
     });
   }
   settingsPending = page === "panel" ? { page, ...extra } : null;
-  settingsWin = new BrowserWindow({ ...SETTINGS_SIZE, ...settingsBoundsBesideBar(null), resizable: false, title: "Morse", show: false, backgroundColor: "#0b0b0c" });
+  // Where the person left it, else the default size (centred by the host); out from behind the bar when it's up.
+  const saved = savedSettingsBounds();
+  const place = settingsBoundsBesideBar(saved);
+  settingsWin = new BrowserWindow({ ...SETTINGS_SIZE, ...saved, ...place, minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT, reportBounds: true, title: "Morse", show: false, backgroundColor: "#0b0b0c" });
+  const made = settingsWin;
+  made.on("moved", () => saveSettingsBounds(made));
   settingsWin.loadURL(page === "settings" || page === "account" ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
   settingsWin.once("ready-to-show", () => { if (focus) settingsWin.show(); else settingsWin.showInactive(); });
   settingsWin.on("focus", () => { sendAccount(); accessibility.refresh().then(sendAccessibility); }); // back from paying in the browser, or from System Settings

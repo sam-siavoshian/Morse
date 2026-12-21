@@ -258,7 +258,7 @@ written there that isn't a request goes to stderr instead.
 | Method | Params | Result |
 |---|---|---|
 | `host.hello` | `{}` | `{ version, platform, arch, isPackaged, resourcesPath, userData, pid, argv, openedAtLogin, restartMark? }` (`argv`: the host's own; `restartMark`: ms since the epoch, set only when the host itself started again after installing an update) |
-| `win.create` | `{ id, page, query?, width, height, x?, y?, show, frame, transparent, backgroundColor, resizable, focusable, skipTaskbar, alwaysOnTop: "screen-saver"\|"floating"\|false, allWorkspaces, acceptFirstMouse, title?, theme?: "light"\|"dark" }` (`url` instead of `page`: an https page with no bridge, screenshot harness only, same guard as `win.eval`) | `null` |
+| `win.create` | `{ id, page, query?, width, height, x?, y?, show, frame, transparent, backgroundColor, resizable, focusable, skipTaskbar, alwaysOnTop: "screen-saver"\|"floating"\|false, allWorkspaces, acceptFirstMouse, title?, theme?: "light"\|"dark", minWidth?, minHeight?, reportBounds? }` (minWidth with minHeight: the smallest the person can resize it to; reportBounds: send a `bounds` win.event when the person moves or resizes it) (`url` instead of `page`: an https page with no bridge, screenshot harness only, same guard as `win.eval`) | `null` |
 | `win.setBounds` / `win.getBounds` | `{ id, x, y, width, height }` / `{ id }` | `null` / `{ x, y, width, height }` |
 | `win.show` `win.showInactive` `win.hide` `win.focus` `win.blur` `win.destroy` | `{ id }` | `null` |
 | `win.state` | `{ id }` | `{ visible, focused, destroyed }` |
@@ -294,7 +294,7 @@ Events (host -> shell):
 | Event | Payload |
 |---|---|
 | `ipc` | `{ win, channel, payload, reqId? }` (`reqId` set: an invoke; answer with `ipc.reply`) |
-| `win.event` | `{ win, type: "did-finish-load"\|"ready-to-show"\|"focus"\|"blur"\|"closed" }` |
+| `win.event` | `{ win, type: "did-finish-load"\|"ready-to-show"\|"focus"\|"blur"\|"closed"\|"bounds" }` (`bounds`: moved or resized, only for a window made with reportBounds; many during a drag, so the shell's electron.js waits for them to stop, asks `win.getBounds` once and emits `moved`) |
 | `tray.click` | `{}` (the tray icon itself) |
 | `tray.item` | `{ id }` (a menu item) |
 | `shortcut` | `{ accelerator }` |

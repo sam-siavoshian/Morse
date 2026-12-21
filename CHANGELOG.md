@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **The Morse window is a normal window.** It opens bigger, you can resize it
+  and move it like any other window, and it opens where you left it next time.
+- **Your features show their app's icon.** Each app on the Features page shows
+  its own icon, and a feature on a website shows the site's icon. Older
+  features no longer land under "Other apps": they're grouped by their app or
+  site.
+
 - **Changes to native apps go inside their window.** The buttons, fields
   and labels Morse adds now sit in the app's own toolbar or panel, made of
   the app's own controls, in its light or dark look, and they move with the

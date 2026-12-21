@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { overlayBoundsFor, acceleratorFor, draggedBounds, miniBounds, MINI_SIZE, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S, restartNote, readRestartNote, RESTART_NOTE_MS, boundsAboveBar, overlaps, MIN_WINDOW_HEIGHT } from "../../app/shell.js";
+import { overlayBoundsFor, acceleratorFor, draggedBounds, miniBounds, MINI_SIZE, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S, restartNote, readRestartNote, RESTART_NOTE_MS, boundsAboveBar, overlaps, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, savedWindowBounds } from "../../app/shell.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 
@@ -113,10 +113,10 @@ test("the Morse window beside the bar: above it, centred on it, on the work area
   assert.equal(overlaps(w, bar), false);
   assert.equal(w.y + w.height, bar.y - 12);
   // A taller bar: the window gets shorter to stay clear of it.
-  const tall = { ...bar, y: 500, height: 460 };
+  const tall = { ...bar, y: 540, height: 420 };
   const short = boundsAboveBar(size, tall, work);
   assert.equal(short.y, 25);
-  assert.equal(short.height, 500 - 12 - 25);
+  assert.equal(short.height, 540 - 12 - 25);
   assert.equal(overlaps(short, tall), false);
   // No room even for MIN_WINDOW_HEIGHT: at the top, at that height (the bar wins; nothing better).
   const high = boundsAboveBar(size, { ...bar, y: 200, height: 760 }, work);
@@ -130,6 +130,21 @@ test("the Morse window beside the bar: above it, centred on it, on the work area
   for (const bad of [[null, bar, work], [size, null, work], [size, bar, null], [{ width: NaN, height: 1 }, bar, work], [size, { ...bar, y: "9" }, work]]) assert.equal(boundsAboveBar(...bad), null);
   assert.equal(overlaps({ x: 0, y: 0, width: 10, height: 10 }, { x: 10, y: 0, width: 5, height: 5 }), false, "touching edges don't overlap");
   assert.equal(overlaps(null, bar), false);
+});
+
+test("the Morse window opens where the person left it: only a sane size, with its title bar on a display now", () => {
+  const displays = [{ workArea: { x: 0, y: 25, width: 1512, height: 957 } }, { workArea: { x: 1512, y: 0, width: 2560, height: 1415 } }];
+  const at = (b) => savedWindowBounds(JSON.stringify(b), displays);
+  assert.deepEqual(at({ x: 100, y: 60, width: 1100, height: 800 }), { x: 100, y: 60, width: 1100, height: 800 });
+  assert.deepEqual(at({ x: 2000.4, y: 200.6, width: 960, height: 700 }), { x: 2000, y: 201, width: 960, height: 700 }, "on the second display, whole points");
+  assert.equal(at({ x: 5000, y: 60, width: 960, height: 700 }), null, "on a display that was unplugged");
+  assert.equal(at({ x: 100, y: -500, width: 960, height: 700 }), null, "title bar above the screen");
+  assert.notEqual(at({ x: -800, y: 60, width: 960, height: 700 }), null, "mostly off the left edge, but its title bar still shows");
+  assert.equal(at({ x: 100, y: 60, width: MIN_WINDOW_WIDTH - 1, height: 700 }), null, "smaller than the window can be");
+  assert.equal(at({ x: 100, y: 60, width: 960, height: MIN_WINDOW_HEIGHT - 1 }), null);
+  assert.equal(at({ x: 100, y: 60, width: 99999, height: 700 }), null);
+  for (const bad of ["", "nope", "null", "[]", '{"x":"1","y":2,"width":960,"height":700}', '{"x":1,"y":2,"width":960}']) assert.equal(savedWindowBounds(bad, displays), null, bad);
+  assert.equal(savedWindowBounds(JSON.stringify({ x: 100, y: 60, width: 960, height: 700 }), null), null, "no displays known");
 });
 
 test("dragging the overlay by its header: it follows the pointer and stays on the screen", () => {
