@@ -46,4 +46,11 @@ Before you open a pull request:
 - Note anything people will notice in [CHANGELOG.md](CHANGELOG.md), under
   "Unreleased".
 
-By contributing, you agree that your work is released under the [MIT license](LICENSE).
+## Your work and the license
+
+Morse's code is under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+Morse is also a paid product, so a contribution needs one more permission.
+
+By contributing, you confirm the work is yours to give. You keep the copyright
+in it, and you give Morse a permanent, worldwide, free right to use, change,
+share, sell and license it, under this license or any other.

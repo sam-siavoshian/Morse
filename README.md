@@ -176,5 +176,11 @@ Working on Morse itself? [For developers](docs/dev/README.md).
 
 ## License
 
-Copyright (c) 2026 Morse. All rights reserved. Use of Morse is governed by the
-[terms of service](docs/legal/terms.md).
+The code is public. You can read it, run it, change it and share it for any
+noncommercial purpose, under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+You can't sell it or use it in a business without written permission:
+support@trymorse.xyz.
+
+That is about the code here. The Morse app you download comes under the
+[terms of service](docs/legal/terms.md), and you can use it at work. Parts
+made by others keep their own licenses. Morse's name and logo aren't included.

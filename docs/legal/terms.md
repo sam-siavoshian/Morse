@@ -1,6 +1,6 @@
 # Morse terms of service
 
-Effective date: 18 December 2026
+Effective date: 21 December 2026
 
 These terms are an agreement between you and Morse. They cover the Morse desktop app, the Morse website, your Morse account, and the online services Morse runs for them, such as sign-in, billing and Morse's AI models (together, "the service").
 
@@ -146,7 +146,9 @@ Sections 6, 7, 12 to 16 and anything else that by its nature should last continu
 
 ## 12. Your licence to use the app
 
-Morse is closed-source software. Morse gives you a personal, non-exclusive, non-transferable, revocable licence to install and use the Morse app on devices you own or control, for as long as you have an account in good standing, and only as these terms allow.
+This section is about the Morse app you download. You may use it for your own work or your company's. Morse's source code is also public, and a separate licence covers that code: the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). Nothing in this section limits what that licence lets you do with the code.
+
+Morse gives you a personal, non-exclusive, non-transferable, revocable licence to install and use the Morse app on devices you own or control, for as long as you have an account in good standing, and only as these terms allow.
 
 You must not:
 
