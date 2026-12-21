@@ -142,9 +142,19 @@ export function oneLine(s, max = 200) {
   return t.length > max ? t.slice(0, max - 1).trimEnd() + "…" : t;
 }
 // The agent's final words for a turn, as a summary: the last paragraph.
-function summaryOf(text) {
+export function summaryOf(text) {
   const paras = String(text || "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-  return oneLine(paras.pop() || "", 280);
+  return oneLine(plainWords(paras.pop() || ""), 280);
+}
+// The bar shows plain text, and a model writes Markdown: the words without its
+// marks. Only marks that wrap words go, so 2 * 3, a_b and *.js stay as they are.
+function plainWords(s) {
+  return s
+    .replace(/^\s{0,3}(?:#{1,6}|[-*+]|>)\s+/gm, "")
+    .replace(/!?\[([^\]\n]+)\]\([^)\s]*\)/g, "$1")
+    .replace(/(\*\*|__)(?=\S)([^\n]*?\S)\1/g, "$2")
+    .replace(/(^|[\s(])([*_])(?=[^\s*_])([^*_\n]*[^\s*_])\2(?=$|[\s).,;:!?])/gm, "$1$3")
+    .replace(/`([^`\n]+)`/g, "$1");
 }
 export const STOPPED_WITH_A_CHANGE = "What it built so far is showing in the app: try it, then keep it or undo it. Ask again to carry on.";
 // A mod title from the request it came from.
