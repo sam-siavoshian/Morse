@@ -29,6 +29,7 @@ import { validateManifest } from "../../backend/src/manifest.js";
 import { ALLOWED_BUILTINS } from "../../backend/src/sandbox.js";
 import { validatePart } from "../mods/schema.js";
 import { spawnNode } from "../shared/spawn-node.js";
+import { viewBodies } from "../adapters/native/view.js";
 
 export const MAX_SOURCE = 1024 * 1024;       // per piece of code, like the workspace's file cap
 const MAX_PROBLEMS = 40;
@@ -258,6 +259,9 @@ export function checkParts(parts) {
       for (const [key, params] of bodies) {
         if (typeof a[key] !== "string") continue;
         problems.push(...jsProblems(`${at}.action.${key}`, a[key], { head: fnHead(params), tail: FN_TAIL, name: `${at}.action.${key}` }));
+      }
+      if (a.kind === "view") {
+        for (const [where, body, params] of viewBodies(a)) problems.push(...jsProblems(`${at}.action.${where}`, body, { head: fnHead(params), tail: FN_TAIL, name: `${at}.action.${where}` }));
       }
       if (a.kind === "webview") {
         if (typeof a.css === "string") problems.push(...cssProblems(`${at}.action.css`, a.css));

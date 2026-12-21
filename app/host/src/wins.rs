@@ -43,6 +43,9 @@ pub struct Win {
     /// win.focus) and not hidden since: the pointer is forwarded only to a
     /// window on screen (forward.rs).
     pub shown: bool,
+    /// The shell asked to hear when the person moves or resizes it (win.create
+    /// reportBounds): a `bounds` win.event, so it can keep where they put it.
+    pub report_bounds: bool,
     /// Where win.send goes: the channel the page gave with bridge:ready (bridge.rs).
     pub events: Option<tauri::ipc::Channel<Value>>,
     /// Its invokes waiting on the shell.
@@ -144,7 +147,12 @@ pub fn create(h: &'static Host, p: &Map<String, Value>) -> Reply {
         _ => None,
     };
 
-    lock(&h.wins).insert(label.clone(), Win { id, label: label.clone(), bridge, focusable, loaded: false, bridge_ready: false, announced: false, ignore: false, forward: false, shown: false, events: None, invokes: 0 });
+    let report_bounds = p.bool_or("reportBounds", false);
+    let min = match (p.opt_f64("minWidth"), p.opt_f64("minHeight")) {
+        (Some(w), Some(h)) if w.is_finite() && h.is_finite() => Some((w.clamp(1.0, width), h.clamp(1.0, height))),
+        _ => None,
+    };
+    lock(&h.wins).insert(label.clone(), Win { id, label: label.clone(), bridge, focusable, loaded: false, bridge_ready: false, announced: false, ignore: false, forward: false, shown: false, report_bounds, events: None, invokes: 0 });
 
     let start = url.clone();
     let mut b = WebviewWindowBuilder::new(&h.app, &label, if bridge { WebviewUrl::CustomProtocol(url) } else { WebviewUrl::External(url) })
@@ -175,6 +183,9 @@ pub fn create(h: &'static Host, p: &Map<String, Value>) -> Reply {
         .on_permission_request(|_, _| PermissionResponse::Deny)
         .on_download(|_, _| false)
         .on_page_load(|w, payload| page_load(w.label(), payload.event()));
+    if let Some((mw, mh)) = min {
+        b = b.min_inner_size(mw, mh);
+    }
     if let Some(c) = p.opt_str("backgroundColor").and_then(parse_color) {
         b = b.background_color(c);
     }
@@ -288,11 +299,13 @@ fn announce(h: &Host, label: &str) {
 /// From the window's own events (Builder::on_window_event).
 pub fn on_window_event(label: &str, ev: &tauri::WindowEvent) {
     let Some(h) = crate::host::get() else { return };
-    let id = match lock(&h.wins).get(label) {
-        Some(w) => w.id,
+    let (id, report_bounds) = match lock(&h.wins).get(label) {
+        Some(w) => (w.id, w.report_bounds),
         None => return,
     };
     match ev {
+        // Many of these while a drag goes on: the shell waits for them to stop.
+        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) if report_bounds => h.emit("win.event", json!({ "win": id, "type": "bounds" })),
         tauri::WindowEvent::Focused(true) => h.emit("win.event", json!({ "win": id, "type": "focus" })),
         tauri::WindowEvent::Focused(false) => h.emit("win.event", json!({ "win": id, "type": "blur" })),
         tauri::WindowEvent::Destroyed => {

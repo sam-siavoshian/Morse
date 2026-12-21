@@ -63,6 +63,11 @@ test("the request: fixed instructions first, the facts as JSON after, a strict s
   assert.equal(about.app_id, "com.spotify.client", "the bundle id, so the model knows which app");
   assert.match(a.input[0].content[0].text, /community/, "the ideas are what the app's community keeps asking for");
   assert.match(a.input[0].content[0].text, /already has/, "never what the app already has");
+  assert.match(a.input[0].content[0].text, /Nothing on this computer stops Morse/);
+  assert.match(a.input[0].content[0].text, /60fps/);
+  assert.match(a.input[0].content[0].text, /multi-app/i);
+  assert.match(a.input[0].content[0].text, /virtual microphone/i);
+  assert.match(a.input[0].content[0].text, /3D games/i);
   assert.deepEqual(about.already_built, ["Synced lyrics"]);
   assert.deepEqual(about.already_shown, ["Show who wrote the song"]);
   assert.deepEqual(about.lean_toward, [ANGLES[0], ANGLES[1]]);

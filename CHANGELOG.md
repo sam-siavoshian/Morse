@@ -7,6 +7,64 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **More on the website.** 96 more idea pages, one for each
+  feature people search for in an app (Spotify stats, folder sizes in File
+  Explorer, exporting Apple Notes and more), listed app by app on /ideas.
+  The docs are on the site now, at /docs, and /alternatives sets Morse next
+  to Spicetify, BetterDiscord, Vencord and Cheat Engine, with when each one
+  is the better pick.
+
+## 2.1.10 (2026-12-20)
+
+- **The Morse window is a normal window.** It opens bigger, you can resize it
+  and move it like any other window, and it opens where you left it next time.
+- **Your features show their app's icon.** Each app on the Features page shows
+  its own icon, and a feature on a website shows the site's icon. Older
+  features no longer land under "Other apps": they're grouped by their app or
+  site.
+
+- **Changes to native apps go inside their window.** The buttons, fields
+  and labels Morse adds now sit in the app's own toolbar or panel, made of
+  the app's own controls, in its light or dark look, and they move with the
+  window. This works in Mac apps, in Windows apps built from standard
+  Windows controls, and in GTK apps (many Linux apps). Clicking one can run
+  the app's own functions and reach your Morse Backend. Apps that draw their
+  own controls still get the panel over the window.
+- **Morse learns how the app talks to its server.** While building a
+  feature, Morse can now hear which addresses the app calls, what it sends
+  and what comes back (never the content itself), and which part of the app
+  called each one. Features it builds can answer the app in its own shape, so
+  the app's own screens show them.
+- **New parts match the app's look.** Morse reads the app's colours, fonts
+  and its own button and field styles before it draws anything new.
+- **Morse can check what a feature saved.** It can look in a feature's
+  database while building, so it sees what was stored, without changing it.
+- **Sharing a feature shares all of it.** An exported feature now includes
+  the part that runs on your Morse Backend, so it works on the other
+  computer. It still arrives turned off. Features that would run commands
+  or open your folders can't be shared this way.
+- **Features can send you notifications.** A feature can now tell you when
+  something happens, such as a price drop or a failed build, even with the
+  app it belongs to closed. A feature can send at most five a minute.
+  Clicking one opens your features in Morse.
+- **Your features' data is backed up.** Morse keeps copies of each feature
+  and everything it saved: before each new version of it, and once a day
+  when something changed, for a week. If an update to a feature loses
+  data, Morse can put the feature back as it was.
+- **Features can search by meaning.** A feature can find the note about
+  money owed even when no note says "invoice". It runs on your computer,
+  inside the feature's own storage.
+- **Better feature ideas and fuller reach.** Morse's idea writer and builder now know about every way Morse can reach an app — live screen reading, audio and virtual mic, local network rules, terminals, 3D games, multi-app workflows, and local tools — and the website and README show them too.
+
+## 2.1.9 (2026-12-20)
+
+- **A smaller app list.** Choosing an app is now one short list you can type
+  in. Apps where Morse is working show how it's going, with a check on the one
+  on screen and an X to end it. Press the app's name at the top to open the
+  list, and again to go back.
+- **The Morse window opens above the bar.** Pressing Settings in the bar used
+  to open the Morse window behind it, with its bottom hidden. Now it opens
+  just above the bar, and gets shorter when there isn't room.
 - **The first idea shows the moment the bar opens.** The empty box used to
   show "Add a feature to …" for a second and a half, and the first time you
   opened an app it waited on Morse's server for 2 to 4 seconds more. Now an
@@ -21,15 +79,6 @@ version number with the date when you cut a release.
   and Discord, a Spotify sleep timer, and cheat menus for games. A page of
   ideas for every kind of app is linked from the foot of every page. The
   site's old addresses now lead to trymorse.xyz.
-
-- **More on the website.** 96 more idea pages, one for each
-  feature people search for in an app (Spotify stats, folder sizes in File
-  Explorer, exporting Apple Notes and more), listed app by app on /ideas.
-  The docs are on the site now, at /docs, and /alternatives sets Morse next
-  to Spicetify, BetterDiscord, Vencord and Cheat Engine, with when each one
-  is the better pick.
-
-## 2.1.8 (2026-12-20)
 
 - **The menu bar icon opens Morse.** Clicking Morse in the menu bar now opens
   the bar over the app you're in, like the shortcut. Click it again to put the

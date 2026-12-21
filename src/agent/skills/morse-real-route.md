@@ -16,9 +16,12 @@ around it works for free: its button turns on, its sync, its seek, its
 colours, its empty and loading states.
 
 1. Find the view with `web_inspect` (data-testid, roles, the text it shows).
-2. Find its data with `web_modules`: search for what the view shows or asks
-   for (a URL piece, a data-testid, a translation key like `noLyrics`, a query
-   key). Read the module that builds the request and the hook that reads it.
+2. Find its data. `web_endpoints` lists the endpoints the app calls, each with
+   the shape it sends and gets back and `sentBy`, the function and script that
+   called it: use the app (`ui_act`) and ask again to hear more. Then read that
+   code with `web_modules` (or search it for a URL piece, a data-testid, a
+   translation key like `noLyrics`, a query key): the module that builds the
+   request and the hook that reads it.
 3. Hook the data path in a web part, through the kit so revert undoes it:
    wrap the one object that sends the request (not `window.fetch`: apps often
    use their own transport), answer for the cases your feature covers, and
@@ -27,7 +30,13 @@ colours, its empty and loading states.
    event it listens for), so the view redraws now.
 
 Draw your own element only for something the app has no view for at all, and
-then build it from the app's own classes and CSS variables so it looks native.
+then build it from the app's own classes and CSS variables so it looks native:
+`web_theme` (with `root` for the area it goes in) gives the colours with the
+variables that hold them, the fonts, and the app's own button, input and row
+classes to reuse. Your Morse Backend feature answers in the same shape as the
+app's own endpoint for that kind of data (from `web_endpoints`), so the app's
+code and yours read it the same way. In a native app, the same rule holds:
+a `view` action builds with the app's own toolkit (native skill §2).
 
 ## 2. Make the data the app doesn't have
 

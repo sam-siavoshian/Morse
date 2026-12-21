@@ -18,6 +18,7 @@
 
 import { METHOD_BRIDGES_SOURCE } from "./bridges.js";
 import { WEBVIEW_AGENT_SOURCE } from "./webview.js";
+import { VIEW_AGENT_SOURCE } from "./view.js";
 
 export const AGENT_SOURCE = String.raw`
 "use strict";
@@ -466,6 +467,11 @@ function installOne(spec) {
     return;
   }
 
+  if (a.kind === "view") {
+    installView(spec);
+    return;
+  }
+
   if (spec.target && spec.target.kind === "method") {
     installMethod(spec);
     return;
@@ -689,6 +695,7 @@ function applyAll(specs) {
       var done = installed.get(spec.id);
       var res = { id: spec.id, status: "applied" };
       if (done && done.call) { if (done.first) res.result = done.first; else res.pending = true; }
+      if (done && done.ready) res.ready = done.ready;
       results.push(res);
       report("applied", spec.id, "ok");
     } catch (e) {
@@ -708,12 +715,27 @@ function detachAll() {
   return { reverted: ids.length - failed.length, failed: failed };
 }
 
+// A part built on the app's own main loop (a view) answers once it is built:
+// applied with what it built, or errored (and taken back) with why.
+function settleApplied(results) {
+  if (!results.some(function (r) { return r.ready; })) return results;
+  return Promise.all(results.map(function (r) {
+    if (!r.ready) return r;
+    var p = r.ready; delete r.ready;
+    return p.then(function (info) { r.result = info; return r; }, function (e) {
+      revertOne(r.id);
+      report("error", r.id, e.message);
+      return { id: r.id, status: "errored", error: e.message };
+    });
+  }));
+}
+
 rpc.exports = {
-  inspect: function (query) { return inspect(query); },
-  apply: function (specs) { return applyAll(specs || []); },
-  revert: function (id) { return { id: id, ok: revertOne(id) }; },
-  detach: function () { return detachAll(); },
+  inspect: function (query) { return (query && query.what === "widgets") ? __viewWidgets(query) : inspect(query); },
+  apply: function (specs) { return settleApplied(applyAll(specs || [])); },
+  revert: function (id) { var ok = revertOne(id); return __viewsSettled().then(function () { return { id: id, ok: ok }; }); },
+  detach: function () { var r = detachAll(); return __viewsSettled().then(function () { return r; }); },
   installed: function () { return Array.from(installed.keys()); },
   status: function () { return hookStatus(); },
 };
-` + "\n" + METHOD_BRIDGES_SOURCE + "\n" + WEBVIEW_AGENT_SOURCE;
+` + "\n" + METHOD_BRIDGES_SOURCE + "\n" + WEBVIEW_AGENT_SOURCE + "\n" + VIEW_AGENT_SOURCE;

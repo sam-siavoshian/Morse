@@ -168,6 +168,41 @@ export const TOOL_DEFS = [
     }),
   },
   {
+    name: "web_endpoints",
+    label: "Listening to the app's requests",
+    description:
+      "The endpoints the app already calls, as it calls them: every fetch, XHR, WebSocket and EventSource request its " +
+      "code makes, grouped by method and URL pattern (ids become :id, :n, :uuid), each with the shape of what goes out " +
+      "and comes back (keys and value types, never values), its query keys, how it signs in (bearer, cookie, a key " +
+      "header; names only), its status codes, and `sentBy`: the function, script and line in the app's code that sent " +
+      "it (read that code with web_modules). The first call starts listening on the page and lists what the page had " +
+      "fetched before (URLs only); use the app (ui_act) and call again to see more. Use it to learn the app's API, to " +
+      "find the call behind a view, and to design a Morse Backend feature that answers in the same shape as the app's " +
+      "own endpoints, so the app's components can show it. Read-only. Chromium-based apps.",
+    inputSchema: obj({
+      page: PAGE,
+      filter: str("Only endpoints whose method, URL or calling code contains this text."),
+      reset: { type: "boolean", description: "Forget what was heard so far and start again from now." },
+      limit: int("Most endpoints to return, newest first, 1-200 (default 60)."),
+    }),
+  },
+  {
+    name: "web_theme",
+    label: "Reading the app's look",
+    description:
+      "The app's look, read from the live page in one pass, so a part you add matches it exactly: light or dark and " +
+      "its surface colour; the colours it really uses for text, surfaces, borders and accents, each with the CSS " +
+      "variable that holds it (write var(--name) so your part follows the app when its theme changes); its fonts and " +
+      "type scale, radii, spacing and shadows; its own buttons, inputs, links, rows, tabs, headings and cards with " +
+      "their classes and styles (reuse those classes where you can); its CSS variables by kind; and `css`, a starting " +
+      "block in the app's own terms. `root` narrows it to one area (a sidebar, a dialog). Read-only.",
+    inputSchema: obj({
+      page: PAGE,
+      root: str("CSS selector of the area to read (default the whole page)."),
+      sample: int("Most elements to sample, 100-5000 (default 1500)."),
+    }),
+  },
+  {
     name: "web_eval",
     label: "Trying code in the app's page",
     description:
@@ -241,9 +276,11 @@ export const TOOL_DEFS = [
       "Read the running native process through Frida. what=modules (default) | exports (module, filter?) | " +
       "imports (module) | ranges (protection?) | read (address, length ≤ 4096) | scan (module, pattern: byte " +
       "signature like '48 8b ?? e8') | objc-classes (filter?) | objc-methods (class) | hooks (every installed hook " +
-      "with its hits and errors). `limit` caps list sizes. Read-only.",
+      "with its hits and errors) | widgets (the app's own window as its UI toolkit sees it: each widget's type, name, " +
+      "label and direction, `depth` levels deep, from GTK, AppKit or Win32; pick an anchor for a view part here). `limit` caps list sizes. Read-only.",
     inputSchema: obj({
-      what: str("Which query.", { enum: ["modules", "exports", "imports", "ranges", "read", "scan", "objc-classes", "objc-methods", "hooks"] }),
+      what: str("Which query.", { enum: ["modules", "exports", "imports", "ranges", "read", "scan", "objc-classes", "objc-methods", "hooks", "widgets"] }),
+      depth: int("How deep to read the widget tree, 1-14 (widgets; default 8)."),
       module: str("Module name."),
       filter: str("Case-insensitive regex on names."),
       address: str("Address, 0x-hex (read)."),
@@ -363,6 +400,39 @@ export const TOOL_DEFS = [
     label: "Reading backend logs",
     description: "Recent log and error lines of a deployed feature: ctx.log and console output, thrown errors, crashes, timeouts, failed jobs.",
     inputSchema: obj({ feature: str("Feature id."), limit: int("How many recent lines (default 50).") }, ["feature"]),
+  },
+  {
+    name: "backend_backups",
+    label: "Checking the feature's backups",
+    description:
+      "A deployed feature's backups: its code and all its data (database, kv, blobs) as they were. Morse makes one " +
+      "before each new version of a feature is deployed (backend_deploy_feature answers with its name), once a day " +
+      "when its data changed, and on `make`. action=list (default): newest first, each with its migrations. " +
+      "action=restore with `name`: put that version's code and data back and start it, after making a backup of how " +
+      "it is now (named in `undo`). Restore only to undo your own change that lost or broke the person's data (a " +
+      "migration that dropped rows): say so in your report. Then fix the feature and deploy it again.",
+    inputSchema: obj({
+      feature: str("Feature id."),
+      action: str("list, make or restore.", { enum: ["list", "make", "restore"] }),
+      name: str("The backup to put back (action=restore), from the list."),
+    }, ["feature"]),
+  },
+  {
+    name: "backend_db",
+    label: "Looking in the feature's database",
+    description:
+      "Look inside a deployed feature's own SQLite database. Without `sql`: its tables, views and indexes with their " +
+      "CREATE statements, each table's row count, and the migrations applied. With `sql`: run one read-only " +
+      "statement (SELECT, WITH, EXPLAIN, a read-only PRAGMA) and get { columns, rows } (at most `limit` rows, default " +
+      "100, max 500; stopped after 3 seconds). Use it to check what the feature stored after backend_call, to design a " +
+      "query, or to see why a route returns what it does. It never writes: changes go through the feature's routes " +
+      "and migrations.",
+    inputSchema: obj({
+      feature: str("Feature id."),
+      sql: str("One read-only SQL statement. Omit for the schema."),
+      params: { type: "array", description: "Values for ? placeholders in `sql`.", items: {} },
+      limit: int("Most rows to return, 1-500 (default 100)."),
+    }, ["feature"]),
   },
   {
     name: "mod_preview",
@@ -803,9 +873,9 @@ export function safeStringify(value) {
 // neutralised so app text can't close its block early. Errors from them are
 // fenced too: an exception message can carry page text.
 export const APP_DATA_TOOLS = new Set([
-  "target_info", "dossier", "web_inspect", "web_modules", "web_eval", "web_pages", "web_open", "web_close", "web_program",
+  "target_info", "dossier", "web_inspect", "web_modules", "web_endpoints", "web_theme", "web_eval", "web_pages", "web_open", "web_close", "web_program",
   "native_inspect", "native_hook", "native_find_function", "native_function_code", "native_resolve",
-  "native_call", "native_events", "ui_tree", "ui_act", "os_act", "host_run", "host_read", "backend_call", "backend_logs",
+  "native_call", "native_events", "ui_tree", "ui_act", "os_act", "host_run", "host_read", "backend_call", "backend_logs", "backend_db",
   "workspace_read", "workspace_list", "workspace_search",
   // A preview's result carries what the page threw (web.errors) and how the
   // app took native hooks: text the app can shape.

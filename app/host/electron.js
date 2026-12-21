@@ -272,6 +272,7 @@ export function pageFor(url) {
 }
 
 const int = (v) => (Number.isFinite(v) ? Math.round(v) : undefined);
+export const BOUNDS_SETTLE_MS = 300;
 
 export class BrowserWindow extends EventEmitter {
   constructor(opts = {}) {
@@ -312,6 +313,8 @@ export class BrowserWindow extends EventEmitter {
       show: o.show !== false, frame: o.frame !== false, transparent: !!o.transparent,
       ...(typeof o.backgroundColor === "string" && { backgroundColor: o.backgroundColor }),
       resizable: o.resizable !== false, focusable: o.focusable !== false, skipTaskbar: !!o.skipTaskbar,
+      ...(Number.isFinite(o.minWidth) && Number.isFinite(o.minHeight) && { minWidth: Math.round(o.minWidth), minHeight: Math.round(o.minHeight) }),
+      ...(o.reportBounds === true && { reportBounds: true }),
       alwaysOnTop: this._top, allWorkspaces: this._allWorkspaces, acceptFirstMouse: !!o.acceptFirstMouse,
       ...(typeof o.title === "string" && { title: o.title }), ...(theme && { theme }),
     });
@@ -371,6 +374,7 @@ export class BrowserWindow extends EventEmitter {
   _closed() {
     if (this._destroyed) return;
     this._destroyed = true; this._visible = false; this._focused = false;
+    clearTimeout(this._settle);
     windows.delete(this.id);
     this.emit("closed");
   }
@@ -381,6 +385,16 @@ export class BrowserWindow extends EventEmitter {
     else if (type === "focus") { this._focused = true; this.emit("focus"); }
     else if (type === "blur") { this._focused = false; this.emit("blur"); }
     else if (type === "closed") this._closed();
+    // The person moved or resized it (only for a window made with reportBounds).
+    // A drag sends many: once they stop for BOUNDS_SETTLE_MS, the host is asked
+    // where it is now, and "moved" (as Electron says) goes out once.
+    else if (type === "bounds") {
+      clearTimeout(this._settle);
+      this._settle = setTimeout(() => {
+        this.getBoundsFresh().then(() => { if (!this._destroyed) this.emit("moved"); }, () => {});
+      }, BOUNDS_SETTLE_MS);
+      this._settle.unref?.();
+    }
   }
 }
 

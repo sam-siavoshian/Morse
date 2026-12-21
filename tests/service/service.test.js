@@ -312,6 +312,9 @@ test("a feature's sites and secrets: the first deploy asks the person, the same 
   assert.deepEqual(again.permission, { kind: "feature", feature: "Weather", hosts: ["tiles.weather.example"], secrets: [], saved: [], labels: {} });
   await s.client.call("session.answer", { sessionId: s.sessionId, id: again.id, grant: true });
   await s.c.waitFor("done", { from: mark });
+  // Clean up the key and grant so later tests in this shared MORSE_HOME start without weather_key.
+  await s.client.call("keys.remove", { name: "weather_key" });
+  await fs.rm(path.join(process.env.MORSE_HOME, "backend", "granted.json"), { force: true });
 });
 
 test("a feature's commands, folders and npm packages are on the person's card; allowed once, a new command asks again", async (t) => {
@@ -379,7 +382,7 @@ test("hearing the app refused: nothing is deployed, nothing is allowed, and the 
 });
 
 test("saved keys: the Keys page saves one, a feature uses it without typing it again, removing it takes it away", async (t) => {
-  const s = await openSession(t);
+  const s = await openSession(t, ASK);
   const KEY = "sk-proj-SAVEDKEY-0123456789abcdef";
   // The Keys page: bad names are plain words; a value never comes back.
   await assert.rejects(s.client.call("keys.set", { name: "has space", value: KEY }), /letters, digits/);

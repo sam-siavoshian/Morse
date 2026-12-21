@@ -75,6 +75,16 @@ export function createToolHandlers(deps) {
       for (const k of ["query", "regex", "caseSensitive", "module", "offset", "limit", "page"]) if (args[k] != null) q[k] = args[k];
       return need(sessions.web, "The web adapter").inspect(q);
     },
+    async web_endpoints(args = {}) {
+      const q = { what: "endpoints" };
+      for (const k of ["page", "filter", "reset", "limit"]) if (args[k] != null) q[k] = args[k];
+      return need(sessions.web, "The web adapter").inspect(q);
+    },
+    async web_theme(args = {}) {
+      const q = { what: "theme" };
+      for (const k of ["page", "root", "sample"]) if (args[k] != null) q[k] = args[k];
+      return need(sessions.web, "The web adapter").inspect(q);
+    },
     async web_eval(args = {}) {
       required(args, "expression");
       const web = need(sessions.web, "The web adapter");
@@ -164,6 +174,24 @@ export function createToolHandlers(deps) {
       required(args, "feature");
       const logs = await need(deps.backend, "The Morse Backend").logs({ feature: args.feature, ...(args.limit && { limit: args.limit }) });
       return logs == null ? { feature: args.feature, logs: null, note: "No such feature is deployed." } : { feature: args.feature, logs };
+    },
+
+    async backend_backups(args = {}) {
+      required(args, "feature");
+      const action = args.action || "list";
+      if (!["list", "make", "restore"].includes(action)) throw new ToolError("backend_backups: action is list, make or restore.");
+      if (action === "restore" && !args.name) throw new ToolError("backend_backups: restore needs `name`, from action=list.");
+      const backend = need(deps.backend, "The Morse Backend");
+      if (typeof backend.backups !== "function") throw new ToolError("This Morse Backend keeps no backups.");
+      return backend.backups({ feature: args.feature, action, ...(action === "restore" && { name: String(args.name) }) });
+    },
+
+    async backend_db(args = {}) {
+      required(args, "feature");
+      if (args.params != null && !Array.isArray(args.params)) throw new ToolError("backend_db: `params` is a list of values for the ? placeholders.");
+      const backend = need(deps.backend, "The Morse Backend");
+      if (typeof backend.db !== "function") throw new ToolError("This Morse Backend can't show a feature's database.");
+      return backend.db({ feature: args.feature, ...(args.sql && { sql: String(args.sql) }), ...(args.params && { params: args.params }), ...(args.limit && { limit: args.limit }) });
     },
 
     async mod_preview(args = {}) {

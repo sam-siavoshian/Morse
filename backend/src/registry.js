@@ -17,9 +17,18 @@ import { transcribe as runTranscribe } from "./transcribe.js";
 import { makeRedactor } from "./redact.js";
 import { realInside, whichOnPath, runProgram, fileOp } from "./hostops.js";
 import { DaemonManager, listCachedModels, callLocalAi } from "./daemons.js";
+import { Backups, isBackupName } from "./backups.js";
 
 const execFileAsync = promisify(execFile);
 const GRANTS_WAIT_MS = 15_000;
+// ctx.notify: what features asked to show, kept as events under a name no
+// feature id can have (ids start with a letter or digit); the channel is the
+// feature's id. The service reads them from GET /notifications.
+export const NOTES_FEED = "_notes";
+const NOTE_TITLE_MAX = 80, NOTE_BODY_MAX = 300;
+// At most this many notifications per feature in any minute, so a loop can't
+// fill the person's screen.
+export const NOTES_PER_MINUTE = 5;
 /** "12.2.3" (or "v12.2.3-pre") at least [12, 1, 0]. */
 export function npmAtLeast(version, min) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version || ""));
@@ -128,6 +137,7 @@ export class Registry {
     this.wsSeq = 0;
     this.daemons = new DaemonManager({ env: this.env, log: this.log });
     this.restartBackoffMs = restartBackoffMs; // the waits before restarting a crashed worker (tests shorten them); default supervisor.js BACKOFF
+    this.backups = new Backups({ dataDir, featuresDir, db, dbFile: (id) => this.#dbFile(id), log: this.log });
   }
 
   // Deploys and removes of one feature run one after another.
@@ -329,6 +339,12 @@ export class Registry {
 
     const old = this.features.get(id);
     if (old) await old.stop();
+    // Code and data as they were, before the new version's migrations run (backups.js).
+    let saved = null;
+    if (old) {
+      try { saved = (await this.backups.make(id, "before-deploy")).name; }
+      catch (e) { this.log(`feature ${id}: no backup before this deploy: ${e.message}`); }
+    }
     const hadDir = await exists(finalDir);
     if (hadDir) await fs.rename(finalDir, backup);
     await fs.rename(staging, finalDir);
@@ -351,7 +367,51 @@ export class Registry {
     if (hadDir) await fs.rm(backup, { recursive: true, force: true });
     this.db.syncSchedules(id, v.manifest.schedules);
     this.onJobsChanged();
-    return { ok: true, feature: sup.info(), permissions: v.permissions };
+    return { ok: true, feature: sup.info(), permissions: v.permissions, ...(saved && { backup: saved }) };
+  }
+
+  // ---- backups (backups.js) ---------------------------------------------------
+  backupsOf(id) { return this.backups.list(id); }
+  backupNow(id) {
+    if (!this.features.has(id)) return Promise.reject(Object.assign(new Error(`no feature "${id}"`), { status: 404 }));
+    return this.#locked(id, () => this.backups.make(id, "by-hand"));
+  }
+  // Once a day, each feature whose data changed since its newest backup.
+  async dailyBackups(now = Date.now()) {
+    const made = [];
+    for (const id of [...this.features.keys()]) {
+      try {
+        const last = (await this.backups.list(id))[0];
+        if (last && now - last.made < 20 * 3_600_000) continue;
+        const r = await this.#locked(id, () => this.backups.make(id, "daily", { ifChanged: true }));
+        if (!r.skipped) made.push(r.name);
+      } catch (e) { this.log(`feature ${id}: daily backup failed: ${e.message}`); }
+    }
+    return made;
+  }
+  // The feature back as it was in backup `name`, code and data. A backup of
+  // how it is now is made first, so this can be undone the same way.
+  restore(id, name) { return this.#locked(id, () => this.#restore(id, name)); }
+  async #restore(id, name) {
+    const s = this.features.get(id);
+    if (!s) throw Object.assign(new Error(`no feature "${id}"`), { status: 404 });
+    if (!isBackupName(name)) throw Object.assign(new Error(`not a backup name: ${JSON.stringify(name)}`), { status: 400 });
+    const code = path.join(this.backups.dir(id), name, "code");
+    const manifest = await readManifest(code, id).catch((e) => { throw Object.assign(new Error(`feature "${id}" has no backup "${name}" to put back (${e.message})`), { status: 404 }); });
+    const more = this.ungranted(manifest);
+    if (more.length) throw Object.assign(new Error(`that version needs the person to allow it to ${more.join(", ")} again; deploy it with backend_deploy_feature instead`), { status: 409 });
+    this.#closeSocketsFor(id);
+    this.daemons.stopForFeature(id);
+    await s.stop();
+    const undo = await this.backups.make(id, "before-restore");
+    const meta = await this.backups.restore(id, name);
+    const sup = this.#supervisor(manifest, path.join(this.featuresDir, id));
+    this.features.set(id, sup);
+    this.db.syncSchedules(id, manifest.schedules);
+    this.onJobsChanged();
+    try { await sup.start(); }
+    catch (e) { return { ok: false, id, restored: meta.name, undo: undo.name, error: `put back, but it didn't start: ${e.message}` }; }
+    return { ok: true, id, restored: meta.name, migrations: meta.migrations, undo: undo.name, feature: sup.info() };
   }
 
   // Unload, and delete the feature's code, database, kv, blobs, jobs and events.
@@ -367,6 +427,7 @@ export class Registry {
     await fs.rm(path.join(this.featuresDir, id), { recursive: true, force: true });
     for (const suffix of ["", "-wal", "-shm"]) await fs.rm(this.#dbFile(id) + suffix, { force: true });
     await this.db.dropFeature(id);
+    await this.backups.drop(id);
     return true;
   }
 
@@ -388,6 +449,29 @@ export class Registry {
       hostOp: (op, args) => this.#hostOp(manifest, op, args),
       backoffMs: this.restartBackoffMs,
     });
+  }
+
+  // One system notification for the person (ctx.notify). Checked here, in
+  // the server, so a feature can't skip the checks by talking to its worker.
+  #notify(manifest, a) {
+    const id = manifest.id;
+    if (!manifest.permissions.capabilities.includes("notify")) throw new Error(`feature "${id}" did not declare the "notify" capability`);
+    const clean = (v) => String(v ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+    const title = clean(a.title), body = clean(a.body);
+    if (!title) throw new Error("ctx.notify needs a title");
+    if (title.length > NOTE_TITLE_MAX) throw new Error(`ctx.notify: the title is longer than ${NOTE_TITLE_MAX} characters`);
+    if (body.length > NOTE_BODY_MAX) throw new Error(`ctx.notify: the body is longer than ${NOTE_BODY_MAX} characters`);
+    const tag = a.tag == null ? null : String(a.tag);
+    if (tag != null && !/^[a-zA-Z0-9_.:-]{1,40}$/.test(tag)) throw new Error("ctx.notify: tag must be 1-40 characters of [a-zA-Z0-9_.:-]");
+    const now = Date.now();
+    this.noteTimes ||= new Map();
+    const recent = (this.noteTimes.get(id) || []).filter((t) => now - t < 60_000);
+    if (recent.length >= NOTES_PER_MINUTE) throw new Error(`ctx.notify: more than ${NOTES_PER_MINUTE} notifications in a minute; this one wasn't shown`);
+    recent.push(now);
+    this.noteTimes.set(id, recent);
+    const ev = this.db.pushEvent(NOTES_FEED, id, { title, body, ...(tag && { tag }) });
+    this.onPush(NOTES_FEED, ev);
+    return ev.seq;
   }
 
   async #hostOp(manifest, op, a) {
@@ -416,6 +500,7 @@ export class Registry {
       case "jobs.get": return db.getJobJson(id, String(a.id));
       case "jobs.list": return db.listJobsJson(id, a.filter || {});
       case "push": { const ev = db.pushEvent(id, a.channel, a.data); this.onPush(id, ev); return ev.seq; }
+      case "notify": return this.#notify(manifest, a);
       case "secrets.get": {
         const name = String(a.name).toLowerCase();
         if (!manifest.permissions.secrets.includes(name)) throw new Error(`secret "${a.name}" is not declared in permissions.secrets`);

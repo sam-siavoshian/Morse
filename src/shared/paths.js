@@ -21,6 +21,7 @@ export const paths = {
   work: path.join(HOME, "work"),
   backend: path.join(HOME, "backend"),
   backendFeatures: path.join(HOME, "backend", "features"),
+  imports: path.join(HOME, "imports"),        // server parts of imported changes, until the person turns them on
   settings: path.join(HOME, "settings.json"),
   credits: path.join(HOME, "credits.json"),
   ideas: path.join(HOME, "ideas.json"),       // the empty box's ideas waiting for each app (0600)

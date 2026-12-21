@@ -22,6 +22,9 @@ test("the skill covers every required topic", () => {
     "handler API req/res/ctx": /ctx\.db[\s\S]*ctx\.kv[\s\S]*ctx\.blob[\s\S]*ctx\.jobs[\s\S]*ctx\.push[\s\S]*ctx\.fetch[\s\S]*ctx\.secrets[\s\S]*transcribe/,
     "Electron / web client": /Electron \/ web pattern[\s\S]*morse\.backend\("<id>"\)[\s\S]*_morse\/events/,
     "native client": /native pattern[\s\S]*morse\.backend\("<id>"\)[\s\S]*token[\s\S]*stay[\s\S]*Node/,
+    "search by meaning": /ctx\.vectors\(name[\s\S]*searchText[\s\S]*ctx\.ai\.embed/,
+    "undo a bad migration": /backs up[\s\S]*backend_backups action=restore/,
+    "system notifications": /ctx\.notify\(title, body\)[\s\S]*"notify"[\s\S]*5 a minute/,
     "worked feature": /Send Later[\s\S]*ctx\.push\("due"/,
   };
   for (const [name, re] of Object.entries(topics)) assert.match(s, re, `missing topic: ${name}`);
@@ -95,5 +98,10 @@ test("the native skill teaches the find → observe → trigger → confirm → 
   assert.match(s, /If the app dies,[\s\S]*Morse follows the new process/);
   for (const k of ["morse.fn(", "morse.call(", "morse.cstr(", "morse.str(", "morse.main(", "morse.state", "morse.backend(", "morse.overlay.set("]) assert.ok(s.includes(k), k);
   assert.match(s, /add a `ui` overlay part to the same `mod_preview`[\s\S]*morse\.overlay\.set\("total"/);
+  assert.match(s, /native_inspect what=widgets/, "it says how to find where a view goes");
+  assert.match(s, /GTK 3[\s\S]*AppKit \(Mac\)[\s\S]*Win32 controls \(Windows\)/, "views on every desktop system");
+  assert.match(s, /`id:102`/, "a Windows anchor by control id");
+  assert.match(s, /kind:"view", anchor:/, "UI inside the app's window comes first");
+  assert.ok(s.indexOf('kind:"view"') < s.indexOf("add a `ui` overlay part"), "the overlay is the fallback");
   assert.ok(skillsText().includes("SKILL: changing a native app's running code"), "every runner gets it in the instructions");
 });

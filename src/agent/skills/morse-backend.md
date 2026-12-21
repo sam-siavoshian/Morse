@@ -92,11 +92,16 @@ A feature needs at least one route or job. Limits default to 8 MiB / 30 s /
 256 MB, capped at 64 MiB / 5 min / 1024 MB. **Declare only what the feature
 needs** in `permissions` — the person sees it. `hosts` are the only hostnames
 `ctx.fetch` may reach; `secrets` the only names `ctx.secrets.get` may read;
-`capabilities` is `["transcribe"]` or empty.
+`capabilities` lists only what the feature uses: `"transcribe"`, `"notify"`
+(system notifications), `"app_audio"`, or empty.
 
 **Migrations.** Add `migrations/NNN_name.sql`, applied in order, each once,
 recorded in `_morse_migrations`. Never edit an applied file (the deploy is
-refused) — add a new one.
+refused) — add a new one. Before each new version deploys, Morse backs up
+the feature's code and data (the deploy answers with `backup`). If a
+migration lost the person's data, `backend_backups action=restore` with
+that name puts code and data back as they were; then fix the migration and
+deploy again, and say so in your report.
 
 ## 5. Adding an endpoint
 
@@ -139,11 +144,13 @@ repeat (idempotent)**. A throw retries with backoff until `attempts` run out.
 
 | member | what |
 |---|---|
-| `ctx.db` | the feature's own SQLite (`node:sqlite` `DatabaseSync`), synchronous: `prepare(sql).run/get/all(...)`, `exec(sql)`. Only with `database` declared |
+| `ctx.db` | the feature's own SQLite (`node:sqlite` `DatabaseSync`), synchronous: `prepare(sql).run/get/all(...)`, `exec(sql)`. Only with `database` declared. Full-text search works: `CREATE VIRTUAL TABLE notes_fts USING fts5(body)` in a migration, then `... WHERE notes_fts MATCH ?`. Look inside it with `backend_db` |
+| `ctx.vectors(name, { embed? })` | search by meaning, kept in `ctx.db` (needs `database`): `put(id, vector, meta)`, `putMany([{ id, vector, meta }])`, `search(vector, { limit, filter(meta, id), minScore })` → `[{ id, score, meta }]` nearest first, `get`, `delete`, `count`, `clear`. `putText(id, text, meta)` and `searchText(query, opts)` make the vectors with `embed(texts) -> vectors`: by default `ctx.ai.embed` (needs `"local_ai"`); with the person's key, pass an `embed` that calls the service through `ctx.fetch`. Fast to about 100,000 vectors |
 | `ctx.kv` | `get/set/delete/list(prefix)`; JSON values, 1 MiB each, 64 MiB/feature |
 | `ctx.blob` | `put/get/delete/list(prefix)`; Buffers, 64 MiB each |
 | `ctx.jobs` | `schedule(job, payload, { at\|delayMs, key, attempts }) -> id`; a `key` replaces that key's pending job. `cancel/get/list` |
 | `ctx.push(channel, data)` | deliver an event to the feature's client part → `seq`. Channel `[a-zA-Z0-9_.:-]{1,64}`, 256 KiB/event, newest 1000 kept 7 days |
+| `ctx.notify(title, body)` or `ctx.notify({ title, body, tag })` | only with `"notify"`: a system notification for the person, even with the app closed (a job's "the price dropped", "your build failed"). Title up to 80 characters, body up to 300, 5 a minute at most (more throw). A click opens Morse's Features page. Use it for what the person would want to hear about now, never for every change |
 | `ctx.fetch(url, init)` | only `permissions.hosts`, 64 MiB cap; `{ status, ok, headers, text(), json(), bytes() }` |
 | `ctx.secrets.get(name)` | only names in `permissions.secrets` that the person allowed this feature: a key they saved (`target_info.savedKeys`, e.g. `openai_api_key`) or one they type when asked. Never return, log or send it anywhere but its own service: logs and replies have keys wiped |
 | `ctx.capabilities.transcribe(audio, { mime, language, prompt })` | only with `"transcribe"`; the person picks the provider |

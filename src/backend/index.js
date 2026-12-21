@@ -15,6 +15,7 @@
 //   call(feature, path, init?) | call({ feature, path, method, body, headers })
 //                         -> { ok, status, headers, body }  (body: JSON value or text, bounded)
 //   logs(feature | { feature, limit }) -> [{ t, level, text }] | null
+//   db({ feature, sql?, params?, limit? }) -> its schema, or { columns, rows, more }
 //   url(), token()        (sync) the running instance's, or null
 //   dockerAvailable(), containerUser(info) (exported for tests)
 //
@@ -425,7 +426,34 @@ export async function deployFeature(x, opts = {}) {
     throw err;
   }
   if (opts.dryRun) return { ok: true, id, permissions: out.permissions, applied: false };
-  return { ok: true, id, feature: out.feature, permissions: out.permissions };
+  return { ok: true, id, feature: out.feature, permissions: out.permissions, ...(out.backup && { backup: out.backup }) };
+}
+
+// A deployed feature's files, as deployFeature takes them (what an export
+// carries); null when no such feature is here. What the Backend made while
+// installing (a lockfile) is left out: a deploy doesn't take it.
+const MADE_HERE = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "bunfig.toml"]);
+export async function featureFiles(id) {
+  if (!ID_RE.test(String(id || ""))) return null;
+  let files;
+  try { files = await readFeatureDir(path.join(paths.backendFeatures, id)); } catch { return null; }
+  for (const rel of Object.keys(files)) if (MADE_HERE.has(path.posix.basename(rel).toLowerCase())) delete files[rel];
+  return files;
+}
+
+// Write a feature's files (checked by src/mods/io.js checkFeatures) into a
+// fresh folder `dir`, to deploy from later. Returns dir.
+export async function stageFeature(dir, files) {
+  await fs.rm(dir, { recursive: true, force: true });
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const root = path.resolve(dir);
+  for (const [rel, body] of Object.entries(files)) {
+    const file = path.resolve(root, rel);
+    if (!file.startsWith(root + path.sep)) throw new Error(`a feature file is outside its folder: ${rel}`);
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await fs.writeFile(file, typeof body === "string" ? body : Buffer.from(body.base64, "base64"), { mode: 0o600 });
+  }
+  return dir;
 }
 
 export async function removeFeature(id) {
@@ -447,6 +475,50 @@ export async function logs(arg) {
   const res = await api(`/features/${encodeURIComponent(feature)}/logs?limit=${limit}`);
   if (res.status === 404) return null;
   return (await res.json().catch(() => ({}))).logs || [];
+}
+
+// One look inside a feature's database (backend/src/dbinspect.js): without
+// sql its schema, with sql one read-only statement's rows.
+export async function db({ feature, sql, params, limit } = {}) {
+  if (!ID_RE.test(String(feature || ""))) throw new Error(`not a feature id: ${JSON.stringify(feature)}`);
+  await ensureRunning();
+  const res = await api(`/features/${encodeURIComponent(feature)}/db`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...(sql != null && { sql }), ...(params && { params }), ...(limit && { limit }) }) });
+  const out = await res.json().catch(() => ({}));
+  if (!out.ok) throw new Error(out.error || `HTTP ${res.status}`);
+  delete out.ok;
+  return out;
+}
+
+// A feature's backups (backend/src/backups.js): list them, make one now, or
+// put its code and data back as they were in one.
+export async function backups({ feature, action = "list", name } = {}) {
+  if (!ID_RE.test(String(feature || ""))) throw new Error(`not a feature id: ${JSON.stringify(feature)}`);
+  await ensureRunning();
+  const base = `/features/${encodeURIComponent(feature)}/backups`;
+  const res = action === "list" ? await api(base)
+    : action === "make" ? await api(base, { method: "POST" })
+    : action === "restore" ? await api(`${base}/${encodeURIComponent(String(name || ""))}/restore`, { method: "POST" })
+    : null;
+  if (!res) throw new Error(`backups: action is list, make or restore, not ${JSON.stringify(action)}`);
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+  return out;
+}
+
+// What features asked to show the person (ctx.notify), after `since` (a seq,
+// or "latest"), waiting up to `wait` ms for one. Doesn't start the server:
+// null when none is running, so the service's watcher just tries again later.
+export async function notifications({ since = "latest", wait = 25_000, signal } = {}) {
+  if (!state) {
+    const saved = await readState();
+    if (!saved || !(await proven(saved))) return null;
+    state = saved;
+  }
+  const s = since === "latest" ? "latest" : String(Math.max(0, Math.floor(Number(since) || 0)));
+  const res = await api(`/notifications?since=${s}&wait=${Math.max(0, Math.min(30_000, Number(wait) || 0))}`, { signal });
+  if (!res.ok) throw new Error(`the Morse Backend answered ${res.status} for notifications`);
+  const out = await res.json();
+  return { next: out.next, notes: (out.events || []).map((e) => ({ seq: e.seq, feature: e.channel, at: e.at, ...e.data })) };
 }
 
 export async function call(feature, path_ = "/", init = {}) {

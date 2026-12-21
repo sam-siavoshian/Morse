@@ -59,14 +59,34 @@ decide.
 - Never read stack slots (`this.context.rsp.add(n)`) or name a versioned library
   file (`libgtk-3.so.0.2409.32`): `morse.fn("gtk_button_get_label", …)` finds an
   export in whatever module has it.
-- **Don't build windows or widgets in a native app with raw toolkit calls**
-  unless the person asked for UI inside the app. To show what the feature
-  knows, add a `ui` overlay part to the same `mod_preview` (Morse draws it over
-  the window) and update it live from your hook:
+- **UI goes inside the app's window, with the app's own widgets.**
+  Don't build windows or widgets in a native app with raw toolkit calls in a
+  hook: use a `view` action, which Morse builds on the app's main loop with its own toolkit, so
+  it takes the app's theme, sits in its layout and moves with the window:
+  1. `native_inspect what=widgets`: the app's window as its toolkit sees it
+     (type, name, label, row or column). Pick the widget to sit next to.
+  2. `{ kind:"native", action:{ kind:"view", anchor:{ type:"GtkButton", label:"Archive" }, place:"after",
+     elements:[{ type:"entry", id:"n", placeholder:"How many" },
+     { type:"button", id:"go", label:"Archive all", onClick:"return view.get('n').then(function (v) { return morse.backend('archive').post('/run', { n: v }); }).then(function (r) { return view.set('done', 'Done: ' + r.body.count); });" },
+     { type:"label", id:"done", text:"" }] } }`
+     Elements: button, label, entry, toggle, group (`direction` row|column).
+     `place`: after or before the anchor, or start or end of a box anchor.
+  3. Each `onClick`, `onChange` or `onSubmit` body runs in the app as
+     `(morse, view, event)`: the kit below (the app's functions, the Morse
+     Backend) plus `view.set(id, value)`, `view.get(id)` (a promise) and
+     `view.show(id, on)`. `event.value` is an entry's text or a toggle's state.
+     A setup body goes in `js`. Each use shows in `native_events`.
+  Views build with GTK 3 (Linux, and GTK apps anywhere), AppKit (Mac) and
+  Win32 controls (Windows). The anchor's `type` is what `what=widgets` shows:
+  `GtkButton`, `NSButton` or `NSStackView`, `Button` or a window class. On
+  Windows `name` is the control id (`id:102`). With no anchor, a view goes in
+  a GTK window's first box, a Mac window's title bar, or the top right of a
+  Windows window. Where `what=widgets` says there is no toolkit Morse can
+  build in (Qt, WPF, WinUI, Electron, games draw their own controls),
+  add a `ui` overlay part to the same `mod_preview` instead (Morse draws it
+  over the window) and update it from your hook:
   `{ kind:"ui", overlay:{ anchor:"top-right", elements:[{ type:"text", id:"total", text:"Total: 0" }] } }`
-  plus `morse.overlay.set("total", "Total: " + t)` in the native body. If you
-  must add in-app UI, do it last, after the core path works, through
-  `morse.main`.
+  plus `morse.overlay.set("total", "Total: " + t)` in the native body.
 - **If the app dies,** the tool result says so. Ask the person to reopen it
   (`ask_user`); Morse follows the new process by itself. Then take a smaller
   step. A change that crashed the app once will crash it again.

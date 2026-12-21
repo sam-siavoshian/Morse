@@ -19,7 +19,8 @@ const METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIO
 // fs_local: read/write files inside declared host directories (permissions.paths).
 // daemon: manage persistent local compute helpers (permissions.daemons / feature.daemons).
 // local_ai: call local loopback AI inference servers (Ollama, llama.cpp, whisper.cpp) & ~/.morse/models.
-const CAPABILITIES = new Set(["transcribe", "app_audio", "realtime", "host_exec", "packages", "fs_local", "daemon", "local_ai"]);
+// notify: show the person a system notification (ctx.notify), a few a minute at most.
+const CAPABILITIES = new Set(["transcribe", "app_audio", "realtime", "host_exec", "packages", "fs_local", "daemon", "local_ai", "notify"]);
 // Paths under /f/<id>/_morse/ belong to the server (the event feed), not the feature.
 export const RESERVED_SEGMENT = "_morse";
 
