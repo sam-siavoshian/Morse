@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **One request has no spending limit of its own.** With a Morse account a
+  request stopped once it had spent 1,000 credits ($10). Now your balance is
+  the only limit: a request runs until it is done, you stop it, or the
+  credits run out.
+
 ## 2.1.16 (2026-12-20)
 
 - **"Try it" now means it's ready.** The bar said "Try it" the moment a
