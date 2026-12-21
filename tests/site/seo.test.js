@@ -18,6 +18,10 @@ import { DOCS, docLink, docImage } from "../../site/docs-pages.js";
 import { COMPARE_PAGES, SOURCES_CHECKED } from "../../site/compare-pages.js";
 import { renderMarkdown, inline } from "../../site/markdown.js";
 import { htmlToText } from "../../site/llms.js";
+import { ANSWERS, ANSWERS_CHECKED } from "../../site/answers.js";
+import { APP_PAGES } from "../../site/app-pages.js";
+import { KEYWORDS } from "../../site/keywords.js";
+import { csvLine, parseQueries, rankReport } from "../../site/tools/ranks.js";
 
 let out;
 let pages;
@@ -136,7 +140,7 @@ test("every page says it's in English for link previews", async () => {
 const visible = src => src.replace(/<(script|style)[\s\S]*?<\/\1>/gi, "").replace(/<[^>]+>/g, " ").replace(/&[a-z#0-9]+;/gi, " ");
 const ideaFiles = () => ["ideas/index.html", ...IDEA_PAGES.map(p => `ideas/${p.slug}/index.html`)];
 // Every page written to be found from search: ideas, docs and comparisons.
-const contentFiles = () => pages.filter(p => /^\/(ideas|docs|alternatives)(\/|$)/.test(p.path)).map(p => p.file);
+const contentFiles = () => pages.filter(p => /^\/(ideas|apps|how-to-modify-apps|docs|alternatives)(\/|$)/.test(p.path)).map(p => p.file);
 // Visible words outside <code> and <pre>: commands like `morse mods` are names, not prose.
 const prose = src => visible(src.replace(/<(code|pre)[\s\S]*?<\/\1>/gi, " "));
 
@@ -156,7 +160,7 @@ test("every idea page is built, indexed, in the sitemap and in llms.txt", async 
 
 test("each content page has its own title, description and one heading, the way search results show them", async () => {
   const titles = new Set(), descs = new Set();
-  assert.equal(contentFiles().length, (1 + IDEA_PAGES.length) + (1 + DOCS.length) + (1 + COMPARE_PAGES.length), "ideas, docs and comparisons, each with its index");
+  assert.equal(contentFiles().length, (1 + IDEA_PAGES.length) + APP_PAGES.length + 1 + (1 + DOCS.length) + (1 + COMPARE_PAGES.length), "ideas, apps, the how-to, docs and comparisons");
   for (const f of contentFiles()) {
     const src = await read(f);
     const title = /<title>([^<]+)<\/title>/.exec(src)[1];
@@ -401,4 +405,75 @@ test("no keywords tag (search engines ignore it), and the home page's descriptio
   const desc = /<meta name="description" content="([^"]*)"/.exec(home)[1];
   assert.ok(desc.length <= 160, `${desc.length} characters`);
   assert.match(desc, /any app/i, "says what Morse does in the words people search");
+});
+
+// The straight answers (site/answers.js) and the 100 keywords (site/keywords.js).
+
+const plain = src => visible(src).replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ");
+
+test("every idea page first answers whether the app does it itself, before it mentions how to add it", async () => {
+  for (const p of IDEA_PAGES) {
+    const a = ANSWERS[p.slug];
+    assert.ok(a, `${p.slug} has no answer in site/answers.js`);
+    const src = await read(`ideas/${p.slug}/index.html`);
+    assert.ok(src.indexOf('id="answer"') > 0 && src.indexOf('id="answer"') < src.indexOf('id="how-title"'), `${p.slug}: the answer comes first`);
+    assert.ok(plain(src).includes(a.answer), `${p.slug} shows its answer`);
+    assert.ok(src.includes(`checked ${ANSWERS_CHECKED}`) || src.includes(`Checked ${ANSWERS_CHECKED}`), `${p.slug} says when it was checked`);
+  }
+});
+
+test("answers are short, never sell Morse, and link only to pages worth sending people to", () => {
+  assert.match(ANSWERS_CHECKED, /^\d{1,2} [A-Z][a-z]+ \d{4}$/);
+  for (const [slug, a] of Object.entries(ANSWERS)) {
+    assert.ok(a.question.length <= 80 && /\?$/.test(a.question), `${slug}: ${a.question}`);
+    assert.ok(a.answer.length >= 80 && a.answer.length <= 340, `${slug}: ${a.answer.length} characters`);
+    assert.doesNotMatch(a.answer, /morse|\bwe\b|\bour\b/i, `${slug}: the answer is about the app`);
+    assert.ok([null, "missing", "partial", "exists"].includes(a.status), slug);
+    if (a.source) { assert.match(a.source[1], /^https:\/\//, slug); assert.doesNotMatch(a.source[1], /github\.com/i, slug); }
+  }
+});
+
+test("a page for something the app already does says so", async () => {
+  const built = IDEA_PAGES.filter(p => ANSWERS[p.slug].status === "exists");
+  assert.ok(built.length >= 1);
+  for (const p of built) {
+    assert.match(ANSWERS[p.slug].answer, /^Yes\b/, p.slug);
+    assert.match([p.lead, ...p.notes].join(" "), /own|built in|can print/i, `${p.slug}: its own words admit the app has one`);
+  }
+});
+
+test("the 100 keywords: no repeats, and each page uses the words people type", async () => {
+  assert.equal(KEYWORDS.length, 100);
+  assert.equal(new Set(KEYWORDS.map(k => k.q)).size, 100);
+  const small = new Set("a an the in on to of for and is it how do does can i have like with when at any your make".split(" "));
+  for (const k of KEYWORDS) {
+    assert.ok(["easy", "medium", "hard"].includes(k.chance), k.q);
+    const p = pages.find(p => p.path === k.page);
+    assert.ok(p?.indexed, `"${k.q}": ${k.page} isn't an indexed page`);
+    const src = await read(p.file);
+    const words = plain(src).toLowerCase();
+    const missing = k.q.split(/[^a-z0-9]+/).filter(w => w && !small.has(w) && !words.includes(w.replace(/(ing|ed|e?s)$/, "")));
+    assert.deepEqual(missing, [], `${k.page} never says "${missing.join(", ")}" from "${k.q}"`);
+  }
+});
+
+test("what an app is missing: every feature with its status, linked both ways", async () => {
+  for (const a of APP_PAGES) {
+    const src = await read(`apps/${a.slug}/index.html`);
+    for (const p of IDEA_PAGES.filter(p => p.app === a.app)) {
+      assert.ok(src.includes(`href="/ideas/${p.slug}"`), `${a.path} lists ${p.slug}`);
+      assert.ok((await read(`ideas/${p.slug}/index.html`)).includes(`href="${a.path}"`), `${p.slug} links to ${a.path}`);
+    }
+    assert.ok((await read("ideas/index.html")).includes(`href="${a.path}"`), a.path);
+  }
+  assert.ok((await read("how-to-modify-apps/index.html")).includes("don't allow changing them"), "the how-to says when an app's terms say no");
+});
+
+test("ranks.js reads Search Console's export and never makes up a position", () => {
+  assert.deepEqual(csvLine('"a, ""b""",1,,2.5%,3'), ['a, "b"', "1", "", "2.5%", "3"]);
+  const csv = "\uFEFFTop queries,Clicks,Impressions,CTR,Position\r\nOne  Thing,5,100,5%,1.2\r\n\"two, things\",0,9,0%,8.4\r\n";
+  const r = rankReport(parseQueries(csv), [{ q: "one thing", page: "/a" }, { q: "two, things", page: "/b" }, { q: "three", page: "/c" }]);
+  assert.deepEqual([r.total, r.first, r.top3, r.top10, r.seen], [3, 1, 1, 2, 2]);
+  assert.equal(r.rows[2].position, null, "not in the export: not seen");
+  assert.throws(() => parseQueries("Date,Clicks\n1,2"), /Queries\.csv/);
 });

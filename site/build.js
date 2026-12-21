@@ -7,6 +7,8 @@
 //   /download    download      the install commands from site/config.js INSTALL
 //   /ideas       ideas         features to add, by app (site/idea-pages.js)
 //   /ideas/<x>   one idea      a feature people search for, and how to add it
+//   /apps/<app>    what an app is missing, from site/answers.js (site/app-pages.js)
+//   /how-to-modify-apps          every way to change an app, Morse last
 //   /docs/<x>    docs          the user docs in docs/*.md (site/docs-pages.js)
 //   /alternatives/<x>          Morse next to a tool people search an alternative to
 //   /terms       terms         rendered from docs/legal/terms.md
@@ -28,6 +30,7 @@ import { page } from "./layout.js";
 import { llmsTxt, llmsFullTxt } from "./llms.js";
 import { IDEA_PAGES, ideaPage, ideasIndex } from "./idea-pages.js";
 import { docPages } from "./docs-pages.js";
+import { APP_PAGES, appPage, howToModifyApps } from "./app-pages.js";
 import { COMPARE_PAGES, comparePage, alternativesIndex } from "./compare-pages.js";
 import { home, pricing, download, paid, legal, DEMOS, demoFrame } from "./pages.js";
 
@@ -65,7 +68,7 @@ export async function build({ out = path.join(root, "dist", "pages") } = {}) {
   await fs.mkdir(path.join(out, "demo"), { recursive: true });
   for (const d of DEMOS) await fs.writeFile(path.join(out, "demo", `${d.id}.html`), demoFrame(d, version));
 
-  const pages = [home(), pricing(), download(), ideasIndex(), ...IDEA_PAGES.map(ideaPage), ...(await docPages(root)), alternativesIndex(), ...COMPARE_PAGES.map(comparePage), paid()];
+  const pages = [home(), pricing(), download(), ideasIndex(), ...IDEA_PAGES.map(ideaPage), ...APP_PAGES.map(appPage), howToModifyApps(), ...(await docPages(root)), alternativesIndex(), ...COMPARE_PAGES.map(comparePage), paid()];
   for (const l of LEGAL) {
     const file = path.join(root, "docs", "legal", `${l.slug}.md`);
     const markdown = await fs.readFile(file, "utf8").catch(() => `# ${l.fallbackTitle}\n\nThis document is being drafted.`);

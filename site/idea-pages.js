@@ -18,6 +18,7 @@ import { escapeHtml as esc } from "./markdown.js";
 import { IDEA_GROUPS, ANY_APP } from "./ideas.js";
 import IDEAS from "../src/shared/ideas.json" with { type: "json" };
 import { MORE_IDEAS } from "./idea-data.js";
+import { answerSection } from "./answer-section.js";
 import { DEMOS, demo, installBox, graph } from "./pages.js";
 
 // The computers an app runs on, which decides the shortcut a page shows.
@@ -53,8 +54,8 @@ export const IDEA_PAGES = [
     title: "iMessage auto translate on your Mac: Morse",
     description: "Translate iMessage texts as they arrive in Messages on your Mac, and send your replies in the other person's language. Set it up for each chat.",
     h1: "Translate iMessage as it arrives",
-    lead: "Read every text in your language and reply in theirs. Same chat, in Messages on your Mac.",
-    notes: ["Messages is a Mac app, so this one is for Mac.", "Set it up for one person or for every chat."],
+    lead: "Read every text in your language and keep the original a tap away. Same chat, in Messages on your Mac.",
+    notes: ["Macs with Apple Intelligence have translation built in, so try that first. Ask Morse for what you want on top, like the original under every text.", "Set it up for one person or for every chat."],
   },
   {
     slug: "discord-auto-translate", searches: ["discord auto translate", "discord translate", "does discord have a translator"], app: "Discord", kind: "Chat",
@@ -94,17 +95,17 @@ export const IDEA_PAGES = [
     lead: "Pick a time and your message goes out then, in any channel or DM. It's sent as you, not by a bot.",
     request: "Let me schedule a message to send later in any channel or DM, with a list of what's waiting.",
     parts: [["app", "A clock next to the message box to pick a time, and a list of what's waiting to go out."], ["data", "Your scheduled messages, kept on your computer."]],
-    notes: ["Messages go out from your computer, so it needs to be on, with Discord open, at the time.", "Nobody needs to add anything to the server."],
+    notes: ["Discord is adding its own scheduling, a few accounts at a time. This is for you if yours doesn't have it yet, or you want a message to repeat.", "Messages go out from your computer, so it needs to be on, with Discord open, at the time."],
   },
   {
     slug: "spotify-sleep-timer", searches: ["spotify sleep timer", "does spotify have a sleep timer"], app: "Spotify", kind: "Music",
     title: "Spotify sleep timer for Mac, Windows and Linux: Morse",
-    description: "Add a sleep timer to the Spotify app on your computer. Pick 15, 30 or 60 minutes, or the end of the song, and the music fades out.",
+    description: "Add a sleep timer to the Spotify app on your computer that works your way: a slow fade, the end of the album, or the same time every night.",
     h1: "A sleep timer for Spotify on your computer",
-    lead: "Pick how long, and the music fades out and stops. In the Spotify app on your computer.",
+    lead: "Pick how long, and the music fades out slowly and stops at the end of a song, not in the middle.",
     request: "Add a sleep timer that fades the music out.",
     parts: [["app", "A timer button next to the volume: 15, 30 or 60 minutes, or the end of the song."]],
-    notes: ["Say how you want it: how slow the fade is, or stop at the end of the album.", "It's yours to change later. Ask again and Morse changes it."],
+    notes: ["Spotify's own timer came to computers in 2025, so look for that first. Ask Morse if you don't have it, or want the fade.", "Ask for one that starts by itself every night at 11."],
   },
   {
     slug: "ai-game-mods", searches: ["ai mod maker", "ai cheat menu", "ai game mods"], app: "UNDERTALE", name: "your games", demo: "undertale",
@@ -156,7 +157,10 @@ function groupFor(app) {
   return i >= 0 ? IDEA_GROUPS[i] : null;
 }
 
-const appId = app => `app-${app.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+// Apps with a page of their own (site/app-pages.js).
+export const HUBS = { Spotify: "/apps/spotify", Discord: "/apps/discord", "Apple Notes": "/apps/apple-notes" };
+
+export const appId = app => `app-${app.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
 
 function breadcrumbs(p) {
   const items = [["Morse", SITE.url], ["Ideas", `${SITE.url}ideas`], ...(p ? [[p.h1, SITE.url + path(p).slice(1)]] : [])];
@@ -191,7 +195,7 @@ ${p.demoEntry ? `<section class="demos" aria-label="Try it">
 </section>` : ""}
 <section class="section section-tight" aria-labelledby="how-title">
   <div class="wrap narrow prose">
-    <h2 id="how-title">How to add it</h2>
+    ${answerSection(p.slug)}<h2 id="how-title">How to add it with Morse</h2>
     <ol class="numbered">
       <li>Install Morse and open ${esc(p.app)}${p.slug === "ai-game-mods" ? ", or any game" : ""}.</li>
       <li>${shortcut(p.os)}</li>
@@ -206,7 +210,7 @@ ${p.demoEntry ? `<section class="demos" aria-label="Try it">
     <p>Ideas to try, not finished results:</p>
     <ul>${p.ideas.map(i => `<li>${esc(i)}</li>`).join("")}</ul>
     <h2>Other ideas</h2>
-    <ul>${others.map(o => `<li><a href="${path(o)}">${esc(o.h1)}</a></li>`).join("")}<li><a href="/ideas#${appId(p.app)}">Every idea, app by app</a></li></ul>
+    <ul>${others.map(o => `<li><a href="${path(o)}">${esc(o.h1)}</a></li>`).join("")}${HUBS[p.app] ? `<li><a href="${HUBS[p.app]}">What ${esc(p.app)} is missing on a computer</a></li>` : ""}<li><a href="/ideas#${appId(p.app)}">Every idea, app by app</a></li></ul>
   </div>
 </section>
 <section class="cta" aria-labelledby="cta-title">
@@ -248,7 +252,7 @@ export function ideasIndex() {
   <div class="wrap narrow prose">
     <h2 id="asked-title">What people search for, app by app</h2>
     ${byApp().map(([app, list]) => `<h3 id="${appId(app)}">${esc(app)}</h3>
-    <ul>${list.map(p => `<li><a href="${path(p)}">${esc(p.h1)}</a></li>`).join("")}</ul>`).join("\n    ")}
+    ${HUBS[app] ? `<p><a href="${HUBS[app]}">What ${esc(app)} is missing on a computer</a></p>` : ""}<ul>${list.map(p => `<li><a href="${path(p)}">${esc(p.h1)}</a></li>`).join("")}</ul>`).join("\n    ")}
     <h2>By kind of app</h2>
     <p>Ideas to try, not finished results.</p>${kinds}
     <h3>Any app</h3>

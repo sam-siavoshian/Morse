@@ -7,6 +7,12 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **The website answers the question first.** Each idea page now starts by
+  saying whether the app already does it on a computer, how, and where that
+  comes from, then how to add it with Morse. Pages for things apps have
+  since built in say so. New pages list what Spotify, Discord and Apple
+  Notes are missing, and every way to change an app on your computer.
+
 - **A feature you ask for in Morse itself gets built too.** Asked for a
   feature that watches how you use your apps and suggests what to add to
   them, Morse once offered to watch one task if you showed it one. Now it

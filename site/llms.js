@@ -15,8 +15,8 @@ const count = n => n.toLocaleString("en-US");
 // How llms.txt groups the pages, by address. Terms and privacy go under
 // "Optional", which llmstxt.org keeps for what a reader can skip.
 const SECTIONS = [
-  ["Pages", p => !/^\/(ideas|docs|alternatives|terms|privacy)(\/|$)/.test(p)],
-  ["Ideas: features to add, app by app", p => /^\/ideas(\/|$)/.test(p)],
+  ["Pages", p => !/^\/(ideas|apps|how-to-modify-apps|docs|alternatives|terms|privacy)(\/|$)/.test(p)],
+  ["Ideas: features to add, app by app", p => /^\/(ideas|apps|how-to-modify-apps)(\/|$)/.test(p)],
   ["Docs", p => /^\/docs(\/|$)/.test(p)],
   ["Morse compared to other tools", p => /^\/alternatives(\/|$)/.test(p)],
 ];

@@ -8,6 +8,7 @@
 // other tool comes from its own site or terms, listed under Sources, checked
 // on SOURCES_CHECKED. Recheck them before changing a page.
 
+import { answerSection } from "./answer-section.js";
 import { SITE, PRICING } from "./config.js";
 import { escapeHtml as esc } from "./markdown.js";
 import { installBox, graph } from "./pages.js";
@@ -119,7 +120,7 @@ export function comparePage(c) {
 </section>
 <section class="section section-tight" aria-labelledby="side-title">
   <div class="wrap narrow prose">
-    <h2 id="side-title">${esc(c.tool)} and Morse, side by side</h2>
+    ${answerSection(c.slug)}<h2 id="side-title">${esc(c.tool)} and Morse, side by side</h2>
     <div class="table-wrap"><table>
       <thead><tr><th></th><th>${esc(c.tool)}</th><th>Morse</th></tr></thead>
       <tbody>${c.rows.map(([label, them, us]) => `<tr><th scope="row">${esc(label)}</th><td>${esc(them)}</td><td>${esc(us)}</td></tr>`).join("")}</tbody>
