@@ -377,7 +377,7 @@ has its own page; this is the map.
 - **Morse's server** (`cloud/`): one model step per call, signed in with the
   Supabase session. It builds the instructions itself from `src/agent`, calls
   OpenAI with its own key, charges the step once, and keeps its own limits
-  (per minute and per day, and $10 for one request; no cap on a request's steps). It also writes the ideas the overlay's
+  (per minute and per day; no cap on one request's steps or credits). It also writes the ideas the overlay's
   empty box types (`POST /v1/ideas`, `src/agent/ideas.js`): a cheap model,
   free to the person, capped apart. `cloud/README.md`.
 - **Usage and crash reports** (`src/telemetry`): an allowlist of events and

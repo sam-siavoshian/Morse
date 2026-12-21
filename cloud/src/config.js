@@ -15,11 +15,12 @@ export const LIMITS = {
     runLeaseSeconds: 600,        // a run that hasn't sent a step for this long gives its slot back
     // One request, like the app's tool loop (src/agent/limits.js), has no cap on
     // its steps: it runs until the work is done, the person stops it or the
-    // credits run out. 0 means no limit for the three below; a number sets one.
+    // credits run out. 0 means no limit for the three marked below; a number
+    // sets one.
     maxStepsPerRequest: 0,       // model steps in one request
     maxSummariesPerRequest: 0,   // older turns summarized (kind "summary") in one request: charged, not steps
     summariesPerMinute: 10,      // summaries a minute, across all of the user's runs
-    maxCreditsPerRequest: 1000,  // $10: stops a runaway loop
+    maxCreditsPerRequest: 0,     // credits one request may spend: the account's balance is the limit
     // No day limit per person: an account spends its credits until they run out.
   },
 
