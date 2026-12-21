@@ -7,6 +7,10 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **The bar shows when you open Morse.** Opened by hand, Morse could put its
+  bar on screen with nothing in it: you saw no bar, and what you typed went
+  nowhere. Morse now waits for the bar to be ready and then fills it in.
+
 ## 2.1.20 (2026-12-20)
 
 - **Morse no longer quits by itself while updating on a Mac.** Closing its bar

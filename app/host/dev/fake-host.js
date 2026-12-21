@@ -29,8 +29,8 @@ export function createFakeHost({
     "screen.displays": () => host.displays,
     "win.create": (p) => {
       windows.set(p.id, { page: p.page, url: p.url, query: p.query, params: p, bounds: { x: p.x ?? 0, y: p.y ?? 0, width: p.width, height: p.height }, visible: !!p.show, focused: false, destroyed: false, sent: [], mouse: null });
-      // The page loads and its bridge says it's ready.
-      setImmediate(() => { winEvent(p.id, "did-finish-load"); winEvent(p.id, "ready-to-show"); });
+      // The page loads and its bridge says it's ready; the overlay's page then says it listens.
+      if (!host.holdPages) setImmediate(() => host.loadPage(p.id));
       return null;
     },
     "win.setBounds": (p) => { const w = win(p.id); w.bounds = { x: p.x, y: p.y, width: p.width, height: p.height }; return null; },
@@ -45,7 +45,8 @@ export function createFakeHost({
     "win.setIgnoreMouseEvents": (p) => { win(p.id).mouse = { ignore: p.ignore, forward: p.forward }; return null; },
     "win.setFocusable": () => null,
     "win.setShape": (p) => { win(p.id).shape = p.rects; return null; },
-    "win.send": (p) => { win(p.id).sent.push({ channel: p.channel, payload: p.payload }); return null; },
+    // As the host: a page that isn't there yet gets nothing.
+    "win.send": (p) => { if (win(p.id).listens) win(p.id).sent.push({ channel: p.channel, payload: p.payload }); return null; },
     "ipc.reply": (p) => { replies.get(p.reqId)?.(p); replies.delete(p.reqId); return null; },
     "tray.create": () => null, "tray.setMenu": () => null, "tray.popUp": () => null,
     "shortcut.register": () => true, "shortcut.unregister": () => null, "shortcut.unregisterAll": () => null,
@@ -103,6 +104,15 @@ export function createFakeHost({
     onDrain(fn) { host.drain = () => { host.drainNeeded = false; fn(); }; },
     exit(code) { host.exited = code; },
   };
+
+  // Pages load by themselves, unless the test holds them (host.holdPages = true) and loads them.
+  host.loadPage = (id, { ready = true } = {}) => {
+    const w = win(id);
+    if (w.page !== "overlay") w.listens = true;
+    winEvent(id, "did-finish-load"); winEvent(id, "ready-to-show");
+    if (w.page === "overlay" && ready) host.pageReady(id);
+  };
+  host.pageReady = (id) => { win(id).listens = true; host.ipc(id, "morse:ready"); };
 
   // An event from the host.
   host.emit = (ev, p = {}) => send({ ev, p });

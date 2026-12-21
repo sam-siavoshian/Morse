@@ -51,6 +51,7 @@ export function createOverlayWindow(electron) {
     show: false, frame: false, transparent: true, backgroundColor: "#00000000",
     resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
     skipTaskbar: true, hasShadow: false, focusable: true, acceptFirstMouse: true,
+    listensOn: "morse:ready", // what the shell sends before then waits for it (host/electron.js)
   });
   win.setAlwaysOnTop(true, "screen-saver");
   win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
