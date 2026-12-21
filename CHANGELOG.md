@@ -7,6 +7,12 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **A feature you ask for in Morse itself gets built too.** Asked for a
+  feature that watches how you use your apps and suggests what to add to
+  them, Morse once offered to watch one task if you showed it one. Now it
+  builds the page in the Morse window and the part that does the work, and
+  it no longer offers to do a feature's job once by hand in the chat.
+
 ## 2.1.12 (2026-12-20)
 
 - **Updates no longer wait while you look at Settings.** Morse restarts into
@@ -16,7 +22,6 @@ version number with the date when you cut a release.
   looking at Settings it comes back in front on the new version. The row says
   "Waiting for Morse to finish…" while a request runs, and Restart now still
   restarts at once.
-||||||| 43f6c43b
 - **Morse builds what you ask for. It no longer reaches for the app's own
   settings.** Asked for a glass look in a browser, Morse once went to the
   browser's settings and installed a theme. Now it treats every request the
@@ -32,11 +37,6 @@ version number with the date when you cut a release.
   app already has is now where Morse starts, not its answer: it builds the
   feature in, so it is there by itself. If a request ends with nothing
   built, Morse checks its own answer once before you see it.
-- **A feature you ask for in Morse itself gets built too.** Asked for a
-  feature that watches how you use your apps and suggests what to add to
-  them, Morse once offered to watch one task if you showed it one. Now it
-  builds the page in the Morse window and the part that does the work, and
-  it no longer offers to do a feature's job once by hand in the chat.
 - **A request about a browser is about the browser.** Morse now builds for
   the browser's own pages (settings, new tab, history, downloads) and the
   bars around them, not for the website that happens to be open in the tab.
