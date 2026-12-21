@@ -18,6 +18,13 @@
 
 export const RING_MS = 2600;
 
+// With an origin (the site the change runs on, as the page list named it):
+// the page script does nothing unless the page is still on that site, checked
+// in the same evaluation that acts, so a page that moved meanwhile is left alone.
+const onSite = (origin) => (origin == null ? "" : `  if (typeof location === "undefined" || location.protocol + "//" + location.host !== ${JSON.stringify(String(origin))}) return { found: false, ok: false, moved: true, error: "the page moved to another site" };
+`);
+const originOf = (url) => { try { const u = new URL(String(url)); return `${u.protocol}//${u.host}`; } catch { return null; } };
+
 // The page code that finds the element: by selector, also inside open shadow
 // roots (bounded). Returns the element, null, or { bad: true } for a selector
 // that isn't valid CSS. `sel` is a string literal the caller declared.
@@ -43,10 +50,10 @@ const FIND_CODE = `  const find = () => {
 
 // The page script: find the element, bring it into view and ring it.
 // Returns { found, visible }, or { found: false, error? }; nothing is drawn then.
-export function locateSource(selector, { ringMs = RING_MS } = {}) {
+export function locateSource(selector, { ringMs = RING_MS, origin = null } = {}) {
   return `(() => {
   const sel = ${JSON.stringify(String(selector))};
-${FIND_CODE}  const el = find();
+${onSite(origin)}${FIND_CODE}  const el = find();
   if (!el || el.bad) return { found: false, ...(el && el.bad ? { error: "not a valid CSS selector" } : {}) };
   const reduce = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   try { el.scrollIntoView({ block: "center", inline: "nearest", behavior: reduce ? "auto" : "smooth" }); } catch (e) {}
@@ -78,10 +85,10 @@ ${FIND_CODE}  const el = find();
 
 // A step on the way: click the element (a tab, a menu button), once it shows.
 // Returns { found }, or { found: false, error? } with nothing clicked.
-export function clickSource(selector) {
+export function clickSource(selector, { origin = null } = {}) {
   return `(() => {
   const sel = ${JSON.stringify(String(selector))};
-${FIND_CODE}  const el = find();
+${onSite(origin)}${FIND_CODE}  const el = find();
   if (!el || el.bad) return { found: false, ...(el && el.bad ? { error: "not a valid CSS selector" } : {}) };
   try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (e) {}
   if (typeof el.click !== "function") return { found: false, error: "not something to click" };
@@ -94,9 +101,10 @@ ${FIND_CODE}  const el = find();
 // address on the same site). Another site, another scheme (javascript:, data:)
 // or, for a local file, one outside the page's own folder is refused.
 // Returns { ok, same? } or { ok: false, error }.
-export function goSource(to) {
+export function goSource(to, { origin = null } = {}) {
   return `(() => {
   const to = ${JSON.stringify(String(to))};
+${onSite(origin)}
   let u;
   try { u = new URL(to, location.href); } catch (e) { return { ok: false, error: "not an address" }; }
   if (u.protocol !== location.protocol || u.host !== location.host) return { ok: false, error: "only a page of this app" };
@@ -169,20 +177,23 @@ async function evalOn(web, page, expression, timeoutMs) {
   return v && typeof v === "object" ? v : null;
 }
 
-// The pages the change runs on (its web parts are applied there: the element it
-// added can be nowhere else), that the person can see and Morse may script:
-// the one in front first. Never another site's tab: Show me looks, clicks and
-// opens pages only where the change's own code already runs. null when the
-// adapter can't list its pages.
+// The pages the change runs on now (its web parts are live there: the element
+// it added can be nowhere else), that Morse may script: the one in front first.
+// Never another site's tab: Show me looks, clicks and opens pages only where
+// the change's own code runs. An adapter without a page list (a test double):
+// null, the page in front only. A list that failed or didn't come: none (fail
+// closed: nothing is done to any page).
+export const PAGES_WAIT_MS = 5000;
 async function pagesOf(web, partIds, timeoutMs) {
+  if (typeof web.pages !== "function") return null;
   let timer;
   const r = await Promise.race([
-    Promise.resolve().then(() => web.inspect({ what: "pages" })).catch(() => null),
-    new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+    Promise.resolve().then(() => web.pages()).catch(() => null),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), Math.max(timeoutMs, PAGES_WAIT_MS)); }),
   ]).finally(() => clearTimeout(timer));
-  if (!Array.isArray(r?.pages)) return null;
+  if (!Array.isArray(r?.pages)) return [];
   const ok = r.pages.filter((p) => p && typeof p.id === "string" && (p.type === "page" || p.type === "webview") && p.access === "write"
-    && Array.isArray(p.parts) && p.parts.some((id) => partIds.has(id)));
+    && Array.isArray(p.running) && p.running.some((id) => partIds.has(id)) && originOf(p.url));
   return [...ok.filter((p) => p.current), ...ok.filter((p) => !p.current)].slice(0, 30);
 }
 
@@ -197,13 +208,14 @@ async function waitFor(ask, done, waitMs) {
 }
 
 async function showOnWeb({ web, selector, steps, partIds, timeoutMs, waitMs }) {
-  const ring = (page) => evalOn(web, page, locateSource(selector), timeoutMs);
   // Open somewhere already: the page in front, then another tab or window.
   // An adapter that can't list its pages: the page in front only, and no way there.
   const pages = await pagesOf(web, partIds, timeoutMs);
+  const originFor = new Map((pages || []).map((p) => [p.id, originOf(p.url)]));
+  const ring = (page) => evalOn(web, page, locateSource(selector, { origin: page ? originFor.get(page) : null }), timeoutMs);
   for (const p of pages || [null]) {
     const v = await ring(p?.id);
-    if (v?.error) return { found: false, error: v.error }; // a selector that isn't valid is bad on every page
+    if (v?.error && !v.moved) return { found: false, error: v.error }; // a selector that isn't valid is bad on every page
     if (!v?.found) continue;
     if (p && !p.current && typeof web.program === "function") await web.program({ kind: "focus", page: p.id }).catch(() => {});
     return { found: true };
@@ -213,10 +225,11 @@ async function showOnWeb({ web, selector, steps, partIds, timeoutMs, waitMs }) {
   const way = Array.isArray(steps) ? steps.slice(0, FIND_STEPS_RUN_MAX) : [];
   const page = pages?.[0]?.id;
   if (!way.length || !page) return { found: false };
-  const stillOurs = async () => ((await pagesOf(web, partIds, timeoutMs)) || []).some((p) => p.id === page);
+  const origin = originFor.get(page);
+  const stillOurs = async () => ((await pagesOf(web, partIds, timeoutMs)) || []).some((p) => p.id === page && originOf(p.url) === origin);
   for (const step of way) {
     if (typeof step?.go === "string") {
-      const v = await evalOn(web, page, goSource(step.go), timeoutMs);
+      const v = await evalOn(web, page, goSource(step.go, { origin }), timeoutMs);
       if (!v?.ok) return { found: false, error: `couldn't open ${step.go}${v?.error ? `: ${v.error}` : ""}` };
       if (!v.same) {
         await sleep(250); // the page it was on goes first
@@ -225,7 +238,8 @@ async function showOnWeb({ web, selector, steps, partIds, timeoutMs, waitMs }) {
         if (!(await stillOurs())) return { found: false, error: `the change doesn't run on ${step.go}` };
       }
     } else if (typeof step?.click === "string") {
-      const v = await waitFor(() => evalOn(web, page, clickSource(step.click), timeoutMs), (r) => !!(r?.found || r?.error), waitMs);
+      if (!(await stillOurs())) return { found: false, error: "the page left where the change runs" };
+      const v = await waitFor(() => evalOn(web, page, clickSource(step.click, { origin }), timeoutMs), (r) => !!(r?.found || r?.error), waitMs);
       if (!v?.found) return { found: false, error: `couldn't find ${step.click} to click${v?.error ? `: ${v.error}` : ""}` };
       await sleep(150); // what it opens has a moment to show
     }

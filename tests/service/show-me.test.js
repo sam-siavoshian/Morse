@@ -134,8 +134,8 @@ function program({ pages, has, script = () => null }) {
   const asked = [];
   const focused = [];
   const web = {
+    async pages() { return { pages: typeof pages === "function" ? pages() : pages }; },
     async inspect(q) {
-      if (q.what === "pages") return { pages: typeof pages === "function" ? pages() : pages };
       asked.push({ page: q.page ?? null, expression: q.expression });
       const custom = script(q);
       if (custom !== null) return { value: custom };
@@ -147,12 +147,13 @@ function program({ pages, has, script = () => null }) {
 }
 // The change's web part is w1; it runs on chat.example's pages, not the bank's.
 const TX = { parts: [{ adapter: "web", handle: { id: "w1", ids: ["w1#css", "w1#js"] } }] };
+// `running`: the parts live on the page now (set up there, and its address still where they run).
 const PAGES = [
-  { id: "inbox", type: "page", access: "write", current: true, url: "https://chat.example/inbox", parts: ["w1"] },
-  { id: "bank", type: "page", access: "write", url: "https://bank.example/", parts: ["other"] },
-  { id: "devtools", type: "page", access: "none", parts: ["w1"] },
-  { id: "worker", type: "service_worker", access: "write", parts: ["w1"] },
-  { id: "settings", type: "page", access: "write", url: "https://chat.example/settings", parts: ["w1"] },
+  { id: "inbox", type: "page", access: "write", current: true, url: "https://chat.example/inbox", parts: ["w1"], running: ["w1"] },
+  { id: "bank", type: "page", access: "write", url: "https://bank.example/", parts: ["w1", "other"], running: ["other"] },
+  { id: "devtools", type: "page", access: "none", url: "devtools://x", parts: ["w1"], running: ["w1"] },
+  { id: "worker", type: "service_worker", access: "write", url: "https://chat.example/sw.js", running: ["w1"] },
+  { id: "settings", type: "page", access: "write", url: "https://chat.example/settings", parts: ["w1"], running: ["w1"] },
 ];
 
 test("showMod: open in another tab, Morse looks there too and brings that tab to the front", async () => {
@@ -202,7 +203,7 @@ test("showMod: open nowhere, Morse follows the way there on the page in front, t
   // A page the change doesn't run on after the step: nothing more is done there.
   let left = false;
   const off = program({
-    pages: () => PAGES.map((p) => (p.id === "inbox" && left ? { ...p, parts: [] } : p)),
+    pages: () => PAGES.map((p) => (p.id === "inbox" && left ? { ...p, running: [] } : p)),
     has: () => false,
     script: (q) => (q.expression.includes("location.assign") ? ((left = true), { ok: true }) : q.expression.includes("readyState") ? { ready: true } : q.expression.includes("el.click()") ? { found: true } : null),
   });
@@ -212,7 +213,18 @@ test("showMod: open nowhere, Morse follows the way there on the page in front, t
   // No page of the change's open (only another site's): nothing is clicked or opened anywhere.
   const elsewhere = program({ pages: PAGES.filter((p) => p.id === "bank"), has: () => true, script: () => null });
   assert.deepEqual(await showMod({ mod, tx: TX, sessions: { web: elsewhere.web }, waitMs: 100 }), { shown: null, say: "Settings, under More", found: false });
-  assert.deepEqual(elsewhere.asked, []);
+  assert.deepEqual(elsewhere.asked, [], "the bank page had the part set up once, but it doesn't run there: never touched");
+
+  // The page list failed: fail closed, no page is touched.
+  const broken = program({ pages: PAGES, has: () => true });
+  broken.web.pages = async () => { throw new Error("gone"); };
+  assert.deepEqual(await showMod({ mod, tx: TX, sessions: { web: broken.web } }), { shown: null, say: "Settings, under More", found: false });
+  assert.deepEqual(broken.asked, []);
+
+  // Each page script carries the site it may act on.
+  const ours = program({ pages: PAGES, has: (page) => page === "inbox" });
+  await showMod({ mod, tx: TX, sessions: { web: ours.web } });
+  assert.match(ours.asked[0].expression, /"https:\/\/chat\.example"/);
 });
 
 test("the way there: another page of the same app only; a click on the element named, as data", () => {
@@ -234,6 +246,24 @@ test("the way there: another page of the same app only; a click on the element n
   const p = page("https://chat.example/inbox");
   vm.runInContext(goSource(evil), p.ctx);
   assert.equal(p.ctx.pwned, undefined, "an address is data, never code");
+
+  // With the site it may act on: a page that moved to another site is left alone.
+  const moved = fakePage({ match: "#x" });
+  moved.ctx.location = { protocol: "https:", host: "bank.example" };
+  assert.deepEqual({ ...vm.runInContext(locateSource("#x", { origin: "https://chat.example" }), moved.ctx) }, { found: false, ok: false, moved: true, error: "the page moved to another site" });
+  assert.equal(moved.added.length, 0, "no ring drawn there");
+  assert.equal(moved.target.scrolled, null);
+  const still = page("https://chat.example/inbox");
+  assert.equal(vm.runInContext(goSource("/settings", { origin: "https://chat.example" }), still.ctx).ok, true);
+  const gone = page("https://bank.example/");
+  assert.equal(vm.runInContext(goSource("/settings", { origin: "https://chat.example" }), gone.ctx).ok, false);
+  assert.equal(gone.location.assigned, null);
+  const clickMoved = fakePage({ match: "#more" });
+  clickMoved.ctx.location = { protocol: "https:", host: "bank.example" };
+  let pressed = 0;
+  clickMoved.target.click = () => { pressed++; };
+  assert.equal(vm.runInContext(clickSource("#more", { origin: "https://chat.example" }), clickMoved.ctx).found, false);
+  assert.equal(pressed, 0);
 
   // A click: on the element named, once; nothing when it isn't there.
   const fp = fakePage({ match: "#more" });

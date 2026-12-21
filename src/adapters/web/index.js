@@ -548,12 +548,16 @@ export async function attach(target, opts = {}) {
       const w = wins[i];
       if (w) { const e = windows.get(w.windowId) || { id: w.windowId, bounds: w.bounds, pages: [] }; e.pages.push(p.id); windows.set(w.windowId, e); }
       const mine = [...parts.values()].filter(r => r.on.has(p.id)).map(r => r.id);
+      // Running there now: set up on the page, and its address still where the part runs
+      // (a page that went to another site keeps the set-up, not the part).
+      const running = c.access === "write" ? [...parts.values()].filter(r => r.on.has(p.id) && urlMatches(r.where, p.info.url)).map(r => r.id) : [];
       return {
         id: p.id, type: p.info.type, url: p.info.url, title: p.info.title,
         kind: c.kind, access: c.access, ...(c.why && { why: c.why }),
         window: w?.windowId ?? null, current: p.id === current,
         ...(p.info.openerId && { openedFrom: p.info.openerId }),
         ...(mine.length && { parts: mine }),
+        ...(running.length && { running }),
       };
     });
     return { current, pages: out, windows: [...windows.values()], ...(limits.length && { limits }) };
