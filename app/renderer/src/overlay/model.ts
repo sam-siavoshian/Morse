@@ -100,7 +100,7 @@ export interface Preview { title: string; summary?: string; parts: ModPart[]; wh
  */
 export interface Failure { message: string; hint?: string; details?: string; code?: "out_of_credits" | "signed_out" }
 
-/** "pick": which app Morse works on (opened from the dock, the Start menu or a second launch, or from the app's name in the header). */
+/** "pick": which app Morse works on, when Morse was opened with no app behind it (the dock, the Start menu or a second launch). Over an app, its name in the header opens the app list as a dropdown instead. */
 /** "signin": sign in to a Morse account, in the overlay (from the bar's "Sign in for free credits", or a run that needs it). */
 export type Screen = "closed" | "pick" | "signin" | "bar" | "working" | "question" | "permission" | "preview" | "error" | "mods";
 
@@ -200,7 +200,6 @@ export type Action =
   | { type: "session"; target?: Target; capabilities?: Capabilities; settings?: Settings; sessionId?: string | null; view?: SessionView | null }
   /** A held request went to the shell (or was dropped: no session). */
   | { type: "sent" }
-  | { type: "pick" }
   | { type: "signin" }
   | { type: "event"; event: AgentEvent; now?: number }
   /** Several events that came within one frame, in order, each with the time it came. */
@@ -324,9 +323,6 @@ export function reduce(s: State, a: Action): State {
       // Signed in from a run that needed it, Back is the bar, to send it again.
       if (s.screen === "error") return { ...s, screen: "signin", returnTo: "bar" };
       return s.screen === "bar" || s.screen === "mods" ? aside(s, "signin") : s;
-    case "pick":
-      // Another app, or another session, any time: this one goes on in the background.
-      return s.screen === "pick" || s.screen === "signin" || s.screen === "closed" ? s : aside(s, "pick");
     case "dismiss-notice":
       return { ...s, notice: null };
     case "retry":

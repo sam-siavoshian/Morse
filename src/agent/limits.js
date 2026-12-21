@@ -1,15 +1,18 @@
-// Caps on one request in Morse's tool loop (runners/loop.js, which the local
-// and the cloud runner share, and which the main agent's helpers share too), so a model that keeps calling tools, or a page
-// that talks it into looping, can't run forever or spend without end.
+// What one request in Morse's tool loop (runners/loop.js, which the local and
+// the cloud runner share, and which the main agent's helpers share too) may
+// use. A request has no cap on its steps, its actions or its minutes: like any
+// coding harness it runs until the work is done, the person stops it, or the
+// credits run out (every step is charged as it happens). A caller can still
+// set a cap for one request (maxSteps and the rest, loop.js), and tests do.
 //
-//   steps        model turns in one request
-//   toolCalls    tool calls in one request, all steps together
+//   steps        model turns in one request               (no cap)
+//   toolCalls    tool calls in one request, all steps     (no cap)
+//   ms           wall-clock time for one request          (no cap)
+//   credits      credits one request may spend            (no cap: the balance is the limit)
 //   perStep      tool calls in one model turn; the rest get an error result
-//   ms           wall-clock time for one request
-//   credits      credits one request may spend
 //   outputTokens the most one model turn may write
 
-export const LIMITS = Object.freeze({ steps: 60, toolCalls: 300, perStep: 32, ms: 30 * 60_000, credits: 300, outputTokens: 32_000 });
+export const LIMITS = Object.freeze({ steps: Infinity, toolCalls: Infinity, perStep: 32, ms: Infinity, credits: Infinity, outputTokens: 32_000 });
 
 export class LimitError extends Error {
   constructor(code, message) { super(message); this.name = "LimitError"; this.code = code; }
@@ -50,15 +53,30 @@ export function limiter(over = {}) {
   };
 }
 
-// The last steps of a request are the main agent's: to preview what works and
-// say what is missing. Helpers share the request's steps, and a run once spent
-// all 60 on helpers studying an app and ended with nothing shown. (Small caps,
-// as tests use, reserve nothing.)
-export const reserveOf = (steps) => (steps >= 20 ? 8 : 0);
+// When a request does have a step cap, its last steps are the main agent's: to
+// preview what works and say what is missing. Helpers share the request's
+// steps, and a run once spent all 60 it then had on helpers studying an app
+// and ended with nothing shown. (No cap, or a small one as tests use, reserves
+// nothing.)
+export const reserveOf = (steps) => (Number.isFinite(steps) && steps >= 20 ? 8 : 0);
 export const RUN_WRAP = (left) =>
   `(From Morse, not the person.) This request has ${left} steps left, and helpers' steps count. Send no more helpers. ` +
   "If nothing is previewed yet, `mod_preview` what works now: a request that runs out of steps with no preview leaves the person nothing. " +
   "Then end with what is built, what is missing and what you tried.";
+
+// The other way a request ends early is the money: the balance runs out. When
+// what is left would pay for only a few more steps at this request's own rate,
+// the main agent is told once and helpers stop, for the same reason as above.
+const FEW_STEPS = 8, LEAST_CREDITS = 5;
+export function creditsLow(usage = {}) {
+  if (!Number.isFinite(usage.balance) || !(usage.steps > 0)) return false;
+  return usage.balance <= Math.max(LEAST_CREDITS, ((usage.credits || 0) / usage.steps) * FEW_STEPS);
+}
+export const CREDITS_WRAP = (left) =>
+  `(From Morse, not the person.) The account has about ${Math.max(0, Math.floor(left))} credits left: enough for a few more steps. Send no more helpers. ` +
+  "If nothing is previewed yet, `mod_preview` what works now: a request that runs out of credits with no preview leaves the person nothing. " +
+  "Then end with what is built, what is missing and what you tried.";
+export const HELPER_NO_CREDITS = "The account is nearly out of credits, and what is left is kept for the preview. This helper stopped before it reported.";
 export const HELPER_NO_STEPS = "This request is nearly out of steps, and the rest are kept for the preview. This helper stopped before it reported.";
 
 export const TOO_MANY_CALLS = (perStep) => `Not run: at most ${perStep} tool calls run in one step. Call fewer at a time.`;

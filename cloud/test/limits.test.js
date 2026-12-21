@@ -18,7 +18,11 @@ const imageMsg = (n, chars = 100) => ({ role: "user", content: Array.from({ leng
 
 test("the defaults", () => {
   assert.equal(LIMITS.user.concurrentRuns, 2);
-  assert.equal(LIMITS.user.maxStepsPerRequest, 60);
+  // One request has no cap on its steps or its summaries (0): it ends when the
+  // work is done, the person stops it or the credits run out.
+  assert.equal(LIMITS.user.maxStepsPerRequest, 0);
+  assert.equal(LIMITS.user.maxSummariesPerRequest, 0);
+  assert.equal(LIMITS.user.maxCreditsPerRequest, 1000);
   // No day limit per person: credits are the only allowance.
   assert.equal(LIMITS.user.dailyCredits, undefined);
   assert.throws(() => loadLimits({ user: { dailyCredits: { paid: 1 } } }), /unknown limit "dailyCredits"/);
@@ -65,7 +69,15 @@ test("concurrent runs: a third open run is refused until one ends or goes quiet"
   assert.equal((await handle(event({ body: stepBody({ runId: "run-four-xx" }) }))).statusCode, 200);
 });
 
-test("most steps in one request", async () => {
+test("no cap on one request's steps or summaries unless one is set", async () => {
+  const { handle } = setup({ limits: { user: { stepsPerMinute: 1e9, summariesPerMinute: 1e9 } }, accounts: { balance: 5000 }, answers: () => toolAnswer() });
+  for (let i = 0; i < 130; i++) {
+    const kind = i % 6 === 5 ? { kind: "summary" } : {};            // some of them summaries: 21, past the old 12
+    assert.equal((await handle(event({ body: stepBody({ step: i, ...kind }) }))).statusCode, 200, `step ${i}`);
+  }
+});
+
+test("most steps in one request, when a limit is set", async () => {
   const { handle } = setup({ limits: { user: { maxStepsPerRequest: 3, stepsPerMinute: 100 } }, answers: () => toolAnswer() });
   for (let i = 0; i < 3; i++) assert.equal((await handle(event({ body: stepBody({ step: i }) }))).statusCode, 200);
   refusedWith(await handle(event({ body: stepBody({ step: 3 }) })), 429, "max_steps", /limit of 3 steps\. Start a new request/);

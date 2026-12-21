@@ -31,8 +31,11 @@ on the person's computer, because they act on the person's own apps.
   role from `src/agent/instructions.js` ROLES: the server builds that role's
   fixed instructions and tool list; the app can't write them) and `kind:
   "summary"` (older turns summarized by the app's context manager: charged,
-  but counted apart from `maxStepsPerRequest`/`stepsPerMinute` and capped by
-  `maxSummariesPerRequest`/`summariesPerMinute`). Helpers share the run's id and
+  but counted apart from steps, with their own `summariesPerMinute`). One
+  request has no cap on its steps or summaries (`maxStepsPerRequest` and
+  `maxSummariesPerRequest` are 0, which means no limit; a number sets one):
+  it ends when the work is done, the person stops it, the credits run out, or
+  it has spent `maxCreditsPerRequest`. Helpers share the run's id and
   slot; every call has its own step number, so each is charged once. Only the
   main agent's last turn ends the run.
 - **Ideas for the empty box** (`POST /v1/ideas`) ride the same sign-in. The

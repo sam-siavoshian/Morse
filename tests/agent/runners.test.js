@@ -122,6 +122,35 @@ test("runAgent: setup failures are events, not throws; with no account and no ke
   }
 });
 
+// A server that hasn't been updated still stops a request at a number of
+// steps. The service treats that like any stop before the end: a change that
+// is showing is the person's to keep or undo (sessions.js), so the event says
+// which cap it was.
+test("runAgent: a cap Morse's server answers with is named in the error, like one of the app's own", async () => {
+  const saved = process.env.OPENAI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  try {
+    const { deps: d } = deps(() => say("no"));
+    const account = { signedIn: async () => true, accessToken: async () => "token" };
+    const refused = { max_steps: "steps", max_request_credits: "credits", max_summaries: "summaries" };
+    for (const [code, limit] of Object.entries(refused)) {
+      const fetch = async (u) => (String(u).endsWith("/v1/step")
+        ? new Response(JSON.stringify({ error: { code, message: "This request reached its limit. Start a new request to keep going." } }), { status: 429 })
+        : new Response("{}", { status: 200 }));
+      const events = await collect(runAgent({ request: "x", deps: { ...d, workspace: d.workspace + code, openaiKey: undefined, detectOpts: {}, cloudUrl: "https://models.example", account, fetch } }));
+      const err = events.find((e) => e.type === "error");
+      assert.equal(err?.limit, limit, JSON.stringify(events));
+      assert.match(err.message, /reached its limit/);
+    }
+    // Any other refusal is a plain error.
+    const fetch = async () => new Response(JSON.stringify({ error: { code: "busy", message: "Morse's models are busy right now. Try again later." } }), { status: 503 });
+    const events = await collect(runAgent({ request: "x", deps: { ...d, workspace: d.workspace + "busy", openaiKey: undefined, detectOpts: {}, cloudUrl: "https://models.example", account, fetch } }));
+    assert.equal(events.find((e) => e.type === "error").limit, undefined);
+  } finally {
+    if (saved !== undefined) process.env.OPENAI_API_KEY = saved;
+  }
+});
+
 test("runAgent: Morse's server set up but signed out: the error carries signed_out (the overlay offers to sign in)", async () => {
   const saved = process.env.OPENAI_API_KEY;
   delete process.env.OPENAI_API_KEY;

@@ -52,8 +52,8 @@ export function createGuard({ store, limits, now = () => Date.now() }) {
       if (!(await counter(`ip#${ip || "unknown"}#${minute()}`, limits.ip.unauthenticatedPerMinute))) throw refuse.ipRate();
     },
 
-    // A summary (older turns summarized) has its own, smaller allowance: it can't be
-    // used to take steps past the step limits.
+    // A summary (older turns summarized) is counted apart from steps, with its own
+    // allowance a minute: it can't be used to take steps past the step rate.
     async rate(userId, { newRun, summary = false }) {
       if (newRun && !(await counter(`rq#${userId}#${minute()}`, limits.user.requestsPerMinute))) throw refuse.requestRate();
       if (summary) { if (!(await counter(`sm#${userId}#${minute()}`, limits.user.summariesPerMinute))) throw refuse.summaryRate(); return; }
@@ -67,9 +67,11 @@ export function createGuard({ store, limits, now = () => Date.now() }) {
     async spend({ userId, runId, summary = false, reads }) {
       const [all, run] = await (reads || this.spendReads(userId, runId));
       if ((all?.usd || 0) >= limits.global.dailyUsd) throw refuse.busy();
-      if (summary) { if ((run?.summaries || 0) >= limits.user.maxSummariesPerRequest) throw refuse.maxSummaries(limits.user.maxSummariesPerRequest); }
-      else if ((run?.steps || 0) >= limits.user.maxStepsPerRequest) throw refuse.maxSteps(limits.user.maxStepsPerRequest);
-      if ((run?.credits || 0) >= limits.user.maxCreditsPerRequest) throw refuse.maxRunCredits(limits.user.maxCreditsPerRequest);
+      // Per-request caps; 0 is no limit (config.js).
+      const over = (used, most) => most > 0 && (used || 0) >= most;
+      if (summary) { if (over(run?.summaries, limits.user.maxSummariesPerRequest)) throw refuse.maxSummaries(limits.user.maxSummariesPerRequest); }
+      else if (over(run?.steps, limits.user.maxStepsPerRequest)) throw refuse.maxSteps(limits.user.maxStepsPerRequest);
+      if (over(run?.credits, limits.user.maxCreditsPerRequest)) throw refuse.maxRunCredits(limits.user.maxCreditsPerRequest);
     },
 
     // Ideas are free to the person, so they have their own caps: a minute and a
