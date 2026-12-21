@@ -131,7 +131,7 @@ async function cmdDo(f) {
               const now = (e.steps || []).find((st) => st?.state === "now")?.title;
               if (now && now !== lastStep) { lastStep = now; console.log(`  ${P.b("→")} ${shown(now)}`); }
             }
-            else if (e.type === "preview") console.log(`  ${P.g("✓")} Ready to try in the app: ${P.b(shown(e.mod?.title || "change"))}`);
+            else if (e.type === "preview") console.log(`  ${P.b("→")} Added to the app, still checking it: ${P.b(shown(e.mod?.title || "change"))}`);
             else if (e.type === "permission") {
               const grant = interactive ? /^y/i.test(await prompt(rl, `  ${P.y("?")} ${shown(describePermission(e.permission))} Allow? [y/N] `)) : f.yes === true;
               if (!interactive) console.log(P.d(`  · ${shown(describePermission(e.permission))} ${grant ? "(allowed, because of --yes)" : "(not allowed. Add --yes to allow it)"}`));
@@ -143,6 +143,7 @@ async function cmdDo(f) {
             } else if (e.type === "done") {
               if (e.summary) console.log(`  ${P.g("✓")} ${shown(e.summary)}`);
               if (e.mod) {
+                if (e.unseen) console.log(`  ${P.y("!")} ${e.unseen === "closed" ? `${shown(target.name)} is closed, so this isn't showing.` : `Morse can't see ${shown(target.name)}'s window, so this isn't on screen yet. Bring the window up to try it.`}`);
                 const keep = interactive ? !/^n/i.test(await prompt(rl, `  Keep "${shown(e.mod.title)}"? [Y/n] `)) : true;
                 if (!keep) { await client.call("session.undo", { sessionId }); console.log("  Undone. The app is as it was."); }
                 else { const saved = await client.call("session.keep", { sessionId }); console.log(`  ${P.g("●")} Saved. It comes back each time you open the app. ${P.d(`To remove it: morse mods rm ${saved.id}`)}`); }

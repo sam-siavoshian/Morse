@@ -14,6 +14,7 @@
 //
 // The real adapters against a real Chromium page are in tests/integration.
 
+import { macRefusal } from "../../src/adapters/native/index.js";
 import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -65,6 +66,8 @@ function makeTargets(opts) {
     async relaunch(target, spec, { ready }) {
       calls.relaunch.push({ target: target.id, spec });
       const next = { ...target, pid: target.pid + 100, pids: [target.pid + 100] };
+      // Reopened as a copy Morse signed (targets/shadow.js): that program, which lets Morse in.
+      if (spec?.exe && spec.exe !== target.exe) Object.assign(next, { exe: spec.exe, bundle: spec.bundle ?? null, signing: { ...target.signing, hardened: false, getTaskAllow: true } });
       const i = list.indexOf(target); if (i >= 0) list[i] = next;
       if (!(await ready(next))) throw new Error("not ready");
       return next;
@@ -95,6 +98,7 @@ function makeAdapters(opts, selfSurface) {
   const page = (t) => pages.get(t.id) || pages.set(t.id, new Map()).get(t.id);
   const relaunched = new Set();
   let attaches = 0, detaches = 0;
+  const open = []; // the adapter sessions attached now, for _drop
   const mk = (name) => ({
     name,
     async probe(target) {
@@ -108,6 +112,8 @@ function makeAdapters(opts, selfSurface) {
         return { ok: false, needsRelaunch: true, reason: "This app isn't exposing a local debugging endpoint.", relaunch: { exe: target.exe, args: ["--remote-debugging-port=0"] } };
       }
       if (name === "native" && opts.nativeUnavailable) return { ok: false, reason: "not a native target" };
+      // What macOS lets in, as the real native probe says it (adapters/native macRefusal).
+      if (name === "native" && opts.nativeMac) { const r = macRefusal(target); if (r) return r; }
       return { ok: true, reason: "" };
     },
     async attach(target) {
@@ -115,7 +121,10 @@ function makeAdapters(opts, selfSurface) {
       const handles = new Set();
       let detached = false;
       const listeners = {};
-      return {
+      const fire = (ev, x) => { for (const fn of [...(listeners[ev] || [])]) fn(x); };
+      // Morse draws ui overlays over the app's window: opts.noWindow() says it has none to find.
+      const drawn = (id, overlay) => ({ id, visible: true, overlay, ...(opts.noWindow?.() ? { bounds: null, region: null } : { bounds: { x: 0, y: 0, width: 800, height: 600 }, region: { x: 0, y: 0, width: 100, height: 40 } }) });
+      const session = {
         name, target,
         async inspect(q) {
           log.push([name, "inspect", q]);
@@ -129,10 +138,12 @@ function makeAdapters(opts, selfSurface) {
           if (part.js && /throw/.test(part.js)) throw new Error("mod JS threw");
           const handle = { adapter: name, id: randomUUID() };
           handles.add(handle);
-          page(target).set(handle.id, part);
+          // js "once:<name>": a feature that adds its button only when it isn't there already.
+          const once = /^once:/.test(part.js || "") && [...page(target).values()].some((p) => p.js === part.js);
+          if (!once) page(target).set(handle.id, part);
           log.push([name, "apply", part.css || part.js || part.kind]);
           // A ui overlay part is on screen: the shell hears of it (and can move it, adjust below).
-          if (name === "ui" && part.overlay) listeners.overlay?.({ id: handle.id, visible: true, overlay: part.overlay, bounds: { x: 0, y: 0, width: 800, height: 600 }, region: { x: 0, y: 0, width: 100, height: 40 } });
+          if (name === "ui" && part.overlay) fire("overlay", drawn(handle.id, part.overlay));
           return { handle };
         },
         // ui: the person moved an overlay part on screen (as src/adapters/ui adjust does).
@@ -141,19 +152,23 @@ function makeAdapters(opts, selfSurface) {
           if (!part?.overlay) throw Object.assign(new Error("that overlay isn't shown any more"), { code: "gone" });
           const next = { ...part, overlay: { ...part.overlay, ...(change.offset && { offset: change.offset }) } };
           page(target).set(id, next);
-          listeners.overlay?.({ id, visible: true, overlay: next.overlay, bounds: { x: 0, y: 0, width: 800, height: 600 }, region: { x: 0, y: 0, width: 100, height: 40 } });
+          fire("overlay", drawn(id, next.overlay));
           return change;
         },
-        async revert(handle) { handles.delete(handle); page(target).delete(handle.id); if (name === "ui") listeners.overlay?.({ id: handle.id, visible: false }); log.push([name, "revert"]); return true; },
+        async revert(handle) { handles.delete(handle); page(target).delete(handle.id); if (name === "ui") fire("overlay", { id: handle.id, visible: false }); log.push([name, "revert"]); return true; },
         async detach() {
           if (detached) return; detached = true; detaches++;
           for (const h of handles) page(target).delete(h.id);
           handles.clear();
           log.push([name, "detach"]);
-          listeners.detached?.({ reason: "requested" });
+          fire("detached", { reason: "requested" });
         },
-        on(ev, fn) { listeners[ev] = fn; },
+        on(ev, fn) { (listeners[ev] ||= new Set()).add(fn); return () => listeners[ev].delete(fn); },
+        // The app's window moved or showed up: every overlay is drawn again where it is now (as src/adapters/ui follow does).
+        _redraw() { for (const [id, p] of page(target)) if (p.overlay) fire("overlay", drawn(id, p.overlay)); },
       };
+      open.push(session);
+      return session;
     },
   });
   // self: the REAL self adapter, on this composition's own surface (what Morse draws of itself).
@@ -161,6 +176,9 @@ function makeAdapters(opts, selfSurface) {
   return {
     get: (n) => map[n] || null,
     _log: log,
+    // The app closed its end of these connections: what was applied through them is gone.
+    _drop: async (n) => { for (const s of open.splice(0)) if (s.name === n) await s.detach(); else open.push(s); },
+    _redraw: () => { for (const s of open) s._redraw(); },
     // Everything applied to a target right now, as css/js strings.
     _page: (targetId) => [...(pages.get(targetId)?.values() || [])].map((p) => p.css || p.js || p.kind),
     get _attaches() { return attaches; }, get _detaches() { return detaches; },
@@ -329,6 +347,7 @@ export function fakeComposition(opts = {}) {
   const selfSurface = createSelfSurface();
   return {
     targets: makeTargets(opts),
+    ...(opts.shadow && { prepareShadowClone: opts.shadow }),
     rea: makeRea(opts),
     adapters: makeAdapters(opts, selfSurface),
     selfSurface,

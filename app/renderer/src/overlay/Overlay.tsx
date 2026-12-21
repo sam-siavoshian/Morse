@@ -137,7 +137,7 @@ export function Overlay() {
         padding="none"
         className="motion-enter w-full"
       >
-        <Header screen={s.screen} target={s.target} hasMods={s.mods !== null} canMinimize={!s.offline && !s.pending && s.screen !== "pick" && s.screen !== "signin"} dispatch={dispatch} />
+        <Header screen={s.screen} checking={s.checking} unseen={!!s.unseen} target={s.target} hasMods={s.mods !== null} canMinimize={!s.offline && !s.pending && s.screen !== "pick" && s.screen !== "signin"} dispatch={dispatch} />
         <Body key={s.screen} s={s} dispatch={dispatch} commands={self.on ? self.commands : NO_COMMANDS} run={run} />
         <Announce s={s} />
       </Card>
@@ -181,12 +181,15 @@ function Settle({ children }: { children: ReactNode[] }) {
  * only what it draws, so a run's progress (a new line every few moments)
  * doesn't draw it again.
  */
-const Header = memo(function Header({ screen, target, hasMods, canMinimize, dispatch }: { screen: Screen; target: Target; hasMods: boolean; canMinimize: boolean; dispatch: Dispatch }) {
+const Header = memo(function Header({ screen, checking, unseen, target, hasMods, canMinimize, dispatch }: { screen: Screen; checking: boolean; unseen: boolean; target: Target; hasMods: boolean; canMinimize: boolean; dispatch: Dispatch }) {
   const status: Record<string, ReactNode> = {
     working: <StatusLabel tone="live" variant="caption">Building</StatusLabel>,
     question: <StatusLabel tone="attention" variant="caption">Needs you</StatusLabel>,
     permission: <StatusLabel tone="attention" variant="caption">Needs you</StatusLabel>,
-    preview: <StatusLabel tone="success" variant="caption">Try it</StatusLabel>,
+    // "Try it" once Morse is done with it and it is there to try.
+    preview: checking ? <StatusLabel tone="live" variant="caption">Checking</StatusLabel>
+      : unseen ? <StatusLabel tone="attention" variant="caption">Not on screen</StatusLabel>
+      : <StatusLabel tone="success" variant="caption">Try it</StatusLabel>,
   };
   const canShowMods = hasMods && (screen === "bar" || screen === "mods");
   const drag = useDragWindow();
@@ -395,8 +398,8 @@ const MINI_STATUS: Partial<Record<string, { word: string; tone: "attention" | "s
 function MiniBar({ s }: { s: State }) {
   const drag = useDragWindow();
   const screen = s.returnTo ?? s.screen;
-  const status = MINI_STATUS[screen];
-  const doing = screen === "working";
+  const doing = screen === "working" || (screen === "preview" && s.checking);
+  const status = screen === "preview" && s.unseen ? { word: "Not on screen", tone: "attention" as const } : MINI_STATUS[screen];
   return (
     <FloatingBar dock="sticky" size="sm" className="w-full" aria-label={`Morse in ${appName(s)}, minimized`}>
       <div className="flex min-w-0 flex-1 cursor-grab touch-none items-center gap-2 select-none active:cursor-grabbing" {...drag}>
@@ -494,7 +497,7 @@ function Announce({ s }: { s: State }) {
     working: "Building.",
     question: "Morse has a question.",
     permission: "Morse needs your OK.",
-    preview: "Ready. Try it, then keep it or undo it.",
+    preview: s.checking ? `Added to ${appName(s)}. Morse is still checking it.` : s.unseen ? unseenWords(s.unseen, appName(s)) : "Ready. Try it, then keep it or undo it.",
     error: "That didn’t work.",
     mods: `Features in ${appName(s)}.`,
   };
@@ -1081,6 +1084,12 @@ function partStep(part: ModPart, app: string, icon: string | undefined, i: numbe
   return { id: `p${i}`, icon: <AppIcon icon={icon} />, title: `In ${app}`, ...detail };
 }
 
+function unseenWords(why: NonNullable<State["unseen"]>, app: string) {
+  return why === "closed"
+    ? `${app} is closed, so this isn’t showing.`
+    : `Morse can’t see ${app}’s window, so this isn’t on screen yet. Bring the window up to try it.`;
+}
+
 function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   const keep = useRef<HTMLButtonElement>(null);
   useEffect(() => { keep.current?.focus(); }, []);
@@ -1088,11 +1097,20 @@ function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
   if (!p) return null;
   const app = appName(s);
   return <Settle>{[
-    <SectionHeader key="h" level="step" inset={false} title={p.title} description={p.summary || `Try it in ${app}.`} />,
+    <SectionHeader key="h" level="step" inset={false} title={p.title} description={p.summary || (s.checking ? `Added to ${app}.` : s.unseen ? undefined : `Try it in ${app}.`)} />,
+    // Morse is still at it (it looks at its work, and may fix it): said here, with what it is doing.
+    s.checking ? (
+      <div key="checking" className="flex items-center gap-2.5">
+        <Radar size="sm" tone="live" label="Checking" />
+        <p className="min-w-0 flex-1 truncate text-sm text-foreground"><Shimmer text={s.line || "Checking that it works"} /></p>
+        <Elapsed since={s.startedAt} />
+      </div>
+    ) : null,
+    s.unseen ? <StatusNote key="unseen">{unseenWords(s.unseen, app)}</StatusNote> : null,
     p.parts.length ? <StepTrail key="parts" steps={p.parts.map((part, i) => partStep(part, app, s.target.icon, i))} size="compact" aria-label="What Morse added" /> : null,
     s.lost && !s.lost.modId
       ? <StatusNote key="where" icon={<LocateFixedIcon />}>{lostText(s.lost.say || p.where || "")}</StatusNote>
-      : p.where ? <StatusNote key="where" icon={<LocateFixedIcon />}>{p.where}</StatusNote> : null,
+      : p.where && !s.unseen ? <StatusNote key="where" icon={<LocateFixedIcon />}>{p.where}</StatusNote> : null,
     <div key="actions" className="flex flex-wrap items-center gap-2">
       <Button
         ref={keep}
@@ -1103,8 +1121,8 @@ function PreviewReady({ s, dispatch }: { s: State; dispatch: Dispatch }) {
       >
         <CheckIcon /> Keep
       </Button>
-      <Button variant="outline" disabled={!!s.busy} onClick={() => (p.pointable ? morse.send("morse:show") : dispatch({ type: "shown", found: false, modId: null, say: p.where || null }))}><LocateFixedIcon /> Show me</Button>
-      <Button variant="outline" disabled={!!s.busy} onClick={() => dispatch({ type: "change" })}><PencilIcon /> Change</Button>
+      <Button variant="outline" disabled={!!s.busy || !!s.unseen} onClick={() => (p.pointable ? morse.send("morse:show") : dispatch({ type: "shown", found: false, modId: null, say: p.where || null }))}><LocateFixedIcon /> Show me</Button>
+      <Button variant="outline" disabled={!!s.busy || s.checking} onClick={() => dispatch({ type: "change" })}><PencilIcon /> Change</Button>
       <Button variant="ghost" loading={s.busy === "undo"} onClick={() => { dispatch({ type: "busy", busy: "undo" }); morse.send("morse:undo"); }}><Undo2Icon /> Undo</Button>
     </div>,
   ]}</Settle>;
@@ -1322,7 +1340,7 @@ export function Warmup({ onDrawn }: { onDrawn: () => void }) {
   return (
     <Warming.Provider value>
       <Card variant="solid" radius="panel" padding="none" className="motion-enter w-full">
-        <Header screen={WARM_STATE.screen} target={WARM_STATE.target} hasMods={WARM_STATE.mods !== null} canMinimize dispatch={noop} />
+        <Header screen={WARM_STATE.screen} checking={false} unseen={false} target={WARM_STATE.target} hasMods={WARM_STATE.mods !== null} canMinimize dispatch={noop} />
         <Body s={WARM_STATE} dispatch={noop} commands={NO_COMMANDS} run={noRun} />
         <Working s={{ ...WARM_STATE, screen: "working" }} dispatch={noop} />
       </Card>

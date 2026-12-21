@@ -64,7 +64,13 @@ blocks, so it can be weighed against the rest.
   again after each resize. Both are tested against a simulated runtime
   (`tests/adapters/helpers/frida-fake.js`). **They still need one run on a
   real Mac and a real Windows PC**: this container is Linux. Mac apps with
-  the hardened runtime go through the shadow copy (`src/targets/shadow.js`).
+  the hardened runtime go through the shadow copy (`src/targets/shadow.js`):
+  the native probe asks for it (`macRefusal` in `src/adapters/native`).
+  **The copy of a big signed app (Google Chrome) has not been run on a real
+  Mac yet**: whether it starts, how long signing it takes, and the keychain
+  prompt for its saved passwords. A kept native change to such an app lives
+  only in the copy: the next time the person opens the app itself, Morse
+  can't get in until it is reopened as a copy again.
   Apps that draw their own controls (Qt, WPF, WinUI, Electron, games) still
   get the overlay.
 - **Notifications from a feature** (`ctx.notify`, the `notify` capability).

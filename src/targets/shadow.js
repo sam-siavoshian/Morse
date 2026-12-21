@@ -145,8 +145,9 @@ export function isShadowEligible(target) {
   return { ok: true, warnings };
 }
 
+// Signing a big app (a browser is about 1.5 GB, with helper apps inside) can take minutes.
 function defaultRun(file, args, opts = {}) {
-  return execFileAsync(file, args, { timeout: 60_000, maxBuffer: 8 << 20, ...opts });
+  return execFileAsync(file, args, { timeout: 10 * 60_000, maxBuffer: 8 << 20, ...opts });
 }
 
 /**
@@ -245,6 +246,10 @@ export async function prepareShadowClone(target, {
   // On macOS, ad-hoc re-sign the shadow copy with get-task-allow.
   let resigned = false;
   if (platform === "darwin") {
+    // A copy of a downloaded app keeps its quarantine mark, and Gatekeeper
+    // refuses a quarantined app that only Morse has signed. The mark comes off
+    // the copy only; the original keeps it.
+    await run("xattr", ["-dr", "com.apple.quarantine", dst]).catch(() => {});
     const plistPath = path.join(cloneRoot, "morse-debug.entitlements.plist");
     await fs.writeFile(plistPath, DEBUG_ENTITLEMENTS_PLIST, "utf8");
     await run("codesign", ["--force", "--deep", "--sign", "-", "--entitlements", plistPath, dst]);

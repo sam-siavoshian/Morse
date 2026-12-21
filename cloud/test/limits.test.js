@@ -22,7 +22,7 @@ test("the defaults", () => {
   // work is done, the person stops it or the credits run out.
   assert.equal(LIMITS.user.maxStepsPerRequest, 0);
   assert.equal(LIMITS.user.maxSummariesPerRequest, 0);
-  assert.equal(LIMITS.user.maxCreditsPerRequest, 1000);
+  assert.equal(LIMITS.user.maxCreditsPerRequest, 0);
   // No day limit per person: credits are the only allowance.
   assert.equal(LIMITS.user.dailyCredits, undefined);
   assert.throws(() => loadLimits({ user: { dailyCredits: { paid: 1 } } }), /unknown limit "dailyCredits"/);
@@ -83,7 +83,19 @@ test("most steps in one request, when a limit is set", async () => {
   refusedWith(await handle(event({ body: stepBody({ step: 3 }) })), 429, "max_steps", /limit of 3 steps\. Start a new request/);
 });
 
-test("most credits in one request stops a runaway loop", async () => {
+// Until 2.1.16 one request stopped at 1,000 credits whatever the balance.
+test("no cap on one request's credits unless one is set: the balance is what stops it", async () => {
+  // Each step: 200K input tokens of Luna = $0.02 = 5 credits.
+  const rig = setup({ limits: { user: { stepsPerMinute: 1e9 } }, accounts: { balance: 1500 }, answers: () => toolAnswer("report", {}, "c1", usage(200_000, 0)) });
+  let steps = 0;
+  for (; steps < 400; steps++) {
+    const res = await rig.handle(event({ body: stepBody({ step: steps }) }));
+    if (res.statusCode !== 200) { refusedWith(res, 402, "out_of_credits", /^You're out of credits\./); break; }
+  }
+  assert.equal(steps, 300, "1,500 credits at 5 a step: 300 steps in one request, past the old 1,000 credits");
+});
+
+test("most credits in one request, when a limit is set", async () => {
   // Each step: 200K input tokens of Luna = $0.02 = 5 credits.
   const { handle, accounts } = setup({ limits: { user: { maxCreditsPerRequest: 8 } }, accounts: { balance: 1000 }, answers: () => toolAnswer("report", {}, "c1", usage(200_000, 0)) });
   assert.equal((await handle(event({ body: stepBody({ step: 0 }) }))).statusCode, 200);

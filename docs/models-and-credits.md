@@ -28,7 +28,7 @@ A typical feature here is about 20 steps. A small change (hide a button, change 
 - A request is charged by what the model used, at the maker's price with a 60% margin: the person pays 2.5 times what the tokens cost Morse, and Morse keeps 60% of that.
 - Every step of a request is charged as it happens. When the balance reaches zero, the request stops with "You're out of credits."
 - A request has no limit on its steps or its time: it runs until the feature is built, you stop it, or the credits run out. When few credits are left, Morse shows what works so far before they are gone, for you to keep or undo.
-- With a Morse account, one request stops at 1,000 credits ($10), so a request that goes wrong can't spend a whole balance.
+- Nothing but your balance limits what one request may spend. You can stop a request from the bar at any time.
 - A new account (or, signed out, a new install) starts with 250 credits.
 - When fewer than 10 are left, the credits label in the overlay becomes **Add credits**, which opens the Account page.
 

@@ -1,6 +1,6 @@
 // The native adapter: a write path into a process the user owns, through Frida.
 //
-//   probe(target)        -> { ok, reason }
+//   probe(target)        -> { ok, reason, needsShadowRelaunch?, shadowWarning?, relaunch? }
 //   attach(target, opts) -> session
 //   session: inspect(query), apply(part) -> { handle }, revert(handle),
 //            grantBackend(feature, endpoint) -> release, detach(), on(event, fn)
@@ -50,9 +50,49 @@ function isMorse(target) {
   return isSelfTarget(target) || isMorseProcess({ pid: target?.pid, exe: target?.exe });
 }
 
+// What macOS lets in, from the app's code signature (src/targets/signing.js),
+// said before Frida tries: a refused attach only says it failed.
+//   - An app in a place System Integrity Protection guards (Messages, Safari,
+//     anything under /System): no program gets in, and no copy can be made.
+//   - An app signed with the hardened runtime and no get-task-allow (most apps
+//     from a developer, Google Chrome among them): no program gets in as it is
+//     installed. A copy of it Morse signs itself can be got into
+//     (targets/shadow.js); the service offers to reopen the app as that copy.
+// Seen for real: asked to make Chrome see-through, the agent's native attach
+// was refused, it was never offered the copy, and it ended with nothing built.
+export function macRefusal(target) {
+  const s = target?.signing;
+  // With System Integrity Protection off, macOS lets a program into any app.
+  if ((target?.platform || process.platform) !== "darwin" || !s || s.sipEnabled === false) return null;
+  const app = target.name || "This app";
+  if (s.sip) {
+    return {
+      ok: false,
+      reason: `macOS protects ${app} as part of the system, so no program can get into it, Morse included. ` +
+        "Change it from outside instead: its window and controls (ui), its scripting (os), its sound, or a page of Morse's own beside it.",
+    };
+  }
+  if (s.hardened === true && s.getTaskAllow !== true) {
+    const browser = target.kind === "browser" || (target.runtimes || []).some((r) => r?.type === "chromium");
+    return {
+      ok: false,
+      reason: `macOS doesn't let other programs into ${app} as it's installed.`,
+      needsShadowRelaunch: true,
+      shadowWarning: `Morse can reopen ${app} as a copy it can get into: ${app} closes and the copy opens with the same data` +
+        `${browser ? " and your tabs" : ""}. The app on your computer isn't changed. ` +
+        `macOS may ask once whether the copy can use ${app}'s saved passwords: allow it, or the copy can't read your sign-ins.`,
+      // A browser opens its last tabs again.
+      relaunch: { args: browser ? ["--restore-last-session"] : [] },
+    };
+  }
+  return null;
+}
+
 export async function probe(target) {
   if (!target || typeof target !== "object") return { ok: false, reason: "no target" };
   if (isMorse(target)) return { ok: false, reason: ITSELF };
+  const refused = macRefusal(target);
+  if (refused) return refused;
   // Not downloaded yet: attach() downloads it, so a probe never starts a 50 MB download.
   const status = fridaStatus();
   if (status.unavailable) return { ok: false, reason: status.unavailable };

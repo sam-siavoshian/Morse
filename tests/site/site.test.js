@@ -541,8 +541,11 @@ test("demo.js opens the overlay over the demo's app, builds the demo's request s
   assert.deepEqual(JSON.parse(JSON.stringify(plans[0].steps.map(s => s.state))), ["now", ...d.steps.slice(1).map(() => "next")]);
   assert.ok(plans.at(-1).steps.every(s => s.state === "done"), "every step done before the feature shows");
   assert.deepEqual(JSON.parse(JSON.stringify(ev.filter(e => e.type === "progress").map(e => e.line))), d.steps);
-  const preview = ev.at(-1);
+  const preview = ev.at(-2);
   assert.equal(preview.type, "preview");
+  // The run's end is what makes the bar say "Try it": without it the demo would stay on "Checking".
+  assert.equal(ev.at(-1).type, "done");
+  assert.deepEqual(ev.at(-1).mod, preview.mod);
   assert.equal(preview.summary, d.blurb);
   assert.equal(preview.mod.title, d.title);
   assert.deepEqual(JSON.parse(JSON.stringify(preview.mod.parts)), [

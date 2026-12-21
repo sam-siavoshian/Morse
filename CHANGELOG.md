@@ -18,6 +18,50 @@ version number with the date when you cut a release.
   behind the scenes. On macOS it reads the open apps from the system
   directly instead of asking System Events, which was slower.
 
+## 2.1.18 (2026-12-21)
+
+- **Morse gets into Chrome and other apps macOS locks.** On a Mac, most apps
+  from a developer, Chrome among them, are signed so no other program can
+  get into them as installed. Morse used to try, fail, and end with nothing
+  built. Now it offers to reopen the app as a copy it can get into: the app
+  closes and the copy opens with the same data, and a browser with your tabs.
+  The app on your computer isn't changed. Apps macOS protects as part of the
+  system (Messages, Safari) can't be got into at all, and Morse now says so
+  at once and builds from outside the app.
+- **One request has no spending limit of its own.** With a Morse account a
+  request stopped once it had spent 1,000 credits ($10). Now your balance is
+  the only limit: a request runs until it is done, you stop it, or the
+  credits run out.
+
+## 2.1.17 (2026-12-20)
+
+- **Panels Morse adds over an app aren't blank on a Mac.** A panel with a
+  search box, a list or a form showed its title and nothing else, and so did
+  a page Morse added to its own window. macOS refused to run the page inside.
+  Both now show and work.
+- **No more stray asterisks in the bar.** What Morse says when it's done could
+  show the marks an AI puts around bold words. The bar now shows only the
+  words.
+
+## 2.1.16 (2026-12-20)
+
+- **"Try it" now means it's ready.** The bar said "Try it" the moment a
+  feature first showed in the app, while Morse was still checking and fixing
+  it. It now says "Checking" and what Morse is doing, until Morse is done.
+  You can still keep or undo the feature meanwhile, and Undo stops the work.
+- **Morse says when a feature isn't on screen.** A button drawn over an app
+  whose window Morse couldn't find was still offered with "Try it". The bar
+  now says "Not on screen" and what to do, and changes to "Try it" when the
+  window shows. The same when the app was closed meanwhile.
+- **A feature no longer vanishes when you keep it.** Some features add their
+  button only when it isn't there yet. Keeping one took the button away
+  until you turned the feature off and on.
+- **A saved feature stays on when an app drops its connection.** Morse
+  turned it off as if it were broken. Now it connects again and puts the
+  feature back. A feature kept after Morse had already reopened the app for
+  an earlier request also comes back when you restart the app.
+- **An app Morse can't reach is reopened once, not again for each step.**
+
 ## 2.1.15 (2026-12-20)
 
 - **Morse is open source.** The code is under the GNU Affero General Public

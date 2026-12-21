@@ -96,6 +96,8 @@ const PREVIEW = {
   ] },
 };
 
+const READY = { ...PREVIEW, type: "done" };
+
 // ---------------------------------------------------------------- the states
 
 const OVERLAY = [
@@ -118,8 +120,10 @@ const OVERLAY = [
   ["overlay-permission-local", "A feature that runs a program and uses a folder says so first", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p3", permission: { kind: "feature", feature: "Video export", commands: ["ffmpeg"], paths: ["~/Movies"], packages: true } }]); }],
   ["overlay-permission-saved-key", "A feature asks for a key you saved: no field for it, only for the one you haven't", async (o) => { await open(o); await events(o, [...WORKING, { type: "permission", id: "p3", permission: { kind: "feature", feature: "Read aloud", hosts: ["api.elevenlabs.io"], secrets: ["elevenlabs_api_key", "deepl_key"], saved: ["elevenlabs_api_key"], labels: { elevenlabs_api_key: "ElevenLabs key", deepl_key: "DeepL key" } } }]); }],
   ["overlay-permission-reopen", "Morse asks to reopen the app once", async (o) => { await open(o); await events(o, [WORKING[0], { type: "permission", id: "p2", permission: { kind: "relaunch" } }]); }],
-  ["overlay-preview", "The new feature to try: Keep, Change, Undo, and its parts", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); }],
-  ["overlay-change", "Change: the next request refines the new feature", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW]); await click(o.win, "Change"); }],
+  ["overlay-preview", "The new feature to try: Keep, Change, Undo, and its parts", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW, READY]); }],
+  ["overlay-preview-checking", "The new feature is in the app and Morse still checks it: it says so, and what it is doing", async (o) => { await open(o); await type(o.win, REQUEST); await key(o.win, "Return"); await events(o, [...WORKING, PREVIEW, { type: "tool", name: "screenshot", label: "Looking at Excalidraw" }]); await sleep(1200); }],
+  ["overlay-preview-unseen", "The new feature can't be seen yet: Morse hasn't found the app's window", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW, { ...READY, unseen: "window" }]); }],
+  ["overlay-change", "Change: the next request refines the new feature", async (o) => { await open(o); await events(o, [...WORKING, PREVIEW, READY]); await click(o.win, "Change"); }],
   ["overlay-error", "It didn't work: what went wrong and Try again", async (o) => { await open(o); await events(o, [...WORKING.slice(0, 3), { type: "error", message: "Couldn’t wire the archive into Excalidraw", hint: "Excalidraw changed how it saves while Morse worked. Try again.", details: "web_eval: TypeError: Cannot read properties of undefined (reading 'getSceneElements')\n    at board-archive/client.js:41:18" }]); }],
   ["overlay-offline", "Morse's service isn't answering yet", async (o) => { await open(o, { sessionId: null }); }],
   ["overlay-done", "Finished with nothing to keep: a quiet word in the bar", async (o) => { await open(o); await type(o.win, "Tell me which of my boards I haven’t opened this year"); await key(o.win, "Return"); await events(o, [WORKING[0], WORKING[1], { type: "done", summary: "Done. 4 boards haven’t been opened this year: they’re listed in Excalidraw’s Open dialog" }]); }],
@@ -128,7 +132,7 @@ const OVERLAY = [
   ["overlay-mods-remove", "Removing a mod asks first", async (o) => { await open(o, { mods: MODS }); await click(o.win, "Features in Excalidraw"); await click(o.win, "More for Board archive"); await sleep(300); await click(o.win, "Remove", "[role=menuitem]"); }],
   ["overlay-minimized", "Minimized while Morse builds: a small bar in the corner, what it is doing and for how long", async (o) => { await open(o); await type(o.win, REQUEST); await key(o.win, "Return"); await events(o, WORKING); await click(o.win, "Minimize"); await sleep(600); }],
   ["overlay-minimized-needs-you", "Minimized, and Morse has a question: the small bar says it needs you", async (o) => { await open(o); await events(o, WORKING.slice(0, 2)); await click(o.win, "Minimize"); await events(o, [{ type: "question", id: "q1", question: "Save a board on every change, or when you close it?", choices: ["Every change", "When I close it"] }]); }],
-  ["overlay-minimized-ready", "Minimized, and the feature is ready: the small bar says so", async (o) => { await open(o); await events(o, WORKING.slice(0, 2)); await click(o.win, "Minimize"); await events(o, [PREVIEW]); }],
+  ["overlay-minimized-ready", "Minimized, and the feature is ready: the small bar says so", async (o) => { await open(o); await events(o, WORKING.slice(0, 2)); await click(o.win, "Minimize"); await events(o, [PREVIEW, READY]); }],
   ["overlay-resumed", "Opened again over the app while Morse works: where it was, its clock still running", async (o) => { await open(o, { view: { request: REQUEST, startedAt: Date.now() - 95_000, events: [step(BOARD_STEPS, 2), WORKING.at(-1)] } }); await sleep(600); }],
   ["overlay-sessions", "Choose an app, with the sessions Morse has open: how each is going, open it or end it", async (o) => { sessionsNow = SESSIONS(); await open(o); await events(o, WORKING.slice(0, 2)); await click(o.win, "Excalidraw. Choose another app"); await sleep(600); sessionsNow = []; }],
   ["overlay-sessions-end", "Ending a session that needs you asks first", async (o) => { sessionsNow = SESSIONS(); await open(o); await click(o.win, "Excalidraw. Choose another app"); await sleep(600); await click(o.win, "End the session in Figma"); await sleep(400); sessionsNow = []; }],

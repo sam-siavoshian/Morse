@@ -48,7 +48,7 @@
     demo.steps.forEach((step, i) => {
       later(500 + i * STEP_MS, () => { say({ type: "plan", steps: plan(i) }); say({ type: "progress", line: step }); });
     });
-    later(500 + demo.steps.length * STEP_MS, () => { say({ type: "plan", steps: plan(demo.steps.length) }); say({ type: "preview", summary: demo.blurb, mod }); });
+    later(500 + demo.steps.length * STEP_MS, () => { say({ type: "plan", steps: plan(demo.steps.length) }); say({ type: "preview", summary: demo.blurb, mod }); say({ type: "done", summary: demo.blurb, mod }); });
   }
 
   // ---------------------------------------------------------------- playing the request
