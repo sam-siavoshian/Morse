@@ -271,11 +271,14 @@ kbd {
 
 .prose { color: var(--text-2); }
 .prose h2 { font-size: 26px; margin-top: 1.6em; color: var(--text); }
+.prose > :first-child { margin-top: 0; }
 .prose h3, .prose h4 { font-size: 19px; margin-top: 1.4em; color: var(--text); }
 .prose strong { color: var(--text); font-weight: 500; }
 .prose a { text-underline-offset: 3px; color: var(--text); overflow-wrap: anywhere; }
 .prose ul, .prose ol { padding-left: 1.3em; }
 .prose li { margin-bottom: 6px; }
+.prose .doc-shot { display: block; margin: 20px 0; }
+.prose .doc-shot img { border-radius: 12px; border: 1px solid var(--line); }
 .prose code { font-size: .9em; background: var(--bg-alt); padding: .1em .35em; border-radius: 4px; overflow-wrap: anywhere; }
 .prose pre { overflow-x: auto; background: var(--bg-alt); padding: 16px; border-radius: 10px; }
 .prose blockquote { margin: 0 0 1em; padding-left: 16px; border-left: 3px solid var(--line-strong); }

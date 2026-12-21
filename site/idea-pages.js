@@ -16,17 +16,24 @@
 import { SITE } from "./config.js";
 import { escapeHtml as esc } from "./markdown.js";
 import { IDEA_GROUPS, ANY_APP } from "./ideas.js";
+import IDEAS from "../src/shared/ideas.json" with { type: "json" };
+import { MORE_IDEAS } from "./idea-data.js";
 import { DEMOS, demo, installBox, graph } from "./pages.js";
+
+// The computers an app runs on, which decides the shortcut a page shows.
+const OS = ["all", "mac", "windows"];
 
 // What each part of a feature is called on the page (the overlay's three kinds).
 const PART = { app: app => `In ${app}`, server: () => "On the Morse server", data: () => "Its data" };
 
 // The pages. demo: a demo in DEMOS to show (its request and parts are used).
-// kind: the heading in site/ideas.js whose ideas the page lists. mac: the app
-// is only on Mac. The rest is the page's own words.
+// kind: the heading in site/ideas.js whose ideas the page lists (without
+// one, the list whose pattern matches the app). os: the computers the app runs
+// on, "all", "mac" or "windows". searches: what people type into a search box
+// for this, from the keyword research. The rest is the page's own words.
 export const IDEA_PAGES = [
   {
-    slug: "spotify-lyrics-translation", app: "Spotify", demo: "spotify", kind: "Music",
+    slug: "spotify-lyrics-translation", searches: ["spotify lyrics translation", "spotify lyrics translation desktop"], app: "Spotify", demo: "spotify", kind: "Music",
     title: "Spotify lyrics translation on Mac, Windows and Linux: Morse",
     description: "Translate Spotify lyrics line by line in the desktop app, in time with the song. Ask Morse once, and every song you play gets it.",
     h1: "Translate Spotify lyrics as the song plays",
@@ -34,7 +41,7 @@ export const IDEA_PAGES = [
     notes: ["Name your language when you ask. English is only the example.", "Songs with no lyrics in Spotify get them too."],
   },
   {
-    slug: "zoom-live-translation", app: "Zoom", demo: "zoom", kind: "Meetings",
+    slug: "zoom-live-translation", searches: ["zoom live translation", "does zoom have a translation feature"], app: "Zoom", demo: "zoom", kind: "Meetings",
     title: "Zoom live translation, both ways, in your voice: Morse",
     description: "Add two-way live translation to Zoom calls on your computer. The call hears you in their language, in your voice, and you hear them in yours.",
     h1: "Live translation in Zoom, both ways",
@@ -42,7 +49,7 @@ export const IDEA_PAGES = [
     notes: ["The other people on the call don't need Morse.", "Name both languages when you ask. Japanese is only the example."],
   },
   {
-    slug: "imessage-auto-translate", app: "Messages", name: "iMessage", demo: "messages", kind: "Chat", mac: true,
+    slug: "imessage-auto-translate", searches: ["imessage auto translate", "does imessage have auto translate"], app: "Messages", name: "iMessage", demo: "messages", kind: "Chat", os: "mac",
     title: "iMessage auto translate on your Mac: Morse",
     description: "Translate iMessage texts as they arrive in Messages on your Mac, and send your replies in the other person's language. Set it up for each chat.",
     h1: "Translate iMessage as it arrives",
@@ -50,7 +57,7 @@ export const IDEA_PAGES = [
     notes: ["Messages is a Mac app, so this one is for Mac.", "Set it up for one person or for every chat."],
   },
   {
-    slug: "discord-auto-translate", app: "Discord", kind: "Chat",
+    slug: "discord-auto-translate", searches: ["discord auto translate", "discord translate", "does discord have a translator"], app: "Discord", kind: "Chat",
     title: "Discord auto translate for every message: Morse",
     description: "Translate Discord messages into your language as they arrive, in the Discord app on Mac, Windows or Linux. No bot to add to the server.",
     h1: "Translate Discord messages as they arrive",
@@ -60,7 +67,7 @@ export const IDEA_PAGES = [
     notes: ["Only you see the translations. Nobody else in the server needs anything.", "Discord is built like a web page inside, the kind of app Morse finds easiest."],
   },
   {
-    slug: "teams-live-translation", app: "Microsoft Teams", kind: "Meetings",
+    slug: "teams-live-translation", searches: ["teams live translation", "does microsoft teams have live translation"], app: "Microsoft Teams", kind: "Meetings",
     title: "Microsoft Teams live translation for calls and chat: Morse",
     description: "Add live translation to Microsoft Teams on your computer: captions in your language during calls, and chat messages translated as they arrive.",
     h1: "Live translation in Microsoft Teams",
@@ -70,17 +77,17 @@ export const IDEA_PAGES = [
     notes: ["Only you see the translation. The others on the call don't need Morse.", "Name your language when you ask. English is only the example."],
   },
   {
-    slug: "whatsapp-schedule-message", app: "WhatsApp", kind: "Chat",
+    slug: "whatsapp-schedule-message", searches: ["whatsapp schedule message", "whatsapp pc schedule message"], app: "WhatsApp", kind: "Chat",
     title: "Schedule WhatsApp messages on your computer: Morse",
     description: "Add message scheduling to the WhatsApp app on your computer. Write it now, pick a time, and it goes out then. Make it repeat every week if you like.",
     h1: "Schedule messages in WhatsApp",
-    lead: "Write it now, pick a time, and WhatsApp sends it then. In the WhatsApp app on your computer.",
-    request: "Let me schedule a message to send later, with a list of what's waiting to go out.",
-    parts: [["app", "A clock next to Send to pick a time, and a list of messages waiting to go out."], ["data", "Your scheduled messages, kept on your computer."]],
-    notes: ["Messages go out from your computer, so it needs to be on, with WhatsApp open, at the time.", "Ask for a repeat too: every Monday at 9, for example."],
+    lead: "Write the birthday wish tonight and have it arrive at 8 in the morning. In the WhatsApp app on your computer.",
+    request: "Let me pick a date and time for a WhatsApp message, and show me which ones are still to send.",
+    parts: [["app", "Hold Send to choose a date and time. Chats with a message waiting get a small clock."], ["data", "Each waiting message with its chat and time, saved on this computer until it goes."]],
+    notes: ["Your computer has to be awake with WhatsApp open when the time comes. Say what should happen if it was asleep: send late, or ask you first.", "Sending to someone abroad? Ask for their time zone, so 9 means 9 where they are."],
   },
   {
-    slug: "discord-schedule-message", app: "Discord", kind: "Chat",
+    slug: "discord-schedule-message", searches: ["discord schedule message", "discord schedule message vencord"], app: "Discord", kind: "Chat",
     title: "Schedule Discord messages in the desktop app: Morse",
     description: "Add message scheduling to Discord on your computer. Pick a time and the message goes out as you, in any channel or DM. No bot to add.",
     h1: "Schedule messages in Discord",
@@ -90,7 +97,7 @@ export const IDEA_PAGES = [
     notes: ["Messages go out from your computer, so it needs to be on, with Discord open, at the time.", "Nobody needs to add anything to the server."],
   },
   {
-    slug: "spotify-sleep-timer", app: "Spotify", kind: "Music",
+    slug: "spotify-sleep-timer", searches: ["spotify sleep timer", "does spotify have a sleep timer"], app: "Spotify", kind: "Music",
     title: "Spotify sleep timer for Mac, Windows and Linux: Morse",
     description: "Add a sleep timer to the Spotify app on your computer. Pick 15, 30 or 60 minutes, or the end of the song, and the music fades out.",
     h1: "A sleep timer for Spotify on your computer",
@@ -100,7 +107,7 @@ export const IDEA_PAGES = [
     notes: ["Say how you want it: how slow the fade is, or stop at the end of the album.", "It's yours to change later. Ask again and Morse changes it."],
   },
   {
-    slug: "ai-game-mods", app: "UNDERTALE", name: "your games", demo: "undertale",
+    slug: "ai-game-mods", searches: ["ai mod maker", "ai cheat menu", "ai game mods"], app: "UNDERTALE", name: "your games", demo: "undertale",
     title: "AI mod maker for your games, with cheat menus: Morse",
     description: "Make game mods and cheat menus with AI. Press a shortcut over a game on Mac, Windows or Linux, say what to change, and Morse builds it.",
     h1: "Make mods and cheat menus for your games",
@@ -118,36 +125,57 @@ export const IDEA_PAGES = [
       "Show a timer and splits for a speedrun",
     ],
   },
+  // The rest: one page for each feature with search evidence, from
+  // site/idea-data.js (checked 2026-12-20 on Bing, DuckDuckGo, Yahoo, Brave
+  // and Google autocomplete; dropped where the app already has it).
+  ...MORE_IDEAS,
 ].map(p => {
   const d = p.demo ? DEMOS.find(x => x.id === p.demo) : null;
   if (p.demo && !d) throw new Error(`site/idea-pages.js: no demo "${p.demo}" in DEMOS`);
-  const group = p.kind ? IDEA_GROUPS.find(g => g.label === p.kind) : null;
+  const group = p.kind ? IDEA_GROUPS.find(g => g.label === p.kind) : groupFor(p.app);
   if (p.kind && !group) throw new Error(`site/idea-pages.js: no kind of app "${p.kind}" in site/ideas.js`);
+  if (!OS.includes(p.os || "all")) throw new Error(`site/idea-pages.js: ${p.slug} has os "${p.os}"`);
   return {
     ...p,
+    os: p.os || "all",
     name: p.name || p.app,
     icon: d?.icon || null,
     request: p.request || d.request,
     parts: p.parts || d.parts,
     demoEntry: d,
-    ideas: p.ideas || group.ideas,
-    ideasFor: group ? group.label.toLowerCase() : "games",
+    ideas: p.ideas || (group ? group.ideas : ANY_APP),
   };
 });
 
 const path = p => `/ideas/${p.slug}`;
+
+// Which list of ideas in src/shared/ideas.json fits an app, by the list's own
+// pattern (IDEA_GROUPS is in the same order). None: the ideas for any app.
+function groupFor(app) {
+  const i = IDEAS.groups.findIndex(g => new RegExp(g.match, "i").test(app));
+  return i >= 0 ? IDEA_GROUPS[i] : null;
+}
+
+const appId = app => `app-${app.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
 
 function breadcrumbs(p) {
   const items = [["Morse", SITE.url], ["Ideas", `${SITE.url}ideas`], ...(p ? [[p.h1, SITE.url + path(p).slice(1)]] : [])];
   return { "@type": "BreadcrumbList", itemListElement: items.map(([name, item], i) => ({ "@type": "ListItem", position: i + 1, name, item })) };
 }
 
-const shortcut = mac => mac
-  ? `Press <kbd>Option</kbd>+<kbd>Space</kbd>.`
-  : `Press <kbd>Option</kbd>+<kbd>Space</kbd> on a Mac, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> on Windows and Linux.`;
+const shortcut = os => ({
+  mac: `Press <kbd>Option</kbd>+<kbd>Space</kbd>.`,
+  windows: `Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>.`,
+  all: `Press <kbd>Option</kbd>+<kbd>Space</kbd> on a Mac, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> on Windows and Linux.`,
+})[os];
 
 export function ideaPage(p) {
-  const others = IDEA_PAGES.filter(o => o !== p);
+  // Other pages for the same app first, then a few for the same kind of app.
+  const sameApp = IDEA_PAGES.filter(o => o !== p && o.app === p.app);
+  const sameKind = IDEA_PAGES.filter(o => o !== p && o.app !== p.app && o.ideas === p.ideas);
+  // Pages for other apps fill the list to six, so every page links onward.
+  const rest = IDEA_PAGES.filter(o => o !== p && o.app !== p.app && o.ideas !== p.ideas);
+  const others = [...sameApp, ...[...sameKind, ...rest].slice(0, Math.max(0, 6 - sameApp.length))];
   const body = `
 <section class="page-head">
   <div class="wrap narrow">
@@ -166,7 +194,7 @@ ${p.demoEntry ? `<section class="demos" aria-label="Try it">
     <h2 id="how-title">How to add it</h2>
     <ol class="numbered">
       <li>Install Morse and open ${esc(p.app)}${p.slug === "ai-game-mods" ? ", or any game" : ""}.</li>
-      <li>${shortcut(p.mac)}</li>
+      <li>${shortcut(p.os)}</li>
       <li>Type what you want, for example: <q>${esc(p.request)}</q></li>
       <li>Try it. Then keep it, change it or undo it. A kept feature comes back each time you open ${p.slug === "ai-game-mods" ? "the game" : esc(p.app)}.</li>
     </ol>
@@ -178,7 +206,7 @@ ${p.demoEntry ? `<section class="demos" aria-label="Try it">
     <p>Ideas to try, not finished results:</p>
     <ul>${p.ideas.map(i => `<li>${esc(i)}</li>`).join("")}</ul>
     <h2>Other ideas</h2>
-    <ul>${others.map(o => `<li><a href="${path(o)}">${esc(o.h1)}</a></li>`).join("")}</ul>
+    <ul>${others.map(o => `<li><a href="${path(o)}">${esc(o.h1)}</a></li>`).join("")}<li><a href="/ideas#${appId(p.app)}">Every idea, app by app</a></li></ul>
   </div>
 </section>
 <section class="cta" aria-labelledby="cta-title">
@@ -197,6 +225,13 @@ ${p.demoEntry ? `<section class="demos" aria-label="Try it">
   };
 }
 
+// The idea pages by app, the app with the most pages first.
+function byApp() {
+  const apps = new Map();
+  for (const p of IDEA_PAGES) apps.set(p.app, [...(apps.get(p.app) || []), p]);
+  return [...apps].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+}
+
 export function ideasIndex() {
   const kinds = IDEA_GROUPS.map(g => `
     <h3>${esc(g.label)}</h3>
@@ -211,8 +246,9 @@ export function ideasIndex() {
 </section>
 <section class="section section-tight" aria-labelledby="asked-title">
   <div class="wrap narrow prose">
-    <h2 id="asked-title">Often asked for</h2>
-    <ul>${IDEA_PAGES.map(p => `<li><a href="${path(p)}">${esc(p.h1)}</a>. ${esc(p.lead)}</li>`).join("")}</ul>
+    <h2 id="asked-title">What people search for, app by app</h2>
+    ${byApp().map(([app, list]) => `<h3 id="${appId(app)}">${esc(app)}</h3>
+    <ul>${list.map(p => `<li><a href="${path(p)}">${esc(p.h1)}</a></li>`).join("")}</ul>`).join("\n    ")}
     <h2>By kind of app</h2>
     <p>Ideas to try, not finished results.</p>${kinds}
     <h3>Any app</h3>

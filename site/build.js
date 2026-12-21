@@ -7,6 +7,8 @@
 //   /download    download      the install commands from site/config.js INSTALL
 //   /ideas       ideas         features to add, by app (site/idea-pages.js)
 //   /ideas/<x>   one idea      a feature people search for, and how to add it
+//   /docs/<x>    docs          the user docs in docs/*.md (site/docs-pages.js)
+//   /alternatives/<x>          Morse next to a tool people search an alternative to
 //   /terms       terms         rendered from docs/legal/terms.md
 //   /privacy     privacy       rendered from docs/legal/privacy.md
 //   /paid        paid          where people land after paying (not indexed)
@@ -23,8 +25,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SITE } from "./config.js";
 import { page } from "./layout.js";
-import { llmsTxt } from "./llms.js";
+import { llmsTxt, llmsFullTxt } from "./llms.js";
 import { IDEA_PAGES, ideaPage, ideasIndex } from "./idea-pages.js";
+import { docPages } from "./docs-pages.js";
+import { COMPARE_PAGES, comparePage, alternativesIndex } from "./compare-pages.js";
 import { home, pricing, download, paid, legal, DEMOS, demoFrame } from "./pages.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -61,17 +65,19 @@ export async function build({ out = path.join(root, "dist", "pages") } = {}) {
   await fs.mkdir(path.join(out, "demo"), { recursive: true });
   for (const d of DEMOS) await fs.writeFile(path.join(out, "demo", `${d.id}.html`), demoFrame(d, version));
 
-  const pages = [home(), pricing(), download(), ideasIndex(), ...IDEA_PAGES.map(ideaPage), paid()];
+  const pages = [home(), pricing(), download(), ideasIndex(), ...IDEA_PAGES.map(ideaPage), ...(await docPages(root)), alternativesIndex(), ...COMPARE_PAGES.map(comparePage), paid()];
   for (const l of LEGAL) {
     const file = path.join(root, "docs", "legal", `${l.slug}.md`);
     const markdown = await fs.readFile(file, "utf8").catch(() => `# ${l.fallbackTitle}\n\nThis document is being drafted.`);
     pages.push(legal({ ...l, markdown }));
   }
 
+  const built = new Map();
   for (const p of pages) {
     const dest = path.join(out, p.file);
     await fs.mkdir(path.dirname(dest), { recursive: true });
     const html = page({ ...p, version });
+    built.set(p, html);
     await fs.writeFile(dest, p.noindex ? html.replace("<head>", '<head>\n<meta name="robots" content="noindex">') : html);
   }
 
@@ -95,6 +101,7 @@ ${listed.map(p => `  <url><loc>${pageUrl(p)}</loc></url>`).join("\n")}
   await fs.writeFile(path.join(out, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${SITE.url}sitemap.xml\n`);
   // A short guide to Morse for AI assistants (llmstxt.org), and the IndexNow key.
   await fs.writeFile(path.join(out, "llms.txt"), llmsTxt(listed.map(p => ({ ...p, url: pageUrl(p) }))));
+  await fs.writeFile(path.join(out, "llms-full.txt"), llmsFullTxt(listed.map(p => ({ url: pageUrl(p), title: p.title, html: built.get(p) }))));
   await fs.writeFile(path.join(out, `${SITE.indexNowKey}.txt`), SITE.indexNowKey);
 
   return { out, pages: pages.map(p => ({ path: p.path, file: p.file, url: pageUrl(p), indexed: !p.noindex })) };

@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **More on the website.** 96 more idea pages, one for each
+  feature people search for in an app (Spotify stats, folder sizes in File
+  Explorer, exporting Apple Notes and more), listed app by app on /ideas.
+  The docs are on the site now, at /docs, and /alternatives sets Morse next
+  to Spicetify, BetterDiscord, Vencord and Cheat Engine, with when each one
+  is the better pick.
+
 ## 2.1.11 (2026-12-20)
 
 - **Updates install and reopen by themselves, every time.** Restarting into

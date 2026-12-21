@@ -54,13 +54,17 @@ async function main() {
   const name = p => (p.path === "/" ? "home" : p.path.slice(1));
   const problems = [];
 
-  const browser = await chromium.launch(opt("--chromium-path") ? { executablePath: opt("--chromium-path") } : {});
+  // A new browser for each width and theme, and a new tab for each page: one
+  // tab through a hundred-odd pages with demos grows until Chromium gives up.
   for (const width of [1440, 390]) {
     for (const theme of ["light", "dark"]) {
+      const browser = await chromium.launch(opt("--chromium-path") ? { executablePath: opt("--chromium-path") } : {});
       const ctx = await browser.newContext({ viewport: { width, height: width > 600 ? 900 : 844 }, deviceScaleFactor: SCALE, colorScheme: theme, isMobile: width < 600, hasTouch: width < 600 });
-      const page = await ctx.newPage();
-      page.on("pageerror", e => problems.push(`${theme} ${width}: ${e.message}`));
+      // Chromium on macOS can quit when its last tab closes: keep one open.
+      await ctx.newPage();
       for (const p of pages) {
+        const page = await ctx.newPage();
+        page.on("pageerror", e => problems.push(`${theme} ${width} ${p.path}: ${e.message}`));
         const res = await page.goto(base + p.path, { waitUntil: "networkidle" });
         if (!res.ok()) problems.push(`${p.path} answered ${res.status()}`);
         await page.evaluate(async () => { await document.fonts.ready; for (const img of document.images) { img.loading = "eager"; await img.decode().catch(() => {}); } });
@@ -71,11 +75,11 @@ async function main() {
         const file = path.join(OUT, `${name(p)}-${width}-${theme}.jpg`);
         await page.screenshot({ path: file, fullPage: true, type: "jpeg", quality: 82 });
         console.log("saved", path.relative(root, file));
+        await page.close();
       }
-      await ctx.close();
+      await browser.close();
     }
   }
-  await browser.close();
 
   if (args.includes("--webkit")) {
     const wk = await webkit.launch(opt("--webkit-path") ? { executablePath: opt("--webkit-path") } : {});

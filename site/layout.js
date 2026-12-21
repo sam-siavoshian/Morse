@@ -7,13 +7,6 @@ import { osIcon } from "./os.js";
 
 export const OG_IMAGE = { path: "assets/og-image.jpg", width: 1200, height: 630, alt: "Morse: add any feature to any app on Mac, Windows and Linux, with live UI, 60fps vision, audio, virtual mic and a private local server." };
 
-const SEO_KEYWORDS = [
-  "Morse", "modify any app with AI", "add features to any app", "malleable software",
-  "macOS", "Windows", "Linux", "Electron", "native apps", ".NET", "Java", "Qt",
-  "Canvas", "WebGL", "terminals", "3D games", "60fps OCR", "live screen vision",
-  "virtual microphone", "virtual camera", "virtual MIDI", "multi-app automation",
-  "local AI", "Ollama", "SQLite", "WebSockets",
-].join(", ");
 
 const mark = markSvg({ size: 20 });
 
@@ -48,7 +41,6 @@ export function page({ path, title, description, body, current, version, scripts
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
-<meta name="keywords" content="${esc(SEO_KEYWORDS)}">
 <link rel="canonical" href="${url}">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#fbfbfb" media="(prefers-color-scheme: light)">
@@ -96,6 +88,8 @@ ${body}
       <a href="/pricing">Pricing</a>
       <a href="/download">Download</a>
       <a href="/ideas"${current === "ideas" ? ' aria-current="page"' : ""}>Ideas</a>
+      <a href="/docs"${current === "docs" ? ' aria-current="page"' : ""}>Docs</a>
+      <a href="/alternatives"${current === "alternatives" ? ' aria-current="page"' : ""}>Compare</a>
       <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
       ${email}
