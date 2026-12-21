@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Better feature ideas and fuller reach.** Morse's idea writer and builder now know about every way Morse can reach an app — live screen reading, audio and virtual mic, local network rules, terminals, 3D games, multi-app workflows, and local tools — and the website and README show them too.
+
 ## 2.1.9 (2026-12-20)
 
 - **A smaller app list.** Choosing an app is now one short list you can type

@@ -34,6 +34,14 @@ export function softwareApplication(description) {
     "@type": "SoftwareApplication", "@id": `${SITE.url}#app`, name: SITE.name, url: SITE.url, description,
     applicationCategory: "UtilitiesApplication", operatingSystem: "macOS, Windows, Linux",
     downloadUrl: `${SITE.url}download`, image: `${SITE.url}assets/og-image.jpg`, publisher: { "@id": ORG_ID },
+    featureList: [
+      "Works on web, Electron, Safari, native Mach-O, PE and ELF apps, .NET 6-9, Java, Qt, Flutter, Apple's locked apps, Canvas and WebGL tools, terminals and 3D games",
+      "Live 60fps GPU screen capture, fast native OCR, pixel watchers and interactive floating web overlays and HUDs",
+      "Live audio playback filters, virtual microphone for calls, virtual MIDI for music apps and virtual camera output",
+      "Local HTTP and HTTPS rules, WebSocket frame tools, global shortcuts, clipboard watchers, window tiling and live tmux, kitty and iTerm2 control",
+      "Multi-app workflows connecting two or more apps on your computer",
+      "Private local server per feature with SQLite, scheduled jobs, real-time WebSockets, local command-line tools, local files, packages, background helpers and local AI models",
+    ],
     offers: [
       offer(`Free: ${count(PRICING.startingCredits)} credits to start`, 0),
       ...PRICING.plans.map(p => offer(`${p.name}: ${count(p.credits)} credits a month`, p.price, {
@@ -208,9 +216,37 @@ export function demo(d) {
       </figure>`;
 }
 
-const HOME_DESCRIPTION = "Press a shortcut over any app on your Mac, Windows or Linux computer, say what's missing, and Morse builds it into your copy. Free credits to start.";
+const HOME_DESCRIPTION = "Press a shortcut over any app on Mac, Windows or Linux. Web, native, .NET, canvas, terminals, 3D games, 60fps vision, virtual mic and local AI, built locally.";
+
+const CAPABILITIES = [
+  {
+    title: "Every app and binary",
+    text: "Web and Electron apps, Safari, native Mach-O, PE and ELF programs, .NET 6–9, Java, Qt, Flutter, Apple's locked apps, Canvas and WebGL tools, terminals, and 3D games.",
+  },
+  {
+    title: "60fps screen vision and floating UI",
+    text: "Live GPU frame capture, fast OCR, and pixel watchers paired with interactive floating windows and HUDs over locked apps, creative canvases, and 3D games.",
+  },
+  {
+    title: "Live sound, voice, MIDI and camera",
+    text: "Reshape playback audio with EQ, pitch and transcription, speak through a virtual microphone on calls, drive DAWs with virtual MIDI, or feed a virtual camera.",
+  },
+  {
+    title: "Whole-computer and multi-app reach",
+    text: "Connect two or more apps so an event in one acts in another, plus global shortcuts, clipboard watchers, window tiling, local HTTPS rules, and live tmux, kitty or iTerm2 control.",
+  },
+  {
+    title: "A private local server per feature",
+    text: "SQLite storage, scheduled jobs, real-time two-way WebSockets, local command-line tools like ffmpeg, local folders, packages, background helpers, and local AI models like Ollama.",
+  },
+  {
+    title: "Revertible and on your computer",
+    text: "Every feature runs on your machine, respects OS protections, DRM, multiplayer fairness and private banking traffic, and comes off cleanly with Undo.",
+  },
+];
 
 export function home() {
+  const reachCards = CAPABILITIES.map(c => `<li class="reach-card"><h3>${esc(c.title)}</h3><p>${esc(c.text)}</p></li>`).join("\n        ");
   const body = `
 <section class="hero" aria-labelledby="hero-title">
   <div class="hero-sky" aria-hidden="true"></div>
@@ -225,6 +261,15 @@ export function home() {
 <section class="demos" id="demos" aria-label="Demos">
   <div class="wrap">
     ${DEMOS.map(demo).join("\n    ")}
+    <div class="reach" id="capabilities" aria-labelledby="reach-title">
+      <div class="reach-head">
+        <h2 id="reach-title">Nothing on your computer stops Morse.</h2>
+        <p class="lead">If one door into an app is closed, Morse uses the next — from inside the app's own code and network traffic to 60fps screen vision, sound, terminals, and a private local server.</p>
+      </div>
+      <ul class="reach-grid">
+        ${reachCards}
+      </ul>
+    </div>
   </div>
 </section>
 

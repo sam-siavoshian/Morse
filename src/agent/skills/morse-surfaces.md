@@ -43,7 +43,9 @@ Supported `runtime` values:
 - `jvm`: Java class (`com.example.App`) + method name (+ optional overload signature).
 - `qt`: Qt class + slot/method name (resolved via QMetaObject / C++ symbol).
 - `dart`: Flutter/Dart module (`libapp.so` / `App`) + `offset` (or symbol).
-- `clr`: Mono/Unity class + method (and CoreCLR once resolved).
+- `clr`: .NET 6-9 CoreCLR (`DOTNET_STARTUP_HOOKS` managed agent) and Mono/Unity class + method.
+
+For stripped binaries, use `native_scan_value` to locate live memory values differentially and `native_synthesize_sig` to build update-resilient wildcard AOB signatures (Morse also synthesizes fallback AOB signatures automatically on `mod_save`).
 
 ## 3. Sound on the way out and virtual mic (`kind: "audio"`)
 
@@ -117,31 +119,42 @@ Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
 `morse.ui.act(step)`, `morse.ui.tree()`, `morse.os.act(part)`,
 `morse.audio(part)`, and `morse.emit(name, data)`.
 
-## 6. Multi-app mods, OS substrates, and backend capabilities
+## 6. Multi-app mods, OS substrates, vision, and backend capabilities
 
 - **Multi-app & system mods**: set `targets: [{ key, id, name }, ...]` on a mod
-  (with `part.target` referencing each key), or `scope: "system"` for OS-wide
-  mods, and wire events between parts with `routes: [{ from, to, key }]`.
-- **Network rules**:
+  (with `part.targetKey` referencing each key), or `scope: "system"` for OS-wide
+  mods, and wire events across apps with `routes: [{ from: "<targetKey>:<adapter>:<event>", to: "<targetKey>:<adapter>:<action>", key }]`.
+- **60fps GPU pixel perception & OCR (`vision_inspect`)**:
+  - For SIP-locked Apple apps, Canvas/WebGL/WASM apps (Figma, Photoshop, Blender,
+    DAWs), cross-origin iframes, and 3D games, call `vision_inspect` to read raw
+    GPU pixels via fast native OCR + AX fusion into clickable window coordinates,
+    and pair it with an interactive `kind: "ui"` (`mode: "web"`) overlay or
+    `kind: "video"` pixel/region watchers.
+- **Network rules & real TLS MITM (`network_inspect`)**:
   - `kind: "web"` parts accept `network: [{ urlPattern, status?, headers?, body?, block? }]`
     on Chromium (CDP Fetch) and Firefox (WebDriver BiDi).
-  - `kind: "network"` runs Morse's local HTTP/HTTPS proxy with per-machine CA,
-    built-in safety pass-through for banking/payment/auth hosts, and HTML
-    CSS/JS injection (for Safari and native web views with no browser extensions).
-- **System & terminal substrates**:
-  - `kind: "system"`: OS-wide hotkeys (`action: "hotkey"`), clipboard watch
-    (`action: "clipboard"`), window move/resize/tile (`action: "window"`), and
-    input events (`action: "input"`).
-  - `kind: "pty"`: terminal stream rewrite and regex triggers on any shell or
-    TUI without modifying the terminal emulator.
+  - `kind: "network"` runs Morse's local HTTP/HTTPS TLS MITM proxy with cached
+    per-host leaf certs, WebSocket frame interception, reversible OS proxy toggle,
+    HTML CSS/JS injection (for Safari and native apps with no browser extensions),
+    and strict raw pass-through for banking, payment, password manager, and auth hosts.
+- **System & terminal substrates (`system_inspect`, `pty_inspect`)**:
+  - `kind: "system"`: OS-wide hotkeys with native keycode mapping (`action: "hotkey"`),
+    clipboard watch (`action: "clipboard"`), window move/resize/tile (`action: "window"`),
+    and input synthesis (`action: "input"`).
+  - `kind: "pty"`: real pseudoterminal stream rewrite and regex triggers on any
+    shell or TUI, plus `pty_inspect` / open-terminal hooks for active `tmux`,
+    `kitty`, and `iTerm2` sessions.
   - Reading the clipboard (`system_inspect` with `what: "clipboard"`) or another
     app's window (`vision_inspect` with `windowId`) shows the person a card first.
-- **Video, virtual camera, and GPU**:
-  - `kind: "video"`: live window/display capture (`mode: "capture"`) or virtual
-    camera output (`mode: "vcam"`).
-  - `kind: "gpu"`: graphics frame hooks (Vulkan implicit layer, Metal
-    `CAMetalLayer`, DXGI `Present`); automatically steps back to OS compositor
-    overlays on kernel anti-cheat titles.
+- **Video, virtual camera, and 3D games (`kind: "video"`, `kind: "gpu"`)**:
+  - `kind: "video"`: 60fps GPU compositor SHM capture (`mode: "capture"`) or
+    virtual camera output (`mode: "vcam"`).
+  - `kind: "gpu"`: works out of the box on every 3D app and game — selects
+    ban-safe `"compositor-capture"` (60fps GPU capture + topmost interactive
+    overlay, zero process injection) on anti-cheat multiplayer titles like
+    Fortnite/Valorant, and `"swapchain-layer"` (compiled Vulkan implicit layer,
+    Metal `CAMetalLayer`, DXGI `Present`) on offline 3D apps. Hardware DRM/HDCP
+    is never bypassed.
 - **Streaming backend & local AI**:
   - In a `web` part, `morse.backend(id).ws(path)` opens a live two-way socket
     proxied through Morse without exposing tokens to the page.

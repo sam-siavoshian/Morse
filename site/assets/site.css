@@ -245,6 +245,16 @@ kbd {
 .cta { padding: 120px 0 136px; text-align: center; }
 .cta h2 { font-size: clamp(32px, 4.4vw, 52px); letter-spacing: -0.03em; margin-bottom: 40px; }
 
+/* capabilities grid under the demos */
+.reach { margin-top: 144px; }
+.reach-head { max-width: 720px; margin: 0 auto 56px; text-align: center; }
+.reach-head h2 { font-size: clamp(30px, 4vw, 48px); letter-spacing: -0.03em; margin-bottom: 14px; }
+.reach-head .lead { margin: 0; }
+.reach-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.reach-card { padding: 26px 26px 28px; border-radius: 24px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 16px 40px rgba(20,30,60,.08); }
+.reach-card h3 { font-size: 19px; font-weight: 600; letter-spacing: -0.015em; margin: 0 0 10px; }
+.reach-card p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--text-2); }
+
 /* inner pages */
 .section { padding: 96px 0; }
 .section-tight { padding: 32px 0; }
@@ -327,6 +337,7 @@ kbd {
   .demo:nth-child(even) .demo-copy { order: 0; }
   .demo-copy { justify-items: center; text-align: center; }
   .plans { grid-template-columns: minmax(0, 1fr); max-width: 520px; gap: 16px; }
+  .reach-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 }
 @media (max-width: 640px) {
   body { font-size: 16px; }
@@ -359,6 +370,10 @@ kbd {
   .page-head { padding: 112px 0 8px; }
   .lead { font-size: 18px; }
   .section { padding: 56px 0; }
+  .reach { margin-top: 88px; }
+  .reach-head { margin-bottom: 32px; }
+  .reach-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .reach-card { padding: 20px; border-radius: 20px; }
   .cta { padding: 72px 0 88px; }
   .install-cmd { flex-wrap: wrap; border-radius: 22px; padding: 14px 14px 14px 16px; }
   .install-cmd code { flex-basis: calc(100% - 28px); white-space: normal; overflow-wrap: anywhere; }

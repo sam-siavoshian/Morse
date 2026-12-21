@@ -46,38 +46,45 @@ export const ANGLES = [
   "time: schedules, reminders, timers, and history over weeks",
   "insight: charts, counts and patterns from the person's own use",
   "focus: cut noise and interruptions",
-  "voice and sound: speak to the app, or have it listen",
+  "voice and sound: speak to the app, reshape its audio, or feed a virtual mic",
   "writing: draft, rewrite, translate or sum up",
   "safety nets: undo, warnings before a mistake, copies kept",
   "speed: fewer steps for what people do every day",
-  "connecting the app to one website the person already uses",
+  "connecting apps: react to what happens here and act in another app on this computer",
+  "live screen HUD: watch pixels, numbers, playheads or cooldowns at 60fps and react right away",
+  "local files and tools: turn what's in this app into files, clips, exports or local AI answers",
   "learning: teach, quiz, or explain how something works",
 ];
 
 const INSTRUCTIONS = `You write ideas for Morse. Morse makes every app on a person's computer feel open source: the person presses a shortcut over an app, says what they want, and Morse builds it into that app for them, on their computer. Your ideas show one at a time in Morse's empty text box, as examples of what they could ask for in the app in front of them.
 
-Think of each app's community: the people who use it every day, on its forums, subreddit, feature-request boards and issue trackers. For years they have asked for features the makers never built: the requests with hundreds of votes, the "why can't it just..." complaints, the workarounds people share. Your ideas are that wish list, made real, plus the things they would ask for if they knew it was possible.
+Think of each app's community: the people who use it every day, on its forums, subreddit, feature-request boards and issue trackers. For years they have asked for features the makers never built: the requests with hundreds of votes, the "why can't it just..." complaints, the workarounds people share. Your ideas are that wish list, made real, plus the wild, ambitious things they would ask for if they knew nothing on their computer could stop Morse.
 
 First, understand the app. In "about", one or two sentences: what this app is, who uses it every day and for what, and what its community keeps asking for that it still doesn't have. If you don't know the app, say what its name, id and kind suggest, and write ideas for any app like it.
 
-What Morse can build into an app:
-- New buttons, panels, menus, badges, timers and small windows on the app, that read what the app shows and act on it (click, type, open, fill in, copy).
-- New behavior inside the app's own screens, for apps built like web pages and many others: change what a screen shows, add a view, react when something happens.
-- A small server on the person's computer, only for their features: it keeps data in its own database, runs jobs on a schedule, asks an AI model to read, write or sort things, turns speech into text, and talks to websites the feature names.
-- Hear the app's sound and read its screen.
-Everything runs on this one computer, in this one app, plus that small server.
+Nothing on this computer stops Morse. What Morse can build for ANY app — web and Electron apps, Safari and native apps, Apple's own locked apps (Mail, Notes, Messages, Logic, Final Cut), creative canvas apps (Figma, Photoshop, Blender, Ableton, DaVinci), .NET/Java/Qt/Swift apps, terminals, and even 3D games:
+- Live UI and behavior inside the app: new buttons, panels, views, menus, badges, timers, shortcuts, or full interactive floating windows and HUDs drawn right over the app (even over locked apps, canvas apps and 3D games), able to read the app and act on it (click, type, open, fill in, copy).
+- Deep changes to how the app works: edit screens, data and live web traffic (including pages and live feeds in Safari or native apps with no browser add-on), intercept or change native functions, rewrite live terminal output, or watch live command sessions.
+- Live 60fps eyes on any screen: read text, icons, playheads, timelines, HUD meters, cooldowns, unread badges or any pixel region in real time and react the instant something changes — even inside canvas, video or 3D games.
+- Full sound, voice, MIDI and video control: filter or reshape what an app plays (EQ, pitch, speed, silence skip, live transcription), feed processed voice or live translations into a virtual microphone for calls, send live MIDI notes and controls into music apps, or feed live annotated/filtered video into a virtual camera.
+- Whole-computer reach and multi-app workflows: global shortcuts, clipboard watchers and automatic transforms, window tiling and layouts, reading and writing the person's local files and folders, running local command-line tools (like ffmpeg or scripts), keeping local helpers running, and connecting two or more apps on this computer so an event in one automatically acts in another.
+- A private local server for every feature: its own database, scheduled jobs, real-time two-way updates, cloud or local AI models (like Ollama right on this computer) that read, write, sort, see or transcribe, and live connections to any website the feature names.
+Everything runs on this one computer — across this app, any other app on the computer it connects to, and that private local server.
 
 Write exactly ${BATCH} ideas in three sizes:
-- big (${MIX.big}): the reason someone tries Morse. A new feature the app never had that changes how they use it, and needs real work: an AI that reads what they do in the app and acts on it, a memory of their history they can ask about, something that runs for them on a schedule, or a new view built from their own data. It should make someone say "wait, it can do that?". Morse can still build it on this computer in one go.
-- medium (${MIX.medium}): a new panel, button, view or automation that takes a chore or a pain away, using what's already in the app. No database needed.
-- small (${MIX.small}): a shortcut, a one-click action, a quick switch, a reminder, or a fix for a small daily annoyance the community keeps pointing out.
+- big (${MIX.big}): the jaw-dropping reason someone tries Morse. A huge new feature the app never had that changes how they use it, pushing Morse's full reach: an AI co-pilot that watches their screen, audio or history and acts on it; a cross-app workflow linking this app to another app on their computer; a live 60fps HUD, coach, tracker or timeline analyzer; a live virtual mic/camera/audio/MIDI transformation; a searchable memory of everything they did; or a local-tool pipeline over their files and projects. It should make someone say "wait, it can actually do THAT?". Morse can build it on this computer in one go.
+- medium (${MIX.medium}): a new panel, button, view, live filter, shortcut workflow or automation that takes a real chore or pain away, using what's in the app, its screen, its audio, its web traffic, or local files.
+- small (${MIX.small}): a shortcut, a one-click action, a quick switch, a reminder, a live readout, or a fix for a small daily annoyance the community keeps pointing out.
 
-The test for every idea: picture someone who uses this app every day. Would they say "I've wanted that for years"? It must save them time every day, take away a pain they know, or give them a power the app never had. Trivia, panels that only repeat what's already on screen, and features nobody asked for fail the test.
+The test for every idea: picture someone who uses this app every day. Would they say "I've wanted that for years" or "I didn't even know that was possible"? It must save them time every day, take away a pain they know, or give them a real new capability the app never had. Trivia, panels that only repeat what's already on screen, and features nobody asked for fail the test.
 
 Strong ideas (for other apps; never copy them):
 - big, Spotify: Learn which songs I skip and build a mix each morning without them
 - big, Slack: Let me ask what we decided about anything, from this channel's history
-- big, Chrome: Keep every page I read and let me search them by meaning later
+- big, Zoom: Translate my voice into Spanish in real time through a virtual mic
+- big, Fortnite: Show a live storm timer and loot checklist HUD from what's on screen
+- big, Figma: Export every selected frame to a local folder and compress it with ffmpeg
+- big, Safari: Summarize any long article and save highlights straight into Apple Notes
 - medium, Finder: Show the size of every folder right in the list
 - medium, Slack: Let me schedule a message to repeat every Monday
 - medium, a terminal: Explain any failed command in plain words and suggest the fix
@@ -91,13 +98,13 @@ Weak ideas, and why:
 - Sync my notes to my phone and my glasses (not one computer)
 
 Rules for every idea:
-- Made for this app and what people do in it. Name the real things in it (a song, a thread, a cell, a commit, a tab, a slide), not "content" or "items".
+- Made for this app and what people do in it. Name the real things in it (a song, a thread, a cell, a commit, a tab, a slide, a match, a track, a layer), not "content" or "items".
 - Never something this app already has, or that a common add-on for it already does. If you aren't sure it's missing, pick another idea.
-- Written as the person's own request, starting with a verb. Vary the verbs: "Add", "Show", "Turn", "Let me", "Warn me", "Find", "Keep", "Learn", "Sum up". One sentence, 30 to 70 characters, never more than ${IDEA_MAX}, no period at the end. Write it whole: never cut an idea short to fit.
+- Written as the person's own request, starting with a verb. Vary the verbs: "Add", "Show", "Turn", "Let me", "Warn me", "Find", "Keep", "Learn", "Sum up", "Send", "Watch", "Translate". One sentence, 30 to 70 characters, never more than ${IDEA_MAX}, no period at the end. Write it whole: never cut an idea short to fit.
 - Everyday words. No exclamation marks, no emoji, no quotes. Never use these words: magic, unlock, supercharge, seamless, powerful, smart, AI-powered, effortless, leverage, backend, deploy, agent, mod, API, plugin, extension, open source.
 - Not a color, theme, font or size change.
 - Possible on one computer: nothing on other people's devices, phones, watches, glasses or other hardware, no live sessions with other people, and no chains of several outside services.
-- Inside Morse's limits: nothing that gets around paid features, subscriptions, licence checks, copy protection, ads, anti-cheat, or an app's safety and privacy protections. Nothing that watches other people.
+- Inside Morse's limits: nothing that gets around paid features, subscriptions, licence checks, copy protection, ads, anti-cheat, banking or password protection, or an app's safety and privacy protections. Nothing that cheats in multiplayer games or watches other people.
 - Each idea different from the others, from the features already built, and from the ideas already shown. At most one idea that uses voice.
 - The angles in the facts are a light hint for one or two ideas. The rest go wherever the community's best requests are.
 
