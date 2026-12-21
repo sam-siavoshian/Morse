@@ -726,11 +726,12 @@ export const JXA_BOUNDS = `${JXA_PRELUDE}
 function run(argv) { var w = win(Number(argv[0])); if (!w) return ""; var p = w.position(), s = w.size(); return JSON.stringify({ x: p[0], y: p[1], w: s[0], h: s[1] }); }`;
 
 const JXA_ACT = `${JXA_PRELUDE}
-// The bar is a panel. An ordinary Morse window has the keyboard only while Morse is the app in front.
+// AXFrontmost is true for the process the keys go to, and so for Morse while its
+// bar has them, with the app still in front (System Events' frontmost names the
+// app). Its focused window doesn't tell: macOS goes on naming the bar after it let go.
 function barHasKeys(host) {
   var p = host ? proc(host) : null;
-  var w = p && safe(function () { return p.attributes.byName("AXFocusedWindow").value(); });
-  return !!w && safe(function () { return w.subrole(); }) !== "AXStandardWindow";
+  return !!p && safe(function () { return p.attributes.byName("AXFrontmost").value(); }) === true;
 }
 function secure(el) { return /SecureTextField/.test(String(safe(function () { return el.subrole(); }) || "")); }
 function run(argv) {
