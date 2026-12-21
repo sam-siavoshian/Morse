@@ -70,6 +70,41 @@ test("shadow.js: refuses SIP, warns on Team-ID entitlements, patches Electron fu
   await fs.rm(tmp, { recursive: true, force: true });
 });
 
+// Real leak (ChatGPT and Antigravity, 2.1.24): every copy stayed in the temp
+// folder, registered with macOS, so "open -a ChatGPT" started an old copy
+// instead of the app. A new copy of an app first clears its old ones that
+// nothing runs from; a copy in use, and other apps' copies, stay.
+test("prepareShadowClone clears this app's old copies that nothing runs from, and tells macOS they're gone", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "morse-shadow-sweep-"));
+  const cacheDir = path.join(tmp, "cache");
+  const origApp = path.join(tmp, "Chat.app");
+  await fs.mkdir(path.join(origApp, "Contents", "MacOS"), { recursive: true });
+  await fs.writeFile(path.join(origApp, "Contents", "MacOS", "Chat"), "bin");
+  const old = (dir, app) => fs.mkdir(path.join(cacheDir, dir, app, "Contents", "MacOS"), { recursive: true });
+  await old("aaaaaaaaaaaa-idle", "Chat.app");
+  await old("bbbbbbbbbbbb-busy", "Chat.app");
+  await old("cccccccccccc-other", "Notes.app");
+  const busyExe = path.join(cacheDir, "bbbbbbbbbbbb-busy", "Chat.app", "Contents", "MacOS", "Chat");
+  const cmds = [];
+  const run = async (file, args) => {
+    cmds.push([path.basename(file), ...args]);
+    if (file === "cp") await fs.cp(args.at(-2), args.at(-1), { recursive: true });
+    // ps names the running copy as macOS does: under /private.
+    if (file === "ps") return { stdout: `/sbin/launchd\n/private${busyExe} --type=gpu\n` };
+    return { stdout: "", stderr: "" };
+  };
+  const res = await prepareShadowClone({ exe: path.join(origApp, "Contents", "MacOS", "Chat"), bundle: origApp, version: "2", platform: "darwin" }, { platform: "darwin", cacheDir, run });
+  assert.equal(res.ok, true);
+  const left = (await fs.readdir(cacheDir)).sort();
+  assert.ok(!left.includes("aaaaaaaaaaaa-idle"), "the copy nothing runs from is gone");
+  assert.ok(left.includes("bbbbbbbbbbbb-busy"), "a copy that is running stays");
+  assert.ok(left.includes("cccccccccccc-other"), "another app's copy stays");
+  assert.ok(cmds.some((c) => c[0] === "lsregister" && c[1] === "-u" && c[2] === path.join(cacheDir, "aaaaaaaaaaaa-idle", "Chat.app")), "macOS is told the old copy is gone");
+  assert.ok(!cmds.some((c) => c[0] === "lsregister" && String(c[2]).includes("busy")));
+  await res.cleanup();
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
 // How OpenCode 2.4.3 (Electron) takes the debugging port away at startup, from its app.asar.
 const STRIPS_PORT = "let t={packaged:g.isPackaged},n=me(t,process.env.X,g.commandLine.hasSwitch(`remote-debugging-port`)?g.commandLine.getSwitchValue(`remote-debugging-port`):void 0,g.commandLine.hasSwitch(`remote-debugging-pipe`));"
   + "for(let e of[`remote-debugging-port`,`remote-debugging-pipe`,`remote-debugging-address`])g.commandLine.removeSwitch(e);";
