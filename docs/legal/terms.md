@@ -1,6 +1,6 @@
 # Morse terms of service
 
-Effective date: 18 December 2026
+Effective date: 21 December 2026
 
 These terms are an agreement between you and Morse. They cover the Morse desktop app, the Morse website, your Morse account, and the online services Morse runs for them, such as sign-in, billing and Morse's AI models (together, "the service").
 
@@ -146,17 +146,14 @@ Sections 6, 7, 12 to 16 and anything else that by its nature should last continu
 
 ## 12. Your licence to use the app
 
-Morse is closed-source software. Morse gives you a personal, non-exclusive, non-transferable, revocable licence to install and use the Morse app on devices you own or control, for as long as you have an account in good standing, and only as these terms allow.
+Morse's own code, including the Morse app, is public and comes under the [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html). It lets you use, copy, change and share the code, for work too, as long as you follow its conditions. Nothing in these terms limits the rights it gives you.
 
-You must not:
+That licence doesn't cover your account, your credits, or the online services Morse runs. For those, you must not:
 
-- copy, sell, rent, lend, sublicense or share the Morse app or your account;
-- reverse engineer, decompile or disassemble the Morse app, or try to get its source code, except where the law allows it despite this limit;
-- change the Morse app itself, or build a product from it;
-- remove or change Morse's notices, names or marks;
-- get around the app's sign-in, credit charging or other limits.
+- sell, rent, lend or share your account;
+- get around sign-in, credit charging or other limits of Morse's online services.
 
-Morse and its licensors keep all rights in the app, the service, Morse's name and logos. These terms don't give you any of them except the licence above.
+Morse keeps all rights in its name and logos. Don't use them in a way that suggests your own version comes from Morse.
 
 Some parts of the app are other people's software, under their own licences. Those licences apply to those parts, and nothing here limits your rights under them.
 

@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.16 (2026-12-20)
+
 - **"Try it" now means it's ready.** The bar said "Try it" the moment a
   feature first showed in the app, while Morse was still checking and fixing
   it. It now says "Checking" and what Morse is doing, until Morse is done.
@@ -23,6 +25,14 @@ version number with the date when you cut a release.
   feature back. A feature kept after Morse had already reopened the app for
   an earlier request also comes back when you restart the app.
 - **An app Morse can't reach is reopened once, not again for each step.**
+
+## 2.1.15 (2026-12-20)
+
+- **Morse is open source.** The code is under the GNU Affero General Public
+  License v3.0: use it, change it and share it, at work too. If you share a
+  changed version or run it for others, offer them its code. The terms of
+  service say the same, and now cover only your account, credits and Morse's
+  online services.
 
 - **The website answers the question first.** Each idea page now starts by
   saying whether the app already does it on a computer, how, and where that

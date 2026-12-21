@@ -176,5 +176,14 @@ Working on Morse itself? [For developers](docs/dev/README.md).
 
 ## License
 
-Copyright (c) 2026 Morse. All rights reserved. Use of Morse is governed by the
-[terms of service](docs/legal/terms.md).
+Morse is open source, under the [GNU Affero General Public License v3.0](LICENSE)
+(AGPL-3.0-only). Use it, change it and share it, at work too. If you share a
+changed version, or let people use one over a network, you must offer them its
+code under the same license.
+
+Parts made by others keep their own licenses. Morse's name and logo aren't
+included. Your account, credits and Morse's online services come under the
+[terms of service](docs/legal/terms.md). For a commercial license without the
+AGPL's conditions, write to support@trymorse.xyz.
+
+Copyright (c) 2026 Morse.
