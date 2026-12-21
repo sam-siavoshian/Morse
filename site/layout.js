@@ -87,6 +87,8 @@ ${body}
       <a href="/pricing">Pricing</a>
       <a href="/download">Download</a>
       <a href="/ideas"${current === "ideas" ? ' aria-current="page"' : ""}>Ideas</a>
+      <a href="/docs"${current === "docs" ? ' aria-current="page"' : ""}>Docs</a>
+      <a href="/alternatives"${current === "alternatives" ? ' aria-current="page"' : ""}>Compare</a>
       <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
       ${email}

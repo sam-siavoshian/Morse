@@ -42,3 +42,16 @@ convert "$SRC/e2e-tabs-saved-list.png" -crop 2235x520+750+1310 +repage -resize 1
 shot hero-narrow overlay-preview   1600x580+400+892   1000
 convert "$SRC/e2e-tabs-saved-list.png" -crop 740x320+2238+1505 +repage -strip -quality 82 "$OUT/tabs-narrow.webp"
 ls -la "$OUT"
+
+# The pictures in the docs on the site (/docs, site/docs-pages.js): each
+# screenshot those docs show, light and dark, at most 1200 wide, and their
+# sizes in sizes.json so the pages can reserve the space.
+DOCS_OUT="$OUT/docs"
+rm -rf "$DOCS_OUT" && mkdir -p "$DOCS_OUT"
+for stem in $(grep -oh 'screenshots/v2/[a-z0-9-]*\.png' docs/getting-started.md docs/desktop-app.md docs/features.md docs/morse-backend.md docs/troubleshooting.md | sed -E 's#screenshots/v2/##; s#-(light|dark)\.png$##; s#\.png$##' | sort -u); do
+  for theme in light dark; do
+    src="$SRC/$stem-$theme.png"
+    [ -f "$src" ] && convert "$src" -resize "1200x>" -strip -quality 82 "$DOCS_OUT/$stem-$theme.webp"
+  done
+done
+{ echo "{"; identify -format '  "%t": [%w, %h],\n' "$DOCS_OUT"/*.webp | sed '$ s/,$//'; echo "}"; } > "$DOCS_OUT/sizes.json"
