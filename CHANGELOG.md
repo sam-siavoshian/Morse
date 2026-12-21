@@ -7,7 +7,7 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-## 2.1.22 (2026-12-21)
+## 2.1.23 (2026-12-21)
 
 - **Morse no longer presses its own Keep.** While checking its work on a Mac,
   Morse types in the app under its bar. The bar still had the keyboard, so
