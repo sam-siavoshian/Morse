@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.19 (2026-12-21)
+
 - **Show me takes you to the feature.** Press Show me on a feature and Morse
   moves out of the way into the corner, brings the app to the front, finds
   the tab the feature is in, opens the page or menu it lives in when it
