@@ -145,6 +145,17 @@ test("web adapter on the browser itself: pages, internal pages, tabs, windows, n
     const openSite = await session.program({ kind: "open", url: `${origin}/second` });
     assert.equal(await until(() => ev(openSite.page, "document.readyState === 'complete' && window.__sawPart")), true, "the part was there before the page's own first script");
     assert.equal(await ev(openSite.page, "getComputedStyle(document.getElementById('h')).color"), "rgb(7, 8, 9)");
+    // The page list says where a part runs now (Show me acts only there): the
+    // site's tabs, never another site's; a tab that goes to another site drops it.
+    const runningOn = async (id) => ((await session.pages()).pages.find((x) => x.id === id)?.running || []);
+    assert.ok((await runningOn(openSite.page)).includes("site-look"));
+    assert.ok(!(await runningOn(settings.id)).includes("site-look"), "not on the browser's own settings page");
+    const away = `http://localhost:${site.address().port}/elsewhere`;
+    const nav = await session.program({ kind: "navigate", page: openSite.page, url: away });
+    assert.ok(await until(async () => (await session.pages()).pages.find((x) => x.id === openSite.page)?.url === away, 10000), "the tab went to another site");
+    assert.ok(!(await runningOn(openSite.page)).includes("site-look"), "running there no more");
+    await session.program({ kind: "undo", handle: nav.handle });
+    assert.ok(await until(async () => (await runningOn(openSite.page)).includes("site-look"), 10000), "back on the site: running again");
     // ... and so does a tab the page opens itself (the person's own action, not Morse's)
     // (the test's own connection stands in for the person's click: a popup needs a user gesture)
     const person = await BrowserConnection.connect((await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).webSocketDebuggerUrl);
