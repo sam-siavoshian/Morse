@@ -57,6 +57,19 @@ test("findNodes: case-insensitive substring, or a regex as ui_tree's `text` says
   assert.equal(findNodes(t, "", { role: "textfield" })[0].name, "Search");
 });
 
+// Real failure (ChatGPT, 2.1.24): the app's first accessibility window was its
+// floating pet, 1138x1867 at (-509,-754), and its main window wasn't in the
+// list at all, so a button Morse added there was drawn above the screen.
+test("macOS windowBounds takes the app's front window on screen, not its first accessibility window", async () => {
+  const run = async () => JSON.stringify({ ax: { x: -509, y: -754, w: 1138, h: 1867 }, screen: { x: 0, y: 33, w: 1512, h: 861 } });
+  assert.deepEqual((await windowBounds({ pid: 7 }, { platform: "darwin", run })).bounds, { x: 0, y: 33, width: 1512, height: 861 });
+  // A hidden app has nothing on screen: its accessibility window still counts.
+  const hidden = async () => JSON.stringify({ ax: { x: 5, y: 6, w: 700, h: 500 }, screen: null });
+  assert.deepEqual((await windowBounds({ pid: 7 }, { platform: "darwin", run: hidden })).bounds, { x: 5, y: 6, width: 700, height: 500 });
+  const none = async () => JSON.stringify({ ax: null, screen: null });
+  assert.equal((await windowBounds({ pid: 7 }, { platform: "darwin", run: none })).ok, false);
+});
+
 test("readTree / windowBounds per platform via an injected run; unavailable when the tool fails", async () => {
   const calls = [];
   const run = async (file, args) => { calls.push([file, args[0]]); return file === "osascript" ? (args[3] === "7" && args[2].includes("uiElements") ? MAC_AX : JSON.stringify({ x: 1, y: 2, w: 3, h: 4 })) : null; };

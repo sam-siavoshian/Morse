@@ -333,7 +333,9 @@ export async function windowBounds(target, { platform = target?.platform || proc
   const pid = String(target.pid);
   if (platform === "darwin") {
     const out = helper ? await run(helper, ["bounds", pid]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_BOUNDS, pid]);
-    const b = out ? frameOf(json(out)) : null;
+    const r = json(out);
+    // The window on screen wins; a helper answers with one frame.
+    const b = r && ("ax" in r || "screen" in r) ? frameOf(r.screen) || frameOf(r.ax) : frameOf(r);
     return b ? { ok: true, bounds: b } : unavailable("couldn't read the window's position (Accessibility permission, or no window)");
   }
   if (platform === "win32") {
@@ -722,8 +724,26 @@ function single(el) {
 }
 function run(argv) { var w = win(Number(argv[0])); return w ? JSON.stringify(shape(w, 0, single(w))) : ""; }`;
 
+// Two answers, as windowBounds picks between them: the first window the app
+// shows accessibility (ax), and its front window on screen (screen: layer 0,
+// not see-through, from the window server's list, front to back). They are the
+// same for most apps, but an app can list a floating panel first, or leave its
+// main window out of accessibility entirely.
 export const JXA_BOUNDS = `${JXA_PRELUDE}
-function run(argv) { var w = win(Number(argv[0])); if (!w) return ""; var p = w.position(), s = w.size(); return JSON.stringify({ x: p[0], y: p[1], w: s[0], h: s[1] }); }`;
+ObjC.import("CoreGraphics");
+function onScreen(pid) {
+  var list = safe(function () { return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))); }) || [];
+  for (var i = 0; i < list.length; i++) {
+    var w = list[i], b = w.kCGWindowBounds;
+    if (w.kCGWindowOwnerPID === pid && w.kCGWindowLayer === 0 && !(w.kCGWindowAlpha <= 0) && b && b.Width >= 80 && b.Height >= 60) return { x: b.X, y: b.Y, w: b.Width, h: b.Height };
+  }
+  return null;
+}
+function run(argv) {
+  var pid = Number(argv[0]), w = win(pid), ax = null;
+  if (w) { var p = w.position(), s = w.size(); ax = { x: p[0], y: p[1], w: s[0], h: s[1] }; }
+  return JSON.stringify({ ax: ax, screen: onScreen(pid) });
+}`;
 
 const JXA_ACT = `${JXA_PRELUDE}
 // AXFrontmost is true for the process the keys go to, and so for Morse while its
