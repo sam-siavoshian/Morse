@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Updates no longer wait while you look at Settings.** Morse restarts into
+  a downloaded update by itself, but it waited while the Morse window was in
+  front, so opening Settings to watch the update kept it from ever happening.
+  Now only a request Morse is working on holds it back, and if you were
+  looking at Settings it comes back in front on the new version. The row says
+  "Waiting for Morse to finish…" while a request runs, and Restart now still
+  restarts at once.
 - **More on the website.** 96 more idea pages, one for each
   feature people search for in an app (Spotify stats, folder sizes in File
   Explorer, exporting Apple Notes and more), listed app by app on /ideas.
