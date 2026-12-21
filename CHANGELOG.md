@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.26 (2026-12-21)
+
 - **Old copies of an app don't pile up.** When Morse reopens an app as a copy
   it can get into, the copy stayed behind after you were done, and opening the
   app by name could start that old copy instead. Morse now clears an app's old
