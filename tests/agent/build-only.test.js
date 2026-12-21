@@ -112,6 +112,12 @@ test("an extension's manifest is never written, and nothing is written into a pr
   assert.equal(refuseFile("/Users/sam/Documents/export.csv", "a,b", { home, platform: "darwin" }), null);
   assert.equal(refuseFile("/home/sam/Music/list.m3u", "x", { home: "/home/sam", platform: "linux", env: {} }), null);
   assert.equal(refuseFile("/home/sam/.config/app/x.json", "{}", { home: "/home/sam", platform: "linux", env: {}, outside: false }), null, "only asked about files outside the workspace");
+  // Windows keeps the temp folder inside AppData\Local: a file there is not an app's settings.
+  const win = { home: "C:\\Users\\sam", platform: "win32" };
+  assert.equal(refuseFile("C:\\Users\\sam\\AppData\\Local\\Temp\\morse-x\\note.txt", "x", { ...win, env: {} }), null, "the default temp folder");
+  assert.equal(refuseFile("D:\\tmp\\note.txt", "x", { ...win, env: { TEMP: "D:\\tmp" } }), null, "a TEMP set elsewhere");
+  assert.ok(refuseFile("C:\\Users\\sam\\AppData\\Local\\Slack\\storage\\x.json", "{}", { ...win, env: {} }), "the rest of AppData\\Local still is");
+  assert.ok(refuseFile("C:\\Users\\sam\\AppData\\Local\\Temporary Apps\\x.json", "{}", { ...win, env: {} }), "a folder whose name only starts with Temp still is");
   assert.ok(appDataRoots({ home: "/home/sam", platform: "linux", env: { XDG_CONFIG_HOME: "/cfg" } }).includes("/cfg"));
 });
 

@@ -13,7 +13,10 @@ version number with the date when you cut a release.
   builds the page in the Morse window and the part that does the work, and
   it no longer offers to do a feature's job once by hand in the chat.
 
-## 2.1.12 (2026-12-20)
+## 2.1.13 (2026-12-20)
+
+2.1.12 was tagged but never published (its Windows build failed), so 2.1.13
+is the first release with these changes.
 
 - **Updates no longer wait while you look at Settings.** Morse restarts into
   a downloaded update by itself, but it waited while the Morse window was in
