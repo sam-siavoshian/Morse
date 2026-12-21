@@ -5,6 +5,8 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { EventEmitter } from "node:events";
 import { ELECTRON_FUSE_SENTINEL, patchElectronFuses, readElectronFuses, keepDebugSwitches, isShadowEligible, prepareShadowClone } from "../../src/targets/shadow.js";
+import { probe as nativeProbe, macRefusal } from "../../src/adapters/native/index.js";
+import { computeCapabilities } from "../../src/targets/capabilities.js";
 import { compileWebViewPayload, WEBVIEW_AGENT_SOURCE, WEBVIEW_BACKEND_SHIM } from "../../src/adapters/native/webview.js";
 import { METHOD_BRIDGES_SOURCE } from "../../src/adapters/native/bridges.js";
 import { parseNmOutput, detectSymbolLanguage, inspectBinaryLocally } from "../../src/rea/local-bin.js";
@@ -217,4 +219,57 @@ test("Firefox BiDi session, CDP worker/OOPIF classify, and web part.network vali
   assert.ok(sent.some((m) => m.method === "network.addIntercept"));
   assert.ok(sent.some((m) => m.method === "network.removeIntercept"));
   await session.detach();
+});
+
+// What macOS lets in, said before Frida tries (a refused attach only says it failed).
+test("native probe on a Mac: a hardened app is offered as a copy; a system app is refused with where to go; others pass", async () => {
+  const mac = (signing, over = {}) => ({ name: "Google Chrome", platform: "darwin", kind: "browser", pid: 999999, exe: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", signing, ...over });
+  const chrome = await nativeProbe(mac({ signed: true, hardened: true, getTaskAllow: false, sip: false }));
+  assert.equal(chrome.ok, false);
+  assert.equal(chrome.needsShadowRelaunch, true);
+  assert.match(chrome.reason, /^macOS doesn't let other programs into Google Chrome as it's installed\.$/);
+  assert.match(chrome.shadowWarning, /a copy it can get into/);
+  assert.match(chrome.shadowWarning, /your tabs/);
+  assert.deepEqual(chrome.relaunch, { args: ["--restore-last-session"] });
+  // Not a browser: no tabs to bring back.
+  const editor = macRefusal(mac({ hardened: true, getTaskAllow: false }, { name: "Notion", kind: "native", runtimes: [] }));
+  assert.deepEqual(editor.relaunch, { args: [] });
+  assert.doesNotMatch(editor.shadowWarning, /tabs/);
+
+  const messages = await nativeProbe(mac({ hardened: true, getTaskAllow: false, sip: true, sipEnabled: true }, { name: "Messages", kind: "native" }));
+  assert.equal(messages.ok, false);
+  assert.equal(messages.needsShadowRelaunch, undefined, "no copy of a system app");
+  assert.match(messages.reason, /macOS protects Messages as part of the system/);
+
+  // Let in: a copy Morse signed, an app without the hardened runtime, SIP turned off, another OS.
+  for (const t of [
+    mac({ hardened: false, getTaskAllow: true }),
+    mac({ hardened: false }),
+    mac({ hardened: true, getTaskAllow: false, sip: true, sipEnabled: false }),
+    { ...mac({ hardened: true, getTaskAllow: false }), platform: "linux" },
+  ]) assert.equal(macRefusal(t), null, JSON.stringify(t));
+
+  // What the app's capabilities say matches.
+  assert.match(computeCapabilities({ kind: "browser", format: "macho", platform: "darwin", signing: { hardened: true, getTaskAllow: false } }).native.reason, /reopens it as a copy/);
+  assert.match(computeCapabilities({ kind: "native", format: "macho", platform: "darwin", signing: { hardened: true, getTaskAllow: false, sip: true } }).native.reason, /no program gets in/);
+});
+
+test("prepareShadowClone on a Mac: the copy loses its download quarantine (Gatekeeper refuses a quarantined copy only Morse signed)", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "morse-shadow-q-"));
+  const app = path.join(tmp, "Demo.app"), exe = path.join(app, "Contents", "MacOS", "Demo");
+  await fs.mkdir(path.dirname(exe), { recursive: true });
+  await fs.writeFile(exe, "binary");
+  const cmds = [];
+  const res = await prepareShadowClone({ exe, bundle: app, platform: "darwin" }, { platform: "darwin", cacheDir: path.join(tmp, "cache"), run: async (file, args) => {
+    cmds.push([file, ...args]);
+    if (file === "cp") await fs.cp(args.at(-2), args.at(-1), { recursive: true });
+    if (file === "xattr") throw new Error("no such xattr");   // nothing to take off: the copy goes on
+    return { stdout: "", stderr: "" };
+  } });
+  assert.equal(res.ok, true);
+  const x = cmds.findIndex(([f]) => f === "xattr"), sign = cmds.findIndex(([f]) => f === "codesign");
+  assert.deepEqual(cmds[x], ["xattr", "-dr", "com.apple.quarantine", res.shadowPath], "on the copy, never the original");
+  assert.ok(x < sign, "before it is signed");
+  await res.cleanup();
+  await fs.rm(tmp, { recursive: true, force: true });
 });

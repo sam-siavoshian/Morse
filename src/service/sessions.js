@@ -453,12 +453,14 @@ class Session {
       const refused = new RpcError(`The person chose not to reopen ${this.target.name} as a writable shadow copy.`, RPC.permission);
       if (this._refused.has(`${name}:shadow`)) throw refused;
       const warn = probe.shadowWarning ? ` ${probe.shadowWarning}` : "";
-      if (!(await this.askPermission({ kind: "relaunch", app: this.target.name, message: `${probe.reason || "This app blocks live attach."}${warn} Reopen a temporary shadow copy (original untouched)?`, again: true }))) {
+      if (!(await this.askPermission({ kind: "relaunch", app: this.target.name, message: `${probe.reason || "This app blocks live attach."}${warn} Reopen it as a copy (the original isn't changed)?`, again: true }))) {
         this._refused.add(`${name}:shadow`);
         throw refused;
       }
       this.emit({ type: "progress", line: `Preparing writable shadow copy of ${oneLine(this.target.name, 50)}` });
-      const clone = await prepareShadowClone(this.target, { keepDebugPort: name === "web" && probe.needsShadowRelaunch === true });
+      // The copy is made by targets/shadow.js; a composition may stand in for it (tests).
+      const prepare = this.comp.prepareShadowClone || prepareShadowClone;
+      const clone = await prepare(this.target, { keepDebugPort: name === "web" && probe.needsShadowRelaunch === true });
       // Why the copy couldn't be made, said plainly (the app checks its own files...).
       if (!clone.ok) throw stuck(new RpcError(clone.reason || `Morse couldn't make a copy of ${this.target.name}.`, RPC.unsupported));
       if (clone.ok && clone.shadowExe) {

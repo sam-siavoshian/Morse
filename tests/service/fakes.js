@@ -14,6 +14,7 @@
 //
 // The real adapters against a real Chromium page are in tests/integration.
 
+import { macRefusal } from "../../src/adapters/native/index.js";
 import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -65,6 +66,8 @@ function makeTargets(opts) {
     async relaunch(target, spec, { ready }) {
       calls.relaunch.push({ target: target.id, spec });
       const next = { ...target, pid: target.pid + 100, pids: [target.pid + 100] };
+      // Reopened as a copy Morse signed (targets/shadow.js): that program, which lets Morse in.
+      if (spec?.exe && spec.exe !== target.exe) Object.assign(next, { exe: spec.exe, bundle: spec.bundle ?? null, signing: { ...target.signing, hardened: false, getTaskAllow: true } });
       const i = list.indexOf(target); if (i >= 0) list[i] = next;
       if (!(await ready(next))) throw new Error("not ready");
       return next;
@@ -109,6 +112,8 @@ function makeAdapters(opts, selfSurface) {
         return { ok: false, needsRelaunch: true, reason: "This app isn't exposing a local debugging endpoint.", relaunch: { exe: target.exe, args: ["--remote-debugging-port=0"] } };
       }
       if (name === "native" && opts.nativeUnavailable) return { ok: false, reason: "not a native target" };
+      // What macOS lets in, as the real native probe says it (adapters/native macRefusal).
+      if (name === "native" && opts.nativeMac) { const r = macRefusal(target); if (r) return r; }
       return { ok: true, reason: "" };
     },
     async attach(target) {
@@ -342,6 +347,7 @@ export function fakeComposition(opts = {}) {
   const selfSurface = createSelfSurface();
   return {
     targets: makeTargets(opts),
+    ...(opts.shadow && { prepareShadowClone: opts.shadow }),
     rea: makeRea(opts),
     adapters: makeAdapters(opts, selfSurface),
     selfSurface,
