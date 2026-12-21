@@ -1029,9 +1029,10 @@ async function startUpdater({ failedVersion = null } = {}) {
     ...(Number(process.env.MORSE_UPDATE_FIRST_CHECK_MS) > 0 && { firstCheckMs: Number(process.env.MORSE_UPDATE_FIRST_CHECK_MS) }),
     // Working: the overlay is open, or a session (shown or put away) is running, waiting on a
     // question or permission, or has a change to keep (the service's status.working). An idle
-    // put-away session has nothing to lose, so it doesn't hold an update back. The restart Morse
-    // does by itself also waits while the person uses the Morse window.
-    isBusy: async ({ auto = false } = {}) => !!current || (auto && morseWindowInFront()) || ((await quiet("status"))?.working || 0) > 0,
+    // put-away session has nothing to lose, so it doesn't hold an update back. The Morse window
+    // doesn't hold it back either: it comes back in front on the new version (inFront).
+    isBusy: async () => !!current || ((await quiet("status"))?.working || 0) > 0,
+    inFront: morseWindowInFront,
     prepareInstall,
     abortInstall: () => { quitting = false; quitStarted = false; quitDone = false; try { rmSync(restartNoteFile(), { force: true }); } catch {} reconnect(); },
     onChange: () => sendUpdate(),

@@ -7,6 +7,16 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.12 (2026-12-20)
+
+- **Updates no longer wait while you look at Settings.** Morse restarts into
+  a downloaded update by itself, but it waited while the Morse window was in
+  front, so opening Settings to watch the update kept it from ever happening.
+  Now only a request Morse is working on holds it back, and if you were
+  looking at Settings it comes back in front on the new version. The row says
+  "Waiting for Morse to finish…" while a request runs, and Restart now still
+  restarts at once.
+||||||| 43f6c43b
 - **Morse builds what you ask for. It no longer reaches for the app's own
   settings.** Asked for a glass look in a browser, Morse once went to the
   browser's settings and installed a theme. Now it treats every request the

@@ -858,8 +858,8 @@ function UpdateRow({ update: u }: { update: UpdateView }) {
       return u.restartPending ? (
         <ListRow
           {...row}
-          description={`Morse restarts into ${u.next} by itself once it’s free.`}
-          status={<StatusNote tone="working">Waiting to restart…</StatusNote>}
+          description={`Morse ${u.next} is downloaded. Morse restarts into it by itself as soon as it isn’t working on something.`}
+          status={<StatusNote tone="working">Waiting for Morse to finish…</StatusNote>}
           control={<Button variant="outline" size="sm" onClick={() => morse.send("update:restart")}><RotateCwIcon /> Restart now</Button>}
         />
       ) : (

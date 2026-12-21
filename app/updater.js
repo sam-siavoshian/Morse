@@ -16,7 +16,9 @@
 // - The person's own Restart to update (or a click on the notice) restarts at
 //   once: it doesn't wait for a running request, which Morse stops. The
 //   automatic restart never interrupts: it waits until no request is running
-//   and the person isn't using Morse (isBusy({ auto: true })). Either way
+//   and the overlay is put away (isBusy({ auto: true })). With the Morse
+//   window in front (inFront), the new Morse opens in front, window and all;
+//   otherwise behind the app in front. Either way
 //   prepareInstall (which stops the service, app/daemon.js) can still refuse
 //   at the last moment; then it tries again in a little while. Quitting with
 //   an update ready installs it only if the service could stop; otherwise it
@@ -43,6 +45,7 @@ export function createUpdater({
   autoRestart = false,
   autoSkip = () => false,         // (version) => true: its automatic restart already failed
   isBusy = async () => false,
+  inFront = () => false,          // the person is looking at Morse: the automatic restart opens it in front
   prepareInstall = async () => true,
   abortInstall = () => {},
   onChange = () => {},
@@ -141,10 +144,13 @@ export function createUpdater({
     if (!ok) { installing = false; waitThenRestart(auto); return false; }
     try {
       // Silent installer (Windows), then open Morse again: behind the app in
-      // front when Morse restarts by itself. The host answers once it has the
-      // install in hand, so a refusal lands in the catch.
-      if (auto) await autoUpdater.quitAndInstall(true, true, { background: true });
-      else await autoUpdater.quitAndInstall(true, true);
+      // front when Morse restarts by itself, unless the person was looking at
+      // Morse. The host answers once it has the install in hand, so a refusal
+      // lands in the catch.
+      let front = !auto;
+      if (auto) { try { front = !!inFront(); } catch {} }
+      if (front) await autoUpdater.quitAndInstall(true, true);
+      else await autoUpdater.quitAndInstall(true, true, { background: true });
       if (auto) log("update", `restarting into ${next}`);
       return true;
     } catch (e) {
