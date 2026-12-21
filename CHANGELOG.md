@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **One request has no spending limit of its own.** With a Morse account a
+  request stopped once it had spent 1,000 credits ($10). Now your balance is
+  the only limit: a request runs until it is done, you stop it, or the
+  credits run out.
+
 ## 2.1.15 (2026-12-20)
 
 - **Morse is open source.** The code is under the GNU Affero General Public
@@ -25,8 +30,8 @@ version number with the date when you cut a release.
   steps, 300 actions or 30 minutes, and a big feature could end there half
   built. Those limits are gone: Morse works until the feature is built, you
   stop it, or the credits run out. When few credits are left it shows what
-  works so far, to keep or undo, before they are gone. One request no longer
-  has a spending limit of its own either: your balance is the limit.
+  works so far, to keep or undo, before they are gone. With a Morse account
+  one request still stops at 1,000 credits ($10).
 - **A busy minute no longer ends a request.** When Morse takes steps faster
   than an account allows in one minute, it waits for the next minute and
   goes on.
