@@ -10,17 +10,16 @@
 // bar in the corner of the screen that says how the work is going.
 
 import {
-  AutocompleteEmpty, Command, CommandInput, CommandItem, CommandList,
   Alert, AlertAction, AlertDescription, AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
   Badge, Button, ComposerPrompt, ComposerSurface, Card, Chip, EmptyState, Field, FloatingBar, IconButton, Input,
-  ListGroup, ListRow, Menu, StatusNote, MenuItem, MenuPopup, MenuTrigger, NoticeBar, ProblemCard, Radar, SectionHeader,
+  ListGroup, ListRow, Menu, StatusNote, MenuItem, MenuItemLabel, MenuPopup, MenuSearchInput, MenuTrigger, NoticeBar, ProblemCard, Radar, SectionHeader,
   MenuGroup, MenuGroupLabel, MenuRadioGroup, MenuRadioItem, MenuRadioItemIndicator,
   Shimmer, Stagger, StatusLabel, StepTrail, Switch, type StepTrailStep,
 } from "@sam/design-system";
 import {
   ArrowLeftIcon, ArrowUpIcon, BlocksIcon, CheckIcon, CircleDashedIcon, DatabaseIcon, EllipsisIcon, GlobeIcon, KeyRoundIcon,
   CopyIcon, MessageCircleQuestionIcon, PencilIcon, PlusIcon, RotateCcwIcon, ServerIcon, SettingsIcon,
-  ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, ChevronUpIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
+  ShieldCheckIcon, SquareIcon, Volume2Icon, Trash2Icon, Undo2Icon, XIcon, BrainIcon, ChevronDownIcon, LogInIcon, SquareTerminalIcon, FileIcon, FolderIcon, PackageIcon,
   ClipboardIcon, AppWindowIcon, SparklesIcon, LocateFixedIcon, MinusIcon, Maximize2Icon,
 } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
@@ -153,7 +152,7 @@ const NO_COMMANDS: SelfCommand[] = [];
 
 function Body({ s, dispatch, commands, run }: { s: State; dispatch: Dispatch; commands: SelfCommand[]; run: (text: string) => void }) {
   switch (s.screen) {
-    case "pick": return <Pick s={s} dispatch={dispatch} />;
+    case "pick": return <Settle>{[<p key="hint" className="px-1 text-sm text-muted-foreground">Choose the app Morse should change.</p>]}</Settle>;
     case "signin": return <SignInHere s={s} dispatch={dispatch} />;
     case "bar": return <Bar s={s} dispatch={dispatch} commands={commands} run={run} />;
     case "working": return <Working s={s} dispatch={dispatch} />;
@@ -192,7 +191,7 @@ const Header = memo(function Header({ screen, target, hasMods, canMinimize, disp
   const drag = useDragWindow();
   return (
     <header data-morse="bar-header" className="flex h-12 cursor-grab touch-none items-center gap-2 pr-2 pl-4 select-none active:cursor-grabbing" {...drag}>
-      <AppName screen={screen} target={target} dispatch={dispatch} />
+      <AppName screen={screen} target={target} />
       {status[screen] ?? null}
       <div className="ml-auto flex items-center gap-1">
         {canShowMods && screen !== "mods" ? (
@@ -217,25 +216,20 @@ const Header = memo(function Header({ screen, target, hasMods, canMinimize, disp
 });
 
 /**
- * Which app Morse works on, at the head of the overlay. It is a button: press
- * it to pick another app or session (this one goes on meanwhile).
+ * Which app Morse works on, at the head of the overlay. Press it for the list
+ * of apps (AppSwitcher); this one goes on meanwhile.
  */
-function AppName({ screen, target, dispatch }: { screen: Screen; target: Target; dispatch: Dispatch }) {
+function AppName({ screen, target }: { screen: Screen; target: Target }) {
   const heading = "min-w-0 truncate text-body font-header tracking-header text-foreground";
-  if (screen === "pick" && !target.name) return <h1 className={heading}>Choose an app</h1>;
   if (screen === "signin") return <h1 className={heading}>Sign in to Morse</h1>;
-  const name = target.name || "This app";
   const icon = <span className="flex shrink-0 items-center text-muted-foreground"><AppIcon icon={target.icon} /></span>;
-  if (screen === "closed") return <>{icon}<h1 className={heading}>{name}</h1></>;
+  if (screen === "closed") return <>{icon}<h1 className={heading}>{target.name || "This app"}</h1></>;
+  // Opened with no app behind it: the list opens by itself.
+  if (screen === "pick" && !target.name) return <h1 className="-ml-2 min-w-0"><AppSwitcher label="Choose an app" opened><span className={heading}>Choose an app</span></AppSwitcher></h1>;
+  const name = target.name || "This app";
   return (
     <h1 className="-ml-2 min-w-0">
-      <Button variant="ghost" size="sm" className="max-w-full" aria-expanded={screen === "pick"}
-        aria-label={screen === "pick" ? `Back to ${name}` : `${name}. Choose another app`}
-        onClick={() => dispatch({ type: screen === "pick" ? "back" : "pick" })}>
-        {icon}
-        <span className={heading}>{name}</span>
-        {screen === "pick" ? <ChevronUpIcon className="size-3.5 opacity-70" /> : <ChevronDownIcon className="size-3.5 opacity-70" />}
-      </Button>
+      <AppSwitcher label={`${name}. Choose another app`}>{icon}<span className={heading}>{name}</span></AppSwitcher>
     </h1>
   );
 }
@@ -246,39 +240,54 @@ interface AppChoice { pid: number; name: string; icon?: string; self?: boolean }
 interface Choice { key: string; name: string; icon?: string; pid?: number; self?: boolean; session?: SessionInfo }
 
 /**
- * The app list: one short list to type in, arrows and Enter, or a press.
- * Opened when Morse itself is opened with no app in front, and from the app's
- * name in the header (pressed again, back to that app). Morse itself is first,
- * then the apps Morse has a session in (how each is going, a check on the one
- * on screen, and an X to end it), then the other open apps.
+ * The app list: a small dropdown from the app's name in the header, over the
+ * overlay. Type to narrow it, arrows and Enter, or a press. Morse itself is
+ * first, then the apps Morse has a session in (how each is going, a check on
+ * the one on screen, and an X to end it), then the other open apps. It asks the
+ * shell for the apps each time it opens, so the list is never stale.
  */
-function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
+function AppSwitcher({ label, opened = false, children }: { label: string; opened?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(opened);
   const [choices, setChoices] = useState<Choice[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [query, setQuery] = useState("");
   const [listed, setListed] = useState(0);
   const [ending, setEnding] = useState<SessionInfo | null>(null);
+  const find = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
+    // Closed, the list is dropped: opened again, it never shows an app or session that's gone.
+    if (!open) { setChoices(null); setFailed(false); return; }
     let live = true;
     morse.invoke("morse:apps").then(
       (r) => {
         if (!live) return;
-        const open: SessionInfo[] = Array.isArray(r?.sessions) ? r.sessions : [];
-        const busy = new Set(open.map((x) => x.pid));
+        const sessions: SessionInfo[] = Array.isArray(r?.sessions) ? r.sessions : [];
+        const busy = new Set(sessions.map((x) => x.pid));
         // An app with a session is listed once, as its session.
         const apps: AppChoice[] = Array.isArray(r?.apps) ? r.apps.filter((a: AppChoice) => !busy.has(a.pid)) : [];
         const app = (a: AppChoice): Choice => ({ key: a.self ? "morse" : `app:${a.pid}`, name: a.name, icon: a.icon, pid: a.pid, ...(a.self && { self: true }) });
+        setFailed(false);
         setChoices([
           ...apps.filter((a) => a.self).map(app),
-          ...open.map((x): Choice => ({ key: `session:${x.id}`, name: x.name || "An app", icon: x.icon, session: x })),
+          ...sessions.map((x): Choice => ({ key: `session:${x.id}`, name: x.name || "An app", icon: x.icon, session: x })),
           ...apps.filter((a) => !a.self).map(app),
         ]);
       },
       () => { if (live) { setFailed(true); setChoices([]); } },
     );
     return () => { live = false; };
-  }, [listed]);
+  }, [open, listed]);
+  // The search has the keyboard as the list opens.
+  useEffect(() => {
+    if (!open) { setQuery(""); return; }
+    const t = requestAnimationFrame(() => find.current?.focus());
+    return () => cancelAnimationFrame(t);
+  }, [open]);
+  const q = query.trim().toLowerCase();
+  const shown = (choices ?? []).filter((c) => !q || c.name.toLowerCase().includes(q));
   const choose = (c: Choice) => {
-    if (c.session) return c.session.current ? dispatch({ type: "back" }) : morse.send("morse:switch", { sessionId: c.session.id });
+    setOpen(false);
+    if (c.session) { if (!c.session.current) morse.send("morse:switch", { sessionId: c.session.id }); return; }
     morse.send("morse:switch", { pid: c.pid });
   };
   const end = async (x: SessionInfo) => {
@@ -286,23 +295,33 @@ function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
     try { await morse.invoke("morse:end", { sessionId: x.id }); } catch { /* the list says what is still open */ }
     setListed((n) => n + 1);
   };
-  return <Settle>{[
-    choices === null
-      ? <StatusNote key="wait" tone="working" className="px-1">Finding your open apps…</StatusNote>
-      : failed
-        ? <StatusNote key="failed" className="px-1">Morse couldn't list your open apps. Open the app you want, then press the shortcut in it.</StatusNote>
-        : (
-          <div key="list" data-morse="apps">
-          <Command items={choices} itemToStringValue={(c: unknown) => (c as Choice).name}>
-            <CommandInput placeholder="Find an app" aria-label="Find an app" />
-            <CommandList className="max-h-56 overflow-y-auto overscroll-contain">
-              {(item: unknown) => {
-                const c = item as Choice;
+  return (
+    <>
+      <Menu open={open} onOpenChange={setOpen}>
+        <MenuTrigger render={<Button variant="ghost" size="sm" className="max-w-full" aria-label={label} />}>
+          {children}
+          <ChevronDownIcon className="size-3.5 opacity-70" />
+        </MenuTrigger>
+        <MenuPopup side="bottom" align="start" className="w-72" data-morse="apps">
+          <MenuSearchInput
+            ref={find}
+            placeholder="Find an app"
+            aria-label="Find an app"
+            value={query}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
+            onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter" && shown[0]) { e.preventDefault(); choose(shown[0]); } }}
+          />
+          <div className="max-h-64 overflow-y-auto overscroll-contain">
+            {choices === null ? <StatusNote tone="working" className="px-2 py-1.5">Finding your open apps…</StatusNote>
+              : failed ? <p className="px-2 py-1.5 text-sm text-muted-foreground">Morse couldn't list your open apps. Open the app you want, then press the shortcut in it.</p>
+              : shown.length === 0 ? <p className="px-2 py-1.5 text-sm text-muted-foreground">No open app by that name.</p>
+              : shown.map((c) => {
                 const status = c.session ? sessionStatus(c.session.state) : null;
                 return (
-                  <CommandItem key={c.key} value={c} onClick={() => choose(c)}>
-                    <span className="flex min-w-0 items-center gap-2"><AppIcon icon={c.icon} /><span className="truncate">{c.name}</span></span>
-                    <span className="ml-auto flex shrink-0 items-center gap-2">
+                  <MenuItem key={c.key} onClick={() => choose(c)} closeOnClick={false}>
+                    <AppIcon icon={c.icon} />
+                    <MenuItemLabel>{c.name}</MenuItemLabel>
+                    <span className="ml-auto flex shrink-0 items-center gap-2 ps-2">
                       {c.self ? <span className="text-caption text-muted-foreground">Change Morse itself</span> : null}
                       {status ? <StatusLabel tone={status.tone} variant="caption">{status.word}</StatusLabel> : null}
                       {c.session?.current ? <CheckIcon className="size-3.5 text-muted-foreground" aria-label="On screen now" /> : null}
@@ -311,35 +330,40 @@ function Pick({ s, dispatch }: { s: State; dispatch: Dispatch }) {
                           size="xs"
                           label={`End the session in ${c.name}`}
                           onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => { e.stopPropagation(); const x = c.session!; if (ENDS_WORK.has(x.state)) setEnding(x); else end(x); }}
+                          onPointerUp={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const x = c.session!;
+                            // Losing work asks first, out of the list; an idle one ends at once, in it.
+                            if (ENDS_WORK.has(x.state)) { setOpen(false); setEnding(x); } else end(x);
+                          }}
                         >
                           <XIcon />
                         </IconButton>
                       ) : null}
                     </span>
-                  </CommandItem>
+                  </MenuItem>
                 );
-              }}
-            </CommandList>
-            <AutocompleteEmpty>No open app by that name.</AutocompleteEmpty>
-          </Command>
+              })}
           </div>
-        ),
-    <AlertDialog key="end" open={!!ending} onOpenChange={(open) => { if (!open) setEnding(null); }}>
-      <AlertDialogPopup>
-        <AlertDialogHeader>
-          <AlertDialogTitle>End the session in {ending?.name || "this app"}?</AlertDialogTitle>
-          <AlertDialogDescription>Morse stops, and takes back a change you didn’t keep.</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
-          <AlertDialogClose render={<Button variant="destructive" />} onClick={() => ending && end(ending)}>
-            <XIcon /> End session
-          </AlertDialogClose>
-        </AlertDialogFooter>
-      </AlertDialogPopup>
-    </AlertDialog>,
-  ]}</Settle>;
+        </MenuPopup>
+      </Menu>
+      <AlertDialog open={!!ending} onOpenChange={(o) => { if (!o) setEnding(null); }}>
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>End the session in {ending?.name || "this app"}?</AlertDialogTitle>
+            <AlertDialogDescription>Morse stops, and takes back a change you didn’t keep.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+            <AlertDialogClose render={<Button variant="destructive" />} onClick={() => ending && end(ending)}>
+              <XIcon /> End session
+            </AlertDialogClose>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
+    </>
+  );
 }
 
 /** States where ending a session loses something: it asks first. */

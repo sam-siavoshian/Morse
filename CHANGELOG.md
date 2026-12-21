@@ -17,6 +17,12 @@ version number with the date when you cut a release.
   than an account allows in one minute, it waits for the next minute and
   goes on.
 
+## 2.1.14 (2026-12-20)
+
+- **Choosing an app is a small dropdown.** The app's name at the top of the
+  bar opens a short list over the bar, with a search field: Morse, your
+  sessions and your open apps. Before, the list took over the whole bar.
+  Opened with no app behind it, Morse shows the same dropdown, open.
 - **A feature you ask for in Morse itself gets built too.** Asked for a
   feature that watches how you use your apps and suggests what to add to
   them, Morse once offered to watch one task if you showed it one. Now it
