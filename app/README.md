@@ -154,15 +154,15 @@ shell its height with `morse:size`):
 | Choose an app | The sessions Morse has open (app, last request, Building / Needs you / Try it / Didn't work), each with Open and End (asks first while it is working or has a change to keep), then the open apps to search. From the app's name in the header, any time: the session shown goes on underneath. |
 | Minimized | `morse:minimize` → the shell answers `morse:mini`: a small bar (the kit's FloatingBar) in the bottom right-hand corner of the screen: the app's icon, what Morse is doing and for how long, or Needs you / Ready to try / Didn't work; Open, Close. Dragged by its words. |
 
-**Morse window** (720 by 600, so each row's control sits beside its words):
+**Morse window** (a real window, 960 by 700 to start; it can be resized and moved, and opens where it was left):
 the first-run welcome (4 steps, start at sign in, Done); **Features** (the
 server, running or off, Start or Stop; every feature it runs with its state,
 app, saved data size, sites and keys, and Remove, which asks first; loading,
 empty and couldn't-load states); **Settings** (Open Morse shortcut, Voice to text,
-Run the server with, Start Morse when you sign in, Reduce motion, Share usage
-and crash reports; each change says "Saved"; and Morse's version with its update:
-Checking…, Downloading…, Up to date with Check now, Update ready with Restart
-to update, Waiting to restart…).
+Start Morse when you sign in, Share usage and crash reports; each change says
+"Saved"; and Morse's version with its update: Checking…, Downloading…, Up to
+date with Check now, Update ready with Restart to update, Waiting for Morse to
+finish… with Restart now).
 
 ## Packages and updates
 

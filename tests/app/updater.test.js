@@ -264,7 +264,18 @@ test("autoRestart: once downloaded, Morse restarts into the update by itself, op
   assert.equal(t.au.installs.length, 1);
 });
 
-test("autoRestart waits while the person uses Morse, then restarts when it's free; it stays the background restart", async () => {
+test("autoRestart with the Morse window in front: no waiting, and Morse opens again in front", async () => {
+  const t = autoSetup({ inFront: () => true });
+  await downloaded(t);
+  assert.deepEqual(t.prepared, [{ restart: true, auto: true }], "the Morse window in front doesn't hold the update back");
+  assert.deepEqual(t.au.installs, [[true, true]], "the person was looking at Morse: it comes back in front");
+  // inFront failing is the background restart, never a stuck one.
+  const b = autoSetup({ inFront: () => { throw new Error("window gone"); } });
+  await downloaded(b);
+  assert.deepEqual(b.au.installs, [[true, true, { background: true }]]);
+});
+
+test("autoRestart waits while Morse is working, then restarts when it's free; it stays the background restart", async () => {
   const t = autoSetup();
   t.setBusy(true);
   await downloaded(t);
