@@ -743,13 +743,13 @@ test("overlay: opened again over an app Morse is working in, it is where it was"
   });
 });
 
-test("overlay: the sessions Morse has open, at the top of Choose an app: open one, or end it (asking first when that loses work)", async (t) => {
+test("overlay: the app list is one short list: sessions in it with how each is going, a check on the one on screen, open or end one", async (t) => {
   await withPage(t, "overlay", async (o) => {
     await o.p.evaluate(() => {
       window.__ended = [];
       window.__answers = {
         "morse:apps": () => ({
-          apps: [{ pid: 7, name: "Figma" }, { pid: 9, name: "Slack" }, { pid: 11, name: "Notes" }],
+          apps: [{ pid: 3, name: "Morse", self: true }, { pid: 7, name: "Figma" }, { pid: 9, name: "Slack" }, { pid: 11, name: "Notes" }],
           sessions: [{ id: "a", pid: 7, name: "Figma", state: "working", request: "Add a grid", current: true }, { id: "b", pid: 9, name: "Slack", state: "question", request: "Schedule messages" }, { id: "c", pid: 12, name: "Mail", state: "idle", request: "" }]
             .filter((x) => !window.__ended.includes(x.id)),
         }),
@@ -760,23 +760,29 @@ test("overlay: the sessions Morse has open, at the top of Choose an app: open on
     await o.p.keyboard.type("Add a grid");
     await o.p.keyboard.press("Enter");
     await o.p.getByRole("button", { name: "Figma. Choose another app" }).click();
-    const list = o.p.locator("[data-slot=settings-section]");
-    await list.getByText("Sessions").waitFor();
-    const text = await list.innerText();
-    assert.match(text, /Figma[\s\S]*Add a grid[\s\S]*Building/);
-    assert.match(text, /Slack[\s\S]*Schedule messages[\s\S]*Needs you/);
-    assert.match(text, /Mail/);
-    assert.equal(await o.p.getByRole("option", { name: "Slack" }).count(), 0, "an app with a session is listed once, as its session");
-    assert.equal(await o.p.getByRole("option", { name: "Notes" }).count(), 1);
-    assert.doesNotMatch(text, JARGON);
+    await o.p.getByRole("option", { name: /Notes/ }).waitFor();
+    // One list, in order: Morse, the sessions, the other apps. No section, no hint, no Back button.
+    const names = await o.p.getByRole("option").evaluateAll((els) => els.map((el) => el.textContent.trim()));
+    assert.deepEqual(names.map((n) => n.split(/Change|Building|Needs/)[0].trim()), ["Morse", "Figma", "Slack", "Mail", "Notes"]);
+    assert.match(names[1], /Building/);
+    assert.match(names[2], /Needs you/);
+    assert.equal(await o.p.locator("[data-slot=settings-section]").count(), 0, "no Sessions section");
+    assert.doesNotMatch(await o.text(), /Or press|Sessions/);
+    assert.equal(await o.p.getByRole("option", { name: /Slack/ }).count(), 1, "an app with a session is listed once, as its session");
+    assert.equal(await o.p.getByRole("option", { name: /Figma/ }).getByLabel("On screen now").count(), 1, "the one on screen has a check");
+    assert.doesNotMatch(await o.text(), JARGON);
+    const box = await o.p.locator("[data-morse=bar]").boundingBox();
+    assert.ok(box.height < 420, `a small card (${Math.round(box.height)} px)`);
 
-    await o.p.getByRole("button", { name: "Open the session in Slack" }).click();
+    await o.p.getByRole("option", { name: /Slack/ }).click();
     assert.deepEqual(await o.last("morse:switch"), { sessionId: "b" });
 
-    // Ending one that's waiting on the person asks first; Cancel keeps it.
+    // Ending one that's waiting on the person asks first; Cancel keeps it. Its X doesn't open it.
+    const switches = (await o.sent()).filter(([c]) => c === "morse:switch").length;
     await o.p.getByRole("button", { name: "End the session in Slack" }).click();
     const ask = o.p.getByRole("alertdialog");
     await ask.waitFor();
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:switch").length, switches, "the X ends, it doesn't open");
     assert.match(await ask.innerText(), /End the session in Slack\?[\s\S]*takes back a change you didn’t keep/);
     await ask.getByRole("button", { name: "Cancel" }).click();
     assert.deepEqual(await o.p.evaluate(() => window.__ended), []);
@@ -791,10 +797,18 @@ test("overlay: the sessions Morse has open, at the top of Choose an app: open on
     assert.equal(await o.p.getByRole("alertdialog").count(), 0);
     assert.deepEqual(await o.p.evaluate(() => window.__ended), ["b", "c"]);
 
-    // The one on screen: Open is Back, to it as it is now.
+    // The one on screen: back to it as it is now. Typing finds it too.
     await o.event({ type: "progress", line: "Drawing the grid" });
-    await o.p.getByRole("button", { name: "Open the session in Figma" }).click();
+    await o.p.getByRole("combobox", { name: "Find an app" }).fill("fig");
+    await o.p.keyboard.press("Enter");
     await o.p.getByText("Drawing the grid").first().waitFor();
+    // The app's name in the header opens the list, and closes it again.
+    await o.p.getByRole("button", { name: "Figma. Choose another app" }).click();
+    await o.p.getByRole("combobox", { name: "Find an app" }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: "Back to Figma" }).getAttribute("aria-expanded"), "true");
+    await o.p.getByRole("button", { name: "Back to Figma" }).click();
+    await o.p.getByText("Drawing the grid").first().waitFor();
+    assert.equal(await o.p.getByRole("combobox", { name: "Find an app" }).count(), 0);
   });
 });
 
@@ -840,7 +854,8 @@ test("overlay: opened by itself, it lists the open apps; type, then Enter, works
     await o.p.getByRole("option", { name: "Notes" }).waitFor();
     const find = o.p.getByRole("combobox", { name: "Find an app" });
     assert.ok(await find.evaluate((el) => el === document.activeElement), "the search has the focus");
-    assert.match(await o.text(), /Or press/, "the shortcut is shown for next time");
+    assert.doesNotMatch(await o.text(), /Or press/, "just the list");
+    assert.equal(await o.p.getByRole("heading", { name: "Choose an app" }).count(), 1, "no app behind it: the header says what to do");
     assert.doesNotMatch(await o.text(), JARGON);
     await o.p.keyboard.type("sl");
     await o.p.getByRole("option", { name: "Spotify" }).waitFor({ state: "detached" });

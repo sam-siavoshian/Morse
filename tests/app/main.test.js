@@ -568,6 +568,33 @@ test("a click on the menu bar icon: the Morse window until the welcome is done, 
   assert.equal((await host.invoke(win, "settings:set", { loginSet: false })).ok, true);
 });
 
+test("the bar's Settings button: the Morse window opens above the bar, not behind it, and stays where the person put it once clear", async () => {
+  const { overlaps } = await import("../../app/shell.js");
+  host.emit("shortcut", { accelerator });
+  await until(() => host.windows.get(overlay).visible, "the bar up");
+  // The bar's card reports its height, as the page does: the window follows it.
+  host.ipc(overlay, "morse:size", { height: 220 });
+  await until(() => host.windows.get(overlay).bounds.height === 220, "the bar its real size");
+  const win = host.callsOf("win.create").filter((p) => p.page === "settings").at(-1).id;
+  // The person left the Morse window right where the bar is (the host knows; the shell asks it).
+  host.windows.get(win).bounds = { ...host.windows.get(overlay).bounds };
+  const from = host.callsOf("win.setBounds").length;
+  host.ipc(overlay, "morse:settings", {});
+  const moved = await until(() => host.callsOf("win.setBounds").slice(from).find((p) => p.id === win), "the Morse window moved");
+  const bar = host.windows.get(overlay).bounds;
+  assert.equal(overlaps(moved, bar), false, "clear of the bar");
+  assert.ok(moved.y + moved.height <= bar.y, "above it");
+  assert.equal(sentTo(win, "settings:page").at(-1).page, "settings");
+  // Already clear: the gear again leaves it where it is.
+  const n = host.callsOf("win.setBounds").filter((p) => p.id === win).length;
+  host.ipc(overlay, "morse:settings", {});
+  await until(() => host.callsOf("win.focus").filter((p) => p.id === win).length, "focused");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(host.callsOf("win.setBounds").filter((p) => p.id === win).length, n);
+  host.ipc(overlay, "morse:close");
+  await until(() => host.windows.get(overlay).visible === false, "the bar put away");
+});
+
 test("the host knows the app in front: the bar is drawn at the shortcut, focused, and the session fills it in", async () => {
   host.ipc(overlay, "morse:close");
   await until(() => host.windows.get(overlay).visible === false, "the overlay put away");

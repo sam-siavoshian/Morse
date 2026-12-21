@@ -30,7 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { createOverlayWindow, overlayBoundsFor, draggedBounds, miniBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, quietLaunch, restartNote, readRestartNote } from "./shell.js";
+import { createOverlayWindow, overlayBoundsFor, draggedBounds, miniBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, boundsAboveBar, overlaps, quietLaunch, restartNote, readRestartNote } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createAppIcon } from "./app-icon.js";
 import { createAccessibility } from "./accessibility.js";
@@ -901,14 +901,35 @@ async function openFromMenuBar() {
 // ---- the Morse window --------------------------------------------------------
 // page: "settings", "account", or "panel" with { id } (a page a change to Morse added).
 // focus false: shown behind the app in front (put back after an update).
+const SETTINGS_SIZE = { width: 720, height: 600 };
+// While the bar is on screen, where the Morse window goes so the bar doesn't
+// cover it (shell.js boundsAboveBar); null when the bar is away.
+const barUp = () => !!(overlay && !overlay.isDestroyed() && overlay.isVisible());
+function settingsBoundsBesideBar(current) {
+  if (!barUp()) return null;
+  const bar = overlay.getBounds();
+  if (current && !overlaps(current, bar)) return null; // already clear of it: leave it where the person put it
+  return boundsAboveBar(SETTINGS_SIZE, bar, screen.getDisplayNearestPoint({ x: bar.x + bar.width / 2, y: bar.y })?.workArea);
+}
 function openSettings(page, extra = {}, { focus = true } = {}) {
   if (settingsWin && !settingsWin.isDestroyed()) {
     if (page) settingsWin.webContents.send("settings:page", { page, ...extra });
-    if (!focus) { if (!settingsWin.isVisible()) settingsWin.showInactive(); return; }
-    settingsWin.show(); settingsWin.focus(); return;
+    const win = settingsWin;
+    const show = () => {
+      if (win.isDestroyed()) return;
+      if (!focus) { if (!win.isVisible()) win.showInactive(); return; }
+      win.show(); win.focus();
+    };
+    if (!barUp()) return show();
+    // Where it is now (the person may have moved it), from the host; then out from behind the bar.
+    return win.getBoundsFresh().catch(() => win.getBounds()).then((now) => {
+      const place = settingsBoundsBesideBar(now);
+      if (place && !win.isDestroyed()) win.setBounds(place);
+      show();
+    });
   }
   settingsPending = page === "panel" ? { page, ...extra } : null;
-  settingsWin = new BrowserWindow({ width: 720, height: 600, resizable: false, title: "Morse", show: false, backgroundColor: "#0b0b0c" });
+  settingsWin = new BrowserWindow({ ...SETTINGS_SIZE, ...settingsBoundsBesideBar(null), resizable: false, title: "Morse", show: false, backgroundColor: "#0b0b0c" });
   settingsWin.loadURL(page === "settings" || page === "account" ? `${SETTINGS_URL}?page=${page}` : SETTINGS_URL);
   settingsWin.once("ready-to-show", () => { if (focus) settingsWin.show(); else settingsWin.showInactive(); });
   settingsWin.on("focus", () => { sendAccount(); accessibility.refresh().then(sendAccessibility); }); // back from paying in the browser, or from System Settings

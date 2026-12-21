@@ -39,6 +39,15 @@ version number with the date when you cut a release.
   money owed even when no note says "invoice". It runs on your computer,
   inside the feature's own storage.
 
+## 2.1.9 (2026-12-20)
+
+- **A smaller app list.** Choosing an app is now one short list you can type
+  in. Apps where Morse is working show how it's going, with a check on the one
+  on screen and an X to end it. Press the app's name at the top to open the
+  list, and again to go back.
+- **The Morse window opens above the bar.** Pressing Settings in the bar used
+  to open the Morse window behind it, with its bottom hidden. Now it opens
+  just above the bar, and gets shorter when there isn't room.
 - **The first idea shows the moment the bar opens.** The empty box used to
   show "Add a feature to …" for a second and a half, and the first time you
   opened an app it waited on Morse's server for 2 to 4 seconds more. Now an
@@ -53,8 +62,6 @@ version number with the date when you cut a release.
   and Discord, a Spotify sleep timer, and cheat menus for games. A page of
   ideas for every kind of app is linked from the foot of every page. The
   site's old addresses now lead to trymorse.xyz.
-
-## 2.1.8 (2026-12-20)
 
 - **The menu bar icon opens Morse.** Clicking Morse in the menu bar now opens
   the bar over the app you're in, like the shortcut. Click it again to put the

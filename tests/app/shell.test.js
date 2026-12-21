@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { overlayBoundsFor, acceleratorFor, draggedBounds, miniBounds, MINI_SIZE, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S, restartNote, readRestartNote, RESTART_NOTE_MS } from "../../app/shell.js";
+import { overlayBoundsFor, acceleratorFor, draggedBounds, miniBounds, MINI_SIZE, shortcutAction, openSession, coalesce, quietLaunch, RESTART_MARK_MS, JUST_BOOTED_S, restartNote, readRestartNote, RESTART_NOTE_MS, boundsAboveBar, overlaps, MIN_WINDOW_HEIGHT } from "../../app/shell.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 
@@ -101,6 +101,35 @@ test("every IPC listener in main.js checks which of Morse's windows sent it", as
   for (const c of ["settings:set", "settings:ready", "features:action"]) assert.match(main, new RegExp(`onSettings(Handle)?\\("${c}"`), c);
   assert.match(main, /onUi\("settings:set"/, "the overlay's model menu may set settings; the parts windows may not");
   assert.match(main, /const onUi = \(channel, fn\) => ipcMain\.on\(channel, \(e, p\) => \{ if \(fromSettings\(e\) \|\| fromOverlay\(e\)\)/);
+});
+
+test("the Morse window beside the bar: above it, centred on it, on the work area; shorter when there isn't room, never behind it", () => {
+  const work = { x: 0, y: 25, width: 1512, height: 957 };
+  const size = { width: 720, height: 600 };
+  // The bar at the bottom of the screen: the window just above it, 12 points clear.
+  const bar = { x: 376, y: 700, width: 760, height: 260 };
+  const w = boundsAboveBar(size, bar, work);
+  assert.deepEqual(w, { x: 396, y: 88, width: 720, height: 600 });
+  assert.equal(overlaps(w, bar), false);
+  assert.equal(w.y + w.height, bar.y - 12);
+  // A taller bar: the window gets shorter to stay clear of it.
+  const tall = { ...bar, y: 500, height: 460 };
+  const short = boundsAboveBar(size, tall, work);
+  assert.equal(short.y, 25);
+  assert.equal(short.height, 500 - 12 - 25);
+  assert.equal(overlaps(short, tall), false);
+  // No room even for MIN_WINDOW_HEIGHT: at the top, at that height (the bar wins; nothing better).
+  const high = boundsAboveBar(size, { ...bar, y: 200, height: 760 }, work);
+  assert.deepEqual([high.y, high.height], [25, MIN_WINDOW_HEIGHT]);
+  // The bar near an edge: the window stays on the work area.
+  assert.equal(boundsAboveBar(size, { ...bar, x: 0, width: 300 }, work).x, 0);
+  assert.equal(boundsAboveBar(size, { ...bar, x: 1400, width: 112 }, work).x, 1512 - 720);
+  // A second display to the left (negative x) works the same.
+  assert.equal(boundsAboveBar(size, { x: -1200, y: 700, width: 760, height: 200 }, { x: -1440, y: 0, width: 1440, height: 900 }).x, -1180);
+  // Bad input: nothing to place.
+  for (const bad of [[null, bar, work], [size, null, work], [size, bar, null], [{ width: NaN, height: 1 }, bar, work], [size, { ...bar, y: "9" }, work]]) assert.equal(boundsAboveBar(...bad), null);
+  assert.equal(overlaps({ x: 0, y: 0, width: 10, height: 10 }, { x: 10, y: 0, width: 5, height: 5 }), false, "touching edges don't overlap");
+  assert.equal(overlaps(null, bar), false);
 });
 
 test("dragging the overlay by its header: it follows the pointer and stays on the screen", () => {
