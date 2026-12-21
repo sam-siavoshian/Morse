@@ -1039,6 +1039,8 @@ test("overlay: offline, and this app's mods", async (t) => {
   });
 });
 
+// A 1x1 PNG, as the shell sends an app's icon.
+const PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 const SETTINGS = { effectiveHotkey: "Ctrl+Shift+Space", model: "auto", backendMode: "auto", transcription: "auto", startAtLogin: false, loginSet: true };
 
 test("the Morse window: first run, your features by app and the server, settings", async (t) => {
@@ -1072,10 +1074,14 @@ test("the Morse window: first run, your features by app and the server, settings
       { id: "m-dark", title: "Darker sidebar", active: false, match: { name: "Slack" }, parts: [{ kind: "web" }] },
       { id: "m-self", title: "Notes button", match: { id: "morse", name: "Morse" }, parts: [] },
       { id: "", title: "no id" }, null,
-    ] });
+    ], icons: { spotify: PIXEL, slack: "javascript:alert(1)", morse: "data:text/html;base64,PHNjcmlwdD4=" } });
     await o.p.getByRole("heading", { name: "Spotify" }).waitFor();
     await o.p.getByRole("heading", { name: "Slack" }).waitFor();
     await o.p.getByRole("region", { name: "Features in Morse" }).waitFor();
+    // The app's own icon on its group and its features; only an image the shell sent as a data: image.
+    assert.ok(await o.p.getByRole("region", { name: "Features in Spotify" }).locator(`img[src="${PIXEL}"]`).count() >= 2, "Spotify's icon on its heading and its feature");
+    assert.equal(await o.p.getByRole("region", { name: "Features in Slack" }).locator("img").count(), 0, "not a javascript: URL");
+    assert.equal(await o.p.getByRole("region", { name: "Features in Morse" }).locator("img").count(), 0, "not an HTML data: URL");
     assert.match(await o.text(), /Under the album art\./);
     assert.match(await o.text(), /lrclib\.net/, "what its server part reaches, on the feature's row");
     assert.match(await o.text(), /2 MB/);

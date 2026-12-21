@@ -11,12 +11,14 @@
 //   background: the app they are in keeps the keyboard). Without autoRestart,
 //   or when that restart failed for this version (autoSkip, or a failed
 //   install in this run), it says so once (onReady: main.js shows one
-//   notification) and installs when Morse quits, or when the person chooses
-//   "Restart to update" in Settings or the tray.
-// - Never while Morse is working: a restart waits until no request is running
-//   (isBusy; for the automatic one, isBusy({ auto: true }) also counts the
-//   person using the Morse window), and prepareInstall (which stops the
-//   service, app/daemon.js) can still refuse at the last moment. Quitting with
+//   notification; clicking it restarts) and installs when Morse quits, or
+//   when the person chooses "Restart to update" in Settings.
+// - The person's own Restart to update (or a click on the notice) restarts at
+//   once: it doesn't wait for a running request, which Morse stops. The
+//   automatic restart never interrupts: it waits until no request is running
+//   and the person isn't using Morse (isBusy({ auto: true })). Either way
+//   prepareInstall (which stops the service, app/daemon.js) can still refuse
+//   at the last moment; then it tries again in a little while. Quitting with
 //   an update ready installs it only if the service could stop; otherwise it
 //   waits for the next quit.
 // - Offline and other errors are logged, never shown: the row goes back to
@@ -125,13 +127,14 @@ export function createUpdater({
     retry?.unref?.();
   }
 
-  // The person chose "Restart to update" (auto: Morse restarts by itself once
-  // the update is ready). Returns true when the install began.
+  // The person chose "Restart to update": now, whatever Morse is doing (auto:
+  // Morse restarts by itself once the update is ready, only when it's free).
+  // Returns true when the install began.
   async function restart({ auto = false } = {}) {
     if (state !== "ready" || installing) return false;
-    if (!auto) waitingAuto = false; // the person asked: their wait, not the automatic one
-    else if (!waitingAuto && restartPending) auto = false; // a wait the person started stays theirs
-    if (await busy(auto)) { waitThenRestart(auto); return false; }
+    if (!auto) waitingAuto = false; // the person asked: their retry, not the automatic one
+    else if (!waitingAuto && restartPending) auto = false; // a retry the person started stays theirs
+    if (auto && await busy(true)) { waitThenRestart(true); return false; }
     installing = true;
     let ok = false;
     try { ok = await prepareInstall({ restart: true, ...(auto && { auto: true }) }); } catch (e) { log("update", message(e)); }

@@ -33,6 +33,27 @@ version number with the date when you cut a release.
   app stopped with nothing to show. And a request that stops at its step
   limit after it has shown a change now ends with that change to keep or
   undo, not with "Didn't work".
+
+## 2.1.11 (2026-12-20)
+
+- **Updates install and reopen by themselves, every time.** Restarting into
+  an update often closed Morse and left it closed, with the update not
+  installed, so you had to open it again yourself. Now Morse installs the
+  update and opens again on its own.
+- **Restart to update does it now.** Pressing it, or clicking the "ready"
+  notice, restarts into the update straight away, even while Morse is working
+  on something. When Morse restarts by itself, it still waits until you're
+  done.
+
+## 2.1.10 (2026-12-20)
+
+- **The Morse window is a normal window.** It opens bigger, you can resize it
+  and move it like any other window, and it opens where you left it next time.
+- **Your features show their app's icon.** Each app on the Features page shows
+  its own icon, and a feature on a website shows the site's icon. Older
+  features no longer land under "Other apps": they're grouped by their app or
+  site.
+
 - **Changes to native apps go inside their window.** The buttons, fields
   and labels Morse adds now sit in the app's own toolbar or panel, made of
   the app's own controls, in its light or dark look, and they move with the

@@ -66,6 +66,10 @@ struct Inner {
     node: Option<PathBuf>,
     exits: VecDeque<Instant>,
     quitting: bool,
+    /// Restarting into an update: restart_for_update's thread owns what
+    /// happens once the shell has exited (install, then exit or a new shell),
+    /// so the shell's exit neither quits the host nor starts it again.
+    updating: bool,
 }
 
 impl Shell {
@@ -402,16 +406,38 @@ fn spawn(h: &'static Host) -> Result<(), StartErr> {
     Ok(())
 }
 
+/// What the host does once the shell has exited.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterExit {
+    /// Restarting into an update: restart_for_update's thread installs it and
+    /// exits (or starts a shell again if it can't). Only the old windows go.
+    LeaveToUpdate,
+    /// Quitting: exit, installing an update asked for on quit. Nothing is
+    /// reset first, so that update is still there.
+    Finish,
+    /// It ended by itself: tidy up and start it again.
+    Restart,
+}
+
+fn after_exit(quitting: bool, updating: bool) -> AfterExit {
+    match (quitting, updating) {
+        (_, true) => AfterExit::LeaveToUpdate,
+        (true, false) => AfterExit::Finish,
+        (false, false) => AfterExit::Restart,
+    }
+}
+
 fn on_exit(h: &'static Host, gen: u64) {
-    let (quitting, delay) = {
+    let (after, delay) = {
         let mut i = lock(&h.shell.inner);
         if i.gen != gen {
             return;
         }
         i.tx = None;
         i.child = None;
-        if i.quitting {
-            (true, Duration::ZERO)
+        let after = after_exit(i.quitting, i.updating);
+        if after != AfterExit::Restart {
+            (after, Duration::ZERO)
         } else {
             let now = Instant::now();
             i.exits.push_back(now);
@@ -430,12 +456,16 @@ fn on_exit(h: &'static Host, gen: u64) {
                 finish(h, 1);
                 return;
             }
-            (false, Duration::from_millis((200u64 << (n.saturating_sub(1)).min(5)).min(5000)))
+            (AfterExit::Restart, Duration::from_millis((200u64 << (n.saturating_sub(1)).min(5)).min(5000)))
         }
     };
-    h.reset_shell_state();
-    if quitting {
-        return finish(h, 0);
+    match after {
+        // The update it installs was taken out before the shell was asked to
+        // end, so resetting here can't lose it; a new shell (if the install
+        // fails) starts clean.
+        AfterExit::LeaveToUpdate => return h.reset_shell_state(),
+        AfterExit::Finish => return finish(h, 0),
+        AfterExit::Restart => h.reset_shell_state(),
     }
     thread::spawn(move || {
         thread::sleep(delay);
@@ -515,14 +545,18 @@ pub fn os_quit(h: &'static Host) -> bool {
 /// process is gone, in front or behind as `relaunch` says; Windows: the
 /// installer does). If the install fails, the shell starts again and Morse
 /// carries on.
-pub fn restart_for_update(h: &'static Host, relaunch: crate::updates::Relaunch) {
-    lock(&h.shell.inner).quitting = true;
+pub fn restart_for_update(h: &'static Host, relaunch: crate::updates::Relaunch, update: crate::updates::Pending) {
+    {
+        let mut i = lock(&h.shell.inner);
+        i.quitting = true;
+        i.updating = true;
+    }
     thread::spawn(move || {
         end_shell(h, EXIT_GRACE);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let mark = crate::paths::restart_mark();
         let _ = std::fs::write(&mark, now.to_string());
-        match crate::updates::install(h, relaunch) {
+        match crate::updates::install_pending(&update, relaunch).map(|_| true) {
             Ok(true) => {
                 hlog!("restarting into the update");
                 if cfg!(target_os = "linux") {
@@ -536,7 +570,11 @@ pub fn restart_for_update(h: &'static Host, relaunch: crate::updates::Relaunch) 
             r => {
                 let _ = std::fs::remove_file(&mark);
                 hlog!("update: {}", r.err().unwrap_or_else(|| "nothing to install".into()));
-                lock(&h.shell.inner).quitting = false;
+                {
+                    let mut i = lock(&h.shell.inner);
+                    i.quitting = false;
+                    i.updating = false;
+                }
                 if let Err(e) = spawn(h) {
                     not_started(h, e);
                 }
@@ -600,6 +638,17 @@ mod tests {
         ("ANTHROPIC_API_KEY", "x"),
         ("SECRET_TOKEN", "x"),
     ];
+
+    #[test]
+    fn a_restart_into_an_update_is_never_cut_short_by_the_shell_exiting() {
+        // The race behind "Morse quits and doesn't come back": the shell's exit
+        // used to finish (exit) the host while restart_for_update was still
+        // installing, and reset the downloaded update first.
+        assert_eq!(after_exit(true, true), AfterExit::LeaveToUpdate);
+        assert_eq!(after_exit(false, true), AfterExit::LeaveToUpdate);
+        assert_eq!(after_exit(true, false), AfterExit::Finish);
+        assert_eq!(after_exit(false, false), AfterExit::Restart);
+    }
 
     #[test]
     fn nothing_node_or_openssl_reads_gets_through() {

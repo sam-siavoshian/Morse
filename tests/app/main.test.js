@@ -306,6 +306,8 @@ test("the Morse window: Settings… in the menu bar menu opens it on Settings, s
   assert.equal(made.show, false);
   assert.equal(made.title, "Morse");
   assert.equal(made.query, "page=settings", "the Settings page: changes to Morse never restyle it, so their switch is always there");
+  // An ordinary window: bigger to start, the person can resize it down to a minimum, and the shell hears where they leave it.
+  assert.deepEqual([made.width, made.height, made.resizable, made.minWidth, made.minHeight, made.reportBounds], [960, 700, true, 680, 480, true]);
   await host.waitFor("win.show", (p) => p.id === settings, { past: true });
   const list = await host.invoke(settings, "keys:list");
   assert.equal(list.ok, true);
@@ -324,6 +326,21 @@ test("the Morse window: Settings… in the menu bar menu opens it on Settings, s
   host.emit("tray.item", { id: menuItem(host.callsOf("tray.setMenu").at(-1).items, "Settings…").id });
   await until(() => host.callsOf("win.focus").some((p) => p.id === settings), "the Morse window focused");
   assert.equal(host.callsOf("win.create").filter((p) => p.page === "settings").length, 1);
+});
+
+test("the Morse window remembers where the person left it, and opens there next time", async () => {
+  const { app, BOUNDS_SETTLE_MS } = await import("../../app/host/electron.js");
+  const { readFileSync, existsSync } = await import("node:fs");
+  const file = path.join(app.getPath("userData"), "morse-window.json");
+  // The person drags and resizes it: many events, one save once they stop.
+  host.windows.get(settings).bounds = { x: 200, y: 100, width: 1000, height: 720 };
+  const asks = host.callsOf("win.getBounds").length;
+  for (let i = 0; i < 5; i++) host.emit("win.event", { win: settings, type: "bounds" });
+  await until(() => existsSync(file) && JSON.parse(readFileSync(file, "utf8")).width === 1000, "saved", BOUNDS_SETTLE_MS + 3000);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { x: 200, y: 100, width: 1000, height: 720 });
+  assert.equal(host.callsOf("win.getBounds").length - asks, 1, "asked the host once, after the drag");
+  // The overlay doesn't report its moves: the shell moves it itself.
+  assert.notEqual(host.callsOf("win.create").find((p) => p.page === "overlay").reportBounds, true);
 });
 
 test("changes to Morse itself: Morse first among the apps; its items, bar buttons and pages; one switch for all", async () => {
@@ -469,10 +486,12 @@ test("the person closes the Morse window: its channels stop answering", async ()
   assert.equal((await host.invoke(settings, "keys:list")).error, "blocked");
 });
 
-test("Morse opened again (the Dock, Start) before the welcome is done: the Morse window comes up, once", async () => {
+test("Morse opened again (the Dock, Start) before the welcome is done: the Morse window comes up, once, where the person left it", async () => {
   const before = host.callsOf("win.create").filter((p) => p.page === "settings").length;
   host.emit("app.second-instance", { argv: ["Morse"] });
   await until(() => host.callsOf("win.create").filter((p) => p.page === "settings").length === before + 1, "the Morse window opened");
+  const again = host.callsOf("win.create").filter((p) => p.page === "settings").at(-1);
+  assert.deepEqual([again.x, again.y, again.width, again.height], [200, 100, 1000, 720], "where it was left");
   const win = host.callsOf("win.create").filter((p) => p.page === "settings").at(-1).id;
   // macOS's Dock icon (activate) brings the same window forward, not a second one.
   host.emit("app.activate", {});

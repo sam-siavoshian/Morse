@@ -56,8 +56,10 @@ export const readAccess = (v: unknown): Access => (v === "on" || v === "off" || 
 export interface Mod {
   id: string;
   title: string;
-  /** The app it is in; "Morse" for a change to Morse itself. */
+  /** The app it is in, as a person reads it ("Spotify", "youtube.com"); "Morse" for a change to Morse itself. */
   app: string;
+  /** Groups features by app (the shell's appKey; app/feature-apps.js). */
+  appKey: string;
   on: boolean;
   /** Where it is in the app, in words ("Show me"). */
   say?: string;
@@ -65,7 +67,7 @@ export interface Mod {
   server: string[];
 }
 
-export interface BackendView { backend: Backend; features: Feature[]; mods: Mod[] }
+export interface BackendView { backend: Backend; features: Feature[]; mods: Mod[]; icons: Record<string, string> }
 
 const clip = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
 
@@ -77,18 +79,29 @@ export function readMod(m: any): Mod | null {
   return {
     id: m.id.slice(0, 200),
     title: clip(m.title, 120) || "Untitled",
-    app: m.match?.id === "morse" ? "Morse" : clip(m.match?.name, 80) || "Other apps",
+    app: clip(m.appName, 80) || (m.match?.id === "morse" ? "Morse" : clip(m.match?.name, 80)) || "Other apps",
+    appKey: clip(m.appKey, 260) || (clip(m.appName, 80) || (m.match?.id === "morse" ? "Morse" : clip(m.match?.name, 80)) || "Other apps").toLowerCase(),
     on: m.active !== false,
     ...(say ? { say } : {}),
     server: parts.filter((x: any) => x?.kind === "backend" && typeof x.feature === "string").map((x: any) => x.feature.slice(0, 64)),
   };
 }
 
-/** Your features, by app, in the order each app first shows up. */
-export function byApp(mods: Mod[]): [string, Mod[]][] {
-  const groups = new Map<string, Mod[]>();
-  for (const m of mods) (groups.get(m.app) ?? groups.set(m.app, []).get(m.app)!).push(m);
-  return [...groups.entries()];
+/** Your features, by app, in the order each app first shows up: [key, name, features]. */
+export function byApp(mods: Mod[]): [string, string, Mod[]][] {
+  const groups = new Map<string, [string, string, Mod[]]>();
+  for (const m of mods) (groups.get(m.appKey) ?? groups.set(m.appKey, [m.appKey, m.app, []]).get(m.appKey)!)[2].push(m);
+  return [...groups.values()];
+}
+
+/** The icons the shell sent, by app key: images as data: URLs only, none too big. */
+export function readIcons(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [k, url] of Object.entries(v as Record<string, unknown>).slice(0, 200)) {
+    if (typeof url === "string" && url.length <= 200_000 && /^data:image\/(png|x-icon|gif|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(url)) out[k.slice(0, 260)] = url;
+  }
+  return out;
 }
 
 /** Server features no feature in an app uses (left from one that was removed, or added by hand). */
@@ -112,6 +125,7 @@ export function readBackend(p: any): BackendView | null {
   const mods = Array.isArray(p.mods) ? p.mods : [];
   return {
     mods: mods.slice(0, 500).map(readMod).filter((m: Mod | null): m is Mod => !!m),
+    icons: readIcons(p.icons),
     backend: { running: !!p.backend.running, mode: p.backend.mode },
     features: features
       .filter((f: any) => f && f.id)

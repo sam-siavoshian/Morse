@@ -24,7 +24,7 @@ import { SandboxFrame, pageKey } from "../lib/frame";
 import { selfCss, useSelf, useSelfStyle, type SelfItem, type SelfPanel, type SelfView } from "../lib/self";
 import { SignInForm } from "../lib/SignInForm";
 import { hotkeyKeys } from "../lib/keys";
-import { Brand, IconSelect, brandFor, type IconOption } from "../lib/marks";
+import { AppIcon, Brand, IconSelect, brandFor, type IconOption } from "../lib/marks";
 import {
   FEATURE_STATUS, KEY_NAME, WATCH_EVERY_MS, byApp, creditCount, dollars, invokeMessage, keepWatching, paidSignature, readAccount, readBackend, readKeys, readUpdate, serverOnly, shortDate, usedByLine,
   readAccess, type Access, type AccountView, type BackendView, type Feature, type KeysView, type Mod, type Offer, type SavedKey, type Settings, type UpdateView,
@@ -110,6 +110,8 @@ type Save = (patch: Partial<Settings>) => void;
 
 /** A row's icon, in the muted ink every row's icon wears. */
 const Icon = ({ children }: { children: ReactNode }) => <span className="flex text-muted-foreground [&_svg]:size-4">{children}</span>;
+/** An app's own icon (or a site's favicon), else the features mark. */
+const AppMark = ({ icon }: { icon?: string }) => (icon ? <span className="flex"><AppIcon icon={icon} /></span> : <Icon><BlocksIcon /></Icon>);
 
 // ---------------------------------------------------------------- added to Morse
 
@@ -332,12 +334,13 @@ function FeaturesPage() {
         <EmptyState size="compact" icon={<BlocksIcon />} title="No features yet" description="Ask for one in any app, then keep it." />
       ) : null}
 
-      {apps.map(([app, mods]) => (
-        <ListSection key={app} title={app} aria-label={`Features in ${app}`}>
+      {apps.map(([key, app, mods]) => (
+        <ListSection key={key} title={app} icon={<AppMark icon={view.icons[key]} />} aria-label={`Features in ${app}`}>
           {mods.map((m) => (
             <ModRow
               key={m.id}
               mod={m}
+              icon={view.icons[key]}
               server={m.server.map((id) => byId.get(id)).filter((f): f is Feature => !!f)}
               serverOn={backend.running}
               onToggle={() => act("mod.toggle", { id: m.id })}
@@ -382,8 +385,8 @@ function FeaturesPage() {
 }
 
 /** A feature in an app: on or off, and what its server part keeps and reaches. */
-function ModRow({ mod: m, server, serverOn, onToggle, onRemove }: {
-  mod: Mod; server: Feature[]; serverOn: boolean; onToggle: () => void; onRemove: () => void;
+function ModRow({ mod: m, icon, server, serverOn, onToggle, onRemove }: {
+  mod: Mod; icon?: string; server: Feature[]; serverOn: boolean; onToggle: () => void; onRemove: () => void;
 }) {
   const hosts = [...new Set(server.flatMap((f) => f.permissions?.hosts || []))];
   const secrets = new Set(server.flatMap((f) => f.permissions?.secrets || [])).size;
@@ -392,7 +395,7 @@ function ModRow({ mod: m, server, serverOn, onToggle, onRemove }: {
   return (
     <ListRow
       variant="item"
-      media={<Icon><BlocksIcon /></Icon>}
+      media={<AppMark icon={icon} />}
       title={m.title}
       description={m.say}
       status={

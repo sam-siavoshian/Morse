@@ -203,6 +203,34 @@ test("a window: made from its options and the setters before loadURL, on Morse's
   win.destroy();
 });
 
+test("an ordinary window: its minimum size goes to the host, and a drag's many moves come back as one \"moved\", with where it is now", async () => {
+  const { BOUNDS_SETTLE_MS } = await import("../../app/host/electron.js");
+  const win = new BrowserWindow({ width: 960, height: 700, minWidth: 680, minHeight: 480, reportBounds: true, show: false });
+  await win.loadURL("morse-app://ui/settings.html");
+  const made = host.callsOf("win.create").find((p) => p.id === win.id);
+  assert.deepEqual([made.minWidth, made.minHeight, made.reportBounds, made.resizable], [680, 480, true, true]);
+  const plain = new BrowserWindow({ show: false });
+  await plain.loadURL("morse-app://ui/settings.html");
+  const madePlain = host.callsOf("win.create").find((p) => p.id === plain.id);
+  assert.equal("minWidth" in madePlain || "reportBounds" in madePlain, false, "only when asked");
+  let moved = 0;
+  win.on("moved", () => moved++);
+  host.windows.get(win.id).bounds = { x: 300, y: 120, width: 1100, height: 760 };
+  const asks = host.callsOf("win.getBounds").length;
+  for (let i = 0; i < 8; i++) host.emit("win.event", { win: win.id, type: "bounds" });
+  await until(() => moved === 1);
+  await new Promise((r) => setTimeout(r, BOUNDS_SETTLE_MS + 50));
+  assert.equal(moved, 1, "once, after the drag stops");
+  assert.equal(host.callsOf("win.getBounds").length - asks, 1);
+  assert.deepEqual(win.getBounds(), { x: 300, y: 120, width: 1100, height: 760 });
+  // Closed while a drag settles: nothing after.
+  host.emit("win.event", { win: win.id, type: "bounds" });
+  win.destroy();
+  await new Promise((r) => setTimeout(r, BOUNDS_SETTLE_MS + 50));
+  assert.equal(moved, 1);
+  plain.destroy();
+});
+
 test("a window's state: kept here as the shell changes it and the host reports it, fresh from the host when asked", async () => {
   const win = new BrowserWindow({ show: false });
   await win.loadURL("morse-app://ui/settings.html");

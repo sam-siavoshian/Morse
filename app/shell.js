@@ -240,7 +240,8 @@ export function readRestartNote(text, { version, now = Date.now() } = {}) {
 // work area. Without room for its whole height, it gets shorter (its pages
 // scroll), down to MIN_WINDOW_HEIGHT; below that, it sits at the top.
 // size { width, height }, bar and work: rects. null when one is missing.
-export const MIN_WINDOW_HEIGHT = 360;
+export const MIN_WINDOW_WIDTH = 680;
+export const MIN_WINDOW_HEIGHT = 480;
 export function boundsAboveBar(size, bar, work, gap = 12) {
   const rect = (r) => r && [r.x, r.y, r.width, r.height].every(Number.isFinite);
   if (!rect({ x: 0, y: 0, ...size }) || !rect(bar) || !rect(work)) return null;
@@ -250,6 +251,27 @@ export function boundsAboveBar(size, bar, work, gap = 12) {
   const height = room >= size.height ? size.height : Math.max(Math.min(room, size.height), Math.min(MIN_WINDOW_HEIGHT, size.height));
   const y = Math.round(Math.max(work.y, bar.y - gap - height));
   return { x, y, width, height };
+}
+// The Morse window's size and place the last time the person moved or resized
+// it (the file the shell keeps), if it still makes sense: whole numbers, at
+// least the minimum size, and its title bar on a display now (a display that
+// was unplugged doesn't strand it off screen). Else null: the default size,
+// centred. text: the file's contents; displays: [{ workArea }].
+export function savedWindowBounds(text, displays) {
+  let b;
+  try { b = JSON.parse(text); } catch { return null; }
+  if (!b || typeof b !== "object" || ![b.x, b.y, b.width, b.height].every(Number.isFinite)) return null;
+  const r = { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) };
+  if (r.width < MIN_WINDOW_WIDTH || r.height < MIN_WINDOW_HEIGHT || r.width > 16384 || r.height > 16384) return null;
+  // The title bar: the top 28 points, of which at least 120 x 20 must be on a work area.
+  const bar = { x: r.x, y: r.y, width: r.width, height: 28 };
+  const onScreen = (Array.isArray(displays) ? displays : []).some(({ workArea: w } = {}) => {
+    if (!w || ![w.x, w.y, w.width, w.height].every(Number.isFinite)) return false;
+    const wide = Math.min(bar.x + bar.width, w.x + w.width) - Math.max(bar.x, w.x);
+    const tall = Math.min(bar.y + bar.height, w.y + w.height) - Math.max(bar.y, w.y);
+    return wide >= 120 && tall >= 20;
+  });
+  return onScreen ? r : null;
 }
 // Two rects overlap (touching edges don't).
 export const overlaps = (a, b) => !!a && !!b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
