@@ -7,11 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.25 (2026-12-21)
+
 - **Buttons Morse adds land on the app's own window.** In an app that keeps
   a floating panel open, like ChatGPT's helper, Morse could put a button on
   that panel instead, even above the top of the screen where you couldn't
   press it. It now uses the window you see in front.
-- **Panels Morse adds over a Mac app can run scripts again.** A panel that
+- **Panels Morse adds over a Mac app can run scripts.** A panel that
   searched files through Finder said it couldn't search, every time, because
   Morse refused the call over a detail that was never written down.
 
