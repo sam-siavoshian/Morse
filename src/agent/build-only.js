@@ -286,20 +286,26 @@ export function undelivered(state, live = null) {
 // its own, marked as Morse's, the way AUTOPILOT_ANSWER is (service/sessions.js).
 export function DELIVERY_NUDGE(tools = []) {
   const used = [...tools].map((t) => `\`${t}\``).join(", ");
+  // Three ways a request for a feature was answered without building it, each
+  // seen for real: where the app's own menu item is; steps for the person;
+  // an offer to do the feature's job once, by hand, in the chat.
+  const notAnAnswer =
+    "If the person asked for a feature or a change, telling them how to do it themselves, or where the app already has something like it (a menu item, a shortcut, a setting), is not an answer. " +
+    "Neither is offering to do the feature's job once, by hand, in this chat, asking them to show or do something first, or describing what you could build: " +
+    "they asked for it to be built in, and to stay. ";
   const rest =
     "If you have shown it can't be built here, say what you tried and where each try stopped. " +
     "If the person only asked a question, and not for anything to be added or changed, give your answer again.";
   if (!used) {
-    return "(From Morse, not the person.) You are about to finish without building anything: there is no `mod_preview`. " +
-      "If the person asked for a feature or a change, telling them how to do it themselves, or where the app already has something like it (a menu item, a shortcut, a setting), is not an answer. " +
-      "They know the app; they asked Morse so that it is built in. What the app already has is where you start: " +
+    return "(From Morse, not the person.) You are about to finish without building anything: there is no `mod_preview`. " + notAnAnswer +
+      "What the app already has is where you start: " +
       "work out how an engineer on this app's team would make it better than that (there by itself, in place, on everything it applies to, with no steps for the person to repeat), " +
       "write that code as mod parts, and preview it. " + rest;
   }
   return `(From Morse, not the person.) You are about to finish, but nothing you did is a change Morse can show, keep or undo: you used ${used} and there is no \`mod_preview\`. ` +
     "Morse delivers a request only as code it puts in the running program. " +
     "If what the person asked for exists now only because you changed the app's own settings, a theme, an extension, a flag or a file, put that back exactly as it was, then build it: " +
-    "work out how an engineer on this app's team would add it, write that code as mod parts, and preview it. " + rest;
+    "work out how an engineer on this app's team would add it, write that code as mod parts, and preview it. " + notAnAnswer + rest;
 }
 
 export default { refuseUrl, refuseCode, refuseCommand, refuseFile, refuseParts, watchDelivery, undelivered, DELIVERY_NUDGE, BUILD_INSTEAD };

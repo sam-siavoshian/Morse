@@ -22,6 +22,11 @@ version number with the date when you cut a release.
   app already has is now where Morse starts, not its answer: it builds the
   feature in, so it is there by itself. If a request ends with nothing
   built, Morse checks its own answer once before you see it.
+- **A feature you ask for in Morse itself gets built too.** Asked for a
+  feature that watches how you use your apps and suggests what to add to
+  them, Morse once offered to watch one task if you showed it one. Now it
+  builds the page in the Morse window and the part that does the work, and
+  it no longer offers to do a feature's job once by hand in the chat.
 - **A request about a browser is about the browser.** Morse now builds for
   the browser's own pages (settings, new tab, history, downloads) and the
   bars around them, not for the website that happens to be open in the tab.

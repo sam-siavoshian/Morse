@@ -205,6 +205,12 @@ test("Morse itself: the briefing says so, gives the self parts, and says where i
   for (const s of ['surface:"style"', 'surface:"panel"', 'surface:"command"', 'surface:"tray"', "Changes to Morse", "--primary", "sandboxed frame", "Keys and Account pages"]) assert.ok(b.includes(s), s);
   assert.match(b, /Morse's processes stay as shipped/);
   assert.match(b, /don't read or press Morse's own windows/);
+  // A feature for Morse is built in full: its place in Morse and the Backend
+  // feature that does its work. Seen for real: asked for a feature that watches
+  // how the person uses their apps and suggests features, an agent offered to
+  // watch one task if the person showed it one, and built nothing.
+  assert.match(b, /A feature for Morse is built in full, like one for any app: its place in Morse \(a panel in the Morse window, a tray item that opens it, a button in the bar\) and a Backend feature that does its work, on a schedule when it watches something/);
+  assert.match(b, /Never do the feature's job once, by hand, in this chat in its place/);
   // The web and native guides are for other apps.
   assert.doesNotMatch(b, /\*\*web part\*\*/);
   assert.doesNotMatch(b, /\*\*native part\*\*/);

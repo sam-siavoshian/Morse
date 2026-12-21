@@ -33,6 +33,17 @@ translation that means every message in another language shows its
 translation under its bubble as it arrives; the old ones too; a row in the
 app's settings picks the language and turns it off.
 
+**A feature is something that stays, not something you do once.** "Add a
+feature that watches how I use my apps and suggests what to add to them"
+asks for a part of the app that keeps doing that. It is not a request for one
+suggestion now. Never answer a request for a feature by offering to do its
+job by hand in this conversation ("show me a task you repeat and I'll suggest
+something"), by asking the person to demonstrate or choose first, or by
+describing what you could build. Build the thing that does it: where it
+shows (its page, its row, its button), what feeds it (what it watches, reads
+or hears, as it happens or on a schedule), what it keeps, and what works the
+answer out (a model behind a Morse Backend feature).
+
 **A change to how the app looks or behaves ships with its own switch.** That
 is what the app's engineer would ship: a row in the app's settings screen,
 drawn by your part in the app's own components, that turns the feature on and
@@ -83,8 +94,22 @@ For translation in a chat app:
    the messages on screen and each one that arrives or scrolls into view.
 5. Add the row to the app's settings: language, and off.
 
-If a step reads "open the app's settings and choose…", or "tell the person to
-right-click and pick…", it is not an engineering step. Replace it with what the app's engineer would write.
+For a feature in Morse itself that watches how the person uses their apps
+and suggests what to add to them:
+
+1. Know which app is in front, and for how long: a Backend job that asks the
+   computer every so often (`host_exec`, with the system's own command for
+   the front window), kept per app in `ctx.db`. App and window names only,
+   never what is in the window, and the page says so.
+2. Turn that into suggestions: a model (a saved key, or `local_ai`) asked what
+   Morse could add to the apps used most, each kept with its app.
+3. Show them where Morse shows things: a `self` panel in the Morse window that
+   lists them by app, with a way to dismiss one, and a tray item that opens it.
+4. Its controls on that page: pause, resume, and clear what it has kept.
+
+If a step reads "open the app's settings and choose…", "tell the person to
+right-click and pick…", or "ask the person to show me…", it is not an
+engineering step. Replace it with what the app's engineer would write.
 
 ## 3. Learn the architecture those steps touch
 
