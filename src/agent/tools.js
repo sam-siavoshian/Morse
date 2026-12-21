@@ -208,7 +208,8 @@ export const TOOL_DEFS = [
     description:
       "Evaluate a JavaScript expression in the app's renderer and return its JSON value (promises are awaited). " +
       "Use it to read state and try ideas. Nothing done here is tracked or saved: a change you want to keep goes " +
-      "in a web part through mod_preview.",
+      "in a web part through mod_preview. Code that installs an extension or a theme, or writes the program's own " +
+      "settings, is refused.",
     inputSchema: obj({ expression: str("The JS expression."), page: PAGE }, ["expression"]),
   },
   {
@@ -225,7 +226,9 @@ export const TOOL_DEFS = [
     name: "web_open",
     label: "Opening a page in the app",
     description:
-      "Open a tab or window at `url` (a website or one of the program's own pages, e.g. chrome://settings). Parts whose " +
+      "Open a tab or window at `url` (a website or one of the program's own pages, e.g. chrome://settings, to read how it " +
+      "is built or to add your own part to it). Stores for extensions and themes, and the program's own extension and " +
+      "flag pages, are refused: Morse builds a request as code, never through those. Parts whose " +
       "`where` matches it are already in it when it loads. Returns { page, window, handle }; web_program with " +
       "action='undo' and the handle closes it, and it is closed when the session ends unless the person keeps it. " +
       "Some apps (most Electron apps) don't let anyone open windows this way; then it fails with the app's reason.",
@@ -247,7 +250,8 @@ export const TOOL_DEFS = [
     name: "web_program",
     label: "Changing the app's windows",
     description:
-      "One action on the program as a whole. focus: bring `page` to the front. navigate: send `page` to `url`. reload: " +
+      "One action on the program as a whole, for building and testing (never a way to deliver a request by changing " +
+      "the program's own settings). focus: bring `page` to the front. navigate: send `page` to `url`. reload: " +
       "reload `page`. move: put `page` in `window` (an id or 'new'; the tab reloads there). window: set a window's `bounds` " +
       "and/or `state` (by `window` id or by `page`). downloads: `behavior` allow (into the absolute folder `path`), deny or " +
       "default, while Morse is connected. permission: set one site permission (`name`, `setting`) for `origin`, only for " +
@@ -341,7 +345,9 @@ export const TOOL_DEFS = [
       "Act on one control through the accessibility layer: press it, set its value, focus it, type text into it, or " +
       "send it a key combination. Identify it by the node's `id` (or `path`) from ui_tree, by `identifier` (AXIdentifier/" +
       "AutomationId from a nib), or by window-relative `position` { x, y } for unnamed controls; type and key may omit it " +
-      "and go to whatever has focus in the app. A one-off action, not part of a mod.",
+      "and go to whatever has focus in the app. A one-off action, not part of a mod: use it to make the app run the " +
+      "code you are studying (then read native_events or web_endpoints) and to test what you built. It is never how a " +
+      "request is delivered: don't set the app's own settings, pick its themes or install its extensions with it.",
     inputSchema: obj({
       kind: str("The action.", { enum: ["press", "setValue", "focus", "type", "key"] }),
       path: { anyOf: [{ type: "string" }, { type: "array", items: { type: "integer" } }], description: "The control's `id` from ui_tree (a JSON path such as \"[0,2]\"), or its `path` array. Optional when identifier/position is given, or for type/key." },
@@ -657,7 +663,9 @@ const HOST_AND_OS_TOOLS = [
     description:
       "Act on an app through a surface outside its process: Apple Events / COM scripting (surface:'scripting', " +
       "verb:'dictionary'|'run'), document write/import (surface:'document', verb:'write'|'import'), virtual MIDI or " +
-      "virtual mic (surface:'device', verb:'midi-send'|'virtual-mic'), or unnamed controls (surface:'ui-action').",
+      "virtual mic (surface:'device', verb:'midi-send'|'virtual-mic'), or unnamed controls (surface:'ui-action'). " +
+      "These carry what your feature does (a script that runs an operation, a file it imports); they are never for " +
+      "changing the app's own settings or preferences.",
     inputSchema: obj({
       surface: str("Which outside surface.", { enum: ["scripting", "document", "device", "ui-action"] }),
       verb: str("Operation on that surface."),
@@ -725,7 +733,8 @@ const HOST_AND_OS_TOOLS = [
     label: "Running a command on this computer",
     description:
       "Run a shell command on this computer. The person sees the exact command and OKs it first, every time, so run few, keep each short and plain (at most 2000 characters and 30 lines, no invisible characters). " +
-      "Returns { exitCode, stdout, stderr, timedOut }. The command doesn't get Morse's keys or tokens. Use it for CLI tools, build helpers and OS commands.",
+      "Returns { exitCode, stdout, stderr, timedOut }. The command doesn't get Morse's keys or tokens. Use it for CLI tools, build helpers and OS commands. " +
+      "Refused: loading, installing or packing an extension of an app, and writing an app's or the system's settings (defaults, gsettings, dconf, the registry): Morse builds a request as code in the running program.",
     inputSchema: obj({
       command: str("Shell command to run."),
       cwd: str("Working directory (default: session workspace or current directory)."),
@@ -751,7 +760,8 @@ const HOST_AND_OS_TOOLS = [
     label: "Writing a file on this computer",
     description:
       "Write or append a file on this computer (creates parent folders). Outside your session workspace the person OKs that file first; " +
-      "keys, sign-ins and Morse's own folder are refused. " +
+      "keys, sign-ins and Morse's own folder are refused, and so are an extension's manifest and any file where a program keeps its own " +
+      "settings and data (Application Support, Preferences, AppData, ~/.config): a feature's data lives in its Morse Backend feature. " +
       "Keep Morse Backend feature folders inside your workspace with workspace_write; use host_write for files outside it.",
     inputSchema: obj({
       path: str("File path (absolute, relative, or ~/…)."),

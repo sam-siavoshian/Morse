@@ -154,6 +154,79 @@ on a subscription this is not billed per run). Each whole run, including the
 checks and the restart, took 1–3 minutes. Input tokens are tiny because almost
 everything is a cache read of the briefing, the tool list and the conversation.
 
+## Third round: built, not configured
+
+Two requests a person really made went wrong in a way no check above looks
+for. Asked to "make Brave UI modern, glassmorphism with subtle animations",
+Morse opened the browser's settings, wrote a theme as an extension and loaded
+it. Asked to add translation to texts in Messages, it replied with where the
+app's own Translate menu item is. Both are the app's existing options handed
+back to the person; neither is a feature built into the app.
+
+`run-built.mjs` is a second driver for this. It starts Chromium plainly with
+the Daybook page open, sends one request through the real service, answers
+the bar's prompts, and checks how the request was delivered, from the
+browser's profile and its pages, never from what the AI said:
+
+```bash
+node demo/e2e-real/run-built.mjs                                              # the glass request
+node demo/e2e-real/run-built.mjs "Add a translation feature to the entries"   # entries in three languages are posted first
+```
+
+| Run | What was new in Morse | AI's time | Steps | Checks | Cost | What happened |
+|---|---|---|---|---|---|---|
+| 12 | the engineer's method, and the tools refuse settings, themes and extensions | 0.8 min | 10 | 9/12 | $0.15 | No settings, no theme, no extension. But it restyled the Daybook website in the tab and said it "doesn't restyle Chromium's tabs and toolbar": the easy layer in place of the browser |
+| 13 | a request is about what it names; the page list and a preview say what a browser's own interface is | 2.9 min | 47 | 11/12 | $0.38 | Glass on Chromium's own New Tab, Settings, History, Downloads and Bookmarks pages. No switch. (The driver said 12/12: its switch check matched a style sheet with "glass" in it. Fixed, and it now presses the switch.) |
+| 14 | a look ships with its own switch; Frida installed in this container, so native tools work | 3.3 min | 60 | 5/7 | not reported | Helpers spent all 60 steps reading Chromium's native code. Ended with nothing shown |
+| 15 | the last 8 steps are kept for the main agent, which is told when 10 are left | 5.3 min | 60 | 11/12 | not reported | Built it: a backend feature, a web part and a native part, with a "Glass appearance" switch in Chromium's settings that works. Then ran out of steps while checking, and the bar would have said "Didn't work" with the change left in the app |
+| 16 | a run that stops at a cap with a change showing ends with that change, to keep or undo | 5.2 min | 59 | **13/13** | $0.54 | nothing |
+
+What run 16 built, from the preview itself: a web part on
+`chrome://settings*`, `chrome://newtab*`, `chrome://history*`,
+`chrome://downloads*` and `chrome://bookmarks*` (7,179 characters of CSS and
+JS, into their shadow roots), and a backend feature that keeps the switch's
+state. The driver found a `cr-toggle` named "Glass appearance" in
+`chrome://settings/appearance`, pressed it (blurred elements 4 → 0), pressed
+it again (0 → 4), then pressed Undo (no rule of Morse's left). The profile's
+`Preferences` held no new extension, no theme id and the same colours before
+and after.
+
+| The switch Morse added to Chromium's own Appearance settings (run 16) | After Undo |
+|---|---|
+| ![](../../docs/screenshots/v2/e2e-built-glass-settings.png) | ![](../../docs/screenshots/v2/e2e-built-glass-after-undo.png) |
+
+What it did not do: the tab strip, the toolbar and the menus are drawn by
+Chromium's own C++ (Views), in no page. In run 15 the agent found a function
+that returns colours by id and previewed a hook on it that swapped the ids of
+the toolbar and tabs for glass tints; that run was cut off before it checked
+the result, so nothing is known about how it looked. In run 16 it traced the
+same code, did not find a way it could verify, left it out and said so. `rizin`
+is not installed in this container, so the agent had no disassembly to read;
+on a machine with REA's full tools it has more to go on.
+
+The translation request, on the final code:
+
+| Run | Request | AI's time | Steps | Checks | Cost | What happened |
+|---|---|---|---|---|---|---|
+| 17 | "Add a translation feature to the entries" (Daybook, with entries in French, Spanish and German) | 3.8 min | 51 | **9/9** | $0.48 | nothing |
+
+It did not point at the browser's own Translate. It found no saved key for a
+translation service, so it installed a translation model on this computer,
+put it behind a backend feature, and wrote a web part that shows each entry's
+English under it, with a language picker for when detection is wrong. The
+driver read the page without touching it: all three entries had their
+translation. The end-of-run check (a run that ends with nothing built is
+asked once whether it answered with a how-to) did not have to step in here;
+it is covered by `tests/agent/build-only.test.js`.
+
+![](../../docs/screenshots/v2/e2e-built-translation.png)
+
+Messages itself is a Mac app and was not run: this container is Linux. What
+ran is the same agent, briefing and tools on a page in Chromium.
+
+Five glass runs and one translation run, about $2.50 of tokens (runs 14 and 15
+ended on an error and reported no cost; each used 60 steps).
+
 ## Bugs found in Morse, and the fixes
 
 Each fix has a test.

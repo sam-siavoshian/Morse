@@ -5,6 +5,7 @@ import { SKILLS, skillRef, skillsText, readSkill } from "../../src/agent/skills/
 import { buildBriefing } from "../../src/agent/briefing.js";
 import { instructionsText } from "../../src/agent/instructions.js";
 import { runOpenAI } from "../../src/agent/runners/openai.js";
+import { TOOL_NAMES } from "../../src/agent/tools.js";
 
 const backend = SKILLS.find((s) => s.id === "morse-backend");
 
@@ -39,6 +40,38 @@ test("the skill covers every required topic", () => {
   // Binary bodies cross as raw bytes, and a JSON reply is already parsed.
   assert.match(s, /raw bytes/);
   assert.match(s, /do NOT JSON\.parse it/);
+});
+
+// ---- how a request is engineered ---------------------------------------------
+
+test("the engineering skill comes first and teaches the method, the layers and the rule", () => {
+  assert.equal(SKILLS[0].id, "morse-engineering", "read before the others");
+  const s = readSkill(SKILLS[0]);
+  const topics = {
+    "the question": /If I were an engineer on this app's team, with its source in front of me,\s+>\s+how would I build this into the app\?/,
+    "understand the request": /## 1\. Understand the request/,
+    "engineering steps, with a worked list": /## 2\. Turn it into engineering steps[\s\S]*Get the song's sound[\s\S]*transcription model[\s\S]*component that draws lyrics/,
+    "a look is built in every layer, with a switch of Morse's own": /Find every surface the app draws and what draws each one[\s\S]*backdrop-filter[\s\S]*a row your part adds to its\s+settings screen/,
+    "the request is about what it names, never something smaller": /Name what the request is about, and keep to it[\s\S]*It is not about the website that is open in the tab[\s\S]*never build a smaller, easier request in\s+place of the one you were given/,
+    "list the app's own surfaces first": /List the app's own surfaces before you change one[\s\S]*`web_pages` shows the pages open now, not all the app has[\s\S]*chrome:\/\/\*[\s\S]*What no page holds[\s\S]*drawn by the program's own code[\s\S]*try it properly before you say it can't\s+be done/,
+    "what the app already has is where you start, never the answer": /What the app already has is where you start, never the answer[\s\S]*Control-click and choose Translate is\s+not an answer[\s\S]*Never end a request\s+for a feature or a change with steps for the person to do themselves[\s\S]*build what it lacks/,
+    "translation, worked as engineering steps": /For translation in a chat app:[\s\S]*Read each message as the app shows it[\s\S]*a Morse Backend feature[\s\S]*Draw the translation under its bubble[\s\S]*Add the row to the app's settings/,
+    "a settings step is not an engineering step": /"open the app's settings and choose…", or "tell the person to\s+right-click and pick…", it is not an engineering step/,
+    "the architecture: what draws it, its data, its state": /## 3\. Learn the architecture[\s\S]*What draws it[\s\S]*Where its data comes from[\s\S]*Where its state lives/,
+    "self-painted surfaces are found in the code": /paints itself[\s\S]*native_find_function/,
+    "every layer the person can see": /covers every layer the\s+person can see, not only the one that is easiest to reach/,
+    "each layer's tool": /## 4\. Implement each step[\s\S]*a `web` part[\s\S]*a `native` part[\s\S]*a Morse Backend feature/,
+    "the rule": /## 5\. Build it; never configure it[\s\S]*never how a request is\s+delivered/,
+    "reading and adding stay open": /Reading is fine[\s\S]*Adding to it is the point/,
+    "no extensions": /No extensions, ever\.\*\* Not installed from a store, not written by you and\s+loaded/,
+  };
+  for (const [name, re] of Object.entries(topics)) assert.match(s, re, `missing topic: ${name}`);
+  assert.ok(skillsText().indexOf("===== SKILL: engineering it") < skillsText().indexOf("===== SKILL: building it the real way"));
+  // Every tool it names is a real one.
+  for (const t of ["web_pages", "web_inspect", "web_theme", "native_inspect", "ui_tree", "native_find_function", "native_function_code", "web_endpoints", "web_modules", "dossier", "target_info", "mod_preview", "ui_act"]) {
+    assert.ok(s.includes("`" + t + "`"), `names ${t}`);
+    assert.ok(TOOL_NAMES.includes(t), `${t} is a tool`);
+  }
 });
 
 // ---- the single source of truth --------------------------------------------

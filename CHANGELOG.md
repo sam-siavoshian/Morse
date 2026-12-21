@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.12 (2026-12-20)
+
 - **Updates no longer wait while you look at Settings.** Morse restarts into
   a downloaded update by itself, but it waited while the Morse window was in
   front, so opening Settings to watch the update kept it from ever happening.
@@ -14,6 +16,33 @@ version number with the date when you cut a release.
   looking at Settings it comes back in front on the new version. The row says
   "Waiting for Morse to finish…" while a request runs, and Restart now still
   restarts at once.
+||||||| 43f6c43b
+- **Morse builds what you ask for. It no longer reaches for the app's own
+  settings.** Asked for a glass look in a browser, Morse once went to the
+  browser's settings and installed a theme. Now it treats every request the
+  way an engineer on that app would: it works out what you mean, breaks it
+  into steps, learns how the app is built, and writes the feature into the
+  app itself, with a switch of its own where the app keeps its switches. It
+  never installs an extension or a theme, never changes the app's settings
+  for you, and never sends you to them. If part of a request can't be
+  built, Morse says what it tried.
+- **Asked for a feature, Morse builds it instead of telling you where the
+  app's menu is.** Asked to add translation to texts in Messages, Morse once
+  replied with how to Control-click a message and choose Translate. What the
+  app already has is now where Morse starts, not its answer: it builds the
+  feature in, so it is there by itself. If a request ends with nothing
+  built, Morse checks its own answer once before you see it.
+- **A request about a browser is about the browser.** Morse now builds for
+  the browser's own pages (settings, new tab, history, downloads) and the
+  bars around them, not for the website that happens to be open in the tab.
+  A page pattern written with the browser's own name (`brave://settings`)
+  reaches the same pages as `chrome://settings`.
+- **A long request shows what it has before it runs out of steps.** Morse
+  keeps the last steps of a request for showing you what works and saying
+  what is missing. Before, a request that spent all its steps studying an
+  app stopped with nothing to show. And a request that stops at its step
+  limit after it has shown a change now ends with that change to keep or
+  undo, not with "Didn't work".
 - **More on the website.** 96 more idea pages, one for each
   feature people search for in an app (Spotify stats, folder sizes in File
   Explorer, exporting Apple Notes and more), listed app by app on /ideas.

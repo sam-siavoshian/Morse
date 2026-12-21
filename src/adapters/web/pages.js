@@ -78,9 +78,16 @@ export function normalizeWhere(where) {
 // Does this part reach beyond the pages open right now?
 export const reachesNewPages = w => !!w && !w.page && !!(w.url || w.window != null || w.all);
 
+// A Chromium-family browser shows its own pages under its brand name
+// (brave://settings) and serves them as chrome://settings: a pattern written
+// with any of those names matches all of them.
+const BRAND = new RegExp(`^${BROWSER}:(?=//)`, "i");
 const escape = s => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
 export function globToRegExp(glob) {
-  return new RegExp("^" + String(glob).split("*").map(escape).join(".*") + "$", "i");
+  const g = String(glob);
+  const brand = BRAND.exec(g);
+  const body = (brand ? g.slice(brand[0].length) : g).split("*").map(escape).join(".*");
+  return new RegExp("^" + (brand ? `${BROWSER}:` : "") + body + "$", "i");
 }
 
 // One RegExp source for a list of globs (for the in-page guard).

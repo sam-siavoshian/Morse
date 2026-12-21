@@ -695,6 +695,38 @@ test("a follow-up sent while the last run is still closing is not ended by that 
   assert.deepEqual(s.c.byType("error"), []);
 });
 
+// Seen for real: a run built a glass look with its own switch, previewed it, and
+// hit its 60-step cap while checking it. The bar said "Didn't work" and the
+// change sat in the app with nothing to keep or undo it.
+test("a run stopped at its step cap after previewing ends with that change to keep or undo, not an error", async (t) => {
+  const comp = fakeComposition();
+  let previewed = true;
+  comp.agent.runAgent = ({ deps }) => ({ cancel() {}, async *[Symbol.asyncIterator]() {
+    if (previewed) await deps.mods.preview([{ kind: "web", css: "main{backdrop-filter:blur(8px)}" }]);
+    yield { type: "error", message: "Morse stopped this request after 60 steps without finishing.", limit: "steps", usage: { steps: 60, credits: 120 } };
+    yield { type: "exit", code: null, reason: "error" };
+  } });
+  const s = await openSession(t, { composition: comp });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "make it glass" });
+  const done = await s.c.waitFor("done");
+  assert.match(done.summary, /^Morse stopped this request after 60 steps without finishing\. What it built so far is showing in the app: try it, then keep it or undo it\./);
+  assert.equal(done.stoppedEarly, true);
+  assert.equal(done.mod.parts[0].kind, "web");
+  assert.deepEqual(s.c.byType("error"), []);
+  // Undo takes it back, as after any preview.
+  const applies = () => comp.adapters._log.filter(([, op]) => op === "revert").length;
+  const before = applies();
+  await s.client.call("session.undo", { sessionId: s.sessionId });
+  assert.equal(applies(), before + 1);
+
+  // With nothing previewed, the same stop is still an error.
+  previewed = false;
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "again" });
+  const err = await s.c.waitFor("error", { from: mark });
+  assert.match(err.message, /after 60 steps without finishing/);
+});
+
 test("watcher: each running instance of an app gets its saved mods; helper processes are not instances", async (t) => {
   const comp = fakeComposition();
   const exe = "/usr/lib/firefox/firefox";
