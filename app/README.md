@@ -151,7 +151,7 @@ shell its height with `morse:size`):
 | After a run | `done` with nothing to keep, a stop, or an undo: a quiet line in the bar. |
 | Morse is starting | The bar, disabled, with a notice. |
 | Features | This app's saved features: each on or off, Copy to share (copies the feature), Remove (asks first). Empty state. |
-| Choose an app | The sessions Morse has open (app, last request, Building / Needs you / Try it / Didn't work), each with Open and End (asks first while it is working or has a change to keep), then the open apps to search. From the app's name in the header, any time: the session shown goes on underneath. |
+| Choose an app | A small dropdown (the kit's Menu with its search field) from the app's name in the header, over the bar: find an app, then Morse itself, the sessions Morse has open (Building / Needs you / Try it / Didn't work, a check on the one on screen, an X to end one, which asks first while it is working or has a change to keep), then the open apps. The bar under it stays as it was. Opened with no app behind it, the header says Choose an app and the dropdown opens by itself. |
 | Minimized | `morse:minimize` → the shell answers `morse:mini`: a small bar (the kit's FloatingBar) in the bottom right-hand corner of the screen: the app's icon, what Morse is doing and for how long, or Needs you / Ready to try / Didn't work; Open, Close. Dragged by its words. |
 
 **Morse window** (a real window, 960 by 700 to start; it can be resized and moved, and opens where it was left):

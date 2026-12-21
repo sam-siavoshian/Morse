@@ -577,31 +577,27 @@ test("overlay: working, a question, a permission, the live change, an error, and
   });
 });
 
-test("the overlay's model: choosing an app or session any time; the run goes on underneath, and Back finds it where it got to", async () => {
+test("the overlay's model: opened with no app, the app list first; a screen on top lets the run go on, and Back finds it where it got to", async () => {
   const { initial, reduce } = await import(pathToFileURL(path.join(SRC, "overlay", "model.ts")).href);
   const picking = reduce(initial, { type: "open", target: {}, sessionId: null, settings: {}, pick: true });
   assert.equal(picking.screen, "pick", "Morse opened by itself: the list of apps first");
   assert.equal(reduce(picking, { type: "back" }).screen, "bar");
   let s = reduce(initial, { type: "open", target: { name: "Spotify" }, sessionId: "s1", settings: {} });
-  assert.equal(reduce(s, { type: "pick" }).screen, "pick", "from the bar");
-  assert.equal(reduce(reduce(s, { type: "pick" }), { type: "back" }).screen, "bar", "and back");
+  assert.equal(s.screen, "bar", "over an app: the bar (its name in the header opens the app list as a dropdown)");
   s = reduce(s, { type: "submit", text: "Add synced lyrics", now: 0 });
-  s = reduce(s, { type: "pick" });
-  assert.equal(s.screen, "pick", "while Morse works too: that run goes on");
-  assert.equal(reduce(s, { type: "pick" }), s, "already there");
+  s = reduce(s, { type: "show-mods" });
+  assert.equal(s.screen, "mods", "while Morse works too: that run goes on");
   s = reduce(s, { type: "event", event: { type: "progress", line: "Reading the player" } });
-  assert.equal(s.screen, "pick", "Morse's work doesn't take the list away");
+  assert.equal(s.screen, "mods", "Morse's work doesn't take the list away");
   assert.equal(s.line, "Reading the player", "but it is followed");
   s = reduce(s, { type: "event", event: { type: "question", id: "q1", question: "Under the player?" } });
-  assert.equal(s.screen, "pick");
-  s = reduce(s, { type: "show-mods" });
   assert.equal(s.screen, "mods");
   s = reduce(s, { type: "back" });
   assert.equal(s.screen, "question", "back: where the session got to meanwhile");
   assert.equal(s.question.question, "Under the player?");
   assert.equal(s.returnTo, null);
   // Kept from elsewhere closes everything, whatever is on top.
-  assert.equal(reduce(reduce(s, { type: "pick" }), { type: "event", event: { type: "kept" } }).screen, "closed");
+  assert.equal(reduce(reduce(s, { type: "show-mods" }), { type: "event", event: { type: "kept" } }).screen, "closed");
 });
 
 test("the overlay's model: a session drawn again from its view lands where the live one was", async () => {
@@ -743,7 +739,7 @@ test("overlay: opened again over an app Morse is working in, it is where it was"
   });
 });
 
-test("overlay: the app list is one short list: sessions in it with how each is going, a check on the one on screen, open or end one", async (t) => {
+test("overlay: the app list is a small dropdown from the app's name: sessions in it with how each is going, a check on the one on screen, open or end one", async (t) => {
   await withPage(t, "overlay", async (o) => {
     await o.p.evaluate(() => {
       window.__ended = [];
@@ -757,58 +753,76 @@ test("overlay: the app list is one short list: sessions in it with how each is g
       };
     });
     await open(o, { target: { name: "Figma" } });
+    await o.p.getByRole("textbox", { name: "What do you want in Figma?" }).click();
     await o.p.keyboard.type("Add a grid");
     await o.p.keyboard.press("Enter");
-    await o.p.getByRole("button", { name: "Figma. Choose another app" }).click();
-    await o.p.getByRole("option", { name: /Notes/ }).waitFor();
-    // One list, in order: Morse, the sessions, the other apps. No section, no hint, no Back button.
-    const names = await o.p.getByRole("option").evaluateAll((els) => els.map((el) => el.textContent.trim()));
+    await o.p.getByRole("button", { name: "Stop" }).waitFor();
+    const bar = await o.p.locator("[data-morse=bar]").boundingBox();
+    const trigger = o.p.getByRole("button", { name: "Figma. Choose another app" });
+    await trigger.click();
+    await o.p.getByRole("menuitem", { name: /Notes/ }).waitFor();
+    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    // A dropdown over the overlay: the card under it keeps its size and what it shows.
+    const after = await o.p.locator("[data-morse=bar]").boundingBox();
+    assert.equal(Math.round(after.height), Math.round(bar.height), "the card doesn't turn into the list");
+    const list = await o.p.locator("[data-morse=apps]").boundingBox();
+    assert.ok(list.width <= 300, `a small list (${Math.round(list.width)} px wide)`);
+    assert.ok(list.height <= 340, `a short list (${Math.round(list.height)} px tall)`);
+    assert.ok(await o.p.getByRole("textbox", { name: "Find an app" }).evaluate((el) => el === document.activeElement), "the search has the keyboard");
+    // One list, in order: Morse, the sessions, the other apps.
+    const names = await o.p.getByRole("menuitem").evaluateAll((els) => els.map((el) => el.textContent.trim()));
     assert.deepEqual(names.map((n) => n.split(/Change|Building|Needs/)[0].trim()), ["Morse", "Figma", "Slack", "Mail", "Notes"]);
     assert.match(names[1], /Building/);
     assert.match(names[2], /Needs you/);
-    assert.equal(await o.p.locator("[data-slot=settings-section]").count(), 0, "no Sessions section");
-    assert.doesNotMatch(await o.text(), /Or press|Sessions/);
-    assert.equal(await o.p.getByRole("option", { name: /Slack/ }).count(), 1, "an app with a session is listed once, as its session");
-    assert.equal(await o.p.getByRole("option", { name: /Figma/ }).getByLabel("On screen now").count(), 1, "the one on screen has a check");
+    assert.equal(await o.p.getByRole("menuitem", { name: /Slack/ }).count(), 1, "an app with a session is listed once, as its session");
+    assert.equal(await o.p.getByRole("menuitem", { name: /Figma/ }).getByLabel("On screen now").count(), 1, "the one on screen has a check");
     assert.doesNotMatch(await o.text(), JARGON);
-    const box = await o.p.locator("[data-morse=bar]").boundingBox();
-    assert.ok(box.height < 420, `a small card (${Math.round(box.height)} px)`);
 
-    await o.p.getByRole("option", { name: /Slack/ }).click();
+    await o.p.getByRole("menuitem", { name: /Slack/ }).click();
     assert.deepEqual(await o.last("morse:switch"), { sessionId: "b" });
+    await o.p.locator("[data-morse=apps]").waitFor({ state: "detached" });
 
     // Ending one that's waiting on the person asks first; Cancel keeps it. Its X doesn't open it.
     const switches = (await o.sent()).filter(([c]) => c === "morse:switch").length;
+    await trigger.click();
     await o.p.getByRole("button", { name: "End the session in Slack" }).click();
     const ask = o.p.getByRole("alertdialog");
     await ask.waitFor();
     assert.equal((await o.sent()).filter(([c]) => c === "morse:switch").length, switches, "the X ends, it doesn't open");
     assert.match(await ask.innerText(), /End the session in Slack\?[\s\S]*takes back a change you didn’t keep/);
     await ask.getByRole("button", { name: "Cancel" }).click();
+    await o.p.getByRole("alertdialog").waitFor({ state: "detached" });
     assert.deepEqual(await o.p.evaluate(() => window.__ended), []);
+    await trigger.click();
     await o.p.getByRole("button", { name: "End the session in Slack" }).click();
     await o.p.getByRole("alertdialog").getByRole("button", { name: "End session" }).click();
-    await o.p.getByRole("button", { name: "End the session in Slack" }).waitFor({ state: "detached" });
-    assert.deepEqual(await o.p.evaluate(() => window.__ended), ["b"], "ended, and the list asked for again");
     await o.p.getByRole("alertdialog").waitFor({ state: "detached" });
-    // An idle one ends at once: nothing to lose.
+    assert.deepEqual(await o.p.evaluate(() => window.__ended), ["b"]);
+    await trigger.click();
+    await o.p.getByRole("menuitem", { name: /Notes/ }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: "End the session in Slack" }).count(), 0, "ended, and the list asked for again");
+    assert.doesNotMatch(await o.p.getByRole("menuitem", { name: /Slack/ }).innerText(), /Needs you/, "Slack is still open: listed as an app now");
+    // An idle one ends at once, in the list: nothing to lose.
     await o.p.getByRole("button", { name: "End the session in Mail" }).click();
     await o.p.getByRole("button", { name: "End the session in Mail" }).waitFor({ state: "detached" });
     assert.equal(await o.p.getByRole("alertdialog").count(), 0);
     assert.deepEqual(await o.p.evaluate(() => window.__ended), ["b", "c"]);
 
-    // The one on screen: back to it as it is now. Typing finds it too.
+    // Esc closes the dropdown, not the overlay.
+    const closes = (await o.sent()).filter(([c]) => c === "morse:close").length;
+    await o.p.keyboard.press("Escape");
+    await o.p.locator("[data-morse=apps]").waitFor({ state: "detached" });
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:close").length, closes, "the overlay stays");
+    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+
+    // The one on screen: typing finds it, Enter goes back to it as it is now.
     await o.event({ type: "progress", line: "Drawing the grid" });
-    await o.p.getByRole("combobox", { name: "Find an app" }).fill("fig");
+    await trigger.click();
+    await o.p.getByRole("textbox", { name: "Find an app" }).fill("fig");
     await o.p.keyboard.press("Enter");
+    await o.p.locator("[data-morse=apps]").waitFor({ state: "detached" });
     await o.p.getByText("Drawing the grid").first().waitFor();
-    // The app's name in the header opens the list, and closes it again.
-    await o.p.getByRole("button", { name: "Figma. Choose another app" }).click();
-    await o.p.getByRole("combobox", { name: "Find an app" }).waitFor();
-    assert.equal(await o.p.getByRole("button", { name: "Back to Figma" }).getAttribute("aria-expanded"), "true");
-    await o.p.getByRole("button", { name: "Back to Figma" }).click();
-    await o.p.getByText("Drawing the grid").first().waitFor();
-    assert.equal(await o.p.getByRole("combobox", { name: "Find an app" }).count(), 0);
+    assert.equal((await o.sent()).filter(([c]) => c === "morse:switch").length, switches, "already on screen: nothing to switch");
   });
 });
 
@@ -851,18 +865,21 @@ test("overlay: opened by itself, it lists the open apps; type, then Enter, works
     await o.emit("morse:open", { target: {}, capabilities: {}, settings: { effectiveHotkey: "Ctrl+Shift+Space" }, sessionId: null, pick: true });
     const dialog = o.p.getByRole("dialog", { name: "Morse: choose an app" });
     await dialog.waitFor();
-    await o.p.getByRole("option", { name: "Notes" }).waitFor();
-    const find = o.p.getByRole("combobox", { name: "Find an app" });
+    // The dropdown opens by itself, from "Choose an app" in the header.
+    await o.p.getByRole("menuitem", { name: "Notes" }).waitFor();
+    const find = o.p.getByRole("textbox", { name: "Find an app" });
+    await o.p.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Find an app");
     assert.ok(await find.evaluate((el) => el === document.activeElement), "the search has the focus");
-    assert.doesNotMatch(await o.text(), /Or press/, "just the list");
     assert.equal(await o.p.getByRole("heading", { name: "Choose an app" }).count(), 1, "no app behind it: the header says what to do");
+    assert.equal(await o.p.getByRole("button", { name: "Choose an app" }).getAttribute("aria-expanded"), "true");
     assert.doesNotMatch(await o.text(), JARGON);
     await o.p.keyboard.type("sl");
-    await o.p.getByRole("option", { name: "Spotify" }).waitFor({ state: "detached" });
-    assert.equal(await o.p.getByRole("option").count(), 1, "only Slack is left");
+    await o.p.getByRole("menuitem", { name: "Spotify" }).waitFor({ state: "detached" });
+    assert.equal(await o.p.getByRole("menuitem").count(), 1, "only Slack is left");
     await o.p.keyboard.press("Enter");
     assert.deepEqual(await o.last("morse:switch"), { pid: 202 });
-    // Esc still closes it.
+    await o.p.locator("[data-morse=apps]").waitFor({ state: "detached" });
+    // Esc, with the dropdown closed, still puts Morse away.
     await o.p.keyboard.press("Escape");
     assert.ok((await o.sent()).some(([c]) => c === "morse:close"));
   });
@@ -874,21 +891,23 @@ test("overlay: the app's name in the header switches to another app, while Morse
     await open(o);
     await o.emit("morse:mods", { mods: [] });
     await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
-    await o.p.getByRole("option", { name: "Figma" }).click();
+    await o.p.getByRole("menuitem", { name: "Figma" }).click();
     assert.deepEqual(await o.last("morse:switch"), { pid: 7 });
-    // Back without choosing.
+    // Closed without choosing: a press outside it, and the bar is as it was.
     await open(o);
     await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
-    await o.p.getByRole("button", { name: "Back to Spotify" }).click();
+    await o.p.getByRole("menuitem", { name: "Figma" }).waitFor();
+    await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
+    await o.p.locator("[data-morse=apps]").waitFor({ state: "detached" });
     await o.p.getByRole("textbox", { name: "What do you want in Spotify?" }).waitFor();
-    // While Morse works too: that run goes on out of sight.
+    // While Morse works too: the run stays on screen under the list.
+    await o.p.getByRole("textbox", { name: "What do you want in Spotify?" }).click();
     await o.p.keyboard.type("Add synced lyrics");
     await o.p.keyboard.press("Enter");
     await o.p.getByRole("button", { name: "Stop" }).waitFor();
     await o.p.getByRole("button", { name: "Spotify. Choose another app" }).click();
-    await o.p.getByRole("option", { name: "Figma" }).waitFor();
-    await o.p.getByRole("button", { name: "Back to Spotify" }).click();
-    await o.p.getByRole("button", { name: "Stop" }).waitFor();
+    await o.p.getByRole("menuitem", { name: "Figma" }).waitFor();
+    assert.equal(await o.p.getByRole("button", { name: "Stop" }).count(), 1, "the run is still there under it");
   });
 });
 
@@ -897,7 +916,7 @@ test("overlay: when the open apps can't be listed, it says what to do instead", 
     await o.p.evaluate(() => { window.__answers = { "morse:apps": () => Promise.reject(new Error("blocked")) }; });
     await o.emit("morse:open", { target: {}, capabilities: {}, settings: {}, sessionId: null, pick: true });
     await o.p.getByText(/couldn't list your open apps/).waitFor();
-    assert.equal(await o.p.getByRole("button", { name: /Back to/ }).count(), 0, "no app to go back to");
+    assert.equal(await o.p.getByRole("menuitem").count(), 0, "nothing to pick");
   });
 });
 
@@ -2031,7 +2050,7 @@ test("overlay: Morse is first in the app list, marked as Morse itself, and picki
   await withPage(t, "overlay", async (o) => {
     await o.p.evaluate(() => { window.__answers = { "morse:apps": () => ({ apps: [{ pid: 9, name: "Morse", self: true }, { pid: 101, name: "Spotify" }] }) }; });
     await o.emit("morse:open", { target: {}, capabilities: {}, settings: {}, sessionId: null, pick: true });
-    const first = o.p.getByRole("option").first();
+    const first = o.p.getByRole("menuitem").first();
     await first.waitFor();
     assert.match(await first.innerText(), /Morse[\s\S]*Change Morse itself/);
     assert.equal(await o.p.locator("[data-morse=apps]").count(), 1, "the landmark is on the page");

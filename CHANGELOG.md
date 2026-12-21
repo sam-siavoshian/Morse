@@ -7,6 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Choosing an app is a small dropdown.** The app's name at the top of the
+  bar opens a short list over the bar, with a search field: Morse, your
+  sessions and your open apps. Before, the list took over the whole bar.
+  Opened with no app behind it, Morse shows the same dropdown, open.
+
 ## 2.1.13 (2026-12-20)
 
 2.1.12 was tagged but never published (its Windows build failed), so 2.1.13
