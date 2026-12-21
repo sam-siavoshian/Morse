@@ -7,8 +7,11 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-## 2.1.23 (2026-12-21)
+## 2.1.24 (2026-12-21)
 
+- **Buttons Morse adds over a Mac app show up at once, in the right place.**
+  The first time one was shown it was empty and too low on the screen, until
+  the app's window moved or you came back to it.
 - **Morse no longer presses its own Keep.** While checking its work on a Mac,
   Morse types in the app under its bar. The bar still had the keyboard, so
   those keys went to the bar, and a Return there kept the feature before you
