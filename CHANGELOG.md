@@ -7,6 +7,17 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.11 (2026-12-20)
+
+- **Updates install and reopen by themselves, every time.** Restarting into
+  an update often closed Morse and left it closed, with the update not
+  installed, so you had to open it again yourself. Now Morse installs the
+  update and opens again on its own.
+- **Restart to update does it now.** Pressing it, or clicking the "ready"
+  notice, restarts into the update straight away, even while Morse is working
+  on something. When Morse restarts by itself, it still waits until you're
+  done.
+
 ## 2.1.10 (2026-12-20)
 
 - **The Morse window is a normal window.** It opens bigger, you can resize it
