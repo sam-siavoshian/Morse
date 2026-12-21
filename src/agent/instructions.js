@@ -64,7 +64,9 @@ export const RETRIEVE_CONTEXT_TOOL = {
 // The helpers the main agent can start, each with fixed instructions and a
 // fixed set of tools.
 const READ_TOOLS = ["target_info", "dossier", "web_inspect", "web_eval", "web_pages", "native_inspect", "native_find_function",
-  "native_function_code", "native_resolve", "native_events", "ui_tree", "screenshot", "workspace_read", "workspace_list", "workspace_search"];
+  "native_function_code", "native_resolve", "native_events", "native_scan_value", "native_synthesize_sig",
+  "ui_tree", "vision_inspect", "system_inspect", "network_inspect", "pty_inspect", "screenshot",
+  "workspace_read", "workspace_list", "workspace_search"];
 const BACKEND_TOOLS = ["workspace_list", "workspace_read", "workspace_write", "workspace_edit", "workspace_search", "code_check",
   "backend_deploy_feature", "backend_call", "backend_logs"];
 
@@ -161,7 +163,7 @@ export function briefingContext(raw) {
   }
   if (t.capabilities && typeof t.capabilities === "object") {
     target.capabilities = {};
-    for (const k of ["web", "native", "ui", "os", "audio", "self"]) {
+    for (const k of ["web", "native", "ui", "os", "audio", "system", "network", "video", "gpu", "pty", "self"]) {
       const c = t.capabilities[k];
       if (!c || typeof c !== "object") continue;
       target.capabilities[k] = { ok: c.ok === true, ...(c.reason != null ? { reason: reason(c.reason) } : {}) };

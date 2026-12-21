@@ -5,7 +5,15 @@ import { escapeHtml as esc } from "./markdown.js";
 import { markSvg } from "./mark.js";
 import { osIcon } from "./os.js";
 
-export const OG_IMAGE = { path: "assets/og-image.jpg", width: 1200, height: 630, alt: "Morse: add the features your apps are missing. The Morse Features list over Excalidraw, with a board archive that has a server part." };
+export const OG_IMAGE = { path: "assets/og-image.jpg", width: 1200, height: 630, alt: "Morse: add any feature to any app on Mac, Windows and Linux, with live UI, 60fps vision, audio, virtual mic and a private local server." };
+
+const SEO_KEYWORDS = [
+  "Morse", "modify any app with AI", "add features to any app", "malleable software",
+  "macOS", "Windows", "Linux", "Electron", "native apps", ".NET", "Java", "Qt",
+  "Canvas", "WebGL", "terminals", "3D games", "60fps OCR", "live screen vision",
+  "virtual microphone", "virtual camera", "virtual MIDI", "multi-app automation",
+  "local AI", "Ollama", "SQLite", "WebSockets",
+].join(", ");
 
 const mark = markSvg({ size: 20 });
 
@@ -40,6 +48,7 @@ export function page({ path, title, description, body, current, version, scripts
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
+<meta name="keywords" content="${esc(SEO_KEYWORDS)}">
 <link rel="canonical" href="${url}">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#fbfbfb" media="(prefers-color-scheme: light)">

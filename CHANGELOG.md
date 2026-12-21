@@ -38,6 +38,7 @@ version number with the date when you cut a release.
 - **Features can search by meaning.** A feature can find the note about
   money owed even when no note says "invoice". It runs on your computer,
   inside the feature's own storage.
+- **Better feature ideas and fuller reach.** Morse's idea writer and builder now know about every way Morse can reach an app — live screen reading, audio and virtual mic, local network rules, terminals, 3D games, multi-app workflows, and local tools — and the website and README show them too.
 
 ## 2.1.9 (2026-12-20)
 

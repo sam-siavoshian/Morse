@@ -30,9 +30,54 @@ whose code isn't public.
 4. Try it. Keep it, change it, or undo it. A kept feature comes back each time
    you open the app.
 
-It works on apps built like web pages (Slack, Discord, VS Code, Spotify), on
-regular desktop apps, on games, on the apps that come with your computer, and
-on Morse itself.
+It works on every kind of app and binary on your computer: web and Electron
+apps (Slack, Discord, VS Code, Spotify), Safari and native network traffic,
+native Mach-O/PE/ELF programs, .NET 6–9 (CoreCLR), Java, Qt, Flutter, Apple's
+SIP-locked apps (Mail, Notes, Messages, Logic, Final Cut), Canvas/WebGL/WASM
+creative tools (Figma, Photoshop, Blender, Ableton, DaVinci), terminals
+(`tmux`, `kitty`, `iTerm2`, Ghostty), 3D games, multi-app workflows, and Morse
+itself.
+
+## Nothing stops Morse
+
+If one way into an app is closed, Morse moves straight to the next working
+layer on your computer:
+
+- **Every app and binary:** Electron, Chromium, CEF, Firefox, Tauri, system
+  web views, native Mach-O/PE/ELF binaries, modern .NET 6–9 (`DOTNET_STARTUP_HOOKS`
+  CoreCLR agent), Mono/Unity, Java (JVM), Qt, Flutter/Dart, Swift and
+  Objective-C — plus live memory value scanning and update-resilient wildcard
+  signatures for stripped binaries.
+- **60fps GPU screen vision and floating UI:** Live 60fps compositor capture
+  (ScreenCaptureKit `SCStream`, DXGI Desktop Duplication / WGC, PipeWire), fast
+  native OCR, and pixel/region watchers paired with interactive floating
+  HTML/CSS/JS overlays and HUDs over locked apps, creative canvases, and 3D
+  games (ban-safe compositor overlays on multiplayer titles; Vulkan/Metal/DXGI
+  layers on offline 3D apps).
+- **Safari and native network traffic:** Local HTTP/HTTPS TLS proxy with
+  per-machine CA, cached per-host leaf certificates, WebSocket frame
+  interception, HTML CSS/JS injection without browser extensions, and
+  reversible OS proxy control.
+- **Sound, voice, MIDI and virtual camera:** Live playback EQ/gain/pitch/mute
+  filters, live transcription, real shared-memory virtual microphone for calls
+  (Zoom, Discord, Meet), persistent virtual MIDI sources for DAWs, and virtual
+  camera output.
+- **Terminals and whole-computer control:** Real pseudoterminals with live
+  stream rewrites and regex triggers, open-terminal hooks (`tmux`, `kitty`,
+  `iTerm2`), OS-wide global shortcuts, clipboard watchers, window tiling, and
+  input synthesis.
+- **Multi-app orchestration:** Connect two or more apps on your computer with
+  `mod.targets` and cross-app event routes — react to what happens in one app
+  by acting in another, or build OS-wide features.
+- **Full local server and local AI:** Every feature gets its own SQLite
+  database, scheduled jobs, real-time two-way WebSockets, declared local CLI
+  tools (`ffmpeg`, scripts), local folder read/write, feature-local npm
+  packages, warm background helpers, and local AI models (Ollama or local
+  OpenAI-compatible servers).
+
+Built-in boundaries: Morse never bypasses macOS SIP, hardware DRM/HDCP, or
+multiplayer anti-cheat, and keeps banking, payment, password manager, and
+sign-in/auth traffic strict raw pass-through.
 
 ## Install
 
@@ -86,9 +131,9 @@ Each feature can have three parts:
 
 | Part | What it is | Example: translated lyrics in Spotify |
 | --- | --- | --- |
-| **In the app** | What you see and use | Each line in your language, under the original |
-| **On the Morse server** | A small program on your computer that does the work behind the scenes | Finds lyrics for songs that have none |
-| **Its data** | What the feature keeps, on your computer | Translations, so replays are instant |
+| **In or over the app** | Live UI, hooks, interactive web overlays, 60fps vision/OCR, local HTTPS/WebSocket rules, audio/mic/MIDI/camera, system shortcuts, or terminal/3D HUDs | Each line in your language, under the original |
+| **On the Morse server** | A private local server (`127.0.0.1`) with SQLite, scheduled jobs, real-time WebSockets, local CLI tools (`ffmpeg`, scripts), local folders, packages, background daemons, and local AI (Ollama) | Finds or transcribes lyrics for songs that have none |
+| **Its data** | What the feature keeps in its own private store on your computer | Translations, so replays are instant |
 
 Your saved features are files in `~/.morse/mods/`. Turn them off, remove them
 or share them from the bar or with `morse mods` ([Your features](docs/features.md)).
