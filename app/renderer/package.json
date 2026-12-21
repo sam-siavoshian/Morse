@@ -2,7 +2,7 @@
   "name": "morse-renderer",
   "version": "2.1.16",
   "private": true,
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "description": "Morse's renderer: the overlay and the Morse window, built from @sam/design-system into ../ui.",
   "scripts": {

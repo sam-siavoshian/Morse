@@ -176,11 +176,14 @@ Working on Morse itself? [For developers](docs/dev/README.md).
 
 ## License
 
-The code is public. You can read it, run it, change it and share it for any
-noncommercial purpose, under the [PolyForm Noncommercial License 1.0.0](LICENSE).
-You can't sell it or use it in a business without written permission:
-support@trymorse.xyz.
+Morse is open source, under the [GNU Affero General Public License v3.0](LICENSE)
+(AGPL-3.0-only). Use it, change it and share it, at work too. If you share a
+changed version, or let people use one over a network, you must offer them its
+code under the same license.
 
-That is about the code here. The Morse app you download comes under the
-[terms of service](docs/legal/terms.md), and you can use it at work. Parts
-made by others keep their own licenses. Morse's name and logo aren't included.
+Parts made by others keep their own licenses. Morse's name and logo aren't
+included. Your account, credits and Morse's online services come under the
+[terms of service](docs/legal/terms.md). For a commercial license without the
+AGPL's conditions, write to support@trymorse.xyz.
+
+Copyright (c) 2026 Morse.

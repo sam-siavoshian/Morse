@@ -48,8 +48,10 @@ Before you open a pull request:
 
 ## Your work and the license
 
-Morse's code is under the [PolyForm Noncommercial License 1.0.0](LICENSE).
-Morse is also a paid product, so a contribution needs one more permission.
+Morse is open source, under the
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only). Morse may
+also sell the code under a commercial license, so a contribution needs one more
+permission.
 
 By contributing, you confirm the work is yours to give. You keep the copyright
 in it, and you give Morse a permanent, worldwide, free right to use, change,

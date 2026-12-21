@@ -146,19 +146,14 @@ Sections 6, 7, 12 to 16 and anything else that by its nature should last continu
 
 ## 12. Your licence to use the app
 
-This section is about the Morse app you download. You may use it for your own work or your company's. Morse's source code is also public, and a separate licence covers that code: the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). Nothing in this section limits what that licence lets you do with the code.
+Morse's own code, including the Morse app, is public and comes under the [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html). It lets you use, copy, change and share the code, for work too, as long as you follow its conditions. Nothing in these terms limits the rights it gives you.
 
-Morse gives you a personal, non-exclusive, non-transferable, revocable licence to install and use the Morse app on devices you own or control, for as long as you have an account in good standing, and only as these terms allow.
+That licence doesn't cover your account, your credits, or the online services Morse runs. For those, you must not:
 
-You must not:
+- sell, rent, lend or share your account;
+- get around sign-in, credit charging or other limits of Morse's online services.
 
-- copy, sell, rent, lend, sublicense or share the Morse app or your account;
-- reverse engineer, decompile or disassemble the Morse app, or try to get its source code, except where the law allows it despite this limit;
-- change the Morse app itself, or build a product from it;
-- remove or change Morse's notices, names or marks;
-- get around the app's sign-in, credit charging or other limits.
-
-Morse and its licensors keep all rights in the app, the service, Morse's name and logos. These terms don't give you any of them except the licence above.
+Morse keeps all rights in its name and logos. Don't use them in a way that suggests your own version comes from Morse.
 
 Some parts of the app are other people's software, under their own licences. Those licences apply to those parts, and nothing here limits your rights under them.
 
