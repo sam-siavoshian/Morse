@@ -257,7 +257,7 @@ export async function attach(target, opts = {}) {
       }
       if (op === "os.act") {
         if (typeof osAct !== "function") throw new Error("os surface bridge is not available");
-        return osAct(req.part);
+        return osAct({ ...req.part, kind: "os" }); // the call names the kind; the part needn't repeat it
       }
       if (op === "audio") {
         if (typeof audioApply !== "function") throw new Error("audio surface bridge is not available");

@@ -7,6 +7,10 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Panels Morse adds over a Mac app can run scripts again.** A panel that
+  searched files through Finder said it couldn't search, every time, because
+  Morse refused the call over a detail that was never written down.
+
 ## 2.1.24 (2026-12-21)
 
 - **Buttons Morse adds over a Mac app show up at once, in the right place.**
