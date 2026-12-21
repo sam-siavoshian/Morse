@@ -13,6 +13,7 @@ app/
   main.js, shell.js                the shell: windows, the shortcut, the tray, the IPC checks
   host/                            the native host (Tauri, Rust) and its bridge: electron.js, inject.js
   parts.js                         the parts windows: a feature's buttons and panels over another app
+  aside.js                         the bar gives up the keyboard, or lets clicks through, while Morse types or clicks in the app under it
   renderer/                        the pages' source: React 19 + Tailwind 4 + Vite, built from the kit
   ui/                              the built pages (committed): exactly what shell.js serves
   updater.js, daemon.js            updates: the host's signed updates, and replacing the service with the app's own version

@@ -389,6 +389,23 @@ test("ui adapter: tree, find, and depth via the same platform path", () => withC
   await session.detach();
 }));
 
+test("ui adapter: keys and blind clicks go with Morse's bar out of the way; a press through the accessibility layer needs no such thing", () => withChild(async target => {
+  const order = [];
+  const run = async (f, a) => { if (a[0] === "act") { order.push(JSON.parse(a[2]).kind); return "ok"; } if (f === "osascript") { order.push("mouse"); return "ok"; } if (a[0] === "bounds") return JSON.stringify({ x: 0, y: 0, w: 4000, h: 3000 }); return MAC_AX; };
+  const aside = async (what, fn) => { order.push(`aside ${what}`); try { return await fn(); } finally { order.push("over"); } };
+  const session = await ui.attach(target, { platform: "darwin", helper: "/h", run, aside });
+  await session.apply({ kind: "ui", automation: { kind: "key", value: "Return" } });
+  await session.apply({ kind: "ui", automation: { kind: "type", value: "hi" } });
+  await session.apply({ kind: "ui", automation: { kind: "press", path: [0] } });
+  await session.apply({ kind: "ui", automation: { kind: "press", position: { x: 3900, y: 2900 } } });
+  assert.deepEqual(order, ["aside keys", "key", "over", "aside keys", "type", "over", "press", "aside click", "mouse", "over"]);
+  const stuck = await ui.attach(target, { platform: "darwin", helper: "/h", run, aside: async () => { throw new Error("Morse's bar didn't get out of the way"); } });
+  order.length = 0;
+  await assert.rejects(stuck.apply({ kind: "ui", automation: { kind: "key", value: "Return" } }), /out of the way/);
+  assert.deepEqual(order, [], "nothing was sent");
+  await session.detach(); await stuck.detach();
+}));
+
 test("ui adapter: automation by element id or selector; setValue reverts to the old value; press is one-shot", () => withChild(async target => {
   const acts = [];
   const run = async (f, a) => { if (a[0] === "act") { acts.push(JSON.parse(a[2])); return "ok"; } return MAC_AX; };

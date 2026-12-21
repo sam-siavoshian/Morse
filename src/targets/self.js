@@ -50,7 +50,8 @@ export function isMorseItself(exe, execPath = process.execPath, packaged = fromA
   return false;
 }
 
-const hostPid = () => {
+/** The process that draws Morse's windows, or null when there is none (the command line). */
+export const hostPid = () => {
   const n = Number(process.env.MORSE_HOST_PID);
   return Number.isInteger(n) && n > 0 ? n : null;
 };

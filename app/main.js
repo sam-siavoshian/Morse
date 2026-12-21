@@ -30,6 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
+import { createBarAside } from "./aside.js";
 import { createOverlayWindow, overlayBoundsFor, draggedBounds, miniBounds, shortcutAction, acceleratorFor, setClickThrough, OVERLAY_SIZE, SETTINGS_URL, PARTS_URL, spawnDaemon, openSession, coalesce, boundsAboveBar, overlaps, savedWindowBounds, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, quietLaunch, restartNote, readRestartNote } from "./shell.js";
 import { createPartsLayer } from "./parts.js";
 import { createAppIcon } from "./app-icon.js";
@@ -148,6 +149,7 @@ async function reconnect() {
   if (reconnecting) return; reconnecting = true;
   log("service connection lost; reconnecting");
   known.clear(); // the service's sessions went with it
+  barAside.release();
   if (current) { overlay?.webContents.send("session.event", { event: { type: "error", message: "Morse restarted, so this request stopped.", hint: "Press the shortcut again." } }); current = null; }
   for (let delay = 200; !quitting; delay = Math.min(delay * 2, 5000)) {
     try { await connectService(); hotkey = ""; await syncHotkey(); sendFeatures(); break; }
@@ -158,6 +160,7 @@ async function reconnect() {
 
 function onNotification(method, params) {
   if (method === "feature.notify") return showFeatureNote(params);
+  if (method === "bar.aside") return stepAside(params).catch((e) => log("aside", e?.message || e)); // unanswered, nothing is typed
   if (method === "session.event" && params.event?.type === "locate") {
     // "Show me" for parts Morse draws over the app: they pulse (app/parts.js). Not a step of the run.
     parts?.pulse(params.event.overlayIds);
@@ -276,7 +279,16 @@ const call = (m, p) => client.call(m, p).catch((e) => { log(m, e?.message || e);
 const quiet = (m, p) => call(m, p).catch(() => undefined);
 
 // ---- overlay ---------------------------------------------------------------
+// Out of the way of what Morse types and clicks in the app under the bar.
+const barAside = createBarAside({ bar: () => overlay, frontmost: () => app.frontmost(), setClickThrough, log });
+async function stepAside({ id, on, what }) {
+  if (!on) return barAside.end(id);
+  await barAside.start(id, what);
+  await quiet("bar.ready", { id });
+}
+
 function ensureOverlay() {
+  barAside.release();
   if (overlay && !overlay.isDestroyed()) return overlay;
   overlay = createOverlayWindow({ BrowserWindow });
   overlay.on("blur", () => { /* stays until Esc / the shortcut / Keep: the person may be clicking in the app */ });
@@ -286,7 +298,8 @@ function ensureOverlay() {
 async function toggleOverlay() {
   if (overlay && !overlay.isDestroyed()) await overlay.syncState().catch((e) => log("overlay", e?.message || e));
   const visible = !!(current && overlay && !overlay.isDestroyed() && overlay.isVisible());
-  const focused = visible && overlay.isFocused();
+  const had = barAside.release(); // it had stepped aside: still the bar the person is in
+  const focused = visible && (had || overlay.isFocused());
   // Only when it matters: which app the person is in now (the host knows at
   // once; on Linux the service finds it).
   const frontPid = visible && !focused ? ((await app.frontmost())?.pid ?? (await quiet("targets.frontmost"))?.pid) : undefined;
@@ -332,7 +345,7 @@ async function openPicker() {
   current = null; mini = null; stopAsking(); // the session shown goes on, out of sight
   await screen.update().catch((e) => log("screen", e?.message || e));
   win.setBounds(overlayBoundsFor({ screen }, null).bounds);
-  setClickThrough(win, true);
+  barAside.interactive(false);
   if (!win.isVisible()) win.showInactive();
   win.focus();
   const settings = (await quiet("settings.get")) || {};
@@ -395,7 +408,7 @@ async function openOverlay({ pid = null, sessionId = null, front: given = null }
   await screen.update().catch((e) => log("screen", e?.message || e));
   if (seq !== opening) return;
   win.setBounds(overlayBoundsFor({ screen }, null).bounds);
-  setClickThrough(win, true);
+  barAside.interactive(false);
   if (!win.isVisible()) win.showInactive();
   const early = !!front;
   if (early) {
@@ -523,7 +536,8 @@ function hideOverlay() {
   current = null; mini = null; stopAsking();
   if (!overlay || overlay.isDestroyed()) return;
   overlay.webContents.send("morse:hide");
-  setClickThrough(overlay, true);
+  barAside.release();
+  barAside.interactive(false);
   overlay.hide();
 }
 
@@ -545,6 +559,7 @@ async function expand() {
   mini = null;
   overlay.webContents.send("morse:mini", { on: false });
   overlay.setBounds(full);
+  barAside.release();
   overlay.focus();
 }
 
@@ -710,7 +725,7 @@ function wireIpc() {
   });
   onOverlay("morse:close", () => hideOverlay());
   onOverlay("morse:settings", ({ page }) => openSettings(page === "account" ? "account" : "settings"));
-  onOverlay("morse:interactive", ({ on }) => setClickThrough(overlay, !on));
+  onOverlay("morse:interactive", ({ on }) => barAside.interactive(on));
   onOverlay("morse:ready", () => sendSelf());
   // The parts windows: a click on a part goes to the service, which does what
   // the part says on the app; what happened goes back to the part.

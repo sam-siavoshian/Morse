@@ -116,7 +116,7 @@ function makeAdapters(opts, selfSurface) {
       if (name === "native" && opts.nativeMac) { const r = macRefusal(target); if (r) return r; }
       return { ok: true, reason: "" };
     },
-    async attach(target) {
+    async attach(target, { aside = (_what, fn) => fn() } = {}) {
       attaches++;
       const handles = new Set();
       let detached = false;
@@ -136,6 +136,12 @@ function makeAdapters(opts, selfSurface) {
         async apply(part) {
           if (detached) throw new Error("detached");
           if (part.js && /throw/.test(part.js)) throw new Error("mod JS threw");
+          // ui_act: keys go with Morse's bar out of the way (as src/adapters/ui act does).
+          if (name === "ui" && part.automation) {
+            const go = async () => hands.does?.(part.automation);
+            await (["type", "key"].includes(part.automation.kind) ? aside("keys", go) : go());
+            return { handle: { adapter: name, id: randomUUID(), oneShot: true } };
+          }
           const handle = { adapter: name, id: randomUUID() };
           handles.add(handle);
           // js "once:<name>": a feature that adds its button only when it isn't there already.
@@ -272,6 +278,9 @@ export const tool = (name, input = {}) => ({ type: "function_call", id: `fc_${++
 export const reply = (...items) => ({ status: "completed", output: [{ type: "reasoning", id: `rs_${++tid}`, summary: [] }, ...items], usage: { input_tokens: 0, output_tokens: 0 } });
 export const say = (text) => reply({ type: "message", role: "assistant", content: [{ type: "output_text", text }] });
 
+// What the fake ui adapter's keys do when they are sent: a test may set hands.does(action).
+export const hands = { does: null };
+
 // The scenario most service tests share, chosen by words in the request:
 //   "fail"     the model call fails
 //   "ask"      asks the person first (choices Left / Right)
@@ -279,6 +288,7 @@ export const say = (text) => reply({ type: "message", role: "assistant", content
 //   "twice"    previews one change, then a better one (the first must go)
 //   "slow"     previews, then waits on opts.gate before trying another preview
 //   "name it"  previews, then calls mod_save with a title
+//   "press return"  previews, then sends the app a Return
 export function appScript(opts = {}) {
   return async ({ request, step, results }) => {
     const r = request.toLowerCase();
@@ -326,6 +336,7 @@ export function appScript(opts = {}) {
     if (r.includes("timer")) steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "ui", overlay: { anchor: "top-right", elements: [{ type: "timer", id: "tea", mode: "countdown", seconds: 300 }] } }] })));
     else steps.push(() => reply(tool("mod_preview", { parts: [{ kind: "web", css }, ...(r.includes("backend") ? [{ kind: "backend", feature: "csv-export" }] : [])] })));
     if (r.includes("slow")) steps.push(async () => { await opts.gate; return reply(tool("mod_preview", { parts: [{ kind: "web", css: "late{}" }] })); });
+    if (r.includes("press return")) steps.push(() => reply(tool("ui_act", { kind: "key", combo: "Return" })));
     if (r.includes("name it")) steps.push(() => reply(tool("mod_save", { title: "Hide the sidebar for good" })));
     steps.push(() => say(results.some((x) => x.error) ? `I couldn't: ${results.find((x) => x.error).text}` : "I hid the sidebar.\n\nIt's live now."));
     return (steps[step] || steps[steps.length - 1])();

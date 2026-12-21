@@ -15,7 +15,7 @@
 // the ones on screen are listed by overlays(), and a click the shell reports
 // is routed to the attachment that owns the overlay (click()), as is a move or
 // a countdown's new length (adjust()).
-export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, onClick = () => {} }) {
+export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, onClick = () => {}, aside = null }) {
   const pool = new Map(); // key -> { promise, refs }
   const shown = new Map(); // overlay id -> { session, targetId, payload }
 
@@ -44,7 +44,7 @@ export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, 
     if (!slot) {
       const adapter = comp.adapters.get(name);
       if (!adapter) throw new Error(`Morse has no ${name} adapter`);
-      slot = { refs: 0, promise: adapter.attach(target) };
+      slot = { refs: 0, promise: name === "ui" && aside ? adapter.attach(target, { aside }) : adapter.attach(target) };
       pool.set(key, slot);
       slot.promise.then(
         (s) => {

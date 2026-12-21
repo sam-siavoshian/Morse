@@ -38,12 +38,13 @@ export function createFakeHost({
     "win.show": (p) => { win(p.id).visible = true; focus(p.id); return null; },
     "win.showInactive": (p) => { win(p.id).visible = true; return null; },
     "win.hide": (p) => { const w = win(p.id); w.visible = false; if (w.focused) { w.focused = false; winEvent(p.id, "blur"); } return null; },
-    "win.focus": (p) => { focus(p.id); return null; },
+    "win.focus": (p) => { if (win(p.id).focusable !== false) focus(p.id); return null; },
     "win.blur": (p) => { const w = win(p.id); if (w.focused) { w.focused = false; winEvent(p.id, "blur"); } return null; },
     "win.destroy": (p) => { win(p.id).destroyed = true; return null; },
     "win.state": (p) => { const w = win(p.id); return { visible: w.visible, focused: w.focused, destroyed: w.destroyed }; },
     "win.setIgnoreMouseEvents": (p) => { win(p.id).mouse = { ignore: p.ignore, forward: p.forward }; return null; },
-    "win.setFocusable": () => null,
+    // As on macOS: a panel made unfocusable gives the keyboard back to the app in front.
+    "win.setFocusable": (p) => { const w = win(p.id); w.focusable = p.focusable; if (!p.focusable && w.focused) { w.focused = false; winEvent(p.id, "blur"); } return null; },
     "win.setShape": (p) => { win(p.id).shape = p.rects; return null; },
     // As the host: a page that isn't there yet gets nothing.
     "win.send": (p) => { if (win(p.id).listens) win(p.id).sent.push({ channel: p.channel, payload: p.payload }); return null; },

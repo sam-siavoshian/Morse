@@ -25,6 +25,7 @@ import { createIdeas } from "./ideas.js";
 import { createWatcher } from "./watcher.js";
 import { createFeatureNotes } from "./feature-notes.js";
 import { createAttachments } from "./attach.js";
+import { createAside } from "./aside.js";
 import { doctor as runDoctor } from "./doctor.js";
 import { RpcError, RPC } from "./errors.js";
 import { noopTelemetry, appFacts } from "../telemetry/index.js";
@@ -87,8 +88,14 @@ export async function createService({
     for (const peer of subscribers) { try { peer.notify(method, params); } catch {} }
   }
 
+  // To the Morse app itself (not a command line that listens). True when it's open.
+  function toApp(method, params) {
+    for (const peer of noteShowers) { try { peer.notify(method, params); } catch {} }
+    return noteShowers.size > 0;
+  }
+  const aside = createAside({ emit: toApp });
   const attachments = createAttachments({
-    comp, log,
+    comp, log, aside: (what, fn) => aside.during(what, fn),
     onOverlay: (payload) => broadcast("ui.overlay", payload),
     onClick: (event) => broadcast("ui.click", event),
   });
@@ -111,11 +118,7 @@ export async function createService({
   // ctx.notify from features: to the Morse app when it's open, else to the system.
   const featureNotes = typeof comp.backend?.notifications === "function" ? createFeatureNotes({
     backend: comp.backend, log: (m) => log("notes", m), ...(showNote && { show: showNote }),
-    emit: (note) => {
-      if (!noteShowers.size) return false;
-      for (const peer of noteShowers) { try { peer.notify("feature.notify", note); } catch {} }
-      return true;
-    },
+    emit: (note) => toApp("feature.notify", note),
   }) : null;
 
   const modsChanged = (type, modId) => { watcher.invalidate(); watcher.kick(); broadcast("mods.changed", { type, modId }); };
@@ -373,6 +376,8 @@ export async function createService({
       if (p?.showsNotes === true && ctx.peer) noteShowers.add(ctx.peer);
       return { ok: true };
     },
+    // The bar is out of the way of what Morse is about to type or click.
+    "bar.ready": (p) => ({ ok: aside.ready(str(p, "id")) }),
     unsubscribe(_p, _msg, ctx) { subscribers.delete(ctx.peer); noteShowers.delete(ctx.peer); return { ok: true }; },
   };
 

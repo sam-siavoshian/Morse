@@ -38,7 +38,7 @@ import { psArgs } from "../../shared/powershell.js";
 import { WIN_UIA_CS } from "./win-uia.js";
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
-import { isMorseProcess, isSelfTarget } from "../../targets/self.js";
+import { hostPid, isMorseProcess, isSelfTarget } from "../../targets/self.js";
 import { fitImage } from "../../shared/image.js";
 
 const MAX_DEPTH = 6, MAX_KIDS = 40;            // macOS / Windows scripts (each step is slow there)
@@ -483,7 +483,7 @@ export async function performAction(target, action, { platform = target?.platfor
   }
   const expect = action.expect && typeof action.expect === "object" ? { role: action.expect.role ?? null, name: action.expect.name ?? null } : null;
   const axAction = typeof action.axAction === "string" && action.axAction ? action.axAction : null;
-  const a = JSON.stringify({ kind: action.kind, path: pathless ? null : action.path, value: action.value == null ? null : String(action.value), ...(axAction && { axAction }), ...(expect && { expect }), ...(keys != null && { keys }) });
+  const a = JSON.stringify({ kind: action.kind, path: pathless ? null : action.path, value: action.value == null ? null : String(action.value), ...(axAction && { axAction }), ...(expect && { expect }), ...(keys != null && { keys, host: hostPid() }) });
   const pid = String(target.pid);
   let out;
   if (platform === "darwin") out = helper ? await run(helper, ["act", pid, a]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_ACT, pid, a]);
@@ -712,6 +712,12 @@ const JXA_BOUNDS = `${JXA_PRELUDE}
 function run(argv) { var w = win(Number(argv[0])); if (!w) return ""; var p = w.position(), s = w.size(); return JSON.stringify({ x: p[0], y: p[1], w: s[0], h: s[1] }); }`;
 
 const JXA_ACT = `${JXA_PRELUDE}
+// The bar is a panel. An ordinary Morse window has the keyboard only while Morse is the app in front.
+function barHasKeys(host) {
+  var p = host ? proc(host) : null;
+  var w = p && safe(function () { return p.attributes.byName("AXFocusedWindow").value(); });
+  return !!w && safe(function () { return w.subrole(); }) !== "AXStandardWindow";
+}
 function secure(el) { return /SecureTextField/.test(String(safe(function () { return el.subrole(); }) || "")); }
 function run(argv) {
   var a = JSON.parse(argv[1]), pid = Number(argv[0]), el = win(pid);
@@ -731,6 +737,9 @@ function run(argv) {
     for (var w = 0; w < 20 && !safe(function () { return p.frontmost(); }); w++) delay(0.05);
     if (!safe(function () { return p.frontmost(); })) return "the app's window couldn't be brought to the front; nothing was typed";
     if (a.path) el.focused = true;
+    // Morse's bar can hold the keyboard with the app in front: a Return would press its Keep.
+    for (var h = 0; h < 20 && barHasKeys(a.host); h++) delay(0.05);
+    if (barHasKeys(a.host)) return "Morse's bar still had the keyboard; nothing was typed";
     var f = safe(function () { return p.attributes.byName("AXFocusedUIElement").value(); });
     if ((f && secure(f)) || (a.path && secure(el))) return "refused: Morse doesn't type into password fields";
     if (a.kind === "type") se.keystroke(a.keys);
