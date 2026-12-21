@@ -20,7 +20,7 @@ version number with the date when you cut a release.
   request stopped once it had spent 1,000 credits ($10). Now your balance is
   the only limit: a request runs until it is done, you stop it, or the
   credits run out.
-- **No more stray \*\* in the bar.** What Morse says when it's done could show
+- **No more stray asterisks in the bar.** What Morse says when it's done could show
   the marks an AI puts around bold words. The bar now shows only the words.
 
 ## 2.1.16 (2026-12-20)
