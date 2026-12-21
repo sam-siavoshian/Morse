@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.10 (2026-12-20)
+
 - **The Morse window is a normal window.** It opens bigger, you can resize it
   and move it like any other window, and it opens where you left it next time.
 - **Your features show their app's icon.** Each app on the Features page shows
