@@ -250,13 +250,14 @@ const ACTS = {
  * The handlers, wrapped to note how this run delivered:
  *   state.previewed  a mod_preview (or mod_save) worked and wasn't taken back
  *   state.acted      the names of tools that acted on the app outside a preview
+ *   state.reverted   the agent took a preview back itself (asked to undo)
  */
 export function watchDelivery(handlers) {
-  const state = { previewed: false, acted: new Set() };
+  const state = { previewed: false, reverted: false, acted: new Set() };
   const out = { ...handlers };
   for (const [name, live] of [["mod_preview", true], ["mod_save", true], ["mod_revert", false]]) {
     if (typeof handlers[name] !== "function") continue;
-    out[name] = async (args) => { const r = await handlers[name](args); state.previewed = live; return r; };
+    out[name] = async (args) => { const r = await handlers[name](args); state.previewed = live; state.reverted = !live; return r; };
   }
   for (const [name, acts] of Object.entries(ACTS)) {
     if (typeof handlers[name] !== "function") continue;
@@ -266,22 +267,39 @@ export function watchDelivery(handlers) {
 }
 
 /**
- * True when a run is ending having acted on the app with nothing Morse can
- * show, keep or undo. `live` is whether a preview is on the app now, when the
- * service can say (sessions.js hasPreview); otherwise what this run saw.
+ * True when a run is ending with nothing Morse can show, keep or undo.
+ * `live` is whether a change is showing in the app now, when the service can
+ * say (sessions.js hasPreview). Then every run that ends with none is asked
+ * once, also one that touched nothing: asked to add translation to a chat
+ * app, an agent replied with where the app's own Translate menu is, and built
+ * nothing. A run that only took its own preview back is left alone. Without
+ * `live` (a bare loop), only a run that acted on the app is asked.
  */
-export const undelivered = (state, live = null) => !!state && state.acted.size > 0 && !(live == null ? state.previewed : live);
+export function undelivered(state, live = null) {
+  if (!state) return false;
+  if (live == null) return state.acted.size > 0 && !state.previewed;
+  if (live) return false;
+  return state.acted.size > 0 || !state.reverted;
+}
 
 // What the loop tells such an agent, once. It reaches the model as a turn of
 // its own, marked as Morse's, the way AUTOPILOT_ANSWER is (service/sessions.js).
 export function DELIVERY_NUDGE(tools = []) {
-  const used = [...tools].map((t) => `\`${t}\``).join(", ") || "tools";
+  const used = [...tools].map((t) => `\`${t}\``).join(", ");
+  const rest =
+    "If you have shown it can't be built here, say what you tried and where each try stopped. " +
+    "If the person only asked a question, and not for anything to be added or changed, give your answer again.";
+  if (!used) {
+    return "(From Morse, not the person.) You are about to finish without building anything: there is no `mod_preview`. " +
+      "If the person asked for a feature or a change, telling them how to do it themselves, or where the app already has something like it (a menu item, a shortcut, a setting), is not an answer. " +
+      "They know the app; they asked Morse so that it is built in. What the app already has is where you start: " +
+      "work out how an engineer on this app's team would make it better than that (there by itself, in place, on everything it applies to, with no steps for the person to repeat), " +
+      "write that code as mod parts, and preview it. " + rest;
+  }
   return `(From Morse, not the person.) You are about to finish, but nothing you did is a change Morse can show, keep or undo: you used ${used} and there is no \`mod_preview\`. ` +
     "Morse delivers a request only as code it puts in the running program. " +
     "If what the person asked for exists now only because you changed the app's own settings, a theme, an extension, a flag or a file, put that back exactly as it was, then build it: " +
-    "work out how an engineer on this app's team would add it, write that code as mod parts, and preview it. " +
-    "If you have shown it can't be built here, say what you tried and where each try stopped. " +
-    "If the person asked for something other than a change to the app, give your answer again.";
+    "work out how an engineer on this app's team would add it, write that code as mod parts, and preview it. " + rest;
 }
 
 export default { refuseUrl, refuseCode, refuseCommand, refuseFile, refuseParts, watchDelivery, undelivered, DELIVERY_NUDGE, BUILD_INSTEAD };

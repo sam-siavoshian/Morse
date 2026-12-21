@@ -48,7 +48,7 @@ test("the role is the app's engineer: understand, engineering steps, architectur
   assert.match(b, /SKILL: engineering it: from the request to the build" section below first/, "points at the skill, to read first");
   // The whole request, about the app and not what it shows (seen for real: a
   // website restyled in place of the browser).
-  assert.match(b, /\*\*The whole request\.\*\* The app's own interface \(bars, tabs, menus, its own pages\) is not what it shows \(a website in a tab\); a smaller, easier thing in its place is not a delivery/);
+  assert.match(b, /\*\*The whole request\.\*\* The app's own interface \(bars, tabs, menus, its own pages\) is not what it shows \(a website in a tab\); a smaller, easier thing in its place is not a delivery, nor is telling the person how to use what the app already has: build it in, better\./);
   // The method comes before the tools and before the build steps.
   assert.ok(moves[3] < b.indexOf("## Your tools") && moves[3] < b.indexOf("## How to build it"));
 });
@@ -61,7 +61,7 @@ test("build it, never configure it: the app's own settings, themes and extension
     assert.match(b, /don't change, install, write or load them, and don't send the person to them/);
     assert.match(b, /If the app's options could do it, they would not have asked Morse/);
     // What stays open: reading, and a switch of Morse's own in the app's settings screen.
-    assert.match(b, /Read them to learn; add your own control to the app's settings screen when the feature needs a switch/);
+    assert.match(b, /Read them to learn\. A change of look or behaviour ships with its own switch: a row your part adds to its settings screen/);
     assert.match(b, /a request ends with a `mod_preview` of your code or a plain account of what stopped you/);
     // Pressing the app's controls is for studying and testing.
     assert.match(b, /`ui_act` presses the app's own controls: to study it and to test, never to deliver/);
@@ -83,6 +83,9 @@ test("walks through building, deploying, wiring and verifying all three pieces",
   assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), `steps out of order: ${order}`);
   // No contradiction: the person keeps the preview; mod_save only on request.
   assert.match(b, /Call `mod_save` only if they asked you to save/);
+  // The bar shows the last paragraph only: a run once ended on its caveat and
+  // the person never read what was built.
+  assert.match(b, /end with one short paragraph \(all the bar shows\): what you built, where it is, how to use it, what is missing/);
 });
 
 // Seen for real: agents guessed a morse.onRevert that doesn't exist, and their

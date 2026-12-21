@@ -277,6 +277,18 @@ test("watchDelivery notes a preview and what acted on the app; reading acts on n
   assert.equal(undelivered(state), true, "a preview taken back is no delivery");
   assert.equal(undelivered(state, false), true);
 
+  // When the service can say nothing is showing in the app, a run that ends
+  // that way is asked even if it touched nothing; unless it only took its own
+  // preview back (asked to undo).
+  const idle = watchDelivery({ mod_preview: ok, mod_revert: ok, web_inspect: ok });
+  await idle.handlers.web_inspect({});
+  assert.equal(undelivered(idle.state), false, "a bare loop can't tell: only a run that acted is asked");
+  assert.equal(undelivered(idle.state, false), true, "nothing is showing and nothing was built");
+  assert.equal(undelivered(idle.state, true), false);
+  await idle.handlers.mod_preview({ parts: [{ kind: "web", css: "a{}" }] });
+  await idle.handlers.mod_revert({ handle: "p1" });
+  assert.equal(undelivered(idle.state, false), false, "it took its own change back, as asked");
+
   // A tool that failed did nothing.
   const failing = watchDelivery({ ui_act: async () => { throw new Error("no such control"); }, mod_preview: async () => { throw new Error("bad part"); } });
   await assert.rejects(failing.handlers.ui_act({ kind: "press", path: [0] }));
@@ -326,6 +338,64 @@ test("an agent that pressed the app's settings and finishes without a preview is
   assert.match(nudge, /^\(From Morse, not the person\.\)/);
   assert.match(nudge, /put that back exactly as it was, then build it/);
   assert.match(nudge, /you used `ui_act` and there is no `mod_preview`/);
+});
+
+// Seen for real: asked to "add the translation feature to texts" in Messages,
+// an agent touched nothing and replied with where macOS's own Translate menu
+// item is.
+test("an agent that answers a request for a feature with how to use what the app already has is told once to build it", async () => {
+  const built = [];
+  const events = [];
+  let steps = 0;
+  const HOW_TO = "For a one-off translation, highlight the text inside the message bubble, then Control-click it and choose **Translate** if it's available.";
+  const r = await runToolLoop(base({
+    request: "Add a translation feature to texts", hasPreview: async () => built.length > 0,
+    emit: (e) => events.push(e),
+    handlers: {
+      ui_tree: async () => ({ role: "window", name: "Messages" }),
+      mod_preview: async (a) => { built.push(a.parts.map((p) => p.kind)); return { handle: "p1", applied: true }; },
+    },
+    async step({ input }) {
+      steps++;
+      const said = userTexts(input);
+      if (steps === 1) return says(HOW_TO);                       // touched nothing
+      if (steps === 2) {
+        assert.equal(said.length, 2);
+        assert.equal(said[1], DELIVERY_NUDGE([]));
+        return answer(call("ui_tree", {}));
+      }
+      if (steps === 3) return answer(call("mod_preview", { parts: [{ kind: "backend", feature: "translate" }, { kind: "ui", overlay: { elements: [] } }] }));
+      return says("Every message in another language now shows its translation under the bubble.");
+    },
+  }));
+  assert.equal(steps, 4);
+  assert.equal(built.length, 1);
+  assert.match(r.summary, /shows its translation under the bubble/);
+  assert.ok(events.some((e) => e.type === "progress" && e.line === "Checking how it was built"));
+  const nudge = DELIVERY_NUDGE([]);
+  assert.match(nudge, /^\(From Morse, not the person\.\) You are about to finish without building anything: there is no `mod_preview`/);
+  assert.match(nudge, /telling them how to do it themselves, or where the app already has something like it \(a menu item, a shortcut, a setting\), is not an answer/);
+  assert.match(nudge, /What the app already has is where you start/);
+  assert.match(nudge, /If the person only asked a question, and not for anything to be added or changed, give your answer again/);
+
+  // A question is answered again, and the run ends: one note, never two.
+  steps = 0;
+  const q = await runToolLoop(base({
+    request: "what is this app built with?", hasPreview: async () => false,
+    handlers: {},
+    async step() { steps++; return says("AppKit, with a web view for link previews."); },
+  }));
+  assert.equal(steps, 2);
+  assert.match(q.summary, /AppKit/);
+
+  // Asked to take its change back, it does, and that is the end of it.
+  steps = 0;
+  await runToolLoop(base({
+    request: "undo that", hasPreview: async () => false,
+    handlers: { mod_revert: async () => ({ reverted: true }) },
+    async step() { steps++; return steps === 1 ? answer(call("mod_revert", { handle: "p1" })) : says("Taken back."); },
+  }));
+  assert.equal(steps, 2);
 });
 
 test("no note for a run that built it, one that only read, or one whose change is already on the app; and never twice", async () => {

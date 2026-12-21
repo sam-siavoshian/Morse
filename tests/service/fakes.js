@@ -223,9 +223,10 @@ export function scriptedModel(script) {
     const msgs = body.input.filter((i) => i.role !== "developer");
     const system = body.input.find((i) => i.role === "developer")?.content?.[0]?.text || "";
     const userText = (i) => i?.role === "user" && Array.isArray(i.content) ? i.content.filter((c) => c.type === "input_text").map((c) => c.text).join("\n") : "";
-    // The turn starts at the last user message with words in it (not Morse's step note).
+    // The turn starts at the last user message with words in it (not Morse's step note,
+    // and not Morse's own turn at the end of a run: "(From Morse, not the person.) …").
     let start;
-    for (start = msgs.length - 1; start >= 0; start--) { const t = userText(msgs[start]); if (t && !t.startsWith("[Morse]")) break; }
+    for (start = msgs.length - 1; start >= 0; start--) { const t = userText(msgs[start]); if (t && !t.startsWith("[Morse]") && !t.startsWith("(From Morse")) break; }
     const request = userText(msgs[start]);
     const after = msgs.slice(start + 1);
     // Each answer starts with a reasoning item (reply() adds one): that counts the steps.
@@ -235,6 +236,12 @@ export function scriptedModel(script) {
     const results = after.slice(last + 1).filter((i) => i.type === "function_call_output")
       .map((i) => ({ error: /(^|\n)Error: |error from /.test(i.output), text: String(i.output) }));
     calls.push({ request, step, results, messages: JSON.parse(JSON.stringify(msgs)) });
+    // Morse's own turn at the end of a run that built nothing (build-only.js): this
+    // model, having said what stopped it, gives that answer again, as the note asks.
+    const lastWords = [...msgs].reverse().map(userText).find(Boolean) || "";
+    const before = [...after].reverse().find((i) => i.type === "message" && i.role === "assistant");
+    const said = (before?.content || []).filter((c) => c.type === "output_text").map((c) => c.text).join("");
+    if (lastWords.startsWith("(From Morse") && said) return new Response(JSON.stringify(say(said)), { status: 200 });
     let answer;
     try { answer = await script({ request, step, results, messages: msgs, system }); }
     catch (e) { return new Response(JSON.stringify({ error: { message: e?.message || String(e) } }), { status: 400 }); }

@@ -259,10 +259,14 @@ agent CLI, no MCP server, no other provider.
   folders (`host_write`, `workspace_write`). And the loop checks how a run
   delivered: an agent that acted on the app (`ui_act`, `host_run`, …) and
   ends with no preview on the app is told once to put back what it changed
-  and build it, or to say what stopped it. In a browser, the page list and a
+  and build it, or to say what stopped it. A run that touched nothing and
+  ends with nothing showing is asked once too: an answer that tells the
+  person how to use what the app already has is not a delivery. In a browser, the page list and a
   preview also say what the browser's own interface is (its own pages, open or
   not, and the bars its code draws), so a website in a tab is not changed in
-  its place.
+  its place. The last steps of a request are the main agent's (`limits.js`,
+  `reserveOf`): helpers stop before them, and the main agent is told once to
+  preview what works and say what is missing.
 - **Tools**: the `morse` tools (`tools.js`, handled by `bridge.js`
   createToolHandlers) plus five file tools confined to a per-session
   workspace under `~/.morse/work/<session>/` (the Backend's contract and a

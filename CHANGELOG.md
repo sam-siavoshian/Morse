@@ -16,11 +16,23 @@ version number with the date when you cut a release.
   never installs an extension or a theme, never changes the app's settings
   for you, and never sends you to them. If part of a request can't be
   built, Morse says what it tried.
+- **Asked for a feature, Morse builds it instead of telling you where the
+  app's menu is.** Asked to add translation to texts in Messages, Morse once
+  replied with how to Control-click a message and choose Translate. What the
+  app already has is now where Morse starts, not its answer: it builds the
+  feature in, so it is there by itself. If a request ends with nothing
+  built, Morse checks its own answer once before you see it.
 - **A request about a browser is about the browser.** Morse now builds for
   the browser's own pages (settings, new tab, history, downloads) and the
   bars around them, not for the website that happens to be open in the tab.
   A page pattern written with the browser's own name (`brave://settings`)
   reaches the same pages as `chrome://settings`.
+- **A long request shows what it has before it runs out of steps.** Morse
+  keeps the last steps of a request for showing you what works and saying
+  what is missing. Before, a request that spent all its steps studying an
+  app stopped with nothing to show. And a request that stops at its step
+  limit after it has shown a change now ends with that change to keep or
+  undo, not with "Didn't work".
 - **Changes to native apps go inside their window.** The buttons, fields
   and labels Morse adds now sit in the app's own toolbar or panel, made of
   the app's own controls, in its light or dark look, and they move with the
