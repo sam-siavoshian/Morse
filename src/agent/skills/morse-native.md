@@ -87,6 +87,17 @@ decide.
   over the window) and update it from your hook:
   `{ kind:"ui", overlay:{ anchor:"top-right", elements:[{ type:"text", id:"total", text:"Total: 0" }] } }`
   plus `morse.overlay.set("total", "Total: " + t)` in the native body.
+- **On a Mac, if macOS won't let Morse in.** Most apps from a developer
+  (Google Chrome among them) are signed so no program gets in as installed.
+  The first native tool then reopens the app as a copy Morse signs itself
+  (the person is asked, or autopilot says yes), and the copy can be got into:
+  call the tool again once it has. Only an app macOS protects as part of the
+  system (Messages, Safari, anything under /System) can't be got into at all;
+  build that from outside (its window with `ui`, its scripting with `os`, a
+  Morse page). Changing another app's window from a separate program (its
+  opacity, its size) is refused by macOS too: change the window from inside
+  the app: each of its `NSWindow`s gets `setAlphaValue:`, inside
+  `morse.main(...)`.
 - **If the app dies,** the tool result says so. Ask the person to reopen it
   (`ask_user`); Morse follows the new process by itself. Then take a smaller
   step. A change that crashed the app once will crash it again.

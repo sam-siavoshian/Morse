@@ -7,6 +7,15 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **Morse gets into Chrome and other apps macOS locks.** On a Mac, most apps
+  from a developer, Chrome among them, are signed so no other program can
+  get into them as installed. Morse used to try, fail, and end with nothing
+  built. Now it offers to reopen the app as a copy it can get into: the app
+  closes and the copy opens with the same data, and a browser with your tabs.
+  The app on your computer isn't changed. Apps macOS protects as part of the
+  system (Messages, Safari) can't be got into at all, and Morse now says so
+  at once and builds from outside the app.
+
 - **One request has no spending limit of its own.** With a Morse account a
   request stopped once it had spent 1,000 credits ($10). Now your balance is
   the only limit: a request runs until it is done, you stop it, or the

@@ -183,6 +183,43 @@ test("the one-time reopen: asked, granted, the app reopened, the change applied 
   assert.deepEqual(s.page(), [".sidebar{display:none}"]);
 });
 
+// Seen for real: asked to make Chrome see-through on a Mac, the agent's native
+// attach was refused by macOS (Chrome is signed so no program gets in as
+// installed), Morse never offered the copy it can make, and the run ended
+// with nothing built.
+test("a Mac app macOS won't let Morse into is reopened, after an OK, as a copy Morse can get into", async (t) => {
+  const chrome = fakeTarget({ name: "Google Chrome", kind: "browser" });
+  chrome.signing = { signed: true, hardened: true, getTaskAllow: false, sip: false };
+  const copies = [];
+  const copy = "/tmp/morse-shadow/abc/Google Chrome.app";
+  const s = await openSession(t, { ...ASK, fakes: { targets: [chrome], nativeMac: true,
+    shadow: async (target, opts) => { copies.push({ name: target.name, opts }); return { ok: true, shadowExe: `${copy}/Contents/MacOS/Google Chrome`, shadowBundle: copy }; } } });
+  const session = s.service.sessions.get(s.sessionId);
+  const attached = session.adapter("native");
+  const perm = await s.c.waitFor("permission");
+  assert.equal(perm.permission.kind, "relaunch");
+  assert.match(perm.permission.message, /^macOS doesn't let other programs into Google Chrome as it's installed\. Morse can reopen Google Chrome as a copy it can get into: Google Chrome closes and the copy opens with the same data and your tabs\./);
+  assert.match(perm.permission.message, /Reopen it as a copy \(the original isn't changed\)\?$/);
+  await s.client.call("session.answer", { sessionId: s.sessionId, id: perm.id, grant: true });
+  await attached;
+  assert.deepEqual(copies, [{ name: "Google Chrome", opts: { keepDebugPort: false } }]);
+  const calls = s.composition.targets._calls.relaunch;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].spec.exe, `${copy}/Contents/MacOS/Google Chrome`);
+  assert.deepEqual(calls[0].spec.args, ["--restore-last-session"], "the browser opens its last tabs again");
+  assert.equal(session.target.exe, `${copy}/Contents/MacOS/Google Chrome`, "the session follows the copy");
+});
+
+test("an app macOS protects as part of the system: no copy is offered; the agent is told to build from outside", async (t) => {
+  const messages = fakeTarget({ name: "Messages", kind: "native", exe: "/System/Applications/Messages.app/Contents/MacOS/Messages", bundle: "/System/Applications/Messages.app" });
+  messages.signing = { signed: true, hardened: true, getTaskAllow: false, sip: true, sipEnabled: true };
+  const s = await openSession(t, { ...ASK, fakes: { targets: [messages], nativeMac: true, shadow: async () => assert.fail("no copy of a system app") } });
+  const session = s.service.sessions.get(s.sessionId);
+  await assert.rejects(session.adapter("native"), (e) => /macOS protects Messages as part of the system/.test(e.message) && /\(ui\)/.test(e.message));
+  assert.equal(s.c.byType("permission").length, 0);
+  assert.equal(s.composition.targets._calls.relaunch.length, 0);
+});
+
 test("a refused reopen reaches the agent as a tool error and nothing changes", async (t) => {
   const s = await openSession(t, { ...ASK, fakes: { webNeedsRelaunch: true } });
   await s.client.call("session.request", { sessionId: s.sessionId, text: "hide the sidebar" });
