@@ -165,6 +165,10 @@ export interface State {
   question: Question | null;
   permission: Permission | null;
   preview: Preview | null;
+  /** The feature is in the app and Morse still checks or changes it: it says so, not "Try it", until the run ends. */
+  checking: boolean;
+  /** Why the feature can't be seen yet: Morse hasn't found the app's window to draw it over, or the app was closed. */
+  unseen: "window" | "closed" | null;
   error: Failure | null;
   mods: Mod[] | null;
   busy: "keep" | "undo" | null;
@@ -181,7 +185,7 @@ export interface State {
 
 export const initial: State = {
   screen: "closed", offline: false, pending: false, held: null, mini: false, returnTo: null, target: {}, caps: {}, settings: {}, request: "", draft: "", changing: null,
-  line: "", plan: [], startedAt: 0, question: null, permission: null, preview: null, error: null, mods: null, busy: null, notice: null,
+  line: "", plan: [], startedAt: 0, question: null, permission: null, preview: null, checking: false, unseen: null, error: null, mods: null, busy: null, notice: null,
   ideas: null,
 };
 
@@ -249,7 +253,8 @@ function nothingAdded(summary: unknown): NonNullable<State["notice"]> {
  * A screen waiting on the person: a question, a permission, or the new feature
  * to keep, change or undo. Morse goes on working behind it (it checks its work
  * with a screenshot right after a preview, and calls tools in parallel with a
- * question), and none of that takes the screen away: only the person does.
+ * question), and none of that takes the screen away: only the person does. The
+ * new feature's screen says that work goes on (`checking`).
  */
 function holds(s: State): boolean {
   return (s.screen === "permission" && !!s.permission) || (s.screen === "question" && !!s.question) || (s.screen === "preview" && !!s.preview);
@@ -311,7 +316,7 @@ export function reduce(s: State, a: Action): State {
       return { ...s, held: null };
     case "submit":
       // Before the session is there, the request waits in `held` (the overlay sends it once it is).
-      return { ...s, screen: "working", request: a.text, draft: "", line: "", plan: [], startedAt: a.now ?? Date.now(), error: null, question: null, permission: null, preview: null, notice: null, held: s.pending ? a.text : null };
+      return { ...s, screen: "working", request: a.text, draft: "", line: "", plan: [], startedAt: a.now ?? Date.now(), error: null, question: null, permission: null, preview: null, checking: false, unseen: null, notice: null, held: s.pending ? a.text : null };
     case "answered":
       return { ...s, screen: "working", question: null, permission: null };
     case "change":
@@ -369,7 +374,15 @@ export function reduce(s: State, a: Action): State {
         case "permission":
           return { ...s, screen: "permission", permission: { ...(e.permission || {}), id: e.id } };
         case "preview":
-          return { ...s, screen: "preview", preview: previewFrom(e), changing: null, busy: null };
+          return { ...s, screen: "preview", preview: previewFrom(e), checking: true, unseen: null, changing: null, busy: null };
+        // The app was closed or reopened under it: the feature isn't there any more, and Morse goes on.
+        case "preview.gone": {
+          const gone: State = { ...s, preview: null, changing: null, checking: false, unseen: null };
+          return s.screen === "preview" ? working(gone, now) : gone;
+        }
+        // The app's window showed up, and the feature with it.
+        case "onscreen":
+          return s.unseen ? { ...s, unseen: null } : s;
         case "done": {
           // A run on Morse's models says what it cost; the balance follows.
           const spent = Number(e.usage?.credits);
@@ -378,15 +391,15 @@ export function reduce(s: State, a: Action): State {
             s = { ...s, settings: { ...s.settings, credits: { ...c, balance: Math.round((c.balance - spent) * 100) / 100 } } };
           }
           return e.mod
-            ? { ...s, screen: "preview", preview: previewFrom(e), busy: null, changing: null }
-            : { ...s, screen: "bar", changing: null, busy: null, notice: nothingAdded(e.summary) };
+            ? { ...s, screen: "preview", preview: previewFrom(e), checking: false, unseen: e.unseen === "window" || e.unseen === "closed" ? e.unseen : null, busy: null, changing: null }
+            : { ...s, screen: "bar", checking: false, changing: null, busy: null, notice: nothingAdded(e.summary) };
         }
         case "error":
-          return { ...s, screen: "error", busy: null, error: { message: String(e.message || ""), hint: e.hint, details: e.details, ...((e.code === "out_of_credits" || e.code === "signed_out") && { code: e.code as Failure["code"] }) } };
+          return { ...s, screen: "error", busy: null, checking: false, error: { message: String(e.message || ""), hint: e.hint, details: e.details, ...((e.code === "out_of_credits" || e.code === "signed_out") && { code: e.code as Failure["code"] }) } };
         case "cancelled":
-          return { ...s, screen: "bar", busy: null, preview: null, changing: null, notice: { text: "Stopped. Nothing changed.", tone: "neutral" } };
+          return { ...s, screen: "bar", busy: null, preview: null, checking: false, unseen: null, changing: null, notice: { text: "Stopped. Nothing changed.", tone: "neutral" } };
         case "reverted":
-          return { ...s, screen: "bar", busy: null, preview: null, changing: null, notice: { text: e.warning ? String(e.warning) : "Undone.", tone: e.warning ? "neutral" : "done" } };
+          return { ...s, screen: "bar", busy: null, preview: null, checking: false, unseen: null, changing: null, notice: { text: e.warning ? String(e.warning) : "Undone.", tone: e.warning ? "neutral" : "done" } };
         case "kept":
           return { ...s, screen: "closed", busy: null, mini: false, returnTo: null };
         // A session drawn again: a prompt shown earlier was answered since, and the work went on.

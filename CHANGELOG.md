@@ -7,6 +7,23 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **"Try it" now means it's ready.** The bar said "Try it" the moment a
+  feature first showed in the app, while Morse was still checking and fixing
+  it. It now says "Checking" and what Morse is doing, until Morse is done.
+  You can still keep or undo the feature meanwhile, and Undo stops the work.
+- **Morse says when a feature isn't on screen.** A button drawn over an app
+  whose window Morse couldn't find was still offered with "Try it". The bar
+  now says "Not on screen" and what to do, and changes to "Try it" when the
+  window shows. The same when the app was closed meanwhile.
+- **A feature no longer vanishes when you keep it.** Some features add their
+  button only when it isn't there yet. Keeping one took the button away
+  until you turned the feature off and on.
+- **A saved feature stays on when an app drops its connection.** Morse
+  turned it off as if it were broken. Now it connects again and puts the
+  feature back. A feature kept after Morse had already reopened the app for
+  an earlier request also comes back when you restart the app.
+- **An app Morse can't reach is reopened once, not again for each step.**
+
 - **The website answers the question first.** Each idea page now starts by
   saying whether the app already does it on a computer, how, and where that
   comes from, then how to add it with Morse. Pages for things apps have

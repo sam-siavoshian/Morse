@@ -322,7 +322,27 @@ test("the overlay's model: Morse's own steps, done with and without a change, un
   after = reduce(after, { type: "event", event: { type: "plan", steps: [{ title: "Check it on screen", state: "done" }] } });
   assert.equal(after.screen, "preview", "the card stays until the person acts");
   assert.equal(after.preview.title, "Synced lyrics");
-  assert.equal(reduce(after, { type: "event", event: { type: "done", summary: "Ready", mod: { title: "Synced lyrics" } } }).screen, "preview");
+  // It says Morse is still at it, and with what: "Try it" was shown while Morse was still
+  // fixing the feature, and trying it then showed something half done.
+  assert.equal(after.checking, true);
+  assert.equal(after.line, "Checking it on screen");
+  const ready = reduce(after, { type: "event", event: { type: "done", summary: "Ready", mod: { title: "Synced lyrics" } } });
+  assert.equal(ready.screen, "preview");
+  assert.equal(ready.checking, false, "the run's end is what makes it ready");
+  assert.equal(ready.unseen, null);
+  assert.equal(reduce(after, { type: "event", event: { type: "error", message: "x" } }).checking, false);
+  assert.equal(reduce(after, { type: "event", event: { type: "cancelled" } }).checking, false);
+  assert.equal(reduce(after, { type: "event", event: { type: "reverted" } }).checking, false);
+  // Nobody can see it yet: said, until the app's window shows up.
+  const hidden = reduce(after, { type: "event", event: { type: "done", summary: "x", mod: { title: "Lyrics" }, unseen: "window" } });
+  assert.equal(hidden.unseen, "window");
+  assert.equal(reduce(hidden, { type: "event", event: { type: "onscreen" } }).unseen, null);
+  assert.equal(reduce(after, { type: "event", event: { type: "done", summary: "x", mod: { title: "Lyrics" }, unseen: "nonsense" } }).unseen, null);
+  // The app was closed or reopened under it: nothing to keep any more, and the work goes on.
+  const gone = reduce(after, { type: "event", event: { type: "preview.gone" } });
+  assert.equal(gone.screen, "working");
+  assert.equal(gone.preview, null);
+  assert.equal(gone.checking, false);
   const asking = reduce(s, { type: "event", event: { type: "question", id: "q", question: "Which?" } });
   const stillAsking = reduce(asking, { type: "event", event: { type: "plan", steps: [{ title: "Wait for you", state: "now" }] } });
   assert.equal(stillAsking.screen, "question", "a new plan doesn't hide a question");
@@ -561,6 +581,20 @@ test("overlay: working, a question, a permission, the live change, an error, and
     await o.event({ type: "reverted" });
     await o.p.getByText("Undone.", { exact: true }).waitFor();
     await o.event({ type: "preview", mod: { title: "Scheduled messages" } });
+    // In the app, and Morse still checks it: not "Try it" yet, and no new request to send meanwhile.
+    await o.p.getByText("Checking", { exact: true }).waitFor();
+    await o.event({ type: "tool", name: "screenshot", label: "Looking at Slack" });
+    await o.p.getByText("Looking at Slack").first().waitFor();
+    assert.equal(await o.p.getByText("Try it", { exact: true }).count(), 0);
+    assert.ok(await o.p.getByRole("button", { name: "Change" }).isDisabled());
+    // Done, but Morse never found the app's window: said, with what to do.
+    await o.event({ type: "done", summary: "Ready", mod: { title: "Scheduled messages" }, unseen: "window" });
+    await o.p.getByText("Not on screen", { exact: true }).waitFor();
+    await o.p.locator("[role=dialog]").getByText(/Bring the window up to try it/).first().waitFor();
+    assert.ok(await o.p.getByRole("button", { name: "Show me" }).isDisabled());
+    await o.event({ type: "onscreen" });
+    await o.p.getByText("Try it", { exact: true }).waitFor();
+    assert.ok(await o.p.getByRole("button", { name: "Change" }).isEnabled());
     await o.p.waitForFunction(() => /^Keep/.test((document.activeElement?.textContent || "").trim()));
     await o.p.keyboard.press("Enter");
     assert.ok((await o.sent()).some(([c]) => c === "morse:keep"));
@@ -709,6 +743,10 @@ test("overlay: Minimize shrinks it to a small bar that says how the work is goin
     await o.event({ type: "question", id: "q1", question: "Under the player?" });
     await bar.getByText("Needs you", { exact: true }).waitFor();
     await o.event({ type: "preview", mod: { title: "Synced lyrics" } });
+    await o.event({ type: "progress", line: "Checking the lyrics" });
+    await bar.getByText("Checking the lyrics").first().waitFor();
+    assert.equal(await bar.getByText("Ready to try", { exact: true }).count(), 0, "not ready while Morse still checks it");
+    await o.event({ type: "done", summary: "Ready", mod: { title: "Synced lyrics" } });
     await bar.getByText("Ready to try", { exact: true }).waitFor();
     await bar.getByRole("button", { name: "Open" }).click();
     assert.deepEqual(await o.last("morse:minimize"), { on: false });

@@ -49,7 +49,7 @@ import { ptyAsk, ptyWatch } from "../adapters/pty/index.js";
 import { routeAdapter } from "../mods/schema.js";
 import { osAsks } from "../adapters/os/schema.js";
 import { isSensitive, sensitiveRoots, isAutorun } from "../../backend/src/sensitive.js";
-import { showMod } from "./find.js";
+import { overlayIdsOf, showMod } from "./find.js";
 
 // ---------------------------------------------------------------- feature permissions
 // What a Morse Backend feature asks for in feature.json permissions: the sites
@@ -161,6 +161,7 @@ export function createSessionManager({
   idleMs = 30 * 60_000, dossierWaitMs = 20_000, telemetry = noopTelemetry(),
 }) {
   const sessions = new Map();
+  const reopenedApps = new Set(); // apps (target ids) the person let a session reopen, for every later session
 
   // reuse: the overlay's open. A session already open on this app (one the
   // overlay opened) is picked up instead of starting another, with what the
@@ -181,7 +182,7 @@ export function createSessionManager({
       throw e;
     }
     const found = reuse ? [...sessions.values()].find((s) => s.reusable && s.sameApp(target)) : null;
-    const session = found || new Session({ target, comp, settings, credits, account, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry });
+    const session = found || new Session({ target, comp, settings, credits, account, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry, reopenedApps });
     if (found) found.lastUsed = Date.now();
     else {
       session.reusable = reuse === true;
@@ -248,8 +249,9 @@ export function createSessionManager({
 }
 
 class Session {
-  constructor({ target, comp, settings, credits = null, account = null, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry = noopTelemetry() }) {
+  constructor({ target, comp, settings, credits = null, account = null, emit, notify, log, workRoot, watcher, attachments, dossierWaitMs, telemetry = noopTelemetry(), reopenedApps = new Set() }) {
     this.attachments = attachments;
+    this.reopenedApps = reopenedApps;
     this.telemetry = telemetry;
     this.run = null;                // the request being worked on, for run_finished (see track*)
     this.id = newId();
@@ -292,6 +294,7 @@ class Session {
     this._refused = new Set();      // adapters whose permission the person refused
     this._alsoAllowed = new Set();  // other apps the person let this session's features change ("pid:name")
     this._reopened = new Set();     // adapters the person let Morse reopen the app for
+    this._stuck = new Map();        // adapter -> why reopening the app didn't help, for this request
     this._closed = false;
   }
 
@@ -316,7 +319,8 @@ class Session {
     // A prompt waiting on the person stays the session's state while the agent
     // keeps reporting work (it calls tools in parallel).
     const waiting = this._prompts?.size && (event.type === "progress" || event.type === "tool" || event.type === "plan");
-    if (!waiting) this.state = nextState(this.state, event);
+    // A change shown while Morse still works on it isn't ready yet: the run's end says it is.
+    if (!waiting) this.state = event.type === "preview" && this.turn ? "working" : nextState(this.state, event);
     this.lastUsed = Date.now();
     this.remember(event);
     this._emit(event);
@@ -344,6 +348,8 @@ class Session {
         return;
       }
       case "kept": this._view = null; return;
+      // The app's window showed up: the change that ended "not on screen" is on it now.
+      case "onscreen": { const { unseen, ...end } = v.last.get("end") || {}; if (unseen) v.last.set("end", end); return; }
       default: return;
     }
   }
@@ -418,14 +424,19 @@ class Session {
     }
     await this.followApp();
     let probe = await adapter.probe(this.target);
+    // Reopened once for this request and still out of reach: closing the
+    // person's app again for the next tool call would change nothing.
+    if (!probe.ok && (probe.needsRelaunch || probe.needsShadowRelaunch) && this._stuck.has(name)) throw this._stuck.get(name);
+    const stuck = (e) => { this._stuck.set(name, e); return e; };
     if (!probe.ok && probe.needsRelaunch && probe.relaunch) {
       const refused = new RpcError(`The person chose not to reopen ${this.target.name}, so Morse can't change its page. Try the ui or native tools.`, RPC.permission);
       // A no stands for the rest of the session: don't ask again.
       if (this._refused.has(name)) throw refused;
       if (!(await this.askPermission({ kind: "relaunch", app: this.target.name, message: probe.reason, again: true }))) { this._refused.add(name); throw refused; }
       this._reopened.add(name);
+      if (this.target.id) this.reopenedApps.add(`${name}:${this.target.id}`);
       this.emit({ type: "progress", line: `Reopening ${oneLine(this.target.name, 60)}` });
-      await this.relaunch(probe.relaunch, adapter);
+      await this.relaunch(probe.relaunch, adapter).catch((e) => { throw stuck(e); });
       probe = await adapter.probe(this.target);
     }
     if (!probe.ok && probe.needsShadowRelaunch && isShadowEligible(this.target).ok) {
@@ -439,10 +450,10 @@ class Session {
       this.emit({ type: "progress", line: `Preparing writable shadow copy of ${oneLine(this.target.name, 50)}` });
       const clone = await prepareShadowClone(this.target, { keepDebugPort: name === "web" && probe.needsShadowRelaunch === true });
       // Why the copy couldn't be made, said plainly (the app checks its own files...).
-      if (!clone.ok) throw new RpcError(clone.reason || `Morse couldn't make a copy of ${this.target.name}.`, RPC.unsupported);
+      if (!clone.ok) throw stuck(new RpcError(clone.reason || `Morse couldn't make a copy of ${this.target.name}.`, RPC.unsupported));
       if (clone.ok && clone.shadowExe) {
         this._reopened.add(name);
-        await this.relaunch({ ...(probe.relaunch || {}), exe: clone.shadowExe, bundle: clone.shadowBundle || undefined }, adapter);
+        await this.relaunch({ ...(probe.relaunch || {}), exe: clone.shadowExe, bundle: clone.shadowBundle || undefined }, adapter).catch((e) => { throw stuck(e); });
         probe = await adapter.probe(this.target);
       }
     }
@@ -454,7 +465,10 @@ class Session {
       if (await this.askSystem({ kind: "accessibility", app: this.target.name })) probe = await adapter.probe(this.target);
       else this._refused.add("accessibility");
     }
-    if (!probe.ok) throw new RpcError(probe.reason || `Can't reach this app through ${name}`, RPC.unsupported);
+    if (!probe.ok) {
+      const e = new RpcError(probe.reason || `Can't reach this app through ${name}`, RPC.unsupported);
+      throw this._reopened.has(name) ? stuck(e) : e;
+    }
     if (this._closed) throw new RpcError("This session is closed", RPC.noSession);
     // Shared with the watcher and other sessions on this app (see attach.js).
     const lease = await this.attachments.acquire(this.target, name);
@@ -463,6 +477,8 @@ class Session {
     const on = (ev, fn) => { const off = lease.session.on?.(ev, fn); if (typeof off === "function") offs.push(off); };
     on("detached", () => this._adapters.delete(name));
     // ui overlays reach the shell from the attachment pool (attach.js), whoever applied them.
+    // Here: a change that ended with no window to be drawn over, now that there is one.
+    if (name === "ui") on("overlay", () => { if (this._unseen && this.preview && !this.unseen()) { this._unseen = null; this.emit({ type: "onscreen" }); } });
     return { session: lease.session, release: async () => { offs.forEach((f) => f()); await lease.release(); } };
   }
 
@@ -498,7 +514,12 @@ class Session {
       p.then((lease) => lease.release()).catch(() => {});
     }
     this._probes = [];
-    if (this.preview) { this.preview = null; this._view?.last.delete("preview"); this.log("follow", "the previewed process is gone; the preview went with it"); }
+    if (this.preview) {
+      this.preview = null;
+      this._view?.last.delete("preview");
+      this.log("follow", "the previewed process is gone; the preview went with it");
+      this.emit({ type: "preview.gone" }); // or the overlay goes on offering a change that isn't there
+    }
     this.target = next;
     this.notify("target.changed", { sessionId: this.id, target: next });
     this.emit({ type: "progress", line: `Following the reopened ${oneLine(next.name || "app", 60)}` });
@@ -940,7 +961,31 @@ class Session {
     // Take the person to it at once: they shouldn't have to hunt for what was added.
     // What was found goes back to the agent, so a wrong selector gets fixed.
     const shown = await this.show().catch((e) => { this.log("show", e?.message || e); return null; });
-    return { handle: this.preview.id, mod: { id: mod.id, title: mod.title, parts: mod.parts }, ...(shown && { find: shown }) };
+    const unseen = this.unseen();
+    return { handle: this.preview.id, mod: { id: mod.id, title: mod.title, parts: mod.parts }, ...(shown && { find: shown }), ...(unseen && { unseen }) };
+  }
+
+  // Why the person can't see the live preview, or null when they can:
+  //   "closed"  its app isn't running any more
+  //   "window"  all of it is drawn by Morse over the app's window, and Morse
+  //             has never found that window (minimised, on another desktop), so
+  //             it was never drawn
+  unseen() {
+    const p = this.preview;
+    if (!p) return null;
+    if (!this.appAlive()) return "closed";
+    if (p.mod.scope === "system") return null;
+    const client = (p.mod.parts || []).filter((x) => x?.kind !== "backend");
+    if (!client.length || client.some((x) => x?.kind !== "ui" || !x.overlay)) return null;
+    const ids = overlayIdsOf(p.tx);
+    return ids.length && ids.every((id) => this.attachments.placed?.(id) === false) ? "window" : null;
+  }
+
+  // The end of a run with a change to keep or undo. Said as it is: a change
+  // nobody can see yet isn't "Try it".
+  endWithChange(rest) {
+    this._unseen = this.unseen();
+    this.endTurn({ type: "done", ...rest, mod: this.preview.mod, ...(this._unseen && { unseen: this._unseen }) });
   }
 
   // "Show me": point at a change in the app (src/service/find.js). No modId:
@@ -995,6 +1040,8 @@ class Session {
     if (attachments !== undefined && !Array.isArray(attachments)) throw new RpcError("attachments must be a list", RPC.invalidParams);
     if (this.turn) throw new RpcError("Morse is still working on the last request", RPC.busy);
     this.turn = true;
+    this._unseen = null;
+    this._stuck.clear();
     const turnId = ++this._turns;
     this.history.push({ text, at: Date.now() });
     this._view = { request: oneLine(text, MAX_REQUEST), startedAt: Date.now(), last: new Map() };
@@ -1096,7 +1143,8 @@ class Session {
         this.runEnded(ev.usage);
         // A change to keep or undo: its outcome comes with the person's choice.
         if (!this.preview) this.finishRun("no_change");
-        this.endTurn(this.preview ? { type: "done", summary, mod: this.preview.mod, ...usage } : { type: "done", summary, ...usage });
+        if (this.preview) this.endWithChange({ summary, ...usage });
+        else this.endTurn({ type: "done", summary, ...usage });
         return;
       }
       case "error":
@@ -1109,7 +1157,7 @@ class Session {
         if ((ev.limit || ev.code === "out_of_credits") && this.preview) {
           if (ev.code === "out_of_credits") this.telemetry.capture("credits_ran_out", { ...appFacts(this.target), runner: this.run?.runner, model: this.run?.model });
           this.runEnded(ev.usage);
-          this.endTurn({ type: "done", summary: oneLine(`${ev.message || "Morse stopped before it finished."} ${STOPPED_WITH_A_CHANGE}`, 280), mod: this.preview.mod, stoppedEarly: true,
+          this.endWithChange({ summary: oneLine(`${ev.message || "Morse stopped before it finished."} ${STOPPED_WITH_A_CHANGE}`, 280), stoppedEarly: true,
             ...(ev.usage && typeof ev.usage === "object" ? { usage: ev.usage } : {}) });
           return;
         }
@@ -1194,7 +1242,7 @@ class Session {
     // The person let Morse reopen the app to reach it; a kept change that
     // needs that path is reopened the same way when they start the app again
     // (the watcher, once per start). The prompt said so (permission.again).
-    const reopen = (this.preview.mod.parts || []).some((p) => this._reopened.has(ADAPTER_FOR[p?.kind]));
+    const reopen = (this.preview.mod.parts || []).some((p) => this._reopened.has(ADAPTER_FOR[p?.kind])) || (await this.mayReopenFor(this.preview.mod));
     // A backend part's `dir` is the feature folder in this session's workspace,
     // which goes when the session closes; the feature is deployed by now, and a
     // saved mod names it by id. For native offset targets, synthesize a fallback
@@ -1239,15 +1287,26 @@ class Session {
     this.turn = false;
     await this.stopAgent();
     // The watcher applies the kept mod with its own adapter sessions and owns it
-    // from now on. Only then is the preview taken down, so the app never
-    // flickers. If the watcher can't, the preview stays until this session
-    // closes and the watcher retries on its next pass.
+    // from now on. The preview comes off right before that, once the watcher has
+    // reached the app: never after, because a feature that finds its own button
+    // on the page already adds no second one, and then taking the preview down
+    // took the only one. If the watcher can't, the preview stays until this
+    // session closes and the watcher retries on its next pass.
+    const shown = this.preview;
     let adopted = false;
     if (this.watcher) {
-      try { adopted = await this.watcher.adopt(this.target, saved); } catch (e) { this.log("adopt", e?.message || e); }
+      try { adopted = await this.watcher.adopt(this.target, saved, { before: () => this.revertPreview() }); } catch (e) { this.log("adopt", e?.message || e); }
     }
     if (adopted) await this.revertPreview();
-    else { this._kept.push(this.preview); this.preview = null; }
+    else {
+      if (!this.preview && !shown.extraLeases?.length) {
+        // Taken down for a copy that then didn't go on: back as it was.
+        try { this.preview = { ...shown, tx: await this.comp.mods.apply(shown.mod, shown.sessions, this.comp.backend.forMods) }; }
+        catch (e) { this.log("keep: put back", e?.message || e); }
+      }
+      if (this.preview) this._kept.push(this.preview);
+      this.preview = null;
+    }
     await this.revertProbes();
     const kinds = (k) => (saved.parts || []).filter((p) => p?.kind === k).length;
     this.telemetry.capture("change_kept", { ...appFacts(this.target), runner: this.run?.runner, model: this.run?.model,
@@ -1255,6 +1314,19 @@ class Session {
     this.finishRun("kept");
     this.emit({ type: "kept", mod: saved });
     return saved;
+  }
+
+  // A kept web feature whose app was reachable already because Morse reopened
+  // it for an earlier request: started the usual way next time, the app is out
+  // of reach again, and the feature would never come back. The OK given for
+  // this app then (to an earlier session, or for a feature kept from it) stands
+  // for this one too. An app nobody let Morse reopen never is: another window
+  // of it, started on its own, would be closed and opened again for this.
+  async mayReopenFor(mod) {
+    if (self.is(this.target) || !(mod.parts || []).some((p) => p && adapterForPart(p) === "web")) return false;
+    if (this.reopenedApps.has(`web:${this.target.id}`)) return true;
+    const others = await this.comp.mods.forTarget(this.target).catch(() => []);
+    return (others || []).some((m) => m?.reopen === true);
   }
 
   // The Morse Backend features this session's agent deployed new, for a change
@@ -1278,7 +1350,12 @@ class Session {
   async undo() {
     if (!this.preview) return { ok: true, reverted: false };
     const mod = this.preview.mod;
+    // Undone while Morse still works on it: that work stops too, or it would
+    // put the change back a moment later.
+    const working = this.turn;
+    if (working) { this.turn = false; await this.stopAgent(); }
     const r = await this.revertPreview();
+    if (working) await this.revertProbes();
     const removed = await this.removeNewFeatures();
     this._notes.push(`(The person undid your change "${mod.title}"; it is no longer applied.${removed.length ? ` The Morse Backend feature${removed.length > 1 ? "s" : ""} you deployed for it (${removed.join(", ")}) and ${removed.length > 1 ? "their" : "its"} data were removed; deploy again if you need ${removed.length > 1 ? "them" : "it"}.` : ""})`);
     this.telemetry.capture("change_undone", { ...appFacts(this.target), runner: this.run?.runner, model: this.run?.model });

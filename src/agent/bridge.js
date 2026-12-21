@@ -227,7 +227,7 @@ export function createToolHandlers(deps) {
       const res = parts.some((p) => p?.kind === "native") ? await crashAware(deps, preview) : await preview();
       // An overlay is drawn by Morse, not the app: the app's accessibility tree
       // never holds it, so ui_tree can't confirm it. Say how to see it instead.
-      let out = withWarnings(parts.some((p) => p?.kind === "ui" && p.overlay) ? { ...res, ui: OVERLAY_CHECK } : res, pre.problems);
+      let out = withWarnings(parts.some((p) => p?.kind === "ui" && p.overlay) ? { ...res, ui: res?.unseen ? OVERLAY_UNSEEN : OVERLAY_CHECK } : res, pre.problems);
       // A web part's code that threw once it ran (in a watch callback, a
       // listener, a timer): said now, with the line, instead of a change that
       // silently does nothing.
@@ -296,6 +296,8 @@ export function createToolHandlers(deps) {
 }
 
 export const OVERLAY_CHECK = "Morse draws this overlay in its own window on top of the app, so ui_tree never lists it. Look at it with screenshot.";
+export const OVERLAY_UNSEEN = "Not on screen: Morse can't find a window of this app to draw this overlay over (it is closed, minimised or on another desktop), so nobody can see it and nothing about it is confirmed. " +
+  "Morse draws it as soon as the window shows. Look with screenshot; if the window still can't be found when you finish, say so plainly, and don't say the change is there or works.";
 
 // ---- checking code before it runs (code-check.js) ---------------------------
 

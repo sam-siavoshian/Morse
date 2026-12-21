@@ -521,7 +521,8 @@ function tellAbout(sessionId, event) {
   const words = {
     question: [`Morse needs you in ${app}`, oneLine(event.question) || "It has a question."],
     permission: [`Morse needs you in ${app}`, "It’s asking for your OK."],
-    done: event.mod ? [`Ready to try in ${app}`, oneLine(event.mod.title) || "Try it, then keep it or undo it."] : [`Morse is done in ${app}`, oneLine(event.summary) || "Nothing to keep."],
+    done: event.mod && event.unseen ? [`Added to ${app}`, event.unseen === "closed" ? `${app} is closed. Open Morse to keep it or undo it.` : `Bring ${app}’s window up to try it.`]
+      : event.mod ? [`Ready to try in ${app}`, oneLine(event.mod.title) || "Try it, then keep it or undo it."] : [`Morse is done in ${app}`, oneLine(event.summary) || "Nothing to keep."],
     error: [`That didn’t work in ${app}`, oneLine(event.message) || "Open Morse to see why."],
   }[event.type];
   if (!words) return;

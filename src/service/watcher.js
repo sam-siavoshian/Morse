@@ -90,7 +90,11 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
           probe = await adapter.probe(entry.target);
         }
         if (!probe.ok) throw new Error(probe.reason || `can't reach this app through ${name}`);
-        return attachments.acquire(entry.target, name);   // shared with sessions on this app
+        const lease = await attachments.acquire(entry.target, name);   // shared with sessions on this app
+        // Detached by itself (the app closed its end, the connection dropped):
+        // the next pass drops it, with what was applied through it (dropDead).
+        const off = lease.session.on?.("detached", () => entry.dead.add(lease.session));
+        return { session: lease.session, release: () => { if (typeof off === "function") off(); return lease.release(); } };
       })();
       entry.sessions[name].catch(() => { delete entry.sessions[name]; });
     }
@@ -145,37 +149,80 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     entry.sessions = {};
   }
 
+  // An adapter session that detached while its app still runs took what was
+  // applied through it along: forget both, so the mods go on again through a
+  // new one. One lost right after it was applied waits retryMs first (it may be
+  // what broke the connection), and still counts if the app dies of it (exited).
+  async function dropDead(entry) {
+    if (!entry.dead.size) return;
+    const dead = new Set(entry.dead);
+    entry.dead.clear();
+    for (const [id, rec] of [...entry.applied]) {
+      if (!Object.values(rec.sessions).some((s) => dead.has(s))) continue;
+      log("watcher: lost", id, "the connection to", entry.target.name, "closed");
+      if (Date.now() - rec.at < crashWindowMs) { entry.lost.set(id, rec.at); entry.unreachable.set(id, Date.now()); }
+      await revertOne(entry, id);
+    }
+    for (const [name, p] of Object.entries(entry.sessions)) {
+      const lease = await p.catch(() => null);
+      if (!lease || !dead.has(lease.session)) continue;
+      if (entry.sessions[name] === p) delete entry.sessions[name];
+      try { await lease.release(); } catch {}
+    }
+  }
+
+  // Put one mod on. `before` runs once, when the app is reached and the mod is
+  // about to go on (keep: the preview comes off then).
+  async function applyOne(entry, mod, { recheck, before, again = true }) {
+    let sessions;
+    try { sessions = await sessionsFor(entry, mod); }
+    catch (e) {
+      // Couldn't reach the app (yet): not the mod's fault. Try again later.
+      entry.unreachable.set(mod.id, Date.now());
+      log("watcher: attach", mod.id, e?.message || e);
+      return;
+    }
+    entry.unreachable.delete(mod.id);
+    if (recheck && !(await stillWanted(mod))) return;
+    await before?.();
+    const target = entry.target;
+    try {
+      const tx = await comp.mods.apply(modSlice(mod, target), sessions, comp.backend.forMods);
+      entry.lost.delete(mod.id);
+      entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now(), off: logNativeErrors(sessions.native, mod.id, tx) });
+      emit({ type: "mod.applied", modId: mod.id, targetId: target.id });
+    } catch (e) {
+      log("watcher: apply", mod.id, e?.message || e);
+      if (Object.values(sessions).some((s) => entry.dead.has(s))) {
+        // The connection was gone, not the mod broken: once more through a new
+        // one now, then later, as for any app out of reach.
+        await dropDead(entry);
+        if (again) return applyOne(entry, mod, { recheck, again: false });
+        entry.unreachable.set(mod.id, Date.now());
+        return;
+      }
+      // Safe start: a mod that can't apply is turned off rather than retried forever.
+      await comp.mods.setActive(mod.id, false).catch(() => {});
+      modsCache = null;
+      emit({ type: "mod.disabled", modId: mod.id, targetId: target.id, reason: e?.message || "it couldn't be applied" });
+    }
+  }
+
   // Make what is applied to this running target match `wanted`.
-  async function reconcile(target, wanted, { recheck = false } = {}) {
+  // adopting: { id, before }, the mod a session is handing over.
+  async function reconcile(target, wanted, { recheck = false, adopting = null } = {}) {
     let entry = tracked.get(keyOf(target));
-    if (!entry) { entry = { target, sessions: {}, applied: new Map(), unreachable: new Map() }; tracked.set(keyOf(target), entry); }
+    if (!entry) { entry = { target, sessions: {}, applied: new Map(), unreachable: new Map(), dead: new Set(), lost: new Map() }; tracked.set(keyOf(target), entry); }
     entry.target = target;
+    await dropDead(entry);
+    // A pass got to the handed-over mod first, on top of its preview: again, without it.
+    if (adopting?.before && entry.applied.has(adopting.id)) await revertOne(entry, adopting.id);
     const want = new Map(wanted.map((m) => [m.id, m]));
     for (const [id, rec] of [...entry.applied]) if (!want.has(id) || want.get(id) && rec.key !== partsKey(want.get(id))) await revertOne(entry, id);
     for (const mod of wanted) {
       if (entry.applied.has(mod.id)) continue;
       if (Date.now() - (entry.unreachable.get(mod.id) || 0) < retryMs) continue;
-      let sessions;
-      try { sessions = await sessionsFor(entry, mod); }
-      catch (e) {
-        // Couldn't reach the app (yet): not the mod's fault. Try again later.
-        entry.unreachable.set(mod.id, Date.now());
-        log("watcher: attach", mod.id, e?.message || e);
-        continue;
-      }
-      entry.unreachable.delete(mod.id);
-      if (recheck && !(await stillWanted(mod))) continue;
-      try {
-        const tx = await comp.mods.apply(modSlice(mod, target), sessions, comp.backend.forMods);
-        entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now(), off: logNativeErrors(sessions.native, mod.id, tx) });
-        emit({ type: "mod.applied", modId: mod.id, targetId: target.id });
-      } catch (e) {
-        log("watcher: apply", mod.id, e?.message || e);
-        // Safe start: a mod that can't apply is turned off rather than retried forever.
-        await comp.mods.setActive(mod.id, false).catch(() => {});
-        modsCache = null;
-        emit({ type: "mod.disabled", modId: mod.id, targetId: target.id, reason: e?.message || "it couldn't be applied" });
-      }
+      await applyOne(entry, mod, { recheck, before: adopting?.id === mod.id ? adopting.before : undefined });
     }
     // Nothing applied: let the adapter sessions go, but remember what couldn't
     // be reached so the next pass doesn't probe it again right away.
@@ -187,7 +234,10 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
   async function exited(entry) {
     tracked.delete(keyOf(entry.target));
     const now = Date.now();
-    for (const [modId, rec] of entry.applied) {
+    // What was on it, and what went with a connection that closed just before it did.
+    const last = new Map([...entry.lost].map(([id, at]) => [id, { at }]));
+    for (const [id, rec] of entry.applied) last.set(id, rec);
+    for (const [modId, rec] of last) {
       if (now - rec.at < crashWindowMs) {
         const m = await comp.mods.noteCrash(modId).catch(() => null);
         modsCache = null;
@@ -325,13 +375,14 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     tick() { return nextPass(); },
     invalidate() { modsCache = null; },
     // A session kept a mod for a running target: apply it here and own it.
-    // Resolves true when it is applied.
-    adopt(target, mod) {
+    // Resolves true when it is applied. before(): run once the app is reached,
+    // right before the mod goes on (the session takes its preview down then).
+    adopt(target, mod, { before } = {}) {
       return serial(async () => {
         modsCache = null;
         const wanted = (await wantedMods()).filter((m) => comp.mods.matches(m, target));
         if (!wanted.some((m) => m.id === mod.id)) wanted.push(mod);
-        const entry = await reconcile(target, wanted);
+        const entry = await reconcile(target, wanted, { adopting: { id: mod.id, before } });
         return !!entry.applied.get(mod.id);
       });
     },

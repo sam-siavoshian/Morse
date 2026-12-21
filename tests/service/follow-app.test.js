@@ -74,3 +74,21 @@ test("an app that is still running is left alone; without a liveness check nothi
   assert.equal((await s.adapter("native")).target.pid, 700);
   await sessions.closeAll();
 });
+
+// Seen for real in Cursor: Morse reopened the app after its change was on it, the change went
+// with the old process, and the bar went on saying "Try it" about nothing.
+test("the app reopened under a live change: the overlay is told the change went with it", async () => {
+  const { app, comp, running, sessions, events } = setup();
+  const { sessionId } = await sessions.open({ pid: 700 });
+  const s = sessions.get(sessionId);
+  await s.applyPreview([{ kind: "web", css: "a{}" }], { request: "a change", gen: s.gen });
+  assert.ok(events.some((e) => e.type === "preview"));
+  running.delete(700);
+  comp.targets._list[0] = { ...app, pid: 900, pids: [900] };
+  running.add(900);
+  await s.adapter("native");
+  assert.equal(s.preview, null);
+  assert.equal(events.filter((e) => e.type === "preview.gone").length, 1);
+  assert.ok(!s.view().events.some((e) => e.type === "preview"), "drawn again, it isn't there either");
+  await sessions.closeAll();
+});

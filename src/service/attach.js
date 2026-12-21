@@ -23,7 +23,8 @@ export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, 
     session.on?.("overlay", (payload) => {
       if (!payload?.id) return;
       if (payload.visible === false) shown.delete(payload.id);
-      else shown.set(payload.id, { session, target, targetId: target.id, payload });
+      // `placed`: it has had a window to be drawn over, now or before.
+      else shown.set(payload.id, { session, target, targetId: target.id, payload, placed: !!payload.region || shown.get(payload.id)?.placed === true });
       onOverlay({ targetId: target.id, pid: target.pid, ...payload });
     });
     session.on?.("click", (e) => onClick({ targetId: target.id, ...e }));
@@ -102,8 +103,13 @@ export function createAttachments({ comp, log = () => {}, onOverlay = () => {}, 
     });
   }
 
+  // Has this overlay been on screen? false: its app's window was never found,
+  // so it was never drawn. null: not an overlay shown now.
+  const placed = (overlayId) => (shown.has(overlayId) ? shown.get(overlayId).placed : null);
+
   return {
     acquire,
+    placed,
     click,
     adjust,
     bridge,

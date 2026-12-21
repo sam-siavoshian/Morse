@@ -200,7 +200,8 @@ function trackPreviews(mods, emit) {
         const handle = res?.handle ?? null;
         if (handle != null) live.add(handle);
         emit({ type: "preview", handle, mod: res?.mod, parts });
-        return { handle, applied: true };
+        // Whether the change was found on the page (mod.find), and why nobody can see it yet: the model fixes or says so.
+        return { handle, applied: true, ...(res?.find && { find: res.find }), ...(res?.unseen && { unseen: res.unseen }) };
       },
       async revert(handle) { live.delete(handle); return mods.revert(handle); },
       async save({ title }) {
