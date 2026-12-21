@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.21 (2026-12-21)
+
 - **The bar shows when you open Morse.** Opened by hand, Morse could put its
   bar on screen with nothing in it: you saw no bar, and what you typed went
   nowhere. Morse now waits for the bar to be ready and then fills it in.
