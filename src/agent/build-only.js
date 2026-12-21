@@ -142,6 +142,14 @@ export function appDataRoots({ home = os.homedir(), platform = process.platform,
   return [env.XDG_CONFIG_HOME || P.join(home, ".config"), P.join(home, ".var", "app"), P.join(home, ".mozilla"), P.join(home, "snap")];
 }
 
+// The person's temp folder: on Windows it sits inside AppData\Local, but it is
+// nobody's settings, so a file there isn't refused for being app data.
+function tempRoots({ home, platform, env }) {
+  if (platform !== "win32") return [];
+  const local = env.LOCALAPPDATA || path.win32.join(home, "AppData", "Local");
+  return [env.TEMP, env.TMP, path.win32.join(local, "Temp")].filter(Boolean);
+}
+
 function under(file, root, platform) {
   const P = platform === "win32" ? path.win32 : path.posix;
   const fold = (s) => (platform === "linux" ? s : s.toLowerCase());
@@ -158,8 +166,9 @@ export function refuseFile(file, content, { home, platform = process.platform, e
   const ext = extensionFile(file, content);
   if (ext) return refuse(`this file is ${ext}, which would make an extension of the app.`);
   if (!outside) return null;
-  const roots = appDataRoots({ ...(home && { home }), platform, ...(env && { env }) });
-  const hit = roots.find((r) => under(String(file), r, platform));
+  const where = { home: home || os.homedir(), platform, env: env || process.env };
+  if (tempRoots(where).some((r) => under(String(file), r, platform))) return null;
+  const hit = appDataRoots(where).find((r) => under(String(file), r, platform));
   if (hit) return refuse(`${file} is where a program keeps its own settings and data. Keep your feature's files in your workspace, and what it stores in its Morse Backend feature (ctx.db, ctx.kv, ctx.blob).`);
   return null;
 }
