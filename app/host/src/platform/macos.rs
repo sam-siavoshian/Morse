@@ -77,6 +77,25 @@ fn flip(r: NSRect, h: f64) -> Rect {
     Rect::new(r.origin.x, h - (r.origin.y + r.size.height), r.size.width, r.size.height)
 }
 
+pub fn set_win_bounds(w: &WebviewWindow, r: Rect) {
+    let w = w.clone();
+    let app = w.app_handle().clone();
+    on_main(&app, move || {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        if let Some(nw) = ns_window(&w) {
+            place(nw, r, primary_height(mtm));
+        }
+    });
+}
+
+/// The size, then where its top-left goes. A new size keeps the top edge of a
+/// window on screen but the bottom edge of a hidden one, so a window moved
+/// first and sized after, before it was shown, ended up too low.
+fn place(nw: &NSWindow, r: Rect, primary_height: f64) {
+    nw.setContentSize(NSSize::new(r.width.max(1.0), r.height.max(1.0)));
+    nw.setFrameTopLeftPoint(NSPoint::new(r.x, primary_height - r.y));
+}
+
 /// The pointer in points from the primary display's top-left (main thread).
 pub fn cursor_main(mtm: MainThreadMarker) -> (f64, f64) {
     let p: NSPoint = NSEvent::mouseLocation();
@@ -967,25 +986,49 @@ mod tests {
         });
     }
 
+    /// A window goes where it is put, whatever size it had, before it is shown.
+    fn window_placed(mtm: MainThreadMarker) {
+        let nw = window(mtm);
+        for want in [Rect::new(372.0, 33.0, 384.0, 72.0), Rect::new(10.0, 120.0, 640.0, 400.0), Rect::new(10.0, 120.0, 200.0, 60.0)] {
+            place(&nw, want, 982.0);
+            let is = flip(nw.frame(), 982.0);
+            assert_eq!((is.x, is.y, is.width, is.height), (want.x, want.y, want.width, want.height));
+        }
+        nw.close();
+    }
+
     /// AppKit makes windows on the main thread only, which the test runner
-    /// never gives a test. So the test starts this program again, and that one
+    /// never gives a test. So a test starts this program again, and that one
     /// does the work here, before the runner's main: an uncaught exception
     /// ends it.
     extern "C" fn before_main() {
-        if std::env::var_os("MORSE_PANEL_TEST").is_some() {
-            panel_life(MainThreadMarker::new().expect("the main thread"));
-            println!("panel closed");
-            std::process::exit(0);
+        let Some(which) = std::env::var_os("MORSE_PANEL_TEST") else { return };
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        if which == "placed" {
+            window_placed(mtm);
+        } else {
+            panel_life(mtm);
         }
+        println!("done: {}", which.to_string_lossy());
+        std::process::exit(0);
     }
     #[used]
     #[link_section = "__DATA,__mod_init_func"]
     static BEFORE_MAIN: extern "C" fn() = before_main;
 
+    fn on_a_main_thread(which: &str) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).env("MORSE_PANEL_TEST", which).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains(&format!("done: {which}")), "{said}");
+    }
+
     #[test]
     fn a_panel_closes_cleanly_when_something_else_watched_it() {
-        let out = std::process::Command::new(std::env::current_exe().unwrap()).env("MORSE_PANEL_TEST", "1").output().unwrap();
-        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && said.contains("panel closed"), "{said}");
+        on_a_main_thread("panel");
+    }
+
+    #[test]
+    fn a_window_sized_before_it_is_shown_is_where_it_was_put() {
+        on_a_main_thread("placed");
     }
 }

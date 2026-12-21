@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConnection, streamTransport, useTransport, pageFor, IPC_MAX, QUEUE_MAX, HELD_MAX, app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, globalShortcut, clipboard, shell, Notification, screen, autoUpdater, nativeTheme, systemPreferences } from "../../app/host/electron.js";
 import { createFakeHost } from "../../app/host/dev/fake-host.js";
+import { createPartsLayer } from "../../app/parts.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 const read = (f) => readFileSync(path.join(APP, f), "utf8");
@@ -387,6 +388,22 @@ test("what the shell sends before a page listens waits for it and arrives in ord
     assert.equal(sent(dead).length, HELD_MAX);
     for (const w of [plain, bar, dead]) w.destroy();
   } finally { host.holdPages = false; }
+});
+
+test("a part shown over an app is drawn the first time, though its page listens only after it has loaded", async () => {
+  host.holdPages = true;
+  const layer = createPartsLayer({ BrowserWindow, screen, url: "morse-app://ui/parts.html", onClick: async () => ({ ok: true }) });
+  try {
+    const overlay = { anchor: "top-right", elements: [{ type: "button", key: "e0", label: "Go" }] };
+    layer.update({ id: "p1", targetId: "com.example", pid: 7, visible: true, overlay, bounds: { x: 0, y: 33, width: 756, height: 861 }, region: { x: 384, y: 45, width: 360, height: 48 } });
+    const [win] = layer.windows();
+    await until(() => host.windows.has(win.id));
+    host.loadPage(win.id, { ready: false });
+    await new Promise((r) => setTimeout(r, 20));
+    host.pageReady(win.id);
+    await until(() => host.windows.get(win.id).sent.length);
+    assert.deepEqual(host.windows.get(win.id).sent, [{ channel: "morse:parts", payload: { parts: [{ id: "p1", overlay, rect: { x: 12, y: 12, width: 360, height: 48 } }] } }]);
+  } finally { host.holdPages = false; layer.destroy(); }
 });
 
 test("a listener that throws: the shell carries on, the error is reported, the other listeners still run", async () => {

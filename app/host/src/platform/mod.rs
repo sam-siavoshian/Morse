@@ -159,7 +159,7 @@ pub fn win_bounds(w: &WebviewWindow) -> Option<Rect> {
     Some(Rect::new(p.x, p.y, z.width, z.height))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn set_win_bounds(w: &WebviewWindow, r: Rect) {
     let _ = w.set_position(tauri::LogicalPosition::new(r.x, r.y));
     let _ = w.set_size(tauri::LogicalSize::new(r.width.max(1.0), r.height.max(1.0)));

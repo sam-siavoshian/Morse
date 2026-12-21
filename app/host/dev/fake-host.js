@@ -10,6 +10,10 @@
 //   host.emit("shortcut", { accelerator });
 //   await host.invoke(winId, "keys:list");  // a page's invoke; resolves with the reply
 
+// Pages that say when they listen (app/shell.js, app/parts.js: listensOn). What
+// comes sooner is lost, even once they have loaded.
+const LISTENS_ON = { overlay: "morse:ready", parts: "parts:ready" };
+
 export function createFakeHost({
   hello = {}, displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 875 }, scaleFactor: 2, primary: true }],
   cursor = { x: 300, y: 300 }, answers = {}, pids = [],
@@ -29,7 +33,7 @@ export function createFakeHost({
     "screen.displays": () => host.displays,
     "win.create": (p) => {
       windows.set(p.id, { page: p.page, url: p.url, query: p.query, params: p, bounds: { x: p.x ?? 0, y: p.y ?? 0, width: p.width, height: p.height }, visible: !!p.show, focused: false, destroyed: false, sent: [], mouse: null });
-      // The page loads and its bridge says it's ready; the overlay's page then says it listens.
+      // The page loads and its bridge says it's ready; a page in LISTENS_ON then says it listens.
       if (!host.holdPages) setImmediate(() => host.loadPage(p.id));
       return null;
     },
@@ -109,11 +113,11 @@ export function createFakeHost({
   // Pages load by themselves, unless the test holds them (host.holdPages = true) and loads them.
   host.loadPage = (id, { ready = true } = {}) => {
     const w = win(id);
-    if (w.page !== "overlay") w.listens = true;
+    if (!LISTENS_ON[w.page]) w.listens = true;
     winEvent(id, "did-finish-load"); winEvent(id, "ready-to-show");
-    if (w.page === "overlay" && ready) host.pageReady(id);
+    if (LISTENS_ON[w.page] && ready) host.pageReady(id);
   };
-  host.pageReady = (id) => { win(id).listens = true; host.ipc(id, "morse:ready"); };
+  host.pageReady = (id) => { const w = win(id); w.listens = true; host.ipc(id, LISTENS_ON[w.page] || "morse:ready"); };
 
   // An event from the host.
   host.emit = (ev, p = {}) => send({ ev, p });
