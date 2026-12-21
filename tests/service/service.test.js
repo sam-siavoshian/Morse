@@ -727,6 +727,35 @@ test("a run stopped at its step cap after previewing ends with that change to ke
   assert.match(err.message, /after 60 steps without finishing/);
 });
 
+// With no cap on a request's steps, the credits running out is the usual way a
+// long request ends early. Same rule: a change that is showing is the person's
+// to keep or undo.
+test("a run that ran out of credits after previewing ends with that change to keep or undo", async (t) => {
+  const comp = fakeComposition();
+  let previewed = true;
+  comp.agent.runAgent = ({ deps }) => ({ cancel() {}, async *[Symbol.asyncIterator]() {
+    if (previewed) await deps.mods.preview([{ kind: "web", css: "main{backdrop-filter:blur(8px)}" }]);
+    yield { type: "error", message: "You're out of credits. Add credits in Morse's settings to keep going.", code: "out_of_credits", usage: { steps: 140, credits: 250 } };
+    yield { type: "exit", code: null, reason: "error" };
+  } });
+  const s = await openSession(t, { composition: comp });
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "make it glass" });
+  const done = await s.c.waitFor("done");
+  assert.match(done.summary, /^You're out of credits\. Add credits in Morse's settings to keep going\. What it built so far is showing in the app: try it, then keep it or undo it\./);
+  assert.equal(done.stoppedEarly, true);
+  assert.equal(done.mod.parts[0].kind, "web");
+  assert.deepEqual(s.c.byType("error"), []);
+
+  await s.client.call("session.undo", { sessionId: s.sessionId });
+
+  // With nothing previewed it is the error the overlay answers with a way to add credits.
+  previewed = false;
+  const mark = s.c.mark();
+  await s.client.call("session.request", { sessionId: s.sessionId, text: "again" });
+  const err = await s.c.waitFor("error", { from: mark });
+  assert.equal(err.code, "out_of_credits");
+});
+
 test("watcher: each running instance of an app gets its saved mods; helper processes are not instances", async (t) => {
   const comp = fakeComposition();
   const exe = "/usr/lib/firefox/firefox";

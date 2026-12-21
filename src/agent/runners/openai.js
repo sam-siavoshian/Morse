@@ -116,8 +116,8 @@ export async function runOpenAI(ctx) {
         cacheWriteTokens: res.usage?.input_tokens_details?.cache_write_tokens || 0,
         outputTokens: res.usage?.output_tokens || 0,
       };
-      const charged = credits ? (await credits.charge({ model, usage })).charged : undefined;
-      return { output: res.output, status: res.status, usage, charged };
+      const paid = credits ? await credits.charge({ model, usage }) : null;
+      return { output: res.output, status: res.status, usage, charged: paid?.charged, ...(Number.isFinite(paid?.balance) && { balance: paid.balance }) };
     },
   });
 }

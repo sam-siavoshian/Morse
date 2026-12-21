@@ -7,6 +7,16 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **A request runs until the work is done.** One request used to stop at 60
+  steps, 300 actions or 30 minutes, and a big feature could end there half
+  built. Those limits are gone: Morse works until the feature is built, you
+  stop it, or the credits run out. When few credits are left it shows what
+  works so far, to keep or undo, before they are gone. With a Morse account
+  one request still stops at 1,000 credits ($10).
+- **A busy minute no longer ends a request.** When Morse takes steps faster
+  than an account allows in one minute, it waits for the next minute and
+  goes on.
+
 - **A feature you ask for in Morse itself gets built too.** Asked for a
   feature that watches how you use your apps and suggests what to add to
   them, Morse once offered to watch one task if you showed it one. Now it

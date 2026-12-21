@@ -80,9 +80,9 @@ export function trimImages(input, max = MAX_IMAGES) {
 }
 
 class StepError extends Error {
-  constructor(message, { status = 0, code = "", retry = false } = {}) {
+  constructor(message, { status = 0, code = "", retry = false, retryAfter } = {}) {
     super(message);
-    this.status = status; this.code = code; this.retry = retry;
+    this.status = status; this.code = code; this.retry = retry; this.retryAfter = retryAfter;
   }
 }
 
@@ -109,8 +109,14 @@ async function post(ctx, base, pathname, payload, token, signal) {
   const message = data?.error?.message || `Morse's server answered ${res.status}.`;
   // Worth sending again: the server or the model hiccuped, or this same step is still running.
   const retry = code === "step_running" || code === "model_failed" || code === "model_timeout" || code === "accounts_down" || code === "starting" || res.status === 502 || res.status === 504;
-  throw new StepError(message, { status: res.status, code, retry });
+  throw new StepError(message, { status: res.status, code, retry, retryAfter: Number(data?.error?.retryAfter ?? res.headers?.get?.("retry-after")) });
 }
+
+// The server lets an account take so many steps a minute. A long request with
+// helpers can reach that; it waits for the next minute and goes on, where it
+// used to end the whole request.
+const RATE_CODES = new Set(["step_rate", "summary_rate"]);
+const RATE_WAITS = 5;
 
 export async function runCloud(ctx) {
   const base = urlOf(ctx);
@@ -146,6 +152,15 @@ export async function runCloud(ctx) {
             // A step that's still running on the server (its answer was lost) is waited for here, longer.
             if (e.code === "step_running" && attempt + 1 < 60 && !signal?.aborted) {
               await new Promise((r) => setTimeout(r, delay * Math.min(attempt + 1, 5)));
+              continue;
+            }
+            if (RATE_CODES.has(e.code) && attempt < RATE_WAITS && !signal?.aborted) {
+              const ms = ctx.rateWaitMs ?? Math.min(Number.isFinite(e.retryAfter) && e.retryAfter > 0 ? e.retryAfter : 60, 60) * 1000;
+              ctx.emit?.({ type: "progress", line: "Waiting a minute: too many steps at once" });
+              await new Promise((r, j) => {
+                const t = setTimeout(r, ms);
+                signal?.addEventListener("abort", () => { clearTimeout(t); j(new Error("Cancelled.")); }, { once: true });
+              });
               continue;
             }
             if (e.retry && e.code !== "step_running") e.retryable = true;

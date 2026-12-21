@@ -66,6 +66,11 @@ async function chooseRunner(opts = {}, deps = {}) {
   throw new Error(o.reason);
 }
 
+// Which cap stopped a request, if one did: Morse's own (limits.js, when the
+// caller set one) or one Morse's server answered with.
+const SERVER_CAPS = { max_steps: "steps", max_request_credits: "credits", max_summaries: "summaries" };
+const limitOf = (e) => (e?.name === "LimitError" ? e.code : SERVER_CAPS[e?.code] || null);
+
 export function runAgent({ request, attachments = [], deps, signal, model } = {}) {
   const channel = createChannel();
   const ac = new AbortController();
@@ -85,8 +90,8 @@ export function runAgent({ request, attachments = [], deps, signal, model } = {}
       reason = ac.signal.aborted ? "abort" : null;
       emit({ type: "error", message: ac.signal.aborted ? "Cancelled." : e?.message || String(e),
         ...((e?.code === "out_of_credits" || e?.code === "signed_out") && { code: e.code }),
-        // A request stopped at one of its own caps (limits.js): which one.
-        ...(e?.name === "LimitError" && { limit: e.code }), ...(e?.usage && { usage: e.usage }) });
+        // A request stopped at a cap, its own (limits.js) or the server's: which one.
+        ...(limitOf(e) && { limit: limitOf(e) }), ...(e?.usage && { usage: e.usage }) });
       emit({ type: "exit", code: null, reason: reason || "error" });
     } finally {
       // A run that was stopped (cancel, idle, timeout, isolation guard) leaves

@@ -1101,11 +1101,13 @@ class Session {
       }
       case "error":
         if (!this.turn) return;
-        // Stopped at a cap (steps, time, actions) with a change already showing
-        // in the app: the person gets that change, to try and keep or undo,
-        // and is told Morse stopped before it finished. Not a bare error with
-        // the change left in the app and no way to keep or undo it.
-        if (ev.limit && this.preview) {
+        // Stopped before it finished (the credits ran out, or a cap on the
+        // request) with a change already showing in the app: the person gets
+        // that change, to try and keep or undo, and is told why Morse stopped.
+        // Not a bare error with the change left in the app and no way to keep
+        // or undo it.
+        if ((ev.limit || ev.code === "out_of_credits") && this.preview) {
+          if (ev.code === "out_of_credits") this.telemetry.capture("credits_ran_out", { ...appFacts(this.target), runner: this.run?.runner, model: this.run?.model });
           this.runEnded(ev.usage);
           this.endTurn({ type: "done", summary: oneLine(`${ev.message || "Morse stopped before it finished."} ${STOPPED_WITH_A_CHANGE}`, 280), mod: this.preview.mod, stoppedEarly: true,
             ...(ev.usage && typeof ev.usage === "object" ? { usage: ev.usage } : {}) });

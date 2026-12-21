@@ -11,8 +11,10 @@
 //   - helpers: the `subagent` tool hands a self-contained task to a helper with
 //     fixed instructions and fixed tools for its role (instructions.js ROLES),
 //     several at once; helpers share this request's limits and credits;
-//   - Morse's caps on one request (limits.js), checked on every model call by
-//     the main agent and its helpers alike.
+//   - no cap on a request's steps, actions or minutes (limits.js): it runs
+//     until the work is done, the person stops it or the credits run out. A
+//     caller may set one (maxSteps and the rest); it is checked on every model
+//     call by the main agent and its helpers alike.
 //
 //   runToolLoop({ handlers, workspace, request, images?, history?, signal?, emit,
 //                 maxSteps?, maxToolCalls?, maxToolCallsPerStep?, maxMs?,
@@ -45,7 +47,7 @@ import { Agent, BeforeModelCallEvent, BeforeToolCallEvent, Message, TextBlock, t
 import { makeSubagent } from "@strands-agents/sdk/vended-tools/subagent";
 import { Fixed, Inherit, Preset } from "@strands-agents/sdk/multiagent";
 import { resultText, TOOL_DEFS, FILE_TOOLS } from "../tools.js";
-import { LimitError, reserveOf, RUN_WRAP, HELPER_NO_STEPS } from "../limits.js";
+import { LimitError, reserveOf, RUN_WRAP, HELPER_NO_STEPS, creditsLow, CREDITS_WRAP, HELPER_NO_CREDITS } from "../limits.js";
 import { ToolError, inWorkspace } from "../bridge.js";
 import { contextWindowOf } from "../models.js";
 import { ROLES, SUBAGENT_TOOL, roleInstructionsText } from "../instructions.js";
@@ -273,6 +275,7 @@ function helperTool({ run, tools, emit, modelId, contextWindow }) {
         // The request's last steps stay with the main agent (limits.js).
         const reserve = reserveOf(run.limit.limits.steps);
         if (reserve && run.limit.stepsLeft <= reserve) e.cancel = HELPER_NO_STEPS;
+        else if (creditsLow(run.usage)) e.cancel = HELPER_NO_CREDITS;
       });
       child.addHook(BeforeToolCallEvent, (e) => { if (used >= HELPER_STEPS) e.cancel = HELPER_WRAP; });
       const word = role === "backend" ? "Helper building the server part" : "Helper looking into the app";
@@ -312,14 +315,19 @@ export async function runToolLoop(ctx) {
     contextManager: "auto", printer: false, retryStrategy: null,
   });
   wire(agent, run, (name, input) => emit({ type: "tool", name, input }));
-  // Near the end of the request's steps the main agent is told once, so it
-  // previews what works instead of running out with nothing shown (limits.js).
+  // A request has no step cap of its own. What can end it early is a cap its
+  // caller set, or the account's credits running out: near either, the main
+  // agent is told once, so it previews what works instead of ending with
+  // nothing shown (limits.js).
   let wrapped = false;
   agent.addHook(BeforeModelCallEvent, () => {
+    if (wrapped) return;
     const reserve = reserveOf(run.limit.limits.steps);
-    if (wrapped || !reserve || run.limit.stepsLeft > reserve + 2) return;
+    const note = reserve && run.limit.stepsLeft <= reserve + 2 ? RUN_WRAP(run.limit.stepsLeft)
+      : creditsLow(run.usage) ? CREDITS_WRAP(run.usage.balance) : null;
+    if (!note) return;
     wrapped = true;
-    agent.messages.push(new Message({ role: "user", content: [new TextBlock(RUN_WRAP(run.limit.stepsLeft))] }));
+    agent.messages.push(new Message({ role: "user", content: [new TextBlock(note)] }));
   });
 
   const prompt = [

@@ -1,5 +1,7 @@
-// Morse's tool loop stops on its own: steps, tool calls, time and
-// credits per request are capped, and the person is told why in plain words.
+// Morse's tool loop has no cap of its own on a request's steps, actions or
+// minutes: it runs until the work is done, the person stops it, or the credits
+// run out. A caller can still cap one request, and is told why in plain words
+// when that cap is reached.
 import { tempDir } from "../helpers/home.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -26,10 +28,39 @@ test("OpenAI runner: a model that loops stops at the step cap with a clear messa
   assert.equal(m.bodies[0].max_output_tokens, 32000, "each turn's output is bounded");
 });
 
-test("OpenAI runner: the default caps hold even when the caller sets none", async () => {
-  const m = loopingModel();
-  await assert.rejects(runOpenAI({ ...base(), fetch: m.fetch }), (e) => e.code === "steps");
-  assert.equal(m.bodies.length, 60);
+// A model that works for `steps` turns, `n` tool calls a turn, then answers.
+function longJob({ steps, n = 1, usage = { input_tokens: 10, output_tokens: 10 } }) {
+  let turns = 0;
+  const fetch = async () => {
+    turns++;
+    const output = turns <= steps
+      ? Array.from({ length: n }, (_, i) => ({ type: "function_call", call_id: `c${turns}-${i}`, name: "report", arguments: "{}" }))
+      : [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Built it." }] }];
+    return new Response(JSON.stringify({ output, usage }), { status: 200 });
+  };
+  return { fetch, get turns() { return turns; } };
+}
+
+// Until 2.1.15 every request stopped at 60 steps, 300 actions or 30 minutes,
+// and deep work on an app's native code ended there with the job half done.
+test("OpenAI runner: a request has no step or action cap of its own; a long job runs to its end", async () => {
+  const m = longJob({ steps: 150, n: 3 });           // 150 steps and 450 actions: past both old caps
+  let ran = 0;
+  const r = await runOpenAI({ ...base(), handlers: { report: async () => { ran++; return {}; } }, fetch: m.fetch });
+  assert.equal(r.summary, "Built it.");
+  assert.equal(m.turns, 151);
+  assert.equal(r.usage.steps, 151);
+  assert.equal(ran, 450);
+});
+
+test("OpenAI runner: what ends a request that never finishes is the balance, with the credits message", async () => {
+  const credits = createCredits({ file: path.join(tempDir(), "credits.json"), starter: 100 });
+  // gpt-6.2-astra output is $50 per million: 80 output tokens a step is under a credit.
+  const m = loopingModel({ usage: { input_tokens: 0, output_tokens: 80 } });
+  await assert.rejects(runOpenAI({ ...base(), fetch: m.fetch, credits, model: "gpt-6.2-astra" }),
+    (e) => e.code === "out_of_credits" && /^You're out of credits\. Add credits in Morse's settings to keep going\.$/.test(e.message));
+  assert.ok(m.bodies.length > 60 && m.bodies.length < 300, `it ran until the credits were gone (${m.bodies.length} steps)`);
+  assert.ok((await credits.get()).balance <= 0);
 });
 
 test("OpenAI runner: one request can't spend more than its credit cap", async () => {

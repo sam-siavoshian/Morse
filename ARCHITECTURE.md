@@ -265,9 +265,12 @@ agent CLI, no MCP server, no other provider.
   job once by hand in the chat, is not a delivery. In a browser, the page list and a
   preview also say what the browser's own interface is (its own pages, open or
   not, and the bars its code draws), so a website in a tab is not changed in
-  its place. The last steps of a request are the main agent's (`limits.js`,
-  `reserveOf`): helpers stop before them, and the main agent is told once to
-  preview what works and say what is missing.
+  its place. A request has no cap on its steps, its actions or its minutes
+  (`limits.js`): it runs until the work is done, the person stops it or the
+  credits run out. When the balance would pay for only a few more steps,
+  helpers stop and the main agent is told once to preview what works and say
+  what is missing; a request that ends early with a change showing ends with
+  that change to keep or undo.
 - **Tools**: the `morse` tools (`tools.js`, handled by `bridge.js`
   createToolHandlers) plus five file tools confined to a per-session
   workspace under `~/.morse/work/<session>/` (the Backend's contract and a
@@ -374,7 +377,7 @@ has its own page; this is the map.
 - **Morse's server** (`cloud/`): one model step per call, signed in with the
   Supabase session. It builds the instructions itself from `src/agent`, calls
   OpenAI with its own key, charges the step once, and keeps its own limits
-  (per request, per minute, per day). It also writes the ideas the overlay's
+  (per minute and per day, and $10 for one request; no cap on a request's steps). It also writes the ideas the overlay's
   empty box types (`POST /v1/ideas`, `src/agent/ideas.js`): a cheap model,
   free to the person, capped apart. `cloud/README.md`.
 - **Usage and crash reports** (`src/telemetry`): an allowlist of events and

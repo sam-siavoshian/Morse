@@ -171,6 +171,40 @@ test("runCloud: the app's own limits (src/agent/limits.js) apply in the shared l
   );
 });
 
+// Morse's server has no cap on one request's steps either (cloud/src/config.js):
+// a long job goes through it to its end.
+test("runCloud: a long request goes through the server past the old 60 steps", async (t) => {
+  let n = 0;
+  const s = await server({ limits: { user: { stepsPerMinute: 1e9 } }, accounts: { balance: 5000 },
+    answers: () => (++n <= 90 ? toolAnswer("report", { line: "Working" }, `c${n}`, usage(100, 10)) : finalAnswer("Built it.")) });
+  t.after(s.close);
+  const r = await runCloud({ url: s.url, account: account(), workspace: await tmp(), handlers: { report: async () => ({}) }, context: {}, request: "build it", emit() {} });
+  assert.equal(r.summary, "Built it.");
+  assert.equal(r.usage.steps, 91);
+});
+
+// The server lets an account take so many steps a minute. A long request with
+// helpers can reach that, and used to end there with nothing.
+test("runCloud: a refusal for too many steps this minute is waited out, and the request goes on", async () => {
+  let n = 0;
+  const steps = [];
+  const f = async (u, init) => {
+    if (!String(u).endsWith("/v1/step")) return new Response("{}", { status: 200 });
+    n++;
+    const { gunzipSync } = await import("node:zlib");
+    steps.push(JSON.parse(gunzipSync(Buffer.from(init.body)).toString()).step);
+    if (n === 2) return new Response(JSON.stringify({ error: { code: "step_rate", message: "Morse is taking steps faster than your account allows. Try again in a minute." } }), { status: 429, headers: { "retry-after": "60" } });
+    if (n === 1) return new Response(JSON.stringify({ output: [{ type: "function_call", call_id: "c1", name: "report", arguments: "{}" }], usage: {}, charged: 1 }), { status: 200 });
+    return new Response(JSON.stringify({ output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Built it." }] }], usage: {}, charged: 1 }), { status: 200 });
+  };
+  const lines = [];
+  const r = await runCloud({ url: "https://cloud.example", account: account(), fetch: f, workspace: await tmp(), handlers: { report: async () => ({}) }, context: {}, request: "x",
+    emit: (e) => { if (e.type === "progress") lines.push(e.line); }, rateWaitMs: 5 });
+  assert.equal(r.summary, "Built it.");
+  assert.deepEqual(steps, [0, 1, 1], "the refused step was sent again");
+  assert.ok(lines.includes("Waiting a minute: too many steps at once"), JSON.stringify(lines));
+});
+
 test("runCloud: the shared loop's retry on a busy server reaches the cloud runner too", async () => {
   let n = 0;
   const bodies = [];

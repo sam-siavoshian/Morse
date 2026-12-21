@@ -152,6 +152,36 @@ test("the request's last steps stay with the main agent: a helper that keeps goi
   assert.ok(r.usage.steps <= 20);
 });
 
+// With no step cap, what ends a request early is the money. The same care as
+// above: near the end of the balance the main agent is told once, and helpers
+// stop, so what is left pays for the preview.
+test("near the end of the account's credits the main agent is told once and previews what works", async () => {
+  let previews = 0, balance = 40, told = 0, helperSteps = 0, helperSaid = "";
+  const spend = (res) => { balance -= 2; return { ...res, charged: 2, balance }; };   // 2 credits a step
+  const r = await runToolLoop(base({
+    handlers: { web_inspect: async () => ({}), mod_preview: async () => { previews++; return { handle: "p1", applied: true }; } },
+    request: "make it glass",
+    async step({ input, role }) {
+      if (role === "explore") { helperSteps++; return spend(answer(call("web_inspect", { selector: "x" }))); }   // never reports
+      const outs = outputs(input);
+      if (!outs.length) return spend(answer(call("subagent", { task: "read the native code", agent_type: "explore" })));
+      const note = /The account has about (\d+) credits left: enough for a few more steps/.exec(JSON.stringify(input));
+      if (!note) return spend(answer(call("web_inspect", { selector: "y" })));
+      told = JSON.stringify(input).match(/credits left: enough for a few more steps/g).length;
+      helperSaid ||= outs.map((o) => String(o.output)).join("\n");
+      if (!previews) return spend(answer(call("mod_preview", { parts: [{ kind: "web", css: "main{backdrop-filter:blur(8px)}" }] })));
+      return spend(says("Built the pages; the bars are missing."));
+    },
+  }));
+  assert.equal(r.summary, "Built the pages; the bars are missing.");
+  assert.equal(previews, 1);
+  assert.equal(told, 1, "told once");
+  assert.match(helperSaid, /nearly out of credits, and what is left is kept for the preview/);
+  // 2 credits a step: "a few more steps" is 8 of them, 16 credits. The helper ran from 38 down to 16.
+  assert.equal(helperSteps, 11, `the helper stopped with a few steps' credits left (${helperSteps} steps)`);
+  assert.ok(balance > 0, `the request ended before the credits did (${balance} left)`);
+});
+
 test("too many tool calls in one turn: the rest are refused with Morse's words, the request goes on", async () => {
   let ran = 0;
   const r = await runToolLoop(base({
