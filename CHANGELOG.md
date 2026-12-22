@@ -7,12 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-- **A feature's data is only for the pages that feature is on.** In a browser,
-  another page with one of your features on it could ask for more than it
-  should. Morse now checks which page is asking, each time. Your features work
-  as before, and you don't have to load any page again. If one of them used
-  another feature's data in a way that no longer works, Morse tells you once,
-  and you can ask it to fix that feature.
+- **A website no longer reaches the data of features that aren't on it.** A
+  page with one of your features on it could ask for more than it should.
+  Morse now checks which page is asking, each time. A site that a feature is
+  on can still ask for that feature's own data. You don't have to load any
+  page again. If one of your features used another feature's data in a way
+  that no longer works, Morse tells you once, and you can ask it to fix that
+  feature.
 - **A feature that hears an app stops when you turn it off.** It could go on
   until you closed the app. It also stops when you go to a page the feature
   isn't on. If another feature on the same page uses the same data, it goes on
