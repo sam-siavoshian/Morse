@@ -146,7 +146,7 @@ export const granting = ({ grants, hearing, onRelease = () => {} }) => (feature,
 //   onRefused(feature, caller): a document's own call was refused
 //   hearing:  which documents hear the app for which feature, shared like grants:
 //             the same feature can be on two pages
-// Returns { install, grant(feature, endpoint?) -> release(), allowed(), dispose }.
+// Returns { install, grant(feature, endpoint?) -> release(), allowed(), partOff(), dispose }.
 //   audio(req):  the service's app_audio hook ({ featureId, body } → result), or null
 //   onRelease(feature, { again }): a feature's last grant here went (its mod is off),
 //             or the last document that heard the app for it (again: the next one
@@ -333,6 +333,12 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
     },
     grant: granting({ grants, hearing, onRelease }),
     allowed() { return [...grants.keys()]; },
+    // A part went off this page. Another feature can still have the same server: what the
+    // page hears ends all the same, unless a part still on it may use that server.
+    partOff() {
+      const doc = documents.now();
+      for (const [feature, docs] of hearing) if (docs.has(doc) && refusal(feature, docs.get(doc).who)) quiet(feature, doc, false);
+    },
     // Remove the binding and the new-document shim. The page globals go with
     // the kit's dispose().
     async dispose() {

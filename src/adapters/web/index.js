@@ -423,6 +423,7 @@ export async function attach(target, opts = {}) {
       }
     }));
     leaving.delete(rec);
+    for (const id of rec.on.keys()) pages.get(id)?.bridge?.partOff();
     if (Array.isArray(rec.netCleanups)) {
       for (const off of rec.netCleanups) { try { await off(); } catch {} }
     }

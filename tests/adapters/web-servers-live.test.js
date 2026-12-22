@@ -387,6 +387,20 @@ live("hearing the app ends when the feature that hears is turned off, also one t
   assert.deepEqual([audio.listening(), taps.every((t) => t.stopped)], [[], true], "nor does one the person allows too late");
 });
 
+live("hearing the app ends with the feature that hears, also when another one has the same server; not when that one is on the page too", async ({ open, attach }) => {
+  const p = await open("/u/0"), s = await attach(p), HEARS = NOTES("window.hears = 0; morse.audio('notes').start({ track: 't', positionMs: 0 }).then(() => { hears = 1; });");
+  await on(s, [{ kind: "backend", feature: "notes" }, { kind: "web", where: { url: `${origin}/other*` }, js: "1" }]);
+  const tx = await on(s, HEARS);
+  assert.ok(await p.until("window.hears"));
+  await revertTransaction(tx);
+  assert.deepEqual(quiet, ["notes"]);
+  await on(s, NOTES("window.too = 1; morse.backend('notes');"));
+  const again = await on(s, HEARS);
+  assert.ok(await p.until("window.hears && window.too"));
+  await revertTransaction(again);
+  assert.deepEqual(quiet, ["notes"], "whose it is can't be told on one page: it may be the other's");
+});
+
 live("hearing the app goes on over a reload and on another page of the feature: allowed once, nothing lost", async ({ open, attach }) => {
   const { taps, spawnTap } = recordings(), got = [];
   const audio = createAudio({ spawnTap, backend: { features: async () => [{ id: "notes", audio: "/transcribe" }], call: async (feature, route) => { got.push(`${feature} ${route}`); return { ok: true }; } } });
