@@ -89,7 +89,7 @@ describe("Frida, downloaded when first needed", { concurrency: true }, () => {
       const p = spawn(process.execPath, [CHILD, s.home, s.pinsDir, s.execPath, counter, mode], { stdio: ["ignore", "pipe", "inherit"] });
       let out = "";
       p.stdout.on("data", (d) => { out += d; });
-      p.on("exit", () => resolve(out ? JSON.parse(out) : null));
+      p.on("close", () => resolve(out ? JSON.parse(out) : null));
       child.last = p;
     });
   }
@@ -511,7 +511,7 @@ describe("Frida, downloaded when first needed", { concurrency: true }, () => {
     const p = spawn(process.execPath, [LOCK_CHILD, lock, dir, String(rounds), mode], { stdio: ["ignore", "pipe", "inherit"] });
     let out = "";
     p.stdout.on("data", (d) => { out += d; });
-    const done = new Promise((resolve) => p.on("exit", () => { const last = out.trim().split("\n").pop(); resolve(last.startsWith("{") ? JSON.parse(last) : null); }));
+    const done = new Promise((resolve) => p.on("close", () => { const last = out.trim().split("\n").pop(); resolve(last.startsWith("{") ? JSON.parse(last) : null); }));
     return { p, done, out: () => out };
   }
 

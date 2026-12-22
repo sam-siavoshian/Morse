@@ -632,7 +632,10 @@ test("a click on the menu bar icon: the Morse window until the welcome is done, 
 
 test("the bar's Settings button: the Morse window opens above the bar, not behind it, and stays where the person put it once clear", async () => {
   const { overlaps } = await import("../../app/shell.js");
+  const opens = sentTo(overlay, "morse:open").length;
   host.emit("shortcut", { accelerator });
+  // The session's open places the bar over the app; only then does its page say how tall it is.
+  await until(() => sentTo(overlay, "morse:open").slice(opens).some((o) => o.sessionId), "the bar with a session");
   await until(() => host.windows.get(overlay).visible, "the bar up");
   // The bar's card reports its height, as the page does: the window follows it.
   host.ipc(overlay, "morse:size", { height: 220 });

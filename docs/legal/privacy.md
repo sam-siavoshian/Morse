@@ -61,7 +61,7 @@ Analytics events don't include what you typed or said, the app's name, window ti
 
 The app records how its own two windows are used: the bar and the Morse window. A recording shows where the buttons are, where the pointer goes and what is clicked. Before it leaves your computer, Morse hides the words: only the fixed words on Morse's own buttons and pages can be read. What you type, the names and icons of your apps, your features and Morse's answers are replaced or left out. The app under the bar, and the rest of your screen, are never recorded.
 
-If you had Morse before version 2.1.27, recordings start 30 days after Morse tells you about them in the app. You can turn them off before then.
+If you had Morse before version 2.1.28, recordings start 30 days after Morse tells you about them in the app. You can turn them off before then.
 
 ### Crash reports
 

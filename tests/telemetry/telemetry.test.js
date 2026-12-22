@@ -36,8 +36,12 @@ test("the key comes from POSTHOG_KEY / POSTHOG_HOST, else config/telemetry.json;
   assert.equal(telemetryConfig({ env: { POSTHOG_KEY: "phc_a" }, file }).key, "phc_a", "the environment wins over the file");
   assert.equal(telemetryConfig({ env: { POSTHOG_KEY: "phc_a", MORSE_TELEMETRY: "off" }, file }).key, null);
   assert.equal(telemetryConfig({ env: { POSTHOG_KEY: "phc_a", DO_NOT_TRACK: "1" }, file }).key, null);
-  // Nothing in the tree carries a key.
-  assert.equal(existsSync(path.join(ROOT, "config", "telemetry.json")), false, "config/telemetry.json is written by a release build, not committed");
+  // The source tree sends nothing by itself. A release does: these tests also
+  // run on a copy of one (app/scripts/release.mjs, verifyStage), which has the
+  // file stage.mjs writes and not config/posthog.json, where the key is kept.
+  const built = !existsSync(path.join(ROOT, "config", "posthog.json"));
+  assert.equal(existsSync(path.join(ROOT, "config", "telemetry.json")), built, "config/telemetry.json is written by a release build, not committed");
+  if (built) assert.match(telemetryConfig({ env: {} }).key, /^phc_/, "a release carries the key");
 });
 
 test("the install id: a random UUID made once in ~/.morse, 0600; app_installed goes out the first time only", async () => {

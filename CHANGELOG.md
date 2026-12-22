@@ -7,7 +7,7 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
-## 2.1.27 (2026-12-22)
+## 2.1.28 (2026-12-22)
 
 - **Morse can see where people get stuck.** With "Share usage and crash
   reports" on, Morse records how its own windows are used: the buttons, the
