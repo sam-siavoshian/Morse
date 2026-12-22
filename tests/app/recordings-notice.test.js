@@ -1,7 +1,8 @@
 // Someone who had Morse before it recorded its own windows is told 30 days
 // ahead (docs/legal/privacy.md). The days count from when the notice was really
 // on screen: never from a notification, which can be off or missed. The real
-// shell against the fake host and a real service; then the built page in
+// shell against the in-process fake host and service (MORSE_FAKE: the shell
+// starts that one itself, so the test starts none); then the built page in
 // Chromium. A file of its own: main.js starts once per process.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -12,9 +13,10 @@ import path from "node:path";
 import { useTransport } from "../../app/host/electron.js";
 import { createFakeHost } from "../../app/host/dev/fake-host.js";
 
+const SOON = { past: true, timeout: 20_000 }; // other tests run beside this one
 const HOME = mkdtempSync(path.join(os.tmpdir(), "mn-"));
 process.env.MORSE_HOME = HOME;
-process.env.MORSE_FAKE = "1"; // the shell never starts a real service, whatever happens
+process.env.MORSE_FAKE = "1";
 process.env.POSTHOG_KEY = "phc_test_project_key";
 process.env.POSTHOG_HOST = "http://127.0.0.1:1"; // nothing leaves this computer
 delete process.env.MORSE_TELEMETRY;
@@ -24,8 +26,18 @@ const { cspFor } = await import("../../app/shell.js");
 const { NOTICE_MS } = await import("../../src/telemetry/replay.js");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, what, ms = 15_000) => { for (const end = Date.now() + ms; ; await sleep(5)) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); } };
-let service;
-after(async () => { await service?.stop(); rmSync(HOME, { recursive: true, force: true }); });
+const host = createFakeHost({ hello: { userData: path.join(HOME, "profile"), argv: ["Morse", "--login"] } });
+host.answers["app.frontmost"] = { pid: 4242, name: "Spotify", path: "/Applications/Spotify.app" };
+useTransport(host.transport);
+let started = false;
+// However the tests end, the shell quits, and its service with it.
+after(async () => {
+  // Something still open after that must not keep the run waiting: it ends, as failed.
+  setTimeout(() => { console.error("recordings-notice: something is still open"); process.exit(1); }, 30_000).unref();
+  host.close();
+  if (started) await until(() => host.exited !== null, "the shell to exit", 20_000);
+  rmSync(HOME, { recursive: true, force: true });
+});
 
 test("the shell: nothing counts but the notice in the Morse window, while that window is on screen", { timeout: 60_000 }, async () => {
   const { paths } = await import("../../src/shared/paths.js");
@@ -35,30 +47,24 @@ test("the shell: nothing counts but the notice in the Morse window, while that w
   utimesSync(path.join(HOME, "settings.json"), new Date(Date.now() - 86_400_000), new Date(Date.now() - 86_400_000));
   const kept = () => JSON.parse(readFileSync(path.join(HOME, "recordings.json"), "utf8"));
 
-  const { createService } = await import("../../src/service/service.js");
-  const { fakeComposition } = await import("../service/fakes.js");
-  service = await createService({ composition: fakeComposition({ dir: path.join(HOME, "c") }) });
-  await service.start();
-  const host = createFakeHost({ hello: { userData: path.join(HOME, "profile"), argv: ["Morse", "--login"] } });
-  useTransport(host.transport);
-  host.answers["app.frontmost"] = { pid: 4242, name: "Spotify", path: "/Applications/Spotify.app" };
+  started = true;
   await import("../../app/main.js");
-  const overlay = (await host.waitFor("win.create", (p) => p.page === "overlay", { past: true })).p.id;
+  const overlay = (await host.waitFor("win.create", (p) => p.page === "overlay", SOON)).p.id;
   // The notification, which this person may have turned off, points to it and starts nothing.
   await until(() => { try { return kept().notified; } catch { return false; } }, "the notification noted");
   assert.equal(kept().from, undefined);
 
-  const { accelerator } = (await host.waitFor("shortcut.register", undefined, { past: true })).p;
+  const { accelerator } = (await host.waitFor("shortcut.register", undefined, SOON)).p;
   host.emit("shortcut", { accelerator });
   const bar = () => host.windows.get(overlay).sent.filter((m) => m.channel === "morse:replay").map((m) => m.payload);
-  await until(() => host.windows.get(overlay).sent.some((m) => m.channel === "morse:session"), "the bar with its session");
+  await until(() => host.windows.get(overlay).sent.some((m) => ["morse:open", "morse:session"].includes(m.channel) && m.payload.sessionId), "the bar with its session");
   assert.ok(!bar().some((p) => p.on), "nothing is recorded");
   host.ipc(overlay, "recordings:seen");
   await sleep(200);
   assert.equal(kept().from, undefined, "the bar's page can't say it was seen");
 
   host.ipc(overlay, "morse:settings", { page: "settings" });
-  const id = (await host.waitFor("win.create", (p) => p.page === "settings", { past: true })).p.id;
+  const id = (await host.waitFor("win.create", (p) => p.page === "settings", SOON)).p.id;
   const win = await until(() => host.windows.get(id), "the Morse window");
   host.ipc(id, "settings:ready");
   const said = () => win.sent.filter((m) => m.channel === "settings:state").at(-1)?.payload;
@@ -80,9 +86,6 @@ test("the shell: nothing counts but the notice in the Morse window, while that w
   host.ipc(id, "settings:ready");
   await until(() => win.sent.filter((m) => m.channel === "settings:state").length > n, "its settings again");
   assert.equal(said().recordingsFrom, undefined, "told");
-  host.emit("app.before-quit", {});
-  await host.waitFor("app.quit", undefined, { timeout: 20_000 });
-  host.close();
 });
 
 // ---- the page ------------------------------------------------------------------
