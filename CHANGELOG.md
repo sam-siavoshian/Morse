@@ -30,7 +30,8 @@ version number with the date when you cut a release.
   reports" on, Morse records how its own windows are used: the buttons, the
   pointer and the clicks, with the words hidden. It never records the app under
   the bar, what you type or what Morse answers. If you already have Morse, it
-  tells you now and starts in 30 days. The same switch turns it off.
+  tells you first, and starts 30 days after you have seen that. The same switch
+  turns it off.
 - **Reports say what kind of thing you asked for**, like "export" or "timer",
   worked out on your computer. Your words still aren't sent. They also say
   which plan you have and what you paid.
