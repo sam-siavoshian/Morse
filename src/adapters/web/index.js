@@ -223,7 +223,7 @@ export async function attach(target, opts = {}) {
 
   function setSession(p, s) {
     p.session = s;
-    p.docs = createDocuments(s);
+    p.docs = createDocuments(s, { at: (doc, urls) => note(p, doc, urls) });
     wake(p.id);
     s.on("close", () => { if (p.session === s) { p.session = null; p.ready = p.engaged = null; p.bridge = null; p.progBridge = null; } });
     s.on("Page.frameNavigated", ({ frame }) => {
@@ -273,7 +273,7 @@ export async function attach(target, opts = {}) {
   // it asks for: the document that made the call, whatever the tab shows by now.
   function refusal(p, { doc }, has, why) {
     if (doc.url && !writableUrl(doc.url)) return why;
-    for (const rec of [...parts.values(), ...leaving]) if (has(rec) && rec.on.has(p.id) && isOn(rec, doc)) return null;
+    for (const rec of [...parts.values(), ...leaving]) if (has(rec) && rec.on.has(p.id) && doc.on.has(rec)) return null;
     return why;
   }
   // Asked for features that are on only, so what is remembered stays small.
@@ -285,11 +285,15 @@ export async function attach(target, opts = {}) {
   // itself, which Morse can't read: that part may have meant it (service/watcher.js).
   function missed(p, feature, { doc }) {
     if (!grants.has(feature)) return;
-    for (const rec of parts.values()) if (rec.mod && buildsNames(rec.code) && rec.on.has(p.id) && isOn(rec, doc)) emit("refused", { mod: rec.mod, feature });
+    for (const rec of parts.values()) if (rec.mod && buildsNames(rec.code) && rec.on.has(p.id) && doc.on.has(rec)) emit("refused", { mod: rec.mod, feature });
   }
-  // A part goes on as a document starts, by its address then, or later, when it is
-  // applied; and stays when the app moves to another address in the same document.
-  const isOn = (rec, doc) => doc.on.has(rec) || urlMatches(rec.where, doc.start) || urlMatches(rec.where, doc.url);
+  // Which parts ran in the page's document: noted when a part goes on the page, and at
+  // each address of the document, since that is when Morse makes one run. A part stays
+  // when the app moves on to another address by itself. Whether it really ran only the
+  // page could say; one of the same site could have gone to that address anyway.
+  function note(p, doc, urls, recs = parts.values()) {
+    for (const rec of recs) if (rec.on.has(p.id) && !doc.on.has(rec) && urls.some(url => urlMatches(rec.where, url))) doc.on.add(rec);
+  }
 
   async function windowOf(id) {
     try { const r = await root.send("Browser.getWindowForTarget", { targetId: id }, { timeoutMs: 3000 }); return { windowId: r.windowId, bounds: r.bounds }; }
@@ -367,6 +371,8 @@ export async function attach(target, opts = {}) {
     const s = await engage(p);
     const regs = rec.on.get(p.id) || [];
     rec.on.set(p.id, regs);
+    const doc = p.docs.now();
+    if (doc) note(p, doc, [doc.url, ...doc.before], [rec]);
     for (const { id, body } of rec.bodies) {
       const source = onNewDocumentSource(id, body, guardFor(rec), rec.programToken);
       const reg = await s.send("Page.addScriptToEvaluateOnNewDocument", { source });

@@ -292,15 +292,16 @@ test("discoverEndpoint: running with a port nothing answers on says so (portIgno
 
 // A page's session, played event by event; tree is what the page would answer now.
 // A document's mark is "mark-" and its context's unique id.
-function pagePlayed({ unique = true } = {}) {
+function pagePlayed({ unique = true, history = [], at } = {}) {
   const handlers = {}, asked = [], ran = [];
   const session = { handlers, ran, on(ev, fn) { const before = handlers[ev]; handlers[ev] = before ? (e) => { before(e); fn(e); } : fn; return () => {}; }, async send(method, p) {
     if (method === "Page.getFrameTree") return new Promise((r) => asked.push(r));
+    if (method === "Page.getNavigationHistory") return { entries: history.map((url) => ({ url })) };
     if (method === "Runtime.evaluate" && /__morseBackendDoc$/.test(p.expression)) return { result: { value: `mark-${p.uniqueContextId}` } };
     if (method === "Runtime.evaluate") ran.push(p);
     return {};
   } };
-  const docs = createDocuments(session);
+  const docs = createDocuments(session, { at });
   const frame = (url, loaderId) => ({ id: "MAIN", loaderId, url });
   return {
     docs, session,
@@ -317,10 +318,10 @@ test("documents: a call is its own document's, in the order a page's session tel
   const p = pagePlayed();
   p.context(1, "a"); assert.equal(p.from(1), null, "nothing is known yet");
   await p.tree("https://a/", "L1"); assert.equal(p.from(1), "https://a/");
+  const a = p.docs.now();
   p.context(2, "f", "FRAME"); p.context(3, "x", "MAIN", false);
   assert.deepEqual([p.from(2), p.from(3), p.from(9)], [null, null, null], "a frame, an extension's world, a context nobody announced");
   p.within("https://a/2"); assert.equal(p.from(1), "https://a/2");
-  assert.equal(p.docs.now().start, "https://a/");
   p.cleared(); assert.equal(p.from(1), null, "it is gone, and the next one isn't there yet");
   p.navigated("https://b/", "L2", { urlFragment: "#x" }); assert.equal(p.from(1), null);
   p.context(1, "b"); assert.equal(p.from(1), "https://b/#x", "the same number in another process is the new page");
@@ -330,7 +331,7 @@ test("documents: a call is its own document's, in the order a page's session tel
   const first = p.docs.caller(1);
   p.cleared(); p.context(1, "a"); assert.equal(p.from(1), "https://a/2");
   p.navigated("https://a/2", "L1"); assert.equal(p.from(1), "https://a/2");
-  assert.equal(p.docs.now().start, "https://a/", "the same document as before");
+  assert.equal(p.docs.now(), a, "the same document as before");
   assert.deepEqual(first.to(), { uniqueContextId: "b" }, "an answer still goes to the page that asked");
 });
 
@@ -361,10 +362,28 @@ test("documents: an app that tells it in another order, or has no unique ids (ol
   assert.equal(before.to(), null, "the number is another page's now: no answer goes there");
 });
 
+test("documents: each address of a page is told, and what its tab showed of the same site before Morse came", async () => {
+  const history = ["https://a/u/0", "https://b/u/0", "about:blank", "https://a/settings"], told = [];
+  const p = pagePlayed({ history, at: (doc, urls) => told.push(urls.join(" ")) });
+  p.docs.look(); await p.tree("https://a/settings", "L1");
+  p.within("https://a/help"); p.navigated("https://b/", "L2");
+  assert.deepEqual(told, ["https://a/settings", "https://a/u/0 https://a/settings", "https://a/help", "https://b/"]);
+  assert.deepEqual(p.docs.now().before, [], "only for the page that was there");
+  for (const [entries, now, before] of [
+    [["file:///x/a.html#/u/0", "file:///x/b.html"], "file:///x/a.html#/s", ["file:///x/a.html#/u/0"]],
+    [["app://main/u/0", "app://other/u/0"], "app://main/s", ["app://main/u/0"]],
+    [["data:text/html,1", "about:blank"], "data:text/html,2", []],
+  ]) {
+    const q = pagePlayed({ history: entries });
+    q.docs.look(); await q.tree(now, "L1");
+    assert.deepEqual(q.docs.now().before, before, now);
+  }
+});
+
 test("documents: a window's empty first document replaced under the same context", () => {
   const p = pagePlayed();
   p.navigated("about:blank", "L1"); p.context(1, "w"); p.navigated("https://a/pop", "L2");
-  assert.deepEqual([p.from(1), p.docs.now().start], ["https://a/pop", "https://a/pop"]);
+  assert.equal(p.from(1), "https://a/pop");
 });
 
 // What a feature's js asks for when it runs must be named in it, however it gets there.

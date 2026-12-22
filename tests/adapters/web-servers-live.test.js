@@ -30,6 +30,7 @@ const upgraded = new Set();
 let hits = [], heard = [], quiet = [], lines = []; // server calls, hearing the app, hearing stopped, open lines
 before(async () => {
   b = await startChromium({
+    "/moves": page("App", "<script>history.replaceState({}, '', '/u/0/inbox');</script>"), "/own-names": page("App", "<script>const crypto = { md5: (x) => x }; class Uint32Array {}</script>"),
     "/hostile": page("Hostile", HOSTILE), "/frame": FRAME, "*": page("App"),
     "/framed": (req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
@@ -248,7 +249,7 @@ live("a feature that puts another server's name together itself doesn't reach it
 });
 
 // A page that was open while Morse was updated from 2.1.26 has that version's helper: this one, without the mark.
-const HELPER_226 = PAGE_SHIM.split("\n").filter((l) => !/const doc =|__morseBackendDoc/.test(l)).join("\n").replaceAll(" doc,", "");
+const HELPER_226 = PAGE_SHIM.split("\n").filter((l) => !/^ *let doc;|{ doc = |__morseBackendDoc/.test(l)).join("\n").replaceAll(" doc,", "");
 const since226 = async (page) => { await page.cdp.send("Runtime.addBinding", { name: BACKEND_BINDING }); await page.eval(`${HELPER_226}; window.helper = __morseBackendCall; 1`); };
 
 live("a page that is open since before the update goes on without being loaded again, and is guarded like any other", async ({ open, attach }) => {
@@ -264,6 +265,39 @@ live("a page that is open since before the update goes on without being loaded a
   assert.match(await hostile.eval("__morseBackendCall('notes', '/stolen', {}).catch((e) => e.message)"), /may not use/);
   await hostile.eval(`(() => { ${SEND} ${EVERYTHING} })(), 1`); await sleep(100);
   assert.deepEqual([hits, heard, lines.length], [[], [], 1]);
+});
+
+live("an app that changes its own address, as it loads and later, keeps the feature's server wherever it goes", async ({ open, attach }) => {
+  const p = await open("/quiet"), s = await attach(p);
+  await on(s, NOTES(ASKS()));
+  let ran = 0;
+  for (let i = 0; i < 10; i++) {
+    await p.goto("/quiet");
+    await p.cdp.send("Page.navigate", { url: `${origin}/moves` });
+    assert.ok(await p.loaded(`${origin}/u/0/inbox`));
+    if (!(await p.until("window.said && said.length", 1000))) continue; // it was quicker than Morse: the feature isn't on
+    ran++;
+    for (const to of ["/settings", "/help"]) assert.equal(await p.eval(`history.pushState({}, '', '${to}'); said.length = 0; askAgain().then(() => said[0])`), "Private");
+  }
+  assert.ok(ran, "the feature was on at least once");
+});
+
+live("an app that has moved on before Morse starts again keeps the feature's server; another site in the same tab gets nothing", async ({ open, attach }) => {
+  const ask = (p) => p.eval("__morseBackendCall('notes', '/own', {}).then((r) => r.body.name, (e) => e.message)");
+  const p = await open("/u/0"), never = await open("/quiet"), other = await open("/u/0");
+  await p.eval("history.pushState({}, '', '/settings'), 1"); // its feature is still there from the last run
+  await other.goto(`${elsewhere}/quiet`);
+  const s = await attach(p);
+  await on(s, DARK); await on(s, NOTES());
+  assert.equal(await ask(p), "Private");
+  for (const q of [never, other]) { assert.ok(await q.until("window.dark")); assert.match(await ask(q), /may not use/); }
+});
+
+live("a page open before Morse, with names of its own for what the browser has, has its feature and its server", async ({ open, attach }) => {
+  const p = await open("/own-names"), s = await attach(p);
+  await on(s, [{ kind: "backend", feature: "notes" }, { kind: "web", js: ASKS() }]);
+  assert.equal(await p.until("window.said && said[0]"), "Private");
+  assert.equal(await p.eval("typeof __morseBackendDoc"), "string", "and its mark");
 });
 
 live("a page the browser kept in its memory over the update has its feature and its server when the person goes back to it", async ({ open, attach }) => {

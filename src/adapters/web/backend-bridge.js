@@ -50,7 +50,8 @@ const MAX_SOCKETS = 16;
 export const PAGE_SHIM = `(() => {
   if (globalThis.top !== globalThis || typeof globalThis.__morseBackendCall === "function") return;
   const pending = new Map(); let seq = 0;
-  const doc = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(36)).join("-");
+  let doc; // through globalThis: a page can have a crypto of its own. Without a mark it works too.
+  try { doc = globalThis.crypto.getRandomValues(new globalThis.Uint32Array(4)).join("-"); } catch {}
   Object.defineProperty(globalThis, "__morseBackendDoc", { configurable: true, enumerable: false, value: doc });
   const bind = globalThis.${BINDING};
   const toB64 = u8 => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };

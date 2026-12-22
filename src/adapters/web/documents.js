@@ -33,10 +33,14 @@ export const anyDocument = {
   caller: (contextId) => ({ doc: ANY, here: () => true, sure: async () => true, to: () => (contextId != null ? { contextId } : {}) }),
 };
 
-export function createDocuments(session) {
+// The addresses one app can give its page by itself share this; null: none.
+const site = (url) => { try { const u = new URL(url); return u.protocol === "file:" ? u.protocol + u.pathname : u.host ? `${u.protocol}//${u.host}` : null; } catch { return null; } };
+
+// at(doc, addresses): told each time a document's address is known, or another one.
+export function createDocuments(session, { at: told = () => {} } = {}) {
   const contexts = new Map(); // context id -> { id, unique, frame, sole, mark }, those there now
   const known = new Map();    // unique context id -> document
-  // { frame, loader, start, url, on: parts put on after it started }; start: the address a part's guard saw
+  // { frame, loader, url, before: addresses it may have had before Morse came, on: the parts that ran in it (index.js) }
   let doc = null, seen = 0;
   let top = 0;                // the highest context id so far: each one above it is nobody else's (sole)
   let watcher = null;         // { left(doc, forGood), back(doc) }
@@ -59,17 +63,27 @@ export function createDocuments(session) {
   function arrived(frame) {
     seen++;
     const url = frame.url + (frame.urlFragment || "");
-    if (doc?.loader === frame.loaderId) { doc.url = url; return; } // back from memory
+    if (doc?.loader === frame.loaderId) return moved(url); // back from memory
     leave(true);
-    doc = { frame: frame.id, loader: frame.loaderId, start: url, url, on: new Set() };
+    doc = { frame: frame.id, loader: frame.loaderId, url, before: [], on: new WeakSet() };
     for (const c of contexts.values()) remember(c);
+    told(doc, [url]);
     settle();
   }
+  function moved(url) { doc.url = url; told(doc, [url]); }
   // The document that is there before the first navigation Morse hears of.
   async function look() {
     const at = seen;
     const r = await session.send("Page.getFrameTree").catch(() => null);
-    if (at === seen && r?.frameTree) arrived(r.frameTree.frame);
+    if (at !== seen || !r?.frameTree) return;
+    arrived(r.frameTree.frame);
+    // An app can have moved on since its features went on, before Morse started again.
+    // What its tab showed of the same site counts: it could go back there by itself.
+    const mine = doc, home = site(mine.url);
+    const h = home && await session.send("Page.getNavigationHistory", {}, { timeoutMs: 1000 }).catch(() => null);
+    if (!h?.entries) return;
+    mine.before = h.entries.map((e) => e.url).filter((url) => site(url) === home);
+    told(mine, mine.before);
   }
 
   const to = (c) => (c.unique ? { uniqueContextId: c.unique } : contexts.get(c.id) === c ? { contextId: c.id } : null);
@@ -104,8 +118,8 @@ export function createDocuments(session) {
     if (back) { watcher?.back(back); settle(); }
   });
   session.on("Page.frameNavigated", ({ frame }) => { if (frame && !frame.parentId) arrived(frame); });
-  session.on("Page.navigatedWithinDocument", ({ frameId, url }) => { if (doc?.frame === frameId) doc.url = url; });
-  session.on("Page.documentOpened", ({ frame }) => { if (frame && doc?.frame === frame.id) doc.start = doc.url = frame.url; });
+  session.on("Page.navigatedWithinDocument", ({ frameId, url }) => { if (doc?.frame === frameId) moved(url); });
+  session.on("Page.documentOpened", ({ frame }) => { if (frame && doc?.frame === frame.id) moved(frame.url); });
 
   return {
     look,
