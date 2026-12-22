@@ -431,6 +431,43 @@ test("a call that comes when the next page is there is that page's by its number
   await bridge.dispose();
 });
 
+test("hearing ends with its page and goes on when that page is back; a request that is no use, or fails, changes nothing for the others", async () => {
+  const p = pagePlayed(), heard = [], ended = [];
+  const held = []; // answers that take their time
+  const bridge = createBackendBridge(p.session, {
+    features: ["notes", "lyrics", "karaoke"], documents: p.docs, onRelease: (f, { again }) => ended.push([f, again]),
+    audio: async ({ featureId, body }) => { heard.push([featureId, body]); if (!body || body.slow) await new Promise((r) => held.push(r)); if (body?.track === "bad") throw new Error("no recording"); return { ok: body !== null }; },
+  });
+  await bridge.install();
+  p.navigated("https://own/", "L1"); p.context(1, "own");
+  const say = async (featureId, body) => {
+    p.session.handlers["Runtime.bindingCalled"]({ name: BACKEND_BINDING, executionContextId: 1, payload: JSON.stringify({ rid: 1, doc: "mark-own", featureId, path: "/_morse/audio", init: { method: "POST", body: JSON.stringify(body) } }) });
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  await say("karaoke", { action: "start", track: "bad", positionMs: 0 });
+  await say("notes", { action: "start", track: "t", positionMs: 1000 });
+  await say("lyrics", { action: "start", track: "t", positionMs: 7000, playing: false });
+  await say("notes", { action: "mark", track: "t", positionMs: 1000, slow: true }); // these two still wait as the page goes
+  await say("karaoke", null);
+  heard.length = 0;
+  p.cleared();
+  assert.deepEqual(ended.splice(0), [["karaoke", true], ["notes", true], ["lyrics", true]]);
+  p.navigated("https://b/", "L2"); p.context(1, "b");
+  for (const answer of held.splice(0)) answer();
+  await new Promise((r) => setTimeout(r, 20));
+  ended.length = 0;
+  p.cleared(); p.context(1, "own"); p.navigated("https://own/", "L1");
+  await new Promise((r) => setTimeout(r, 20));
+  const again = Object.fromEntries(heard.map(([f, body]) => [f, body]));
+  assert.equal(again.notes.action, "start");
+  assert.ok(again.notes.positionMs >= 1040 && again.notes.positionMs < 3000, `from where it was as the page went (${again.notes.positionMs})`);
+  assert.deepEqual(again.lyrics, { action: "start", track: "t", positionMs: 7000, playing: false }, "a pause stays one");
+  p.cleared();
+  assert.deepEqual(ended.filter(([f]) => f !== "karaoke"), [["notes", true], ["lyrics", true]]);
+  for (const answer of held) answer();
+  await bridge.dispose();
+});
+
 test("documents: it is told when one goes, once, and when one comes back; one of many is forgotten", () => {
   const p = pagePlayed(), told = [];
   p.docs.watch({ left: (d, forGood) => told.push(`${d.url} ${forGood ? "for good" : "left"}`), back: (d) => told.push(`${d.url} back`) });

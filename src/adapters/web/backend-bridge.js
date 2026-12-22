@@ -211,17 +211,18 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
     if (body?.action === "stop") { hearing.delete(feature); return audio({ featureId: feature, body }); }
     const docs = hearing.get(feature) || new Map(), before = docs.get(who.doc), h = { who, body, at: Date.now(), away: false };
     hearing.set(feature, docs.set(who.doc, h));
-    const r = await audio({ featureId: feature, body });
+    let r = null;
+    try { r = await audio({ featureId: feature, body }); }
+    finally { if ((!r || r.ok === false) && docs.get(who.doc) === h) { if (before) docs.set(who.doc, before); else docs.delete(who.doc); } }
     // That can take a while. Meanwhile the page went, or the feature was turned off.
     if (!who.here() || refusal(feature, who)) { quiet(feature, who.doc, !who.here()); return { ok: false, error: mayNotUse(feature) }; }
-    if (r?.ok === false && docs.get(who.doc) === h) { if (before) docs.set(who.doc, before); else docs.delete(who.doc); }
     return r;
   }
   // The document no longer hears the app; the last one for that feature ends it.
   // again: only the page went, and the feature may go on hearing on the next one.
   function quiet(feature, doc, again) {
     const docs = hearing.get(feature);
-    docs?.delete(doc);
+    if (!docs?.get(doc)?.away) docs?.delete(doc); // (one kept in memory may still come back)
     if (docs && [...docs.values()].some((h) => !h.away)) return;
     try { onRelease(feature, { again }); } catch {}
   }
@@ -275,7 +276,7 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
     for (const [feature, docs] of hearing) {
       const h = docs.get(doc);
       if (h && !h.away) quiet(feature, doc, true);
-      if (h && !forGood) docs.set(doc, h.away ? h : { ...h, away: true, body: { ...h.body, action: "start", positionMs: h.body.positionMs + (h.body.playing === false ? 0 : Date.now() - h.at) } });
+      if (h && !forGood) docs.set(doc, h.away ? h : { ...h, away: true, body: { ...h.body, action: "start", positionMs: h.body?.positionMs + (h.body?.playing === false ? 0 : Date.now() - h.at) } });
       else docs.delete(doc);
     }
   }
