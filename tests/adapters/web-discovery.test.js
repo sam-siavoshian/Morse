@@ -362,6 +362,23 @@ test("documents: an app that tells it in another order, or has no unique ids (ol
   assert.equal(before.to(), null, "the number is another page's now: no answer goes there");
 });
 
+test("documents: a late word about the page before, on another site, isn't taken for this one's address", () => {
+  const told = [], p = pagePlayed({ at: (doc, urls) => told.push(...urls) });
+  p.navigated("https://a/", "L1"); p.within("https://b/u/0"); p.within("about:blank"); p.within("https://a/2");
+  p.navigated("file:///app/index.html", "L2"); p.within("https://b/u/0"); p.within("file:///settings");
+  p.navigated("app://main/", "L3"); p.within("app://other/"); p.within("app://main/2");
+  p.navigated("about:blank", "L4", { securityOrigin: "://" }); p.session.handlers["Page.documentOpened"]({ frame: { id: "MAIN", loaderId: "L4", url: "https://a/pop" } });
+  assert.deepEqual(told, ["https://a/", "https://a/2", "file:///app/index.html", "file:///settings", "app://main/", "app://main/2", "about:blank", "https://a/pop"]);
+});
+
+test("documents: a page its site shut in a sandbox has the address it came with, whatever it gives itself", async () => {
+  const told = [], p = pagePlayed({ at: (doc, urls) => told.push(...urls), history: ["https://a/u/0", "https://a/shut"] }), shut = { securityOrigin: "://" };
+  p.navigated("https://a/shut", "L1", shut); p.within("https://a/u/0"); p.session.handlers["Page.documentOpened"]({ frame: { id: "MAIN", loaderId: "L1", url: "https://a/u/0" } });
+  assert.equal(p.docs.now().url, "https://a/shut");
+  p.cleared(); p.navigated("https://a/u/0", "L1", shut); p.navigated("https://a/open", "L2", { securityOrigin: "https://a" }); p.within("https://a/u/0");
+  assert.deepEqual(told, ["https://a/shut", "https://a/open", "https://a/u/0"]);
+});
+
 test("documents: each address of a page is told, and what its tab showed of the same site before Morse came", async () => {
   const history = ["https://a/u/0", "https://b/u/0", "about:blank", "https://a/settings"], told = [];
   const p = pagePlayed({ history, at: (doc, urls) => told.push(urls.join(" ")) });

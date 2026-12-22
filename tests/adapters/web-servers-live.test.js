@@ -31,6 +31,7 @@ let hits = [], heard = [], quiet = [], lines = []; // server calls, hearing the 
 before(async () => {
   b = await startChromium({
     "/moves": page("App", "<script>history.replaceState({}, '', '/u/0/inbox');</script>"), "/own-names": page("App", "<script>const crypto = { md5: (x) => x }; class Uint32Array {}</script>"),
+    "/shut": { html: page("Shut in"), headers: { "content-security-policy": "sandbox allow-scripts" } }, "/u/0/shut": { html: page("Shut in"), headers: { "content-security-policy": "sandbox allow-scripts" } },
     "/hostile": page("Hostile", HOSTILE), "/frame": FRAME, "*": page("App"),
     "/framed": (req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
@@ -291,6 +292,37 @@ live("an app that has moved on before Morse starts again keeps the feature's ser
   await on(s, DARK); await on(s, NOTES());
   assert.equal(await ask(p), "Private");
   for (const q of [never, other]) { assert.ok(await q.until("window.dark")); assert.match(await ask(q), /may not use/); }
+});
+
+live("a page its site shut in a sandbox can't give itself the feature's address; where the feature is, it has its server", async ({ open, attach }) => {
+  const p = await open("/shut"), s = await attach(p);
+  const ask = () => p.eval("__morseBackendCall('notes', '/own', {}).then((r) => r.body.name, (e) => e.message)");
+  await on(s, DARK); await on(s, NOTES());
+  for (let i = 0; i < 2; i++) { // open before Morse, and loaded since
+    assert.ok(await p.until("window.dark"));
+    await p.eval("history.replaceState({}, '', '/u/0/x'), 1");
+    assert.equal(await p.eval("location.pathname"), "/u/0/x", "the browser lets it");
+    assert.match(await ask(), /may not use/);
+    await p.goto("/shut");
+  }
+  await p.goto("/u/0/shut"); assert.ok(await p.until("window.dark"));
+  assert.equal(await ask(), "Private");
+  await p.eval("history.replaceState({}, '', '/settings'), 1"); assert.equal(await ask(), "Private");
+});
+
+live("a page that only has the feature's site in its path isn't that site: the feature isn't there, nor its server", async ({ open, attach }) => {
+  const port = new URL(origin).port, named = `.0.0.1:${port}/u/0`;
+  for (const url of [`http://*${named}*`, `*://*${named}*`, `*${named}*`]) {
+    const own = await open("/u/0"), evil = await open(`${elsewhere}/${named}`), query = await open(`${elsewhere}/q?a${named}`), s = await attach(own);
+    await on(s, DARK); const tx = await on(s, [{ kind: "backend", feature: "notes" }, { kind: "web", where: { url }, js: ASKS() }]);
+    assert.equal(await own.until("window.said && said[0]"), "Private", url);
+    for (const p of [evil, query]) {
+      await p.reload(); assert.ok(await p.until("window.dark"));
+      assert.equal(await p.eval("typeof window.said"), "undefined", url);
+      assert.match(await p.eval("__morseBackendCall('notes', '/x', {}).catch((e) => e.message)"), /may not use/);
+    }
+    await revertTransaction(tx); await s.detach();
+  }
 });
 
 live("a page open before Morse, with names of its own for what the browser has, has its feature and its server", async ({ open, attach }) => {

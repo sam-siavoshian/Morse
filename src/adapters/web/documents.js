@@ -41,7 +41,8 @@ const site = (url) => { try { const u = new URL(url); return u.protocol === "fil
 export function createDocuments(session, { at: told = () => {} } = {}) {
   const contexts = new Map(); // context id -> { id, unique, frame, sole, mark }, those there now
   const known = new Map();    // unique context id -> document
-  // { frame, loader, url, before: addresses it may have had before Morse came, on: the parts that ran in it (index.js) }
+  // { frame, loader, url, before: addresses it may have had before Morse came, on: the parts that ran in it (index.js),
+  //   shut: its site shut it in a sandbox, and it can still give itself any address there: only the one it came with counts }
   let doc = null, seen = 0;
   let top = 0;                // the highest context id so far: each one above it is nobody else's (sole)
   let last = null;            // the one before
@@ -67,13 +68,20 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
     const url = frame.url + (frame.urlFragment || "");
     if (doc?.loader === frame.loaderId) return moved(url); // back from memory
     leave(true);
-    doc = { frame: frame.id, loader: frame.loaderId, url, before: [], on: new WeakSet() };
+    doc = { frame: frame.id, loader: frame.loaderId, url, before: [], on: new WeakSet(), shut: frame.securityOrigin === "://" && /^https?:/i.test(url) };
     for (const c of contexts.values()) remember(c);
     told(doc, [url]);
     watcher?.now(doc, last);
     settle();
   }
-  function moved(url) { doc.url = url; told(doc, [url]); }
+  // Inside a document the browser never goes to another site: that is a late word about
+  // the one before. (A window's empty first document has none, and takes its opener's.)
+  function moved(url) {
+    const at = (u) => (/^file:/i.test(u) ? "file:" : site(u));
+    if (doc.shut || (at(doc.url) && at(url) !== at(doc.url))) return;
+    doc.url = url;
+    told(doc, [url]);
+  }
   // The document that is there before the first navigation Morse hears of.
   async function look() {
     const at = seen;
@@ -82,7 +90,7 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
     arrived(r.frameTree.frame);
     // An app can have moved on since its features went on, before Morse started again.
     // What its tab showed of the same site counts: it could go back there by itself.
-    const mine = doc, home = site(mine.url);
+    const mine = doc, home = !mine.shut && site(mine.url);
     const h = home && await session.send("Page.getNavigationHistory", {}, { timeoutMs: 1000 }).catch(() => null);
     if (!h?.entries) return;
     mine.before = h.entries.map((e) => e.url).filter((url) => site(url) === home);
