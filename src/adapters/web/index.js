@@ -57,7 +57,7 @@ import { discoverEndpoint, versionAt } from "./discovery.js";
 import { isFirefox, bidiStatusAt, attachBidi } from "./bidi.js";
 import { runNowSource, onNewDocumentSource, offSource, DISPOSE_SOURCE } from "./kit.js";
 import { createDocuments } from "./documents.js";
-import { createBackendBridge, mayNotUse } from "./backend-bridge.js";
+import { createBackendBridge, granting, mayNotUse } from "./backend-bridge.js";
 import { createProgramBridge, PROGRAM_ACTIONS } from "./program-bridge.js";
 import { classify, writableUrl, normalizeWhere, reachesNewPages, matches, urlMatches, globsSource, screenCode, primaryTarget, resolvePageRef, PROTECTED_PAGE } from "./pages.js";
 import { createProgram } from "./program.js";
@@ -680,18 +680,7 @@ export async function attach(target, opts = {}) {
     async program(action) { alive(); return program.act(action || {}); },
 
     // Let pages reach one Morse Backend feature (a mod's backend part).
-    grantBackend(feature, endpoint) {
-      const g = grants.get(feature) || { count: 0, endpoint: null };
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(String(feature))) throw new Error(`not a feature id: ${JSON.stringify(feature)}`);
-      g.count++; if (endpoint) g.endpoint = endpoint;
-      grants.set(feature, g);
-      let released = false;
-      return () => {
-        if (released) return; released = true;
-        const cur = grants.get(feature);
-        if (cur && --cur.count <= 0) grants.delete(feature);
-      };
-    },
+    grantBackend: granting({ grants, hearing, onRelease: opts.onRelease }),
 
     // Grant a web part the runtime program capability for `actions` (a subset of
     // PROGRAM_ACTIONS). Returns { token, release }; apply.js passes the token to

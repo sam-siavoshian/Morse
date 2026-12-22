@@ -10,6 +10,9 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import http from "node:http";
 import { applyMod, revertTransaction, createMod, fakeBackend } from "../../src/mods/index.js";
+import { createAudio } from "../../src/audio/index.js";
+import { createAudioManager } from "../../src/audio/manager.js";
+import { wrapAdapters } from "../../src/service/compose.js";
 import { PAGE_SHIM, BACKEND_BINDING } from "../../src/adapters/web/backend-bridge.js";
 import { startChromium, NO_CHROMIUM, sleep, until } from "./helpers/chromium.js";
 
@@ -60,7 +63,7 @@ const live = (name, fn) => test(name, { timeout: 120000 }, async (t) => {
   try {
     await fn({
       open: async (to) => { const p = await b.open(to); pages.push(p); return p; },
-      attach: async (p) => { const s = await b.attach(p, { audio: async (r) => { heard.push(r); return { ok: true, listening: true }; }, onRelease: (f) => quiet.push(f) }); sessions.push(s); return s; },
+      attach: async (p, opts = {}) => { const s = await b.attach(p, { audio: async (r) => { heard.push(r); return { ok: true, listening: true }; }, onRelease: (f) => quiet.push(f), ...opts }); sessions.push(s); return s; },
     }, t);
   } finally {
     for (const s of sessions) await s.detach().catch(() => {});
@@ -79,6 +82,16 @@ const NOTES = (js = "window.notes = 1; morse.backend('notes');") => [{ kind: "ba
 const DARK = [{ kind: "web", where: { all: true }, css: "body{background:#111}" }, { kind: "web", where: { all: true }, js: "window.dark = 1; morse.css('.notes{color:#eee}');", program: ["tabs.list"] }];
 // A feature's js that asks its server and says how it went.
 const ASKS = (path = "/own", extra = "") => `window.said = []; const ask = () => morse.backend('notes').get('${path}').then((r) => { said.push(r.body.name); }, (e) => { said.push(e.message); }); ask(); window.askAgain = ask; ${extra}`;
+// Recordings of the app, only stood in for; and hearing as the service wires it to a session.
+const recordings = () => {
+  const taps = [];
+  return { taps, spawnTap: () => { const t = { stopped: false, data() {}, onData(fn) { t.data = fn; }, onExit() {}, stop() { t.stopped = true; } }; taps.push(t); return t; } };
+};
+const wired = async (audio) => {
+  let given;
+  await wrapAdapters({ adapters: { web: { attach: async (target, opts) => { given = opts; return {}; } } } }, { audio }).get("web").attach(b.target);
+  return given;
+};
 const nothing = (what) => assert.deepEqual({ calls: hits, heard, lines: lines.length }, { calls: [], heard: [], lines: 0 }, what);
 const asked = (p) => p.eval("sent");
 
@@ -281,12 +294,14 @@ live("hearing the app, and an open line both ways, also when the page is back fr
     const now = () => lines.filter((l) => !l.closed);
     assert.ok(await until(() => now().length === 1));
     const [first] = now(), stops = quiet.length;
-    const before = await p.eval("got.length");
+    const before = await p.eval("got.length"), asks = heard.length;
     await p.goto("/quiet");
     assert.ok(await until(() => first.closed && quiet.length > stops), "both end while the page is away");
     await p.eval("history.back(), 1"); assert.ok(await p.loaded(`${origin}/u/0`));
     kept = await p.eval("window.kept === 1");
     if (!kept) continue;
+    assert.ok(await until(() => heard.length > asks), "it hears again: its js doesn't start again");
+    assert.deepEqual([heard.at(-1).featureId, heard.at(-1).body.track, heard.at(-1).body.action], ["notes", "t", "start"]);
     await p.eval("sock.send('again'), 1"); assert.ok(await until(() => now()[0]?.got.length)); now()[0].say("there");
     assert.ok(await p.until("got.includes('message there')"));
     assert.deepEqual([(await p.eval("got")).slice(before - 1), now().length, now()[0].got, first.got], [["open true", "open true", "message there"], 1, ["again"], []]);
@@ -311,6 +326,53 @@ live("a line and hearing the app end with their page: another address, a reload,
   await p.close(); assert.ok(await open_(1));
   await sleep(50); assert.deepEqual([quiet.length, await open_(1)], [2, true], "the other tab still hears, and has its line");
   await two.close(); assert.ok(await open_(0)); assert.ok(await until(() => quiet.length === 3));
+});
+
+live("hearing the app ends when the feature that hears is turned off, also one turned off while the person is asked", async ({ open, attach }) => {
+  const { taps, spawnTap } = recordings(), asked = [];
+  let answer = null; // null: allowed at once
+  const audio = createAudioManager({ deliver: async () => {}, allowed: () => (answer ? new Promise((r) => asked.push(r)) : true), spawnTap });
+  const p = await open("/u/0"), s = await attach(p, await wired(audio));
+  await on(s, DARK); // another feature stays on, and so does the connection to the app
+  const hears = [{ kind: "backend", feature: "notes" }, { kind: "web", where: HERE(), js: "morse.audio('notes').start({ track: 't', positionMs: 0 });" }]; // never stops by itself
+  const tx = await on(s, hears);
+  assert.ok(await until(() => audio.listening().length === 1));
+  await revertTransaction(tx);
+  assert.deepEqual([audio.listening(), taps.map((t) => t.stopped)], [[], [true]], "it no longer hears");
+  answer = "later";
+  const again = await on(s, hears);
+  assert.ok(await until(() => asked.length));
+  await revertTransaction(again);
+  asked[0](true);
+  await sleep(100);
+  assert.deepEqual([audio.listening(), taps.every((t) => t.stopped)], [[], true], "nor does one the person allows too late");
+});
+
+live("hearing the app goes on over a reload and on another page of the feature: allowed once, nothing lost", async ({ open, attach }) => {
+  const { taps, spawnTap } = recordings(), got = [];
+  const audio = createAudio({ spawnTap, backend: { features: async () => [{ id: "notes", audio: "/transcribe" }], call: async (feature, route) => { got.push(`${feature} ${route}`); return { ok: true }; } } });
+  const p = await open("/u/0"), s = await attach(p, await wired(audio));
+  await audio.grants.add("notes", b.target.id); // the person's one yes
+  await p.eval("localStorage.at = 0");
+  await on(s, [{ kind: "backend", feature: "notes" }, { kind: "web", where: HERE(), js: "morse.audio('notes').start({ track: 't', positionMs: Number(localStorage.at) }).then((r) => { window.hears = r.listening; }, (e) => { window.hears = e.message; });" }]);
+  const plays = async (ms, at) => {
+    assert.equal(await p.until("window.hears"), true);
+    await sleep(100); // (a part can start twice as a page loads)
+    taps.at(-1).data(Buffer.alloc(ms * 32));
+    await p.eval(`localStorage.at = ${at}, 1`);
+  };
+  await plays(1000, 1000);
+  await p.reload(); await plays(1000, 2000);
+  await p.goto("/u/0/other"); await plays(1500, 3500);
+  audio.stopTarget(b.target); await sleep(50);
+  assert.deepEqual(got, ["notes /transcribe?track=t&offset=0&duration=3.5"], "each page's part of it, in one piece");
+});
+
+live("a page that only has a feature's look gets nothing of its server", async ({ open, attach }) => {
+  const p = await open("/u/0"), look = await open("/plain"), s = await attach(p);
+  await on(s, [...NOTES(ASKS()), { kind: "web", where: { url: `${origin}/plain*` }, css: "body{color:red}" }]);
+  assert.equal(await p.until("said[0]"), "Private");
+  assert.match(await look.eval("__morseBackendCall('notes', '/x', {}).catch((e) => e.message)"), /may not use/);
 });
 
 live("a page's last word as it is left gets to its own server, also when it is its first", async ({ open, attach }) => {

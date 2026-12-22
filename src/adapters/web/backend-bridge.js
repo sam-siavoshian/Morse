@@ -118,6 +118,21 @@ export function featureUrl(baseUrl, featureId, path) {
 // features the person has is none of a page's business.
 export const mayNotUse = (feature) => `This page may not use the Morse Backend feature "${feature}": no part on it belongs to that feature, or names it in its js, as in morse.backend("${feature}").`;
 
+// Lets pages reach a feature: grant(feature, endpoint?) -> release(). With the last
+// release nobody hears the app for it either.
+export const granting = ({ grants, hearing, onRelease = () => {} }) => (feature, ep = null) => {
+  if (!FEATURE_ID.test(String(feature))) throw new Error(`not a feature id: ${JSON.stringify(feature)}`);
+  const g = grants.get(feature) || { count: 0, endpoint: null };
+  g.count++; if (ep) g.endpoint = ep;
+  grants.set(feature, g);
+  let released = false;
+  return () => {
+    if (released) return; released = true;
+    const cur = grants.get(feature);
+    if (cur && --cur.count <= 0) { grants.delete(feature); hearing.delete(feature); try { onRelease(feature); } catch {} }
+  };
+};
+
 // Wire the bridge onto one CDP target session.
 //   endpoint: optional default { url, token } (a resolver function is fine too)
 //   features: optional list of features allowed from the start
@@ -132,8 +147,9 @@ export const mayNotUse = (feature) => `This page may not use the Morse Backend f
 //             the same feature can be on two pages
 // Returns { install, grant(feature, endpoint?) -> release(), allowed(), dispose }.
 //   audio(req):  the service's app_audio hook ({ featureId, body } → result), or null
-//   onRelease(feature): a feature's last grant here went (its mod is off), or the
-//             last document that heard the app for it: stop hearing for it
+//   onRelease(feature, { again }): a feature's last grant here went (its mod is off),
+//             or the last document that heard the app for it (again: the next one
+//             may go on): stop hearing for it
 export function createBackendBridge(session, { endpoint = null, features = [], fetchImpl = fetch, timeoutMs = 60000, grants = new Map(), documents = anyDocument, allow = () => null, onRefused = () => {}, audio = null, hearing = new Map(), onRelease = () => {} } = {}) {
   let disposed = false, offBinding = null, scriptId = null;
   // feature -> { count, endpoint }
@@ -157,13 +173,9 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
       if (typeof audio !== "function") return { ok: false, error: "Hearing the app isn't available here." };
       let body = {};
       try { body = typeof init.body === "string" && init.body ? JSON.parse(init.body) : {}; } catch { return { ok: false, error: "the body must be JSON" }; }
-      const listens = body?.action !== "stop";
-      if (listens && !who.here()) return null;
-      if (listens) hearing.set(featureId, (hearing.get(featureId) || new Set()).add(who.doc));
-      else hearing.delete(featureId);
+      if (body?.action !== "stop" && !who.here()) return null;
       try {
-        const r = await audio({ featureId, body });
-        if (listens && !who.here()) quiet(featureId, who.doc); // it went while the person was asked
+        const r = await hear(featureId, who, body);
         return { ok: r?.ok !== false, status: r?.ok === false ? 403 : 200, contentType: "application/json", body: r };
       } catch (e) { return { ok: false, error: e?.message || String(e) }; }
     }
@@ -195,13 +207,23 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
     }
   }
 
+  async function hear(feature, who, body) {
+    if (body?.action === "stop") { hearing.delete(feature); return audio({ featureId: feature, body }); }
+    const docs = hearing.get(feature) || new Map(), before = docs.get(who.doc), h = { who, body, at: Date.now(), away: false };
+    hearing.set(feature, docs.set(who.doc, h));
+    const r = await audio({ featureId: feature, body });
+    // That can take a while. Meanwhile the page went, or the feature was turned off.
+    if (!who.here() || refusal(feature, who)) { quiet(feature, who.doc, !who.here()); return { ok: false, error: mayNotUse(feature) }; }
+    if (r?.ok === false && docs.get(who.doc) === h) { if (before) docs.set(who.doc, before); else docs.delete(who.doc); }
+    return r;
+  }
   // The document no longer hears the app; the last one for that feature ends it.
-  function quiet(feature, doc) {
+  // again: only the page went, and the feature may go on hearing on the next one.
+  function quiet(feature, doc, again) {
     const docs = hearing.get(feature);
     docs?.delete(doc);
-    if (docs?.size) return;
-    hearing.delete(feature);
-    try { onRelease(feature); } catch {}
+    if (docs && [...docs.values()].some((h) => !h.away)) return;
+    try { onRelease(feature, { again }); } catch {}
   }
 
   // Run in the document that asked, and in no other.
@@ -246,13 +268,23 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
   }
 
   // Lines and hearing end with their document, at once. One the browser brings back
-  // goes on where it was, so its lines are opened again (it is told "open" again).
+  // goes on where it was, and its js doesn't start again: its lines are opened again
+  // (it is told "open" again), and it hears from where it stopped.
   function left(doc, forGood) {
     for (const line of lines) if (line.who.doc === doc) { hangUp(line); if (forGood) lines.delete(line); }
-    for (const [feature, docs] of hearing) if (docs.has(doc)) quiet(feature, doc);
+    for (const [feature, docs] of hearing) {
+      const h = docs.get(doc);
+      if (h && !h.away) quiet(feature, doc, true);
+      if (h && !forGood) docs.set(doc, h.away ? h : { ...h, away: true, body: { ...h.body, action: "start", positionMs: h.body.positionMs + (h.body.playing === false ? 0 : Date.now() - h.at) } });
+      else docs.delete(doc);
+    }
   }
   function back(doc) {
     for (const line of lines) if (line.who.doc === doc) connect(line).catch(() => {});
+    for (const [feature, docs] of hearing) {
+      const h = docs.get(doc);
+      if (h?.away && !refusal(feature, h.who)) hear(feature, h.who, h.body).catch(() => {});
+    }
   }
 
   async function onWsOp(req, who) {
@@ -297,19 +329,7 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
       await session.send("Runtime.evaluate", { expression: PAGE_SHIM, returnByValue: true }).catch(() => {});
       documents.watch({ left, back });
     },
-    // Allow the page to reach `feature`; returns the release function.
-    grant(feature, ep = null) {
-      if (!FEATURE_ID.test(String(feature))) throw new Error(`not a feature id: ${JSON.stringify(feature)}`);
-      const g = grants.get(feature) || { count: 0, endpoint: null };
-      g.count++; if (ep) g.endpoint = ep;
-      grants.set(feature, g);
-      let released = false;
-      return () => {
-        if (released) return; released = true;
-        const cur = grants.get(feature);
-        if (cur && --cur.count <= 0) { grants.delete(feature); hearing.delete(feature); try { onRelease(feature); } catch {} }
-      };
-    },
+    grant: granting({ grants, hearing, onRelease }),
     allowed() { return [...grants.keys()]; },
     // Remove the binding and the new-document shim. The page globals go with
     // the kit's dispose().

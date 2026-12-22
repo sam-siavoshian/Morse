@@ -13,7 +13,9 @@
 //
 // createAudioManager({ spawnTap, deliver, allowed, ... }) →
 //   control(target, featureId, { action, track, positionMs, playing }) → { ok, ... } | { ok:false, error }
-//   stopFeature(target, featureId)   the feature's part went (mod off, undo, removed)
+//   stopFeature(target, featureId, { again })   the feature's part went (mod off, undo,
+//                                    removed), also while it waits to be allowed; again:
+//                                    only its page went, and the next may go on (a reload)
 //   stopTarget(target)               the app's page went (session closed, app quit)
 //   listening(target?)               what is being heard, for status and tests
 //
@@ -28,6 +30,7 @@ const BYTES_PER_MS = (RATE * 2) / 1000; // 16-bit mono
 const TRACK = /^[\w:.\-/+=]{1,200}$/;
 const MAX_POSITION_MS = 24 * 3600 * 1000;
 const SEEK_SLACK_MS = 1500; // a position this far from where the audio says we are is a seek
+const AGAIN_MS = 10000;     // how long a page may take to load and still go on with the last one's piece
 
 export function createAudioManager({
   spawnTap, deliver, allowed = () => false, log = () => {},
@@ -38,6 +41,10 @@ export function createAudioManager({
   const overlapBytes = Math.round(overlapMs * BYTES_PER_MS) & ~1;
   const apps = new Map(); // app key -> { tap, pids, features: Map<featureId, listener> }
   const keyOf = (t) => `${t?.id}\u0000${t?.pid}`;
+  const waiting = new Set(); // starts and marks being allowed: { key, featureId, off }
+  const ends = new Map();    // app key + feature -> the listener of a page that went, with a piece too short to send
+  const endOf = (key, featureId) => `${key}\u0000${featureId}`;
+  const cancel = (key, featureId) => { for (const w of waiting) if (w.key === key && (featureId == null || w.featureId === featureId)) w.off = true; };
 
   function ensureTap(app, target) {
     if (app.tap) return;
@@ -105,13 +112,27 @@ export function createAudioManager({
     if (!target?.pid) return { ok: false, error: "Morse doesn't know which app this is." };
     const key = keyOf(target);
     if (body.action === "stop") { stopFeature(target, featureId); return { ok: true, listening: false }; }
-    if (!(await allowed(featureId, target))) {
+    const w = { key, featureId, off: false };
+    waiting.add(w);
+    let may;
+    try { may = await allowed(featureId, target); } finally { waiting.delete(w); }
+    if (w.off) return { ok: false, error: "Hearing the app was stopped." };
+    if (!may) {
       return { ok: false, error: `The person hasn't allowed "${featureId}" to hear ${target.name || "this app"}.` };
     }
     let app = apps.get(key);
     if (!app) { app = { key, tap: null, features: new Map() }; apps.set(key, app); }
     let l = app.features.get(featureId);
     const playing = body.playing !== false;
+    if (!l && (l = ends.get(endOf(key, featureId)))) {
+      // The time the page took to load is silence, so what follows keeps its place.
+      const gap = body.positionMs - (l.startMs + l.bytes / BYTES_PER_MS);
+      if (playing && body.track === l.track && gap >= -SEEK_SLACK_MS && gap <= AGAIN_MS) {
+        if (gap > 0) take(featureId, l, Buffer.alloc(Math.round(gap) * BYTES_PER_MS));
+        app.features.set(featureId, l);
+      } else l = null;
+    }
+    ends.delete(endOf(key, featureId));
     if (!l) {
       l = { track: body.track, startMs: body.positionMs, playing, parts: [], bytes: 0, carry: null, pending: 0, sent: 0, dropped: 0, error: null };
       app.features.set(featureId, l);
@@ -130,18 +151,29 @@ export function createAudioManager({
     return { ok: true, listening: l.playing, track: l.track };
   }
 
-  function stopFeature(target, featureId) {
-    const app = apps.get(keyOf(target));
+  function stopFeature(target, featureId, { again = false } = {}) {
+    const key = keyOf(target), end = endOf(key, featureId);
+    cancel(key, featureId);
+    if (!again) ends.delete(end);
+    const app = apps.get(key);
     const l = app?.features.get(featureId);
     if (!l) return false;
-    flush(featureId, l);
+    if (again && l.playing && l.bytes && l.bytes < minChunkMs * BYTES_PER_MS) {
+      l.carry = null;
+      clearTimeout(l.ending);
+      l.ending = setTimeout(() => { if (ends.get(end) === l) ends.delete(end); }, AGAIN_MS);
+      l.ending.unref();
+      ends.set(end, l);
+    } else flush(featureId, l);
     app.features.delete(featureId);
     if (!app.features.size) { app.tap?.stop(); app.tap = null; apps.delete(app.key); }
     return true;
   }
 
   function stopTarget(target) {
-    const app = apps.get(keyOf(target));
+    const key = keyOf(target), app = apps.get(key);
+    cancel(key);
+    for (const end of ends.keys()) if (end.startsWith(`${key}\u0000`)) ends.delete(end);
     if (!app) return false;
     for (const [featureId, l] of app.features) flush(featureId, l);
     app.features.clear();
@@ -159,5 +191,5 @@ export function createAudioManager({
     return out;
   }
 
-  return { control, stopFeature, stopTarget, listening, stopAll: () => { for (const app of [...apps.values()]) { app.tap?.stop(); } apps.clear(); } };
+  return { control, stopFeature, stopTarget, listening, stopAll: () => { for (const w of waiting) w.off = true; for (const app of [...apps.values()]) { app.tap?.stop(); } apps.clear(); ends.clear(); } };
 }

@@ -115,6 +115,47 @@ test("only a feature the person allowed is heard; bad requests are refused plain
   assert.match((await m.control({ id: "x" }, "lyrics", { action: "start", track: "t", positionMs: 0 })).error, /which app/);
 });
 
+test("a reload: hearing goes on with the piece it had, which is too short to send by itself; turned off, that piece is gone", async () => {
+  const { m, taps, sent } = manager();
+  const start = (positionMs, track = "t") => m.control(SPOTIFY, "lyrics", { action: "start", track, positionMs });
+  await start(0);
+  taps[0].data(pcm(200, 7));
+  m.stopFeature(SPOTIFY, "lyrics", { again: true });
+  assert.equal(taps[0].stopped, true, "nothing is recorded while there is no page");
+  await start(300); // the page took 100 ms
+  taps[1].data(pcm(200, 9));
+  m.stopFeature(SPOTIFY, "lyrics");
+  await tick();
+  assert.deepEqual(sent.map((c) => [c.offsetMs, c.durationMs]), [[0, 500]], "one piece");
+  const at = (ms) => sent[0].wav.readInt16LE(44 + ms * BPMS);
+  assert.deepEqual([at(100), at(250), at(400)], [7, 0, 9], "each at its own time");
+  for (const [what, then] of [["another place in the track", () => start(60000)], ["another track", () => start(200, "t2")], ["turned off meanwhile", () => { m.stopFeature(SPOTIFY, "lyrics"); return start(200); }], ["the app quit meanwhile", () => { m.stopTarget(SPOTIFY); return start(200); }]]) {
+    sent.length = 0;
+    await start(0); taps.at(-1).data(pcm(200));
+    m.stopFeature(SPOTIFY, "lyrics", { again: true });
+    await then(); taps.at(-1).data(pcm(200));
+    m.stopFeature(SPOTIFY, "lyrics");
+    await tick();
+    assert.deepEqual(sent, [], `${what}: two short pieces, none worth sending`);
+  }
+});
+
+test("a start that still waits to be allowed is over when the feature is turned off or the app goes", async () => {
+  const answers = [];
+  const { m, taps } = manager({ allowed: () => new Promise((r) => answers.push(r)) });
+  for (const stop of [() => m.stopFeature(SPOTIFY, "lyrics"), () => m.stopTarget(SPOTIFY), () => m.control(SPOTIFY, "lyrics", { action: "stop" }), () => m.stopAll()]) {
+    const started = m.control(SPOTIFY, "lyrics", { action: "start", track: "t", positionMs: 0 });
+    await stop();
+    answers.pop()(true);
+    assert.match((await started).error, /was stopped/);
+    assert.deepEqual([taps.length, m.listening()], [0, []]);
+  }
+  const other = m.control(SPOTIFY, "karaoke", { action: "start", track: "t", positionMs: 0 });
+  m.stopFeature(SPOTIFY, "lyrics");
+  answers.pop()(true);
+  assert.equal((await other).ok, true, "another feature's start isn't touched");
+});
+
 test("two features share one tap and each gets its own chunks; removing one keeps the other", async () => {
   const { m, taps, sent } = manager();
   await m.control(SPOTIFY, "lyrics", { action: "start", track: "t", positionMs: 0 });
