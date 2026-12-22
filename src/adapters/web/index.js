@@ -741,9 +741,12 @@ export function namesServer(code, id) {
 }
 // Does js ask for one by something else than a plain name? morse.backend(a + b), or
 // morse or its backend() under another name.
-const NOT_A_NAME = /\bmorse\s*(?:\?\.|\.)\s*(?:backend|audio)\b(?!\s*\(\s*(["'`])[A-Za-z0-9._-]+\1\s*\))|\bmorse\s*(?:\?\.\s*)?\[|[=(,]\s*morse\s*(?:[;,)\n]|$)/;
+// (const S = "lyrics"; morse.backend(S) is a plain name too.)
+const NOT_A_NAME = /\bmorse\s*(?:\?\.|\.)\s*(?:backend|audio)\b(?!\s*\(\s*(["'`])[A-Za-z0-9._-]+\1\s*\))|\bmorse\s*(?:\?\.\s*)?\[|(?:[=(,{>]|\breturn\b)\s*morse\s*(?:[;,)}\n]|$)/;
 export function buildsNames(js) {
-  return /backend|audio/i.test(js) && NOT_A_NAME.test(js);
+  if (!/backend|audio/i.test(js)) return false;
+  const names = new Set([...js.matchAll(/\bconst\s+([\w$]+)\s*=\s*(["'`])[A-Za-z0-9._-]+\2\s*(?:[;,\n]|$)/g)].map(m => m[1]));
+  return NOT_A_NAME.test(js.replace(/(\bmorse\s*(?:\?\.|\.)\s*(?:backend|audio)\s*\(\s*)([\w$]+)(?=\s*\))/g, (call, head, v) => (names.has(v) ? `${head}"x"` : call)));
 }
 
 function describeException(d) {

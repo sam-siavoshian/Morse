@@ -501,6 +501,6 @@ test("documents: it is told when one goes, once, and when one comes back; one of
 });
 
 test("a part that asks for a server by something else than its plain name is known as one", () => {
-  for (const js of ["morse.backend('no' + 'tes')", "morse.backend(id).get('/')", "const { backend } = 1, m = morse; m.backend('a')", "morse['backend']('a')", "use(morse); // backend", "const b = morse.backend;", "morse.audio(`${a}`)"]) assert.equal(buildsNames(js), true, js);
-  for (const js of ["morse.backend('notes').get('/a')", 'morse.backend( "a.b" ).ws(); morse.audio(`x`).start()', "morse.css('.a{}'); /* a backend(ground) */", "morse.on(window, 'x', f)", ""]) assert.equal(buildsNames(js), false, String(js));
+  for (const js of ["let S = 'lyrics'; morse.backend(S)", "const S = 'ly' + x; morse.backend(S)", "const S = 'lyrics'; morse.backend(S + 1)", "const S = 'lyrics'; morse.backend(T)", "morse.backend('no' + 'tes')", "morse.backend(id).get('/')", "const { backend } = 1, m = morse; m.backend('a')", "morse['backend']('a')", "const kit = () => { return morse }; kit().backend(a)", "const kit = () => morse; kit().backend(a)", "run({ morse }); // backend", "use(morse); // backend", "const b = morse.backend;", "morse.audio(`${a}`)"]) assert.equal(buildsNames(js), true, js);
+  for (const js of ["morse.backend('notes').get('/a')", 'morse.backend( "a.b" ).ws(); morse.audio(`x`).start()', "morse.css('.a{}'); /* a backend(ground) */", "morse.on(window, 'x', f)", "const S = 'lyrics'; morse.backend(S).get('/a'); morse.audio( S ).start()", ""]) assert.equal(buildsNames(js), false, String(js));
 });
