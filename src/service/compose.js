@@ -255,7 +255,7 @@ export function wrapAdapters(m, { audio = null } = {}) {
       const s = await m.adapters.web.attach(target, {
         ...opts,
         audio: ({ featureId, body }) => audio.control(target, featureId, body),
-        onRelease: (featureId, how) => audio.stopFeature(target, featureId, how),
+        onRelease: (featureId) => audio.stopFeature(target, featureId),
       });
       s.on?.("detached", () => audio.stopTarget(target));
       const detach = s.detach?.bind(s);

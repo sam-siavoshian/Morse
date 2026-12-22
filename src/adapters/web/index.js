@@ -161,7 +161,7 @@ export async function attach(target, opts = {}) {
   const parts = new Map();   // part id -> { id, where, servers, bodies:[{id, body}], on: Map(page id -> [{ bodyId, identifier }]) }
   const leaving = new Set(); // parts being taken off: their cleanup() may still call
   const grants = new Map();  // shared by every page's backend bridge
-  const hearing = new Map(); // so is this: feature -> the documents that hear the app for it
+  const hearing = new Map(); // so is this: feature -> the tabs that hear the app for it
   for (const f of opts.features || []) grants.set(f, { count: 1, endpoint: null });
   // The runtime program capability (program-bridge.js): a secret token per
   // granted web part -> { actions, opened tab ids }. Shared by every page's

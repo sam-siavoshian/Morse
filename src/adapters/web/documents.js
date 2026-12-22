@@ -30,6 +30,7 @@ const KEPT = 12; // documents remembered: the browser can bring the last few bac
 const ANY = {};
 export const anyDocument = {
   watch() {},
+  now: () => ANY,
   caller: (contextId) => ({ doc: ANY, here: () => true, sure: async () => true, to: () => (contextId != null ? { contextId } : {}) }),
 };
 
@@ -43,7 +44,8 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
   // { frame, loader, url, before: addresses it may have had before Morse came, on: the parts that ran in it (index.js) }
   let doc = null, seen = 0;
   let top = 0;                // the highest context id so far: each one above it is nobody else's (sole)
-  let watcher = null;         // { left(doc, forGood), back(doc) }
+  let last = null;            // the one before
+  let watcher = null;         // { left(doc, forGood), back(doc), now(doc, last) }
   const settled = [];         // told when the document of a context that is there already is known
 
   const settle = () => { for (const fn of settled.splice(0)) fn(); };
@@ -58,7 +60,7 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
   function leave(forGood) {
     const old = doc;
     doc = null;
-    if (old) watcher?.left(old, forGood);
+    if (old) { last = old; watcher?.left(old, forGood); }
   }
   function arrived(frame) {
     seen++;
@@ -68,6 +70,7 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
     doc = { frame: frame.id, loader: frame.loaderId, url, before: [], on: new WeakSet() };
     for (const c of contexts.values()) remember(c);
     told(doc, [url]);
+    watcher?.now(doc, last);
     settle();
   }
   function moved(url) { doc.url = url; told(doc, [url]); }
@@ -100,7 +103,7 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
     })();
   }
 
-  const gone = () => { seen++; contexts.clear(); leave(true); };
+  const gone = () => { seen++; contexts.clear(); leave(true); watcher?.now(null, last); };
   session.on("close", gone);
   session.on("Inspector.targetCrashed", gone);
   session.on("Runtime.executionContextsCleared", () => { seen++; contexts.clear(); leave(false); });
@@ -115,7 +118,7 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
     if (back) { seen++; doc = back; }
     if (doc) remember(c); else look();
     if (watcher && !sole && (!doc || c.frame === doc.frame)) markOf(c);
-    if (back) { watcher?.back(back); settle(); }
+    if (back) { watcher?.back(back); watcher?.now(back, last); settle(); }
   });
   session.on("Page.frameNavigated", ({ frame }) => { if (frame && !frame.parentId) arrived(frame); });
   session.on("Page.navigatedWithinDocument", ({ frameId, url }) => { if (doc?.frame === frameId) moved(url); });
@@ -126,6 +129,7 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
     now: () => doc,
     // left(doc, forGood): the page is another document now, or none.
     // back(doc): the browser brought back one that hadn't left for good.
+    // now(doc, last): this one is there now, or none (null): it crashed, or was closed.
     watch(w) { watcher = w; },
     // The document a call came from, or null: one that is gone, or no page's own. A
     // promise of it for a page from before Morse that the browser brought back: it can

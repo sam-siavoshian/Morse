@@ -81,7 +81,7 @@ export function createAudio({ backend, log = () => {}, manager = null, spawnTap 
       }
       return m.control(target, featureId, body);
     },
-    stopFeature: (target, featureId, how) => m.stopFeature(target, featureId, how),
+    stopFeature: (target, featureId) => m.stopFeature(target, featureId),
     stopTarget: (target) => m.stopTarget(target),
     listening: (target) => m.listening(target),
     stopAll: () => m.stopAll(),

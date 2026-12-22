@@ -144,13 +144,11 @@ export const granting = ({ grants, hearing, onRelease = () => {} }) => (feature,
 //   allow(feature, caller): null when that document may call the feature now, else
 //             the reason it may not (the adapter: only with a part of it there)
 //   onRefused(feature, caller): a document's own call was refused
-//   hearing:  which documents hear the app for which feature, shared like grants:
-//             the same feature can be on two pages
+//   hearing:  feature -> the tabs that hear the app for it, shared like grants
 // Returns { install, grant(feature, endpoint?) -> release(), allowed(), partOff(), dispose }.
 //   audio(req):  the service's app_audio hook ({ featureId, body } → result), or null
-//   onRelease(feature, { again }): a feature's last grant here went (its mod is off),
-//             or the last document that heard the app for it (again: the next one
-//             may go on): stop hearing for it
+//   onRelease(feature): a feature's last grant here went (its mod is off), or no tab
+//             hears for it any more: stop hearing for it
 export function createBackendBridge(session, { endpoint = null, features = [], fetchImpl = fetch, timeoutMs = 60000, grants = new Map(), documents = anyDocument, allow = () => null, onRefused = () => {}, audio = null, hearing = new Map(), onRelease = () => {} } = {}) {
   let disposed = false, offBinding = null, scriptId = null;
   // feature -> { count, endpoint }
@@ -174,9 +172,10 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
       if (typeof audio !== "function") return { ok: false, error: "Hearing the app isn't available here." };
       let body = {};
       try { body = typeof init.body === "string" && init.body ? JSON.parse(init.body) : {}; } catch { return { ok: false, error: "the body must be JSON" }; }
-      if (body?.action !== "stop" && !who.here()) return null;
+      const there = documents.now();
+      if (body?.action !== "stop" && (gone || (there && refusal(featureId, { doc: there })))) return null;
       try {
-        const r = await hear(featureId, who, body);
+        const r = await hear(featureId, body);
         return { ok: r?.ok !== false, status: r?.ok === false ? 403 : 200, contentType: "application/json", body: r };
       } catch (e) { return { ok: false, error: e?.message || String(e) }; }
     }
@@ -208,24 +207,46 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
     }
   }
 
-  async function hear(feature, who, body) {
+  // Hearing the app belongs to the tab and the feature, not to one document: a reload,
+  // or another page of the feature, goes on hearing without a break, also what the
+  // person started with a click. The document that is there decides (hearOn).
+  const tab = {};
+  let gone = false; // the page crashed, or its tab closed
+  async function hear(feature, body) {
     if (body?.action === "stop") { hearing.delete(feature); return audio({ featureId: feature, body }); }
-    const docs = hearing.get(feature) || new Map(), before = docs.get(who.doc), h = { who, body, at: Date.now(), away: false };
-    hearing.set(feature, docs.set(who.doc, h));
+    const tabs = hearing.get(feature) || new Map(), before = tabs.get(tab), h = { body, at: Date.now(), away: null };
+    hearing.set(feature, tabs.set(tab, h));
     let r = null;
     try { r = await audio({ featureId: feature, body }); }
-    finally { if ((!r || r.ok === false) && docs.get(who.doc) === h) { if (before) docs.set(who.doc, before); else docs.delete(who.doc); } }
-    // That can take a while. Meanwhile the page went, or the feature was turned off.
-    if (!who.here() || refusal(feature, who)) { quiet(feature, who.doc, !who.here()); return { ok: false, error: mayNotUse(feature) }; }
-    return r;
+    finally {
+      if ((!r || r.ok === false) && tabs.get(tab) === h) { if (before) tabs.set(tab, { ...before, away: h.away || before.away }); else tabs.delete(tab); }
+    }
+    // That can take a while. Meanwhile the feature was turned off, or the tab went elsewhere.
+    const now = hearing.get(feature)?.get(tab);
+    if (r?.ok === false || (now && !now.away)) return r;
+    quiet(feature);
+    return { ok: false, error: mayNotUse(feature) };
   }
-  // The document no longer hears the app; the last one for that feature ends it.
-  // again: only the page went, and the feature may go on hearing on the next one.
-  function quiet(feature, doc, again) {
-    const docs = hearing.get(feature);
-    if (!docs?.get(doc)?.away) docs?.delete(doc); // (one kept in memory may still come back)
-    if (docs && [...docs.values()].some((h) => !h.away)) return;
-    try { onRelease(feature, { again }); } catch {}
+  function quiet(feature) {
+    if ([...(hearing.get(feature)?.values() || [])].some((h) => !h.away)) return; // another tab hears for it
+    try { onRelease(feature); } catch {}
+  }
+  // The tab shows this document now, or none. Hearing ends at once where the feature
+  // isn't on. If the browser then brings back the document it ended with (was), whose js
+  // doesn't start again, hearing goes on from there.
+  function hearOn(doc, was) {
+    gone = !doc;
+    for (const [feature, tabs] of hearing) {
+      const h = tabs.get(tab), may = doc && !refusal(feature, { doc });
+      if (!h) continue;
+      if (h.away) { if (may && h.away === doc) hear(feature, h.body).catch(() => {}); continue; }
+      if (may) continue;
+      if (doc && was && was !== doc) {
+        h.away = was;
+        h.body = { ...h.body, action: "start", positionMs: h.body?.positionMs + (h.body?.playing === false ? 0 : Date.now() - h.at) };
+      } else tabs.delete(tab);
+      quiet(feature);
+    }
   }
 
   // Run in the document that asked, and in no other.
@@ -269,24 +290,13 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
     try { ws?.close(); } catch {}
   }
 
-  // Lines and hearing end with their document, at once. One the browser brings back
-  // goes on where it was, and its js doesn't start again: its lines are opened again
-  // (it is told "open" again), and it hears from where it stopped.
+  // Lines end with their document, at once. One the browser brings back goes on where it
+  // was, so its lines are opened again (it is told "open" again).
   function left(doc, forGood) {
     for (const line of lines) if (line.who.doc === doc) { hangUp(line); if (forGood) lines.delete(line); }
-    for (const [feature, docs] of hearing) {
-      const h = docs.get(doc);
-      if (h && !h.away) quiet(feature, doc, true);
-      if (h && !forGood) docs.set(doc, h.away ? h : { ...h, away: true, body: { ...h.body, action: "start", positionMs: h.body?.positionMs + (h.body?.playing === false ? 0 : Date.now() - h.at) } });
-      else docs.delete(doc);
-    }
   }
   function back(doc) {
     for (const line of lines) if (line.who.doc === doc) connect(line).catch(() => {});
-    for (const [feature, docs] of hearing) {
-      const h = docs.get(doc);
-      if (h?.away && !refusal(feature, h.who)) hear(feature, h.who, h.body).catch(() => {});
-    }
   }
 
   async function onWsOp(req, who) {
@@ -329,16 +339,12 @@ export function createBackendBridge(session, { endpoint = null, features = [], f
       const r = await session.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_SHIM }).catch(() => null);
       scriptId = r?.identifier || null;
       await session.send("Runtime.evaluate", { expression: PAGE_SHIM, returnByValue: true }).catch(() => {});
-      documents.watch({ left, back });
+      documents.watch({ left, back, now: hearOn });
     },
     grant: granting({ grants, hearing, onRelease }),
     allowed() { return [...grants.keys()]; },
-    // A part went off this page. Another feature can still have the same server: what the
-    // page hears ends all the same, unless a part still on it may use that server.
-    partOff() {
-      const doc = documents.now();
-      for (const [feature, docs] of hearing) if (docs.has(doc) && refusal(feature, docs.get(doc).who)) quiet(feature, doc, false);
-    },
+    // A part went off this page: another feature can still have the same server.
+    partOff() { const doc = documents.now(); if (doc) hearOn(doc); },
     // Remove the binding and the new-document shim. The page globals go with
     // the kit's dispose().
     async dispose() {

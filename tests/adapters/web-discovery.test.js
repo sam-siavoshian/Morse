@@ -450,54 +450,71 @@ test("a call that comes when the next page is there is that page's by its number
   await bridge.dispose();
 });
 
-test("hearing ends with its page and goes on when that page is back; a request that is no use, or fails, changes nothing for the others", async () => {
-  const p = pagePlayed(), heard = [], ended = [];
-  const held = []; // answers that take their time
+test("hearing belongs to the tab and the feature: the page that is there decides, a request that is no use or fails changes nothing", async () => {
+  const p = pagePlayed(), heard = [], ended = [], held = []; // held: answers that take their time
   const bridge = createBackendBridge(p.session, {
-    features: ["notes", "lyrics", "karaoke"], documents: p.docs, onRelease: (f, { again }) => ended.push([f, again]),
+    features: ["notes", "lyrics", "karaoke"], documents: p.docs, onRelease: (f) => ended.push(f),
+    allow: (f, { doc }) => (/own/.test(doc.url) ? null : "not here"),
     audio: async ({ featureId, body }) => { heard.push([featureId, body]); if (!body || body.slow) await new Promise((r) => held.push(r)); if (body?.track === "bad") throw new Error("no recording"); return { ok: body !== null }; },
   });
   await bridge.install();
-  p.navigated("https://own/", "L1"); p.context(1, "own");
-  const say = async (featureId, body) => {
-    p.session.handlers["Runtime.bindingCalled"]({ name: BACKEND_BINDING, executionContextId: 1, payload: JSON.stringify({ rid: 1, doc: "mark-own", featureId, path: "/_morse/audio", init: { method: "POST", body: JSON.stringify(body) } }) });
-    await new Promise((r) => setTimeout(r, 20));
+  const soon = () => new Promise((r) => setTimeout(r, 20)), took = () => ended.splice(0);
+  const go = (url, loader) => { p.cleared(); p.navigated(url, loader); p.context(1, loader); };
+  const say = (featureId, body) => {
+    p.session.handlers["Runtime.bindingCalled"]({ name: BACKEND_BINDING, executionContextId: 1, payload: JSON.stringify({ rid: 1, doc: `mark-${p.docs.now().loader}`, featureId, path: "/_morse/audio", init: { method: "POST", body: JSON.stringify(body) } }) });
+    return soon();
   };
+  go("https://own/", "L1");
   await say("karaoke", { action: "start", track: "bad", positionMs: 0 });
   await say("notes", { action: "start", track: "t", positionMs: 1000 });
   await say("lyrics", { action: "start", track: "t", positionMs: 7000, playing: false });
+  go("https://own/two", "L2"); go("https://own/two", "L3");
+  assert.deepEqual(took(), [], "another page with the feature, and a reload");
   await say("notes", { action: "mark", track: "t", positionMs: 1000, slow: true }); // these two still wait as the page goes
   await say("karaoke", null);
-  heard.length = 0;
-  p.cleared();
-  assert.deepEqual(ended.splice(0), [["karaoke", true], ["notes", true], ["lyrics", true]]);
-  p.navigated("https://b/", "L2"); p.context(1, "b");
+  p.cleared(); assert.deepEqual(took(), [], "not known yet which page comes");
+  p.navigated("https://b/", "L4"); p.context(1, "L4");
+  assert.deepEqual(took().sort(), ["karaoke", "lyrics", "notes"]);
   for (const answer of held.splice(0)) answer();
-  await new Promise((r) => setTimeout(r, 20));
-  ended.length = 0;
-  p.cleared(); p.context(1, "own"); p.navigated("https://own/", "L1");
-  await new Promise((r) => setTimeout(r, 20));
-  const again = Object.fromEntries(heard.map(([f, body]) => [f, body]));
-  assert.equal(again.notes.action, "start");
-  assert.ok(again.notes.positionMs >= 1040 && again.notes.positionMs < 3000, `from where it was as the page went (${again.notes.positionMs})`);
-  assert.deepEqual(again.lyrics, { action: "start", track: "t", positionMs: 7000, playing: false }, "a pause stays one");
-  p.cleared();
-  assert.deepEqual(ended.filter(([f]) => f !== "karaoke"), [["notes", true], ["lyrics", true]]);
-  for (const answer of held) answer();
+  await soon();
+  assert.deepEqual(took(), ["notes"], "allowed only now, and the page is gone: ended again");
+  heard.length = 0;
+  go("https://own/new", "L5"); await soon();
+  assert.deepEqual(heard, [], "a new page asks by itself, if it wants to");
+  go("https://b/", "L6");
+  p.cleared(); p.context(1, "L3"); p.navigated("https://own/two", "L3"); await soon(); // Back: its js doesn't start again
+  const back = Object.fromEntries(heard.splice(0));
+  assert.deepEqual([Object.keys(back).sort(), back.notes.action, back.lyrics], [["lyrics", "notes"], "start", { action: "start", track: "t", positionMs: 7000, playing: false }]);
+  assert.ok(back.notes.positionMs >= 1000 && back.notes.positionMs < 3000, `from where it ended (${back.notes.positionMs})`);
+  for (const answer of held.splice(0)) answer();
+  await soon();
+  go("https://b/", "L7"); await say("notes", { action: "stop" }); took(); // refused there: it stops nothing
+  p.cleared(); p.context(1, "L3"); p.navigated("https://own/two", "L3"); await soon();
+  for (const answer of held.splice(0)) answer();
+  await soon();
+  assert.deepEqual([...new Set(heard.splice(0).map(([f]) => f))].sort(), ["lyrics", "notes"]);
+  await say("lyrics", { action: "stop" }); took();
+  p.session.handlers["Inspector.targetCrashed"]({});
+  assert.deepEqual(took(), ["notes"], "a crash, or a closed tab, ends it; what the page stopped is over already");
+  go("https://own/", "L8"); await soon();
+  await say("notes", { action: "start", track: "t", positionMs: 0 });
+  p.session.handlers.close();
+  assert.deepEqual(took(), ["notes"]);
   await bridge.dispose();
 });
 
 test("documents: it is told when one goes, once, and when one comes back; one of many is forgotten", () => {
-  const p = pagePlayed(), told = [];
-  p.docs.watch({ left: (d, forGood) => told.push(`${d.url} ${forGood ? "for good" : "left"}`), back: (d) => told.push(`${d.url} back`) });
+  const p = pagePlayed(), told = [], shown = [];
+  p.docs.watch({ now: (d, last) => shown.push(`${last?.url} > ${d?.url}`), left: (d, forGood) => told.push(`${d.url} ${forGood ? "for good" : "left"}`), back: (d) => told.push(`${d.url} back`) });
   p.navigated("a", "L1"); p.context(1, "a");
   p.cleared(); p.navigated("b", "L2"); p.context(1, "b");
   p.cleared(); p.context(1, "a"); p.navigated("a", "L1");
   assert.deepEqual(told.splice(0), ["a left", "b left", "a back"]);
+  assert.deepEqual(shown.splice(0), ["undefined > a", "a > b", "b > a"], "and which one is there now, after which");
   for (let i = 0; i < 12; i++) { p.cleared(); p.navigated(`n${i}`, `N${i}`); p.context(1, `n${i}`); }
   assert.deepEqual(told.filter((x) => /good/.test(x)), ["b for good", "a for good"]);
-  told.length = 0; p.session.handlers["Inspector.targetCrashed"]({}); p.session.handlers.close();
-  assert.deepEqual(told, ["n11 for good"]);
+  told.length = shown.length = 0; p.session.handlers["Inspector.targetCrashed"]({}); p.session.handlers.close();
+  assert.deepEqual([told, shown], [["n11 for good"], ["n11 > undefined", "n11 > undefined"]]);
 });
 
 test("a part that asks for a server by something else than its plain name is known as one", () => {
