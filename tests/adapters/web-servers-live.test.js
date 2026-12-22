@@ -356,7 +356,7 @@ live("a line ends with its page, hearing the app where the feature isn't: anothe
   const open_ = (n) => until(() => lines.filter((l) => !l.closed).length === n);
   await ready(p); assert.ok(await open_(1));
   await p.goto("/quiet");
-  assert.ok(await open_(0)); assert.deepEqual(quiet, ["notes"]);
+  assert.ok(await open_(0)); assert.ok(await until(() => quiet.length)); assert.deepEqual(quiet, ["notes"]);
   await p.goto("/u/0"); await ready(p); assert.ok(await open_(1));
   const [last] = lines.filter((l) => !l.closed);
   await p.reload(); assert.ok(await until(() => last.closed)); assert.equal(quiet.length, 1, "a reload is no end of hearing");
