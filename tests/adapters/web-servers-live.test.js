@@ -26,6 +26,7 @@ const HOSTILE = `<script>${SEND} const all = () => { ${EVERYTHING} }; all(); add
 const FRAME = `<script>const say = () => { try { __morseBackendBinding(JSON.stringify({ rid: 1, featureId: 'notes', path: location.hash.slice(1), init: { method: 'GET' } })); } catch {} }; say(); setInterval(say, 10);</script>`;
 
 let b, be, origin, elsewhere, backend;
+const upgraded = new Set();
 let hits = [], heard = [], quiet = [], lines = []; // server calls, hearing the app, hearing stopped, open lines
 before(async () => {
   b = await startChromium({
@@ -42,6 +43,7 @@ before(async () => {
   elsewhere = origin.replace("127.0.0.1", "localhost"); // another site, for the browser
   be = http.createServer((req, res) => { hits.push(`${req.method} ${req.url}`); res.writeHead(200, { "content-type": "application/json" }); res.end('{"name":"Private"}'); });
   be.on("upgrade", (req, socket) => {
+    upgraded.add(socket);
     const accept = crypto.createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     const line = { url: req.url, got: [], closed: false, say: (t) => { if (!line.closed) socket.write(Buffer.concat([Buffer.from([0x81, t.length]), Buffer.from(t)])); } };
@@ -54,7 +56,10 @@ before(async () => {
   await new Promise((r) => be.listen(0, "127.0.0.1", r));
   backend = fakeBackend({ url: `http://127.0.0.1:${be.address().port}`, token: "T0K" });
 });
-after(async () => { be?.closeAllConnections(); be?.close(); await b?.close(); });
+after(async () => {
+  for (const socket of upgraded) socket.destroy(); // closeAllConnections leaves these, and one still open keeps this file running
+  be?.closeAllConnections(); be?.close(); await b?.close();
+});
 
 const live = (name, fn) => test(name, { timeout: 120000 }, async (t) => {
   if (!b) return t.skip(NO_CHROMIUM);
