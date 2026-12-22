@@ -130,7 +130,6 @@ const tmpLeft = (t) => (existsSync(path.join(t.dir, "tmp")) ? readdirSync(path.j
 describe("install.sh and install.ps1", { concurrency: true }, () => {
   test("on a Mac: the newest release's zip for this Mac, checked, then Morse.app in place", { skip: skip || (!MAC && "macOS only (ditto)") }, async () => {
     const t = setup({ uname: ["Darwin", "arm64"] });
-    mkdirSync(path.join(t.dir, "tmp"));
     try {
       await release(t.fixture, "v2.0.6", { "Morse-2.0.6-mac-arm64.zip": macZip("2.0.6"), "Morse-2.0.6-mac-x64.zip": macZip("x64") });
       const r = await run(t);
