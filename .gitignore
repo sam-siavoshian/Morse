@@ -48,3 +48,6 @@ supabase/.temp/
 /native/morse-clr/obj/
 # gstack browser state (local only)
 .gstack/
+
+# graphify knowledge graph (local, rebuilt on commit)
+graphify-out/
