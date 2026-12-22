@@ -115,11 +115,14 @@ test("when recording may start: at once on a new install, 30 days after telling 
   writeFileSync(path.join(old, "settings.json"), "{}");
   utimesSync(path.join(old, "settings.json"), new Date(now - 86_400_000), new Date(now - 86_400_000));
   const s = recordingStart({ home: old, now });
-  assert.deepEqual([s.from, s.tell], [Infinity, true], "nothing until they're told");
+  assert.deepEqual([s.from, s.tell, s.notify], [Infinity, true, true], "nothing until they're told");
+  // A notification tells nobody for sure: it is shown once, and the notice still has to be seen.
+  s.notified(now);
+  for (const x of [s, recordingStart({ home: old, now }), recordingStart({ home: old, now: now + 90 * 86_400_000 })]) assert.deepEqual([x.from, x.tell, x.notify], [Infinity, true, false]);
   assert.equal(s.told(now), now + NOTICE_MS);
-  assert.equal(s.from, now + NOTICE_MS);
+  assert.deepEqual([s.from, s.tell], [now + NOTICE_MS, false]);
   const later = recordingStart({ home: old, now });
-  assert.deepEqual([later.from, later.tell], [now + NOTICE_MS, false], "told once");
+  assert.deepEqual([later.from, later.tell, later.notify], [now + NOTICE_MS, false, false], "told once");
   assert.ok(readFileSync(path.join(old, "recordings.json"), "utf8").includes("from"));
 });
 

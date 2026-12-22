@@ -109,7 +109,7 @@
     "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size", "morse:drag",
     "features:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set", "parts:focus", "parts:bridge", "account:action",
     "update:restart", "update:check", "keys:list", "keys:set", "keys:remove", "morse:apps", "morse:switch",
-    "morse:accessibility", "perms:allow", "morse:show", "self:bridge", "morse:minimize", "morse:end", "morse:ideas", "morse:replay", "morse:page",
+    "morse:accessibility", "perms:allow", "morse:show", "self:bridge", "morse:minimize", "morse:end", "morse:ideas", "morse:replay", "morse:page", "recordings:seen",
   ]);
   const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "parts:bridge", "morse:apps", "self:bridge", "morse:end", "morse:ideas"]);
   const MAX = 1 << 20; // a message, serialized (the host and the shell refuse bigger ones too)

@@ -56,9 +56,12 @@ Always filter on `surface`, or they mix in.
   sends them. It lets known-safe parts through (layout, Morse's own labels in
   `LABELS`) and drops the rest. A new fixed label shows as asterisks until it is
   added there; never add one that can hold a person's words.
-- **When**: a new install at once. An install older than 2.1.28 is told in a
-  notification, and recorded from 30 days later, because the privacy policy
-  promises that notice. The date is in `~/.morse/recordings.json`.
+- **When**: a new install at once. An install older than 2.1.28 is told by a
+  notice in the Morse window, with the switch beside it, and recorded from 30
+  days after the notice was on screen for 3 seconds in the window the person was
+  in, because the privacy policy promises that notice. A notification points to
+  it once and counts for nothing. Until then nothing is recorded, however long
+  that takes. The date is in `~/.morse/recordings.json`.
 - Find the app's under **Session replay** with the URL `https://app.morse/`.
 
 ## Payments

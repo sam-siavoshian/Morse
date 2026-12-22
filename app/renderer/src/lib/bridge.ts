@@ -12,7 +12,7 @@ export type ToMain =
   | "morse:close" | "morse:settings" | "morse:interactive" | "morse:mod" | "morse:ready" | "morse:size" | "morse:drag"
   | "features:action" | "settings:set" | "settings:ready" | "parts:click" | "parts:ready" | "parts:shape" | "parts:drag" | "parts:set" | "parts:focus" | "parts:bridge" | "account:action"
   | "update:restart" | "update:check" | "keys:list" | "keys:set" | "keys:remove" | "morse:apps" | "morse:switch"
-  | "morse:accessibility" | "perms:allow" | "morse:show" | "self:bridge" | "morse:minimize" | "morse:end" | "morse:ideas" | "morse:replay" | "morse:page";
+  | "morse:accessibility" | "perms:allow" | "morse:show" | "self:bridge" | "morse:minimize" | "morse:end" | "morse:ideas" | "morse:replay" | "morse:page" | "recordings:seen";
 
 export interface MorseBridge {
   platform: string;

@@ -7,6 +7,7 @@
 // Few words, an icon on every row.
 
 import {
+  Alert, AlertAction, AlertDescription, AlertTitle,
   AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle,
   Badge, Button, Card, EmptyState, IconButton, ListGroup, ListRow, ListSection, LoadingState, Menu, MenuItem, MenuPopup, MenuTrigger,
   Input, ScrollArea, SectionHeader, Segmented, ShortcutHint, StatusLabel, StatusLine, StatusNote, StepTrail, Switch, type StatusLineTone,
@@ -46,11 +47,13 @@ export function MorseWindow() {
   const welcome = !!settings && !settings.loginSet;
   useSelfStyle(selfCss(self, welcome ? "welcome" : page, "window"));
   const [access, setAccess] = useState<Access>(null);
+  // Once shown, the notice stays while this window is open, also after the shell has counted it as seen.
+  const [recordingsFrom, setRecordingsFrom] = useState("");
 
   useEffect(() => {
     const offs = [
       morse.on("perms:state", (p) => setAccess(readAccess(p?.accessibility))),
-      morse.on("settings:state", (s) => setSettings(s || {})),
+      morse.on("settings:state", (s) => { setSettings(s || {}); if (typeof s?.recordingsFrom === "string") setRecordingsFrom(shortDate(s.recordingsFrom)); }),
       morse.on("settings:page", (p) => {
         if (p?.page === "panel" && typeof p.id === "string") { setPage("backend"); setPanelId(p.id.slice(0, 200)); return; }
         setPanelId(null);
@@ -99,6 +102,7 @@ export function MorseWindow() {
       </div>
       <ScrollArea className="min-h-0 flex-1">
         <WorkspacePageContainer>
+          {recordingsFrom ? <RecordingsNotice from={recordingsFrom} on={settings?.telemetry !== false} save={save} /> : null}
           {panelId ? <PanelPage panel={panel} onBack={() => setPanelId(null)} />
             : page === "backend" ? <div data-morse="page-features" className="contents"><AddedToMorse self={self} open={setPanelId} /><FeaturesPage /></div>
             : page === "keys" ? <KeysPage />
@@ -116,6 +120,50 @@ type Save = (patch: Partial<Settings>) => void;
 const Icon = ({ children }: { children: ReactNode }) => <span className="flex text-muted-foreground [&_svg]:size-4">{children}</span>;
 /** An app's own icon (or a site's favicon), else the features mark. */
 const AppMark = ({ icon }: { icon?: string }) => (icon ? <span className="flex"><AppIcon icon={icon} /></span> : <Icon><BlocksIcon /></Icon>);
+
+// ---------------------------------------------------------------- recordings of Morse's own windows
+
+/** How long the notice is on screen, whole and in the window the person is in, before it counts as seen. */
+const SEEN_MS = 3000;
+
+/**
+ * For someone who had Morse before it recorded its own windows: what the
+ * privacy policy promises to say 30 days ahead, with the switch beside it. The
+ * days count from when it was seen, so the page tells the shell (recordings:seen).
+ */
+function RecordingsNotice({ from, on, save }: { from: string; on: boolean; save: Save }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!box.current) return;
+    let whole = false, timer = 0;
+    const look = () => {
+      const seen = whole && document.visibilityState === "visible" && document.hasFocus();
+      if (!seen) { clearTimeout(timer); timer = 0; }
+      else if (!timer) timer = window.setTimeout(() => morse.send("recordings:seen"), SEEN_MS);
+    };
+    const inView = new IntersectionObserver((all) => { whole = (all.at(-1)?.intersectionRatio ?? 0) > 0.99; look(); }, { threshold: [0, 0.995] });
+    inView.observe(box.current);
+    window.addEventListener("focus", look);
+    window.addEventListener("blur", look);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      inView.disconnect();
+      clearTimeout(timer);
+      window.removeEventListener("focus", look);
+      window.removeEventListener("blur", look);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, []);
+  return (
+    <Alert ref={box} variant="info" role="note" data-morse="recordings-notice">
+      <AlertTitle>{on ? `From ${from}, Morse records its own windows` : "Morse won’t record its own windows"}</AlertTitle>
+      <AlertDescription>Recordings show where people get stuck. The words are hidden, and your apps are never in them. The switch is for usage and crash reports too. It’s also in Settings.</AlertDescription>
+      <AlertAction>
+        <Switch checked={on} aria-label="Share usage and crash reports" onCheckedChange={(next) => save({ telemetry: next })} />
+      </AlertAction>
+    </Alert>
+  );
+}
 
 // ---------------------------------------------------------------- added to Morse
 

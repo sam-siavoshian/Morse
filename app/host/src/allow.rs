@@ -18,7 +18,7 @@ pub const TO_MAIN: &[&str] = &[
     "features:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set",
     "parts:focus", "parts:bridge", "account:action", "update:restart", "update:check", "keys:list", "keys:set", "keys:remove",
     "morse:apps", "morse:switch", "morse:accessibility", "perms:allow", "morse:show",
-    "self:bridge", "morse:minimize", "morse:end", "morse:ideas", "morse:replay", "morse:page",
+    "self:bridge", "morse:minimize", "morse:end", "morse:ideas", "morse:replay", "morse:page", "recordings:seen",
 ];
 
 /// Channels a page may invoke and await an answer on (window.morse.invoke).

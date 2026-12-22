@@ -20,6 +20,9 @@ version number with the date when you cut a release.
   until you closed the app. It also stops when you go to a page the feature
   isn't on. If another feature on the same page uses the same data, it goes on
   until that one is off too.
+- **Morse tells you in its own window before it records it.** If you had Morse
+  before 2.1.28, the 30 days start once you have seen the notice there. The
+  switch to turn it off is beside it.
 
 ## 2.1.28 (2026-12-22)
 

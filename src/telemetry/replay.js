@@ -152,17 +152,29 @@ export function maskEvent(e, page, css = "") {
 // From when this computer may be recorded. A new install's person read a
 // privacy policy that says so: from now. Someone who had Morse before
 // recordings existed is told in the app, and the policy (section 13) promises
-// 30 days between that and the change. Returns { from, tell }: tell is true
-// once, when they still have to be told (told() then starts the 30 days).
+// 30 days between that and the change. Returns { from, tell, notify }: tell is
+// true until they have seen the notice in the Morse window (told() then starts
+// the 30 days); notify, until a notification has pointed them to it (notified()),
+// which counts for nothing: it can be turned off, or missed.
 export const NOTICE_MS = 30 * 24 * 60 * 60_000;
 export function recordingStart({ home = paths.home, now = Date.now() } = {}) {
   const file = path.join(home, "recordings.json");
-  const save = (from) => { mkdirSync(home, { recursive: true, mode: 0o700 }); writeFileSync(file, JSON.stringify({ from: new Date(from).toISOString() }) + "\n", { mode: 0o600 }); return from; };
-  try { const at = Date.parse(JSON.parse(readFileSync(file, "utf8")).from); if (Number.isFinite(at)) return { from: at, tell: false, told() {} }; } catch {}
+  const save = (what) => { mkdirSync(home, { recursive: true, mode: 0o700 }); writeFileSync(file, JSON.stringify(what) + "\n", { mode: 0o600 }); };
+  const begin = (at) => { save({ from: new Date(at).toISOString() }); return at; };
+  const settled = (from) => ({ from, tell: false, notify: false, told() {}, notified() {} });
+  let kept = {};
+  try { kept = JSON.parse(readFileSync(file, "utf8")) || {}; } catch {}
+  const at = Date.parse(kept.from);
+  if (Number.isFinite(at)) return settled(at);
   try {
-    if (!usedBefore(home, now)) return { from: save(now), tell: false, told() {} };
-  } catch { return { from: Infinity, tell: false, told() {} }; }
-  const start = { from: Infinity, tell: true, told(at = Date.now()) { start.tell = false; try { start.from = save(at + NOTICE_MS); } catch {} return start.from; } };
+    if (!kept.notified && !usedBefore(home, now)) return settled(begin(now));
+  } catch { return settled(Infinity); }
+  const start = {
+    from: Infinity, tell: true, notify: !kept.notified,
+    // Not written down: they see it again, and nothing is recorded meanwhile.
+    told(at = Date.now()) { try { start.from = begin(at + NOTICE_MS); start.tell = start.notify = false; } catch {} return start.from; },
+    notified(at = Date.now()) { start.notify = false; try { save({ notified: new Date(at).toISOString() }); } catch {} },
+  };
   return start;
 }
 

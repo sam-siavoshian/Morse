@@ -20,6 +20,8 @@ export interface Settings {
   hotkeyTaken?: boolean;
   /** "Share usage and crash reports": on unless set to false. */
   telemetry?: boolean;
+  /** From when Morse records its own windows, for someone who still has to be told (the shell says; ISO). */
+  recordingsFrom?: string;
   /** "Changes to Morse": the changes the person made to Morse itself, on unless set to false. */
   selfChanges?: boolean;
 }
