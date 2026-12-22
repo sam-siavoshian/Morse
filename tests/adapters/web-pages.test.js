@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classify, normalizeWhere, reachesNewPages, matches, urlMatches, globToRegExp, screenCode, resolvePageRef, primaryTarget } from "../../src/adapters/web/pages.js";
+import { classify, normalizeWhere, reachesNewPages, matches, urlMatches, globToRegExp, globsSource, screenCode, resolvePageRef, primaryTarget } from "../../src/adapters/web/pages.js";
 import { onNewDocumentSource } from "../../src/adapters/web/kit.js";
 import { createProgram } from "../../src/adapters/web/program.js";
 
@@ -139,4 +139,73 @@ test("a browser's own pages match under any of its names", () => {
   assert.equal(globToRegExp("brave://*").test("https://brave.com/"), false);
   assert.equal(globToRegExp("https://chrome.example/*").test("https://brave.example/x"), false);
   assert.equal(globToRegExp("chrome-extension://*").test("chrome://settings"), false);
+});
+
+// ---- where a part may run: the site a pattern names ------------------------------
+
+const fits = (g, url) => {
+  const morse = urlMatches({ url: [g] }, url);
+  assert.equal(new RegExp(globsSource([g]), "i").test(url), morse, `the page decides the same: ${g} on ${url}`);
+  return morse;
+};
+
+test("where: a pattern that names a site fits that site only; every other pattern means what it did", () => {
+  for (const g of ["https://*.slack.com/*", "*://*.slack.com/*", "*.slack.com/*"]) {
+    for (const url of ["https://evil.com/.slack.com/", "https://evil.com/?a.slack.com/", "https://evil.com/#https://a.slack.com/", "https://evil.com/x/https://a.slack.com/y", "https://slack.com.evil.com/.slack.com/", "blob:https://evil.com/1#https://a.slack.com/", "about:blank#https://a.slack.com/"]) assert.equal(fits(g, url), false, `${g} on ${url}`);
+    for (const url of ["https://a.slack.com/", "https://a.b.slack.com/x?y#z", "HTTPS://A.Slack.com/X"]) assert.equal(fits(g, url), true, `${g} on ${url}`);
+  }
+  assert.equal(fits("*://mail.site.com/*", "https://evil.com/://mail.site.com/"), false);
+  for (const [g, ...urls] of [
+    ["https://app.com*", "https://app.com", "https://app.com/x", "https://app.com?q", "https://app.com#h"],
+    ["*", "https://a.com/", "about:blank"], ["*://*/*", "https://a.com/", "http://localhost:3000/x", "file:///x/y"], ["https://*", "https://a.com/x"],
+    ["http*://mail.site.com/*", "http://mail.site.com/", "https://mail.site.com/a"], ["https://*/settings*", "https://a.com/team/settings"],
+    ["*.notion.so/*", "https://www.notion.so/x", "http://a.notion.so/"], ["https://*example.com/*", "https://example.com/", "https://www.example.com/x"],
+    ["https://*.site.com:*/*", "https://a.site.com:8080/x"], ["http://127.0.0.1:*/app*", "http://127.0.0.1:3000/app/1"],
+    ["https://www.amazon.*/dp/*", "https://www.amazon.co.uk/dp/1", "https://www.amazon.de/Some-Thing/dp/1"], ["https://www.google.*/search*", "https://www.google.com/search?q=1"],
+    ...["*.asar/index.html", "file://*.asar/index.html", "*://*.asar/index.html"].map((g) => [g, "file:///Applications/X.app/Contents/Resources/app.asar/index.html"]), ["*notion.so*", "https://www.notion.so/x"],
+    ["*/inbox*", "https://a.com/u/inbox/1"], ["*.html", "https://a.com/x.html", "file:///x.html"], ["*.pdf?*", "https://a.com/x.pdf?y"],
+    ["file:///Users/*/a.b/*", "file:///Users/me/x/a.b/c"], ["chrome://settings*", "chrome://settings/x", "brave://settings/x"], ["chrome-extension://*/popup.html", "chrome-extension://abc/popup.html"],
+    ["https://*.app.com*", "https://a.app.com", "https://a.app.com?x", "https://evil.com/.app.com"],
+  ]) for (const url of urls) assert.equal(fits(g, url), true, `${g} on ${url}`);
+});
+
+test("where: beside the rule before, over 300,000 made patterns and addresses, only another site's addresses are out", (t) => {
+  let seed = 7;
+  const random = () => { seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), seed | 1); x ^= x + Math.imul(x ^ (x >>> 7), x | 61); return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+  const any = (l) => l[Math.floor(random() * l.length)], some = (l, n) => Array.from({ length: any([0, 1, 1, 2, 3].slice(0, n + 2)) }, () => any(l)).join("");
+  const names = ["*.a.com", "*a.com", "a.com", "www.a.*", "*.a.*", "*", "*.b*.com", "a.com:*", "*.a.com:*", "*.a.com:80", "localhost", "*.asar", "*.*", "x*.a.com", "**.a.com", ""];
+  const hosts = ["a.com", "x.a.com", "x.y.a.com", "evil.com", "a.com.evil.com", "www.a.de", "x.bc.com", "localhost:3000", "a.com:80", "x.a.com:8080", "127.0.0.1:1"];
+  const bits = ["/", "x", ".a.com/", "?", "#", "https://x.a.com/", "://a.com/", "a.com", ".asar/", "*", "/index.html", ".b", ":80/", "@"];
+  const elsewhere = new Set(), there = new Set(), tried = new Set();
+  let fit = 0;
+  for (let i = 0; i < 300000; i++) {
+    const g = any(["https://", "*://", "http*://", "", "", "file://", "app://", "*https://"]) + any(names) + any(["/", "/", "/", "", "*", "?"]) + some(bits, 3);
+    const scheme = any(["https", "http", "https", "file", "app"]), url = `${scheme}://${scheme === "file" ? "" : any(hosts)}/${some(bits.filter((x) => x !== "*"), 3)}`;
+    const old = globToRegExp(g).test(url), now = fits(g, url);
+    tried.add(`${g} ${url}`);
+    if (old) fit++;
+    if (old === now) continue;
+    assert.deepEqual([old, now, /^https?:/.test(url)], [true, false, true], `never wider, and only for web pages: ${g} on ${url}`);
+    const [head, scheme_ = "*", name] = /^(?:([^/?#]*):\/\/)?([^/?#]*)(?=\/)/.exec(g), [real, by, host] = /^([^:]+):\/\/([^/?#]*)/.exec(url);
+    const like = (p, star, text) => new RegExp(`^${p.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(star)}$`, "i").test(text);
+    if (!like(scheme_, "[^/?#]*", by) || !like(name, "[^/?#]*", host)) { elsewhere.add(`${g}  on  ${url}`); continue; }
+    // On the site itself: the rest of the pattern isn't this address's; it fit only as the site's name is in the path once more.
+    assert.equal(like(g.slice(head.length), ".*", url.slice(real.length)), false, `still fits on its own site: ${g} on ${url}`);
+    there.add(`${g}  on  ${url}`);
+  }
+  t.diagnostic(`${tried.size} different ones tried, ${fit} fit before; out now: ${elsewhere.size} on another site, ${there.size} on the site itself whose path isn't the pattern's`);
+  for (const l of [elsewhere, there]) for (const d of [...l].filter((_, i) => i % Math.ceil(l.size / 10) === 0)) t.diagnostic(d);
+  assert.ok(tried.size > 200000 && fit > 5000 && elsewhere.size > 500, `it tried enough: ${tried.size}, ${fit}, ${elsewhere.size}`);
+});
+
+test("where: an address made to be slow is no slower than with the rule before", (t) => {
+  // (the line break at the end: it never fits as a whole, the slow case)
+  const took = (rx, url) => { let best = Infinity; for (let i = 0; i < 3; i++) { const at = performance.now(); rx.test(url); best = Math.min(best, performance.now() - at); } return best; };
+  for (const [g, piece, n] of [["*.slack.com/*", ".slack.com", 20000], ["*.slack.com/*", ".slack.com/", 1000], ["file://*.slack.com/*", ".slack.com/", 1000], ["*://*.slack.com/*", "://a.slack.com", 1500], ["https://*.a*.b*.com/*", ".a.b", 300], ["*://*.a.*.b.*/x*/y", ".a.b", 60]]) {
+    for (const url of [`https://${piece.repeat(n)}\n`, `https://evil.com/${piece.repeat(n)}\n`, `file://${piece.repeat(n)}\n`]) {
+      const old = took(globToRegExp(g), url), now = took(new RegExp(globsSource([g]), "i"), url);
+      t.diagnostic(`${g} on ${url.slice(0, 24)}... (${url.length}): ${old.toFixed(1)} ms before, ${now.toFixed(1)} ms now`);
+      assert.ok(now < old * 4 + 100, `${g}: ${old} -> ${now} ms`);
+    }
+  }
 });

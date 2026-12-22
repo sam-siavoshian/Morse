@@ -90,14 +90,29 @@ export function globToRegExp(glob) {
   return new RegExp("^" + (brand ? `${BROWSER}:` : "") + body + "$", "i");
 }
 
+// Where a part may run. As globToRegExp, but where a pattern names a site, a `*` before
+// or in that name stays in it for a web page: https://*.slack.com/* is no page of
+// evil.com, whatever its path says. A `*` that ends the name (https://www.google.*/search*)
+// takes what follows, and so does every pattern of another shape. An app's own pages
+// (file:///…/app.asar/index.html) have such a name in their path.
+const WEB = "(?:https?|blob|about|data):";
+function whereRegExp(glob) {
+  const g = String(glob), wide = globToRegExp(g);
+  const [named, scheme, name] = /^(?:([^/?#]*):\/\/|(?=\*\.))([^/?#]*\.[^/?#]*)(?=\/)/.exec(g) || [];
+  if (!named || BRAND.test(g)) return wide;
+  const stars = (s, by) => s.split("*").map(escape).join(by), within = s => stars(s, "[^/?#]*");
+  const narrow = `${scheme == null ? "https?" : within(scheme)}://${within(name.replace(/\*$/, ""))}${name.endsWith("*") ? ".*" : ""}${stars(g.slice(named.length), ".*")}`;
+  return new RegExp(`^(?:(?=${WEB})${narrow}|(?!${WEB})${wide.source.slice(1, -1)})$`, "i");
+}
+
 // One RegExp source for a list of globs (for the in-page guard).
 export function globsSource(globs) {
-  return globs.map(g => globToRegExp(g).source).join("|");
+  return globs.map(g => whereRegExp(g).source).join("|");
 }
 
 export function urlMatches(where, url) {
   if (!where?.url) return true;
-  return where.url.some(g => globToRegExp(g).test(String(url || "")));
+  return where.url.some(g => whereRegExp(g).test(String(url || "")));
 }
 
 // windowOf(pageId) -> window id | null (may be unknown for an Electron app).
