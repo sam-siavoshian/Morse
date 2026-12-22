@@ -13,6 +13,9 @@ version number with the date when you cut a release.
   as before, and you don't have to load any page again. If one of them used
   another feature's data in a way that no longer works, Morse tells you once,
   and you can ask it to fix that feature.
+- **A feature that hears an app stops when you turn it off.** It could go on
+  until you closed the app. It also stops when you leave its page, and goes on
+  when you are back.
 
 ## 2.1.28 (2026-12-22)
 
