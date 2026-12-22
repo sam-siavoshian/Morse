@@ -10,6 +10,10 @@
 //   host.emit("shortcut", { accelerator });
 //   await host.invoke(winId, "keys:list");  // a page's invoke; resolves with the reply
 
+// Pages that say when they listen (app/shell.js, app/parts.js: listensOn). What
+// comes sooner is lost, even once they have loaded.
+const LISTENS_ON = { overlay: "morse:ready", parts: "parts:ready" };
+
 export function createFakeHost({
   hello = {}, displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 875 }, scaleFactor: 2, primary: true }],
   cursor = { x: 300, y: 300 }, answers = {}, pids = [],
@@ -29,8 +33,8 @@ export function createFakeHost({
     "screen.displays": () => host.displays,
     "win.create": (p) => {
       windows.set(p.id, { page: p.page, url: p.url, query: p.query, params: p, bounds: { x: p.x ?? 0, y: p.y ?? 0, width: p.width, height: p.height }, visible: !!p.show, focused: false, destroyed: false, sent: [], mouse: null });
-      // The page loads and its bridge says it's ready.
-      setImmediate(() => { winEvent(p.id, "did-finish-load"); winEvent(p.id, "ready-to-show"); });
+      // The page loads and its bridge says it's ready; a page in LISTENS_ON then says it listens.
+      if (!host.holdPages) setImmediate(() => host.loadPage(p.id));
       return null;
     },
     "win.setBounds": (p) => { const w = win(p.id); w.bounds = { x: p.x, y: p.y, width: p.width, height: p.height }; return null; },
@@ -38,14 +42,16 @@ export function createFakeHost({
     "win.show": (p) => { win(p.id).visible = true; focus(p.id); return null; },
     "win.showInactive": (p) => { win(p.id).visible = true; return null; },
     "win.hide": (p) => { const w = win(p.id); w.visible = false; if (w.focused) { w.focused = false; winEvent(p.id, "blur"); } return null; },
-    "win.focus": (p) => { focus(p.id); return null; },
+    "win.focus": (p) => { if (win(p.id).focusable !== false) focus(p.id); return null; },
     "win.blur": (p) => { const w = win(p.id); if (w.focused) { w.focused = false; winEvent(p.id, "blur"); } return null; },
     "win.destroy": (p) => { win(p.id).destroyed = true; return null; },
     "win.state": (p) => { const w = win(p.id); return { visible: w.visible, focused: w.focused, destroyed: w.destroyed }; },
     "win.setIgnoreMouseEvents": (p) => { win(p.id).mouse = { ignore: p.ignore, forward: p.forward }; return null; },
-    "win.setFocusable": () => null,
+    // As on macOS: a panel made unfocusable gives the keyboard back to the app in front.
+    "win.setFocusable": (p) => { const w = win(p.id); w.focusable = p.focusable; if (!p.focusable && w.focused) { w.focused = false; winEvent(p.id, "blur"); } return null; },
     "win.setShape": (p) => { win(p.id).shape = p.rects; return null; },
-    "win.send": (p) => { win(p.id).sent.push({ channel: p.channel, payload: p.payload }); return null; },
+    // As the host: a page that isn't there yet gets nothing.
+    "win.send": (p) => { if (win(p.id).listens) win(p.id).sent.push({ channel: p.channel, payload: p.payload }); return null; },
     "ipc.reply": (p) => { replies.get(p.reqId)?.(p); replies.delete(p.reqId); return null; },
     "tray.create": () => null, "tray.setMenu": () => null, "tray.popUp": () => null,
     "shortcut.register": () => true, "shortcut.unregister": () => null, "shortcut.unregisterAll": () => null,
@@ -59,6 +65,7 @@ export function createFakeHost({
     "perm.accessibility": () => ({ trusted: true }),
     // No app in front that the host can name (as on Linux): tests set answers["app.frontmost"].
     "app.frontmost": () => null,
+    "app.activate": () => ({ activated: true }),
     "app.quit": () => { setImmediate(() => host.close()); return null; },
     "update.check": () => ({ available: false }),
     "update.download": () => null,
@@ -102,6 +109,15 @@ export function createFakeHost({
     onDrain(fn) { host.drain = () => { host.drainNeeded = false; fn(); }; },
     exit(code) { host.exited = code; },
   };
+
+  // Pages load by themselves, unless the test holds them (host.holdPages = true) and loads them.
+  host.loadPage = (id, { ready = true } = {}) => {
+    const w = win(id);
+    if (!LISTENS_ON[w.page]) w.listens = true;
+    winEvent(id, "did-finish-load"); winEvent(id, "ready-to-show");
+    if (LISTENS_ON[w.page] && ready) host.pageReady(id);
+  };
+  host.pageReady = (id) => { const w = win(id); w.listens = true; host.ipc(id, LISTENS_ON[w.page] || "morse:ready"); };
 
   // An event from the host.
   host.emit = (ev, p = {}) => send({ ev, p });

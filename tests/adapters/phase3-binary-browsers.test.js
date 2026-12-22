@@ -5,6 +5,8 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { EventEmitter } from "node:events";
 import { ELECTRON_FUSE_SENTINEL, patchElectronFuses, readElectronFuses, keepDebugSwitches, isShadowEligible, prepareShadowClone } from "../../src/targets/shadow.js";
+import { probe as nativeProbe, macRefusal } from "../../src/adapters/native/index.js";
+import { computeCapabilities } from "../../src/targets/capabilities.js";
 import { compileWebViewPayload, WEBVIEW_AGENT_SOURCE, WEBVIEW_BACKEND_SHIM } from "../../src/adapters/native/webview.js";
 import { METHOD_BRIDGES_SOURCE } from "../../src/adapters/native/bridges.js";
 import { parseNmOutput, detectSymbolLanguage, inspectBinaryLocally } from "../../src/rea/local-bin.js";
@@ -64,6 +66,41 @@ test("shadow.js: refuses SIP, warns on Team-ID entitlements, patches Electron fu
   assert.ok(cmds.some(([f]) => f === "codesign"));
   // Original binary must remain completely untouched!
   assert.deepEqual(await fs.readFile(origExe), fusePayload);
+  await res.cleanup();
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+// Real leak (ChatGPT and Antigravity, 2.1.24): every copy stayed in the temp
+// folder, registered with macOS, so "open -a ChatGPT" started an old copy
+// instead of the app. A new copy of an app first clears its old ones that
+// nothing runs from; a copy in use, and other apps' copies, stay.
+test("prepareShadowClone clears this app's old copies that nothing runs from, and tells macOS they're gone", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "morse-shadow-sweep-"));
+  const cacheDir = path.join(tmp, "cache");
+  const origApp = path.join(tmp, "Chat.app");
+  await fs.mkdir(path.join(origApp, "Contents", "MacOS"), { recursive: true });
+  await fs.writeFile(path.join(origApp, "Contents", "MacOS", "Chat"), "bin");
+  const old = (dir, app) => fs.mkdir(path.join(cacheDir, dir, app, "Contents", "MacOS"), { recursive: true });
+  await old("aaaaaaaaaaaa-idle", "Chat.app");
+  await old("bbbbbbbbbbbb-busy", "Chat.app");
+  await old("cccccccccccc-other", "Notes.app");
+  const busyExe = path.join(cacheDir, "bbbbbbbbbbbb-busy", "Chat.app", "Contents", "MacOS", "Chat");
+  const cmds = [];
+  const run = async (file, args) => {
+    cmds.push([path.basename(file), ...args]);
+    if (file === "cp") await fs.cp(args.at(-2), args.at(-1), { recursive: true });
+    // ps names the running copy as macOS does: under /private.
+    if (file === "ps") return { stdout: `/sbin/launchd\n/private${busyExe} --type=gpu\n` };
+    return { stdout: "", stderr: "" };
+  };
+  const res = await prepareShadowClone({ exe: path.join(origApp, "Contents", "MacOS", "Chat"), bundle: origApp, version: "2", platform: "darwin" }, { platform: "darwin", cacheDir, run });
+  assert.equal(res.ok, true);
+  const left = (await fs.readdir(cacheDir)).sort();
+  assert.ok(!left.includes("aaaaaaaaaaaa-idle"), "the copy nothing runs from is gone");
+  assert.ok(left.includes("bbbbbbbbbbbb-busy"), "a copy that is running stays");
+  assert.ok(left.includes("cccccccccccc-other"), "another app's copy stays");
+  assert.ok(cmds.some((c) => c[0] === "lsregister" && c[1] === "-u" && c[2] === path.join(cacheDir, "aaaaaaaaaaaa-idle", "Chat.app")), "macOS is told the old copy is gone");
+  assert.ok(!cmds.some((c) => c[0] === "lsregister" && String(c[2]).includes("busy")));
   await res.cleanup();
   await fs.rm(tmp, { recursive: true, force: true });
 });
@@ -217,4 +254,57 @@ test("Firefox BiDi session, CDP worker/OOPIF classify, and web part.network vali
   assert.ok(sent.some((m) => m.method === "network.addIntercept"));
   assert.ok(sent.some((m) => m.method === "network.removeIntercept"));
   await session.detach();
+});
+
+// What macOS lets in, said before Frida tries (a refused attach only says it failed).
+test("native probe on a Mac: a hardened app is offered as a copy; a system app is refused with where to go; others pass", async () => {
+  const mac = (signing, over = {}) => ({ name: "Google Chrome", platform: "darwin", kind: "browser", pid: 999999, exe: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", signing, ...over });
+  const chrome = await nativeProbe(mac({ signed: true, hardened: true, getTaskAllow: false, sip: false }));
+  assert.equal(chrome.ok, false);
+  assert.equal(chrome.needsShadowRelaunch, true);
+  assert.match(chrome.reason, /^macOS doesn't let other programs into Google Chrome as it's installed\.$/);
+  assert.match(chrome.shadowWarning, /a copy it can get into/);
+  assert.match(chrome.shadowWarning, /your tabs/);
+  assert.deepEqual(chrome.relaunch, { args: ["--restore-last-session"] });
+  // Not a browser: no tabs to bring back.
+  const editor = macRefusal(mac({ hardened: true, getTaskAllow: false }, { name: "Notion", kind: "native", runtimes: [] }));
+  assert.deepEqual(editor.relaunch, { args: [] });
+  assert.doesNotMatch(editor.shadowWarning, /tabs/);
+
+  const messages = await nativeProbe(mac({ hardened: true, getTaskAllow: false, sip: true, sipEnabled: true }, { name: "Messages", kind: "native" }));
+  assert.equal(messages.ok, false);
+  assert.equal(messages.needsShadowRelaunch, undefined, "no copy of a system app");
+  assert.match(messages.reason, /macOS protects Messages as part of the system/);
+
+  // Let in: a copy Morse signed, an app without the hardened runtime, SIP turned off, another OS.
+  for (const t of [
+    mac({ hardened: false, getTaskAllow: true }),
+    mac({ hardened: false }),
+    mac({ hardened: true, getTaskAllow: false, sip: true, sipEnabled: false }),
+    { ...mac({ hardened: true, getTaskAllow: false }), platform: "linux" },
+  ]) assert.equal(macRefusal(t), null, JSON.stringify(t));
+
+  // What the app's capabilities say matches.
+  assert.match(computeCapabilities({ kind: "browser", format: "macho", platform: "darwin", signing: { hardened: true, getTaskAllow: false } }).native.reason, /reopens it as a copy/);
+  assert.match(computeCapabilities({ kind: "native", format: "macho", platform: "darwin", signing: { hardened: true, getTaskAllow: false, sip: true } }).native.reason, /no program gets in/);
+});
+
+test("prepareShadowClone on a Mac: the copy loses its download quarantine (Gatekeeper refuses a quarantined copy only Morse signed)", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "morse-shadow-q-"));
+  const app = path.join(tmp, "Demo.app"), exe = path.join(app, "Contents", "MacOS", "Demo");
+  await fs.mkdir(path.dirname(exe), { recursive: true });
+  await fs.writeFile(exe, "binary");
+  const cmds = [];
+  const res = await prepareShadowClone({ exe, bundle: app, platform: "darwin" }, { platform: "darwin", cacheDir: path.join(tmp, "cache"), run: async (file, args) => {
+    cmds.push([file, ...args]);
+    if (file === "cp") await fs.cp(args.at(-2), args.at(-1), { recursive: true });
+    if (file === "xattr") throw new Error("no such xattr");   // nothing to take off: the copy goes on
+    return { stdout: "", stderr: "" };
+  } });
+  assert.equal(res.ok, true);
+  const x = cmds.findIndex(([f]) => f === "xattr"), sign = cmds.findIndex(([f]) => f === "codesign");
+  assert.deepEqual(cmds[x], ["xattr", "-dr", "com.apple.quarantine", res.shadowPath], "on the copy, never the original");
+  assert.ok(x < sign, "before it is signed");
+  await res.cleanup();
+  await fs.rm(tmp, { recursive: true, force: true });
 });

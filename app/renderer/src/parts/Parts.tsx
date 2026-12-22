@@ -26,22 +26,13 @@ const ICONS: Record<string, LucideIcon> = {
   bookmark: BookmarkIcon, copy: CopyIcon, download: DownloadIcon, play: PlayIcon, refresh: RefreshCwIcon, open: SquareArrowOutUpRightIcon,
 };
 
-// The shell sends the parts as soon as the page has loaded (app/parts.js, on
-// did-finish-load), which can be before React has drawn and subscribed (sent
-// from the load event itself, Chromium and WebKit both lose it). The last
-// parts sent before then are kept from the page's start and drawn on mount.
-let early: Part[] | null = null;
-const offEarly = morse.on("morse:parts", (p) => { early = validParts(p?.parts); });
-
 export function Parts() {
-  const [parts, setParts] = useState<Part[]>(() => early ?? []);
+  const [parts, setParts] = useState<Part[]>([]);
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
   const [pulses, setPulses] = useState<Record<string, number>>({});
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
   useEffect(() => {
-    offEarly();
-    if (early) { setParts(early); early = null; }
     const offs = [
       morse.on("morse:parts", (p) => setParts(validParts(p?.parts))),
       // "Show me": these parts pulse, so the person sees what was added.
@@ -58,6 +49,7 @@ export function Parts() {
         timers.current.set(k, setTimeout(() => setOutcomes((o) => { const n = { ...o }; delete n[k]; return n; }), r.ok ? 1400 : 4000));
       }),
     ];
+    // Listening now: the shell holds what it has for this page until this (app/parts.js).
     morse.send("parts:ready");
     return () => offs.forEach((f) => f());
   }, []);

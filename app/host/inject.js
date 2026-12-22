@@ -30,6 +30,7 @@
 //   morse:credits   { credits }      the fresh credits balance, just after morse:open (which
 //                                    carries the last one known, so the network never holds it up)
 //   morse:show-mods { mods }         show the mods list
+//   morse:shown     { found, modId, say } what Show me did: found nothing, the overlay says where it is
 //   morse:hide                       the overlay is going away
 //   morse:parts     { parts: [{ id, overlay, rect }] }   the parts window: the overlay parts to draw, at
 //                                    rects in this window (app/parts.js places them over the app)
@@ -94,7 +95,7 @@
   const call = (cmd, args) => apply(rawInvoke, tauri, [cmd, args]);
 
   const FROM_MAIN = new Set([
-    "morse:open", "morse:session", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:hide", "morse:parts",
+    "morse:open", "morse:session", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:shown", "morse:hide", "morse:parts",
     "morse:render", "morse:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state", "keys:changed",
     "morse:accessibility", "perms:state",
     "morse:self", "morse:run", "parts:pulse", "morse:mini",

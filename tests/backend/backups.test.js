@@ -113,6 +113,8 @@ test("a backup is consistent while the feature writes, and holds no stray files"
   const S = await startServer();
   try {
     assert.equal((await S.deploy("notes", feature(1, V1))).ok, true);
+    // One note first: a backup made before any note holds no blob folder, rightly.
+    assert.equal((await S.json("/f/notes/add", { method: "POST", body: JSON.stringify({ text: "first" }) })).ok, true);
     const writes = [];
     for (let i = 0; i < 40; i++) writes.push(S.json("/f/notes/add", { method: "POST", body: JSON.stringify({ text: `n${i}` }) }));
     const made = await S.json("/features/notes/backups", { method: "POST" });

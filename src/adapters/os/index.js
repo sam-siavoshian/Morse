@@ -32,7 +32,7 @@ export async function attach(target, opts = {}) {
   async function runUiAction(spec) {
     const a = spec.args || {};
     const kind = a.kind || spec.verb || "press";
-    const env = { platform, ...(opts.axRun ? { run: opts.axRun } : {}), ...(opts.helper ? { helper: opts.helper } : {}) };
+    const env = { platform, ...(opts.axRun ? { run: opts.axRun } : {}), ...(opts.helper ? { helper: opts.helper } : {}), ...(opts.aside ? { aside: opts.aside } : {}) };
 
     if (a.identifier) {
       const t = await readTree(target, env);

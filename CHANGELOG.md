@@ -7,10 +7,87 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.26 (2026-12-21)
+
+- **Old copies of an app don't pile up.** When Morse reopens an app as a copy
+  it can get into, the copy stayed behind after you were done, and opening the
+  app by name could start that old copy instead. Morse now clears an app's old
+  copies that aren't running before it makes a new one.
+
+## 2.1.25 (2026-12-21)
+
+- **Buttons Morse adds land on the app's own window.** In an app that keeps
+  a floating panel open, like ChatGPT's helper, Morse could put a button on
+  that panel instead, even above the top of the screen where you couldn't
+  press it. It now uses the window you see in front.
+- **Panels Morse adds over a Mac app can run scripts.** A panel that
+  searched files through Finder said it couldn't search, every time, because
+  Morse refused the call over a detail that was never written down.
+
+## 2.1.24 (2026-12-21)
+
+- **Buttons Morse adds over a Mac app show up at once, in the right place.**
+  The first time one was shown it was empty and too low on the screen, until
+  the app's window moved or you came back to it.
+- **Morse no longer presses its own Keep.** While checking its work on a Mac,
+  Morse types in the app under its bar. The bar still had the keyboard, so
+  those keys went to the bar, and a Return there kept the feature before you
+  had tried it. The bar now lets go of the keyboard while Morse types and lets
+  clicks through while Morse clicks, and takes them back right after. If it
+  can't, Morse types nothing.
+
+## 2.1.21 (2026-12-21)
+
+- **The bar shows when you open Morse.** Opened by hand, Morse could put its
+  bar on screen with nothing in it: you saw no bar, and what you typed went
+  nowhere. Morse now waits for the bar to be ready and then fills it in.
+
+## 2.1.20 (2026-12-20)
+
+- **Morse no longer quits by itself while updating on a Mac.** Closing its bar
+  or a panel could end Morse at once. When that happened on the way into an
+  update, the update wasn't installed and Morse stayed closed until you opened
+  it. The bar and panels now close cleanly.
+- **Show me says where a feature is when there's nothing to point at.** In
+  2.1.19 that message never reached the bar, so nothing seemed to happen.
+
+## 2.1.19 (2026-12-21)
+
+- **Show me takes you to the feature.** Press Show me on a feature and Morse
+  moves out of the way into the corner, brings the app to the front, finds
+  the tab the feature is in, opens the page or menu it lives in when it
+  isn't open, and rings it. When there's nothing on screen to point at (a
+  shortcut, a change inside the app's code), Morse says where it is instead.
+
+- **The list of apps opens at once.** Morse keeps the list of open apps
+  ready, so the dropdown shows it the moment it opens and refreshes it
+  behind the scenes. On macOS it reads the open apps from the system
+  directly instead of asking System Events, which was slower.
+
+## 2.1.18 (2026-12-21)
+
+- **Morse gets into Chrome and other apps macOS locks.** On a Mac, most apps
+  from a developer, Chrome among them, are signed so no other program can
+  get into them as installed. Morse used to try, fail, and end with nothing
+  built. Now it offers to reopen the app as a copy it can get into: the app
+  closes and the copy opens with the same data, and a browser with your tabs.
+  The app on your computer isn't changed. Apps macOS protects as part of the
+  system (Messages, Safari) can't be got into at all, and Morse now says so
+  at once and builds from outside the app.
 - **One request has no spending limit of its own.** With a Morse account a
   request stopped once it had spent 1,000 credits ($10). Now your balance is
   the only limit: a request runs until it is done, you stop it, or the
   credits run out.
+
+## 2.1.17 (2026-12-20)
+
+- **Panels Morse adds over an app aren't blank on a Mac.** A panel with a
+  search box, a list or a form showed its title and nothing else, and so did
+  a page Morse added to its own window. macOS refused to run the page inside.
+  Both now show and work.
+- **No more stray asterisks in the bar.** What Morse says when it's done could
+  show the marks an AI puts around bold words. The bar now shows only the
+  words.
 
 ## 2.1.16 (2026-12-20)
 

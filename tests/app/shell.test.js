@@ -321,3 +321,17 @@ test("the pages: only the UI's own files and tokens.css, under a CSP that allows
   assert.ok(rs.includes(`pub const FRAME_CSP: &str = "${FRAME_CSP}";`), "scheme.rs FRAME_CSP matches");
   assert.ok(rs.includes(`pub const CSP_FRAMING: &str = "${CSP_FRAMING}";`), "scheme.rs CSP_FRAMING matches");
 });
+
+// The host drops a message whose channel isn't on its own lists, without a
+// word on screen: 2.1.19's "morse:shown" was on the page's list only. The
+// host's cargo test compares them too, but `bun run test` doesn't run cargo.
+test("the page bridge and the host allow the same channels", async () => {
+  const js = await fs.readFile(path.join(APP, "host", "inject.js"), "utf8");
+  const rs = await fs.readFile(path.join(APP, "host", "src", "allow.rs"), "utf8");
+  const names = (src, start) => { const from = src.indexOf(start); assert.ok(from >= 0, start); return [...src.slice(from + start.length, src.indexOf("]", from + start.length)).matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort(); };
+  for (const list of ["FROM_MAIN", "TO_MAIN", "INVOKE"]) {
+    const page = names(js, `const ${list} = new Set([`);
+    assert.ok(page.length > 0, list);
+    assert.deepEqual(names(rs, `pub const ${list}: &[&str] = &[`), page, list);
+  }
+});

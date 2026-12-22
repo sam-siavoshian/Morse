@@ -284,6 +284,7 @@ written there that isn't a request goes to stderr instead.
 | `app.pids` | `{}` | `[pid…]` (the host, its web view processes it can name) |
 | `perm.accessibility` | `{ ask? }` | `{ trusted }`: may Morse use other apps' controls (macOS's Accessibility; `true` elsewhere). With `ask`, when not: Morse is added to that list in System Settings and the list opens |
 | `app.frontmost` | `{ besideMorse?, activate? }` | `{ pid, name?, path? }` of the app in front, or `null` (Linux, or none). `besideMorse` (macOS): when Morse itself is in front (a click on its Dock icon), the app whose window is in front of all but Morse's (from the window list), made the active app again with `activate`. macOS: `NSWorkspace.frontmostApplication`; Windows: the foreground window's process. Microseconds, where the service's own lookup runs `osascript` or PowerShell, so the shell draws the bar at the shortcut and opens the session behind it |
+| `app.activate` | `{ pid }` | `{ activated }`: that app made the active one, its windows in front ("Show me" takes the person to it). macOS: `NSRunningApplication.activate`; `false` elsewhere, and for a pid with no app. Never Morse's own pid |
 | `app.quit` | `{}` | the host exits after replying |
 | `update.check` | `{ url? }` | `{ available, version? }` (`url`: a development build only; a release build checks the feed it was built with) |
 | `update.download` | `{}` | `null` (progress as events) |
@@ -333,12 +334,14 @@ the pointer enter its panel and never leave, and go on taking every click.
 - macOS: Morse is a regular app, in the Dock and Cmd-Tab. macOS puts a
   regular app's windows over another app's fullscreen Space only when they
   are non-activating panels, so each `allWorkspaces` window (the overlay, the
-  parts windows) is made one when it's created: its class becomes an NSPanel
-  subclass (`MorseKeyPanel`, or `MorseNoKeyPanel` while not focusable;
-  `win.setFocusable` moves it between them), the non-activating style is
-  added and the WindowServer told (`_setPreventsActivation:`), and it doesn't
-  hide when Morse isn't the active app. It gets its own class back just before
-  it's destroyed. Window level NSScreenSaverWindowLevel for "screen-saver",
+  parts windows) is one from its start: its class becomes an NSPanel subclass
+  (`MorsePanel`) before the window is initialised (a hook on NSWindow's init),
+  and never changes again. AppKit and WebKit watch a window from its init on,
+  and a class changed under them throws when they stop: up to 2.1.17 that
+  could end Morse as it closed its windows, on the way into an update. Then
+  the non-activating style is added and the WindowServer told
+  (`_setPreventsActivation:`), and it doesn't hide when Morse isn't the active
+  app. Window level NSScreenSaverWindowLevel for "screen-saver",
   NSFloatingWindowLevel for "floating"; collection behaviour canJoinAllSpaces |
   fullScreenAuxiliary | ignoresCycle for `allWorkspaces`; `showInactive`
   orders front without activating Morse; `focus` makes a panel key without

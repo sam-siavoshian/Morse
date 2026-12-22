@@ -244,6 +244,19 @@ function buildMac(version, archs) {
   }
 }
 
+// Runs `fn`, and again after a pause when it throws; the last failure is thrown
+// as it is. For hdiutil, which failed once and ended 2.1.19's release. Why isn't
+// known: it ran with -quiet, which hid its message, so it no longer does.
+export async function retry(what, fn, { tries = 4, wait = 5000, log = console.log } = {}) {
+  for (let n = 1; ; n++) {
+    try { return await fn(); } catch (e) {
+      if (n >= tries) throw e;
+      log(`release: ${what} failed (try ${n} of ${tries}), trying again: ${e?.message || e}`);
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+
 // Signs and packages each Morse-<v>-mac-<arch>.app.tar in `dir`.
 export async function packageMac(dir, version, env = process.env) {
   const { signMac } = createRequire(import.meta.url)("./sign-mac.cjs");
@@ -269,7 +282,7 @@ export async function packageMac(dir, version, env = process.env) {
       mkdirSync(dmgRoot);
       run("/usr/bin/ditto", [app, path.join(dmgRoot, "Morse.app")]);
       symlinkSync("/Applications", path.join(dmgRoot, "Applications"));
-      run("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Morse", "-srcfolder", dmgRoot, "-ov", "-format", "ULMO", path.join(dir, names.macDmg(version, arch))]);
+      await retry("the disk image", () => run("/usr/bin/hdiutil", ["create", "-volname", "Morse", "-srcfolder", dmgRoot, "-ov", "-format", "ULMO", path.join(dir, names.macDmg(version, arch))]));
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

@@ -195,7 +195,10 @@ pub fn create(h: &'static Host, p: &Map<String, Value>) -> Reply {
     if at.is_none() {
         b = b.center();
     }
-    let w = match b.build() {
+    platform::next_window_is_panel(all_workspaces);
+    let built = b.build();
+    platform::next_window_is_panel(false);
+    let w = match built {
         Ok(w) => w,
         Err(e) => {
             lock(&h.wins).remove(&label);

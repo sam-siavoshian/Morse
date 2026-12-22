@@ -145,6 +145,7 @@ export function createPartsLayer({
       show: false, frame: false, transparent: true, backgroundColor: "#00000000",
       resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
       skipTaskbar: true, hasShadow: false, focusable: false, acceptFirstMouse: true,
+      listensOn: "parts:ready", // the parts wait until the page can draw them (host/electron.js)
     });
     win.setAlwaysOnTop(true, platform === "linux" ? "floating" : "screen-saver");
     win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });

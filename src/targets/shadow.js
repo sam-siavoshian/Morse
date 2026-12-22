@@ -145,8 +145,31 @@ export function isShadowEligible(target) {
   return { ok: true, warnings };
 }
 
+// Signing a big app (a browser is about 1.5 GB, with helper apps inside) can take minutes.
 function defaultRun(file, args, opts = {}) {
-  return execFileAsync(file, args, { timeout: 60_000, maxBuffer: 8 << 20, ...opts });
+  return execFileAsync(file, args, { timeout: 10 * 60_000, maxBuffer: 8 << 20, ...opts });
+}
+
+const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+// Earlier copies of this app (same name) that no running process comes from:
+// macOS forgets them (else "open -a" or a link can start an old copy instead
+// of the app) and they are deleted. Without a list of what runs, none is touched.
+async function clearOldCopies(cacheDir, baseName, { platform, run, fs }) {
+  let running;
+  try { running = String((await run("ps", ["-axo", "comm="]))?.stdout || "").split("\n").map((l) => l.trim().replace(/^\/private(?=\/)/, "")).filter(Boolean); }
+  catch { return; }
+  const real = (p) => p.replace(/^\/private(?=\/)/, "");
+  let dirs = [];
+  try { dirs = await fs.readdir(cacheDir); } catch { return; }
+  for (const d of dirs) {
+    const root = path.join(cacheDir, d);
+    const app = path.join(root, baseName);
+    try { await fs.access(app); } catch { continue; }
+    if (running.some((exe) => exe.startsWith(real(root) + path.sep))) continue;
+    if (platform === "darwin") await run(LSREGISTER, ["-u", app]).catch(() => {});
+    await fs.rm(root, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -178,6 +201,7 @@ export async function prepareShadowClone(target, {
     return { ok: false, reason: `${cacheDir} isn't a folder of this user's`, warnings: elig.warnings };
   }
   if (process.platform !== "win32") await fs.chmod(cacheDir, 0o700).catch(() => {});
+  await clearOldCopies(cacheDir, baseName, { platform, run, fs });
   const cloneRoot = await fs.mkdtemp(path.join(cacheDir, `${hash}-`));
   const dst = path.join(cloneRoot, baseName);
 
@@ -245,6 +269,10 @@ export async function prepareShadowClone(target, {
   // On macOS, ad-hoc re-sign the shadow copy with get-task-allow.
   let resigned = false;
   if (platform === "darwin") {
+    // A copy of a downloaded app keeps its quarantine mark, and Gatekeeper
+    // refuses a quarantined app that only Morse has signed. The mark comes off
+    // the copy only; the original keeps it.
+    await run("xattr", ["-dr", "com.apple.quarantine", dst]).catch(() => {});
     const plistPath = path.join(cloneRoot, "morse-debug.entitlements.plist");
     await fs.writeFile(plistPath, DEBUG_ENTITLEMENTS_PLIST, "utf8");
     await run("codesign", ["--force", "--deep", "--sign", "-", "--entitlements", plistPath, dst]);

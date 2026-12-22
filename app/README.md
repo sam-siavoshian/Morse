@@ -13,6 +13,7 @@ app/
   main.js, shell.js                the shell: windows, the shortcut, the tray, the IPC checks
   host/                            the native host (Tauri, Rust) and its bridge: electron.js, inject.js
   parts.js                         the parts windows: a feature's buttons and panels over another app
+  aside.js                         the bar gives up the keyboard, or lets clicks through, while Morse types or clicks in the app under it
   renderer/                        the pages' source: React 19 + Tailwind 4 + Vite, built from the kit
   ui/                              the built pages (committed): exactly what shell.js serves
   updater.js, daemon.js            updates: the host's signed updates, and replacing the service with the app's own version
@@ -145,13 +146,13 @@ shell its height with `morse:size`):
 | Building | The step it's on: Looking at the app, Building the server part, Setting up saved data, Adding it to the app, Testing it. Stop. |
 | Question | Choices as buttons, or a field and Send. |
 | Needs you | "Allow <feature>?" with what it needs (Save data, Connect to <site>, Use your <key>, with a field for each key), or "Restart <app>?". Allow or Restart / Not now. |
-| Try it | `preview`, or `done` with a saved feature: its parts (In <app>, Server, Saved data), Keep (Enter), Change, Undo. |
+| Try it | `preview`, or `done` with a saved feature: its parts (In <app>, Server, Saved data), where it is, Keep (Enter), Change, Undo, Show me. |
 | Change | The bar again, with the feature named in a chip. |
 | Didn't work | The kit's ProblemCard: what went wrong, what to do, Try again, Details. |
 | After a run | `done` with nothing to keep, a stop, or an undo: a quiet line in the bar. |
 | Morse is starting | The bar, disabled, with a notice. |
-| Features | This app's saved features: each on or off, Copy to share (copies the feature), Remove (asks first). Empty state. |
-| Choose an app | A small dropdown (the kit's Menu with its search field) from the app's name in the header, over the bar: find an app, then Morse itself, the sessions Morse has open (Building / Needs you / Try it / Didn't work, a check on the one on screen, an X to end one, which asks first while it is working or has a change to keep), then the open apps. The bar under it stays as it was. Opened with no app behind it, the header says Choose an app and the dropdown opens by itself. |
+| Features | This app's saved features: each on or off, Show me, Copy to share (copies the feature), Remove (asks first). Empty state. Show me puts the overlay in the corner, brings the app to the front and points at the feature (its tab, the page or menu it is in, then a ring; Morse's own parts pulse); with nothing on screen to point at, or not found, the overlay says where it is. |
+| Choose an app | A small dropdown (the kit's Menu with its search field) from the app's name in the header, over the bar: find an app, then Morse itself, the sessions Morse has open (Building / Needs you / Try it / Didn't work, a check on the one on screen, an X to end one, which asks first while it is working or has a change to keep), then the open apps. The bar under it stays as it was. Opened with no app behind it, the header says Choose an app and the dropdown opens by itself. The shell keeps the list ready (read at connect and after each open): the dropdown shows it at once, then the one it reads again. |
 | Minimized | `morse:minimize` → the shell answers `morse:mini`: a small bar (the kit's FloatingBar) in the bottom right-hand corner of the screen: the app's icon, what Morse is doing and for how long, or Needs you / Ready to try / Didn't work; Open, Close. Dragged by its words. |
 
 **Morse window** (a real window, 960 by 700 to start; it can be resized and moved, and opens where it was left):

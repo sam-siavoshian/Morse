@@ -58,7 +58,9 @@ function nativeCap({ kind, format, signing, platform }) {
     if (signing.hardened === true && signing.getTaskAllow !== true) {
       return {
         ok: true,
-        reason: "hardened runtime without get-task-allow: attach is still tried, and outside surfaces take over if macOS refuses",
+        reason: signing.sip
+          ? "a system app macOS protects (hardened runtime, in a SIP location): no program gets in; change it from outside (ui, os, audio, a Morse page)"
+          : "hardened runtime without get-task-allow: macOS refuses attach as installed, so Morse reopens it as a copy it signs itself (asked first)",
       };
     }
     if (signing.hardened == null) {

@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { plan, sha256sums, notesFor, hostFeed, PUBKEY, checkTagCommit } from "../../app/scripts/publish-release.mjs";
 import { electronFeed, names, sha512, tauriFeed, tauriPlatformOf, verifyUpdateSignature } from "../../app/scripts/feeds.mjs";
-import { MAC_TARGETS, buildEnv, bundleDir, findSigntool, isSecretName, packageMac, signerEnv, signtoolArgs, signUpdate, signUpdates, signWindows, tauriBuildArgs, windowsCertificate } from "../../app/scripts/release.mjs";
+import { MAC_TARGETS, buildEnv, bundleDir, findSigntool, isSecretName, packageMac, retry, signerEnv, signtoolArgs, signUpdate, signUpdates, signWindows, tauriBuildArgs, windowsCertificate } from "../../app/scripts/release.mjs";
 import { testKey } from "../helpers/minisign.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -487,4 +487,21 @@ test("the check job's script: publishes a run on v<version> at its commit; refus
     // Another version's tag.
     assert.match(runCheck({ head: a, refType: "tag", refName: "v2.0.9", upload: true }).error, /tag v2\.0\.9 isn't v2\.0\.8/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the disk image is tried again when it fails, and a failure that stays ends the release", async () => {
+  const said = [];
+  const opts = { wait: 1, log: (m) => said.push(m) };
+  let n = 0;
+  assert.equal(await retry("the disk image", () => { if (++n < 3) throw new Error("busy"); return "made"; }, opts), "made");
+  assert.equal(n, 3);
+  assert.equal(said.length, 2);
+  assert.match(said[0], /the disk image failed \(try 1 of 4\).*busy/);
+  n = 0;
+  await assert.rejects(retry("the disk image", () => { n++; throw new Error("no space"); }, opts), /no space/);
+  assert.equal(n, 4, "it stops trying");
+  // hdiutil goes through it, and says why it failed.
+  const line = read("app", "scripts", "release.mjs").split("\n").find((l) => l.includes('"/usr/bin/hdiutil"'));
+  assert.match(line, /await retry\(/);
+  assert.doesNotMatch(line, /-quiet/);
 });

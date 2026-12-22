@@ -77,6 +77,25 @@ fn flip(r: NSRect, h: f64) -> Rect {
     Rect::new(r.origin.x, h - (r.origin.y + r.size.height), r.size.width, r.size.height)
 }
 
+pub fn set_win_bounds(w: &WebviewWindow, r: Rect) {
+    let w = w.clone();
+    let app = w.app_handle().clone();
+    on_main(&app, move || {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        if let Some(nw) = ns_window(&w) {
+            place(nw, r, primary_height(mtm));
+        }
+    });
+}
+
+/// The size, then where its top-left goes. A new size keeps the top edge of a
+/// window on screen but the bottom edge of a hidden one, so a window moved
+/// first and sized after, before it was shown, ended up too low.
+fn place(nw: &NSWindow, r: Rect, primary_height: f64) {
+    nw.setContentSize(NSSize::new(r.width.max(1.0), r.height.max(1.0)));
+    nw.setFrameTopLeftPoint(NSPoint::new(r.x, primary_height - r.y));
+}
+
 /// The pointer in points from the primary display's top-left (main thread).
 pub fn cursor_main(mtm: MainThreadMarker) -> (f64, f64) {
     let p: NSPoint = NSEvent::mouseLocation();
@@ -148,8 +167,8 @@ pub fn style(w: &WebviewWindow, top: Top, all_workspaces: bool, focusable: bool)
         if all_workspaces {
             // As Electron's visibleOnFullScreen: on every Space, over other
             // apps' fullscreen Spaces too. For an app in the Dock (init) macOS
-            // allows that only for a non-activating panel, so the window
-            // becomes one (make_panel): shown and typed into without making
+            // allows that only for a non-activating panel, which the window
+            // was made as (window_init): shown and typed into without making
             // Morse the active app, which would take the person off the
             // fullscreen Space to the desktop.
             nw.setCollectionBehavior(
@@ -158,30 +177,32 @@ pub fn style(w: &WebviewWindow, top: Top, all_workspaces: bool, focusable: bool)
                     | NSWindowCollectionBehavior::IgnoresCycle,
             );
             nw.setCanHide(false);
-            make_panel(nw, focusable);
+            style_panel(nw, focusable);
         }
     });
 }
 
 // ---- panels ------------------------------------------------------------------
-// The overlay and the parts windows are Tauri windows (tao's TaoWindow) whose
-// class is changed to one of these NSPanel subclasses, as tauri-nspanel
-// (MIT, ahkohd/tauri-nspanel) does: a panel with the non-activating style is
-// what macOS shows over another app's fullscreen Space. Two classes because
-// TaoWindow answers canBecomeKeyWindow from its own state, which a panel
-// can't read: win.setFocusable moves a window between them (panel_focusable).
-// Before a window is destroyed it gets its own class back (before_destroy).
+// The overlay and the parts windows are Tauri windows made as an NSPanel
+// subclass: a panel with the non-activating style is what macOS shows over
+// another app's fullscreen Space. tao makes only its own window class
+// (TaoWindow), so the window's class is changed between its alloc and its
+// init (window_init), the one moment nothing watches it yet. It is never
+// changed again: AppKit and WebKit watch a window from its init on (key-value
+// observing), a watch is filed under the class the window had when it began,
+// and ending it once the class is another one throws. That ended Morse as it
+// closed its windows, on the way into an update too.
 
 define_class!(
     #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MorseKeyPanel"]
-    struct KeyPanel;
+    #[name = "MorsePanel"]
+    struct Panel;
 
-    impl KeyPanel {
+    impl Panel {
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> bool {
-            true
+            !NOT_FOCUSABLE.lock().unwrap_or_else(|e| e.into_inner()).contains(&(self as *const Panel as usize))
         }
         #[unsafe(method(canBecomeMainWindow))]
         fn can_become_main(&self) -> bool {
@@ -190,74 +211,101 @@ define_class!(
     }
 );
 
-define_class!(
-    #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "MorseNoKeyPanel"]
-    struct NoKeyPanel;
+/// The panels win.setFocusable(false) applies to, by address (TaoWindow keeps
+/// this in itself, where a panel can't read it).
+static NOT_FOCUSABLE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
-    impl NoKeyPanel {
-        #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key(&self) -> bool {
-            false
-        }
-        #[unsafe(method(canBecomeMainWindow))]
-        fn can_become_main(&self) -> bool {
-            false
-        }
+fn set_focusable(nw: &NSWindow, focusable: bool) {
+    let at = nw as *const NSWindow as usize;
+    let mut no = NOT_FOCUSABLE.lock().unwrap_or_else(|e| e.into_inner());
+    no.retain(|p| *p != at);
+    if !focusable {
+        no.push(at);
     }
-);
+}
+
+/// A panel, whether or not something watches it: macOS gives a watched object
+/// a hidden subclass of its class.
+fn is_panel(nw: &NSWindow) -> bool {
+    let mut c: Option<&AnyClass> = Some(nw.class());
+    while let Some(cls) = c {
+        if std::ptr::eq(cls, Panel::class()) {
+            return true;
+        }
+        c = cls.superclass();
+    }
+    false
+}
 
 unsafe extern "C" {
     fn object_setClass(obj: *mut AnyObject, cls: *const AnyClass) -> *const AnyClass;
 }
 
-/// The class a window had before it became a panel (tao's), to give back.
-static WINDOW_CLASS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+type WindowInit = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, usize, usize, objc2::runtime::Bool) -> *mut AnyObject;
+static WINDOW_INIT: std::sync::OnceLock<WindowInit> = std::sync::OnceLock::new();
+static NEXT_IS_PANEL: AtomicBool = AtomicBool::new(false);
 
-fn is_panel(nw: &NSWindow) -> bool {
-    let c: *const AnyClass = nw.class();
-    std::ptr::eq(c, KeyPanel::class()) || std::ptr::eq(c, NoKeyPanel::class())
-}
-
-fn panel_class(focusable: bool) -> &'static AnyClass {
-    if focusable {
-        KeyPanel::class()
-    } else {
-        NoKeyPanel::class()
+/// NSWindow's initWithContentRect:styleMask:backing:defer:, with the next
+/// TaoWindow made a Panel when next_window_is_panel asked for it.
+unsafe extern "C-unwind" fn window_init(this: *mut AnyObject, cmd: Sel, rect: NSRect, mask: usize, backing: usize, defer: objc2::runtime::Bool) -> *mut AnyObject {
+    // SAFETY: AppKit calls this with an allocated window, on the main thread.
+    unsafe {
+        let cls = (*this).class();
+        if cls.name() == c"TaoWindow" && NEXT_IS_PANEL.swap(false, Ordering::SeqCst) {
+            // The new class adds no instance variables, and neither does
+            // NSPanel, so the memory tao allocated fits it.
+            if Panel::class().instance_size() <= cls.instance_size() {
+                object_setClass(this, Panel::class());
+            } else {
+                hlog!("a panel is bigger than a window here: not made a panel");
+            }
+        }
+        match WINDOW_INIT.get() {
+            Some(init) => init(this, cmd, rect, mask, backing, defer),
+            None => std::ptr::null_mut(),
+        }
     }
 }
 
-fn set_class(nw: &NSWindow, cls: &AnyClass) {
-    // SAFETY: a live NSWindow on the main thread. The new class is an NSPanel
-    // subclass with no instance variables of its own (or the window's own
-    // class back), so the object's memory fits it either way.
-    unsafe { object_setClass(nw as *const NSWindow as *mut AnyObject, cls) };
+/// Asked just before a window is made (on) and again once it is (off): that
+/// window is a panel from its start.
+pub fn next_window_is_panel(on: bool) {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    if on {
+        HOOK.call_once(|| {
+            let sel = sel!(initWithContentRect:styleMask:backing:defer:);
+            let Some(m) = NSWindow::class().instance_method(sel) else {
+                hlog!("no window init to hook: no window is made a panel");
+                return;
+            };
+            // SAFETY: the method's own signature (NSRect, two NSUIntegers,
+            // BOOL, returning id). The original is kept first, so window_init
+            // always has it to call.
+            unsafe {
+                let _ = WINDOW_INIT.set(std::mem::transmute::<objc2::runtime::Imp, WindowInit>(m.implementation()));
+                m.set_implementation(std::mem::transmute::<WindowInit, objc2::runtime::Imp>(window_init));
+            }
+        });
+    }
+    NEXT_IS_PANEL.store(on, Ordering::SeqCst);
 }
 
-fn make_panel(nw: &NSWindow, focusable: bool) {
-    if is_panel(nw) {
+fn style_panel(nw: &NSWindow, focusable: bool) {
+    if !is_panel(nw) {
+        hlog!("a window wasn't made a panel; it stays a window");
         return;
     }
-    let own = nw.class() as *const AnyClass as usize;
-    let first = *WINDOW_CLASS.get_or_init(|| own);
-    if first != own {
-        hlog!("a window of an unexpected class: not made a panel");
-        return;
-    }
-    set_class(nw, panel_class(focusable));
+    set_focusable(nw, focusable);
     let mask = nw.styleMask() | NSWindowStyleMask::NonactivatingPanel;
     // Added to the window's own style, never replacing it (replacing it can
     // raise, and an exception can't cross into Rust).
-    let set = objc2::exception::catch(std::panic::AssertUnwindSafe(|| nw.setStyleMask(mask)));
-    if set.is_err() {
-        hlog!("couldn't make a window a panel; it stays a window");
-        set_class(nw, unsafe { &*(own as *const AnyClass) });
+    if objc2::exception::catch(std::panic::AssertUnwindSafe(|| nw.setStyleMask(mask))).is_err() {
+        hlog!("couldn't give a panel the non-activating style");
         return;
     }
     // SAFETY: NSPanel's own methods, on an NSPanel subclass, main thread.
     // _setPreventsActivation: is the WindowServer side of the style above,
-    // which NSPanel sets only when made as one (not when a window becomes one).
+    // which NSPanel sets only when made with it (not when it's added later).
     unsafe {
         let _: () = msg_send![nw, setBecomesKeyOnlyIfNeeded: false];
         let sel = sel!(_setPreventsActivation:);
@@ -270,7 +318,7 @@ fn make_panel(nw: &NSWindow, focusable: bool) {
     nw.setHidesOnDeactivate(false);
 }
 
-/// win.setFocusable on macOS: a panel answers canBecomeKeyWindow by its class.
+/// win.setFocusable on macOS: a panel answers canBecomeKeyWindow itself.
 pub fn panel_focusable(w: &WebviewWindow, focusable: bool) {
     let w = w.clone();
     let app = w.app_handle().clone();
@@ -279,20 +327,18 @@ pub fn panel_focusable(w: &WebviewWindow, focusable: bool) {
             if !focusable && nw.isKeyWindow() {
                 nw.resignKeyWindow();
             }
-            set_class(nw, panel_class(focusable));
+            set_focusable(nw, focusable);
         }
     });
 }
 
-/// Just before a window is destroyed: a panel gets its own class back, so
-/// tao closes and frees the window it made.
+/// Just before a window is destroyed: another window may get its address.
 pub fn before_destroy(w: &WebviewWindow) {
     let w = w.clone();
     let app = w.app_handle().clone();
     on_main(&app, move || {
-        let (Some(nw), Some(&own)) = (ns_window(&w), WINDOW_CLASS.get()) else { return };
-        if is_panel(nw) {
-            set_class(nw, unsafe { &*(own as *const AnyClass) });
+        if let Some(nw) = ns_window(&w) {
+            set_focusable(nw, true);
         }
     });
 }
@@ -308,7 +354,7 @@ pub fn show_inactive(w: &WebviewWindow) {
     });
 }
 
-/// Key window and the active app. A panel (make_panel) becomes the key window
+/// Key window and the active app. A panel (style_panel) becomes the key window
 /// without making Morse the active app: the app in front stays in front, on
 /// its fullscreen Space too, and the keys typed go to the panel.
 pub fn focus(w: &WebviewWindow) {
@@ -607,6 +653,21 @@ pub fn app_behind(app: &AppHandle, activate: bool) -> Option<super::Front> {
     .flatten()
 }
 
+/// Make the app with this pid the active one, its windows in front ("Show me"
+/// takes the person to the app a change is in). false when no such app runs,
+/// or it is one without windows of its own (a background agent).
+pub fn activate_app(app: &AppHandle, pid: u32) -> bool {
+    on_main(app, move || {
+        let Some(ra) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid as libc::pid_t) else { return false };
+        if ra.activationPolicy() == NSApplicationActivationPolicy::Prohibited {
+            return false;
+        }
+        #[allow(deprecated)]
+        ra.activateWithOptions(NSApplicationActivationOptions::empty())
+    })
+    .unwrap_or(false)
+}
+
 pub fn file_icon(app: &AppHandle, path: &str, size: u32) -> Option<String> {
     if !std::path::Path::new(path).is_absolute() || path.len() > 4096 {
         return None;
@@ -826,7 +887,7 @@ pub fn init(_app: &AppHandle) {
     // In the Dock and Cmd-Tab, like any app: clicking it opens the overlay
     // over the app the person was in (the shell's "activate", app_behind).
     // Over another app's fullscreen Space macOS shows only panels of an app
-    // in the Dock: the overlay and parts windows are made panels (make_panel).
+    // in the Dock: the overlay and parts windows are made panels (window_init).
     NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Regular);
     notes_setup(mtm);
     let nsapp = NSApplication::sharedApplication(mtm);
@@ -856,4 +917,118 @@ pub fn init(_app: &AppHandle) {
 #[cfg_attr(not(feature = "shots"), allow(dead_code))]
 pub fn image_from_ptr(p: *mut NSImage) -> Option<Retained<NSImage>> {
     unsafe { Retained::retain(p) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2_app_kit::NSBackingStoreType;
+    use objc2_foundation::NSObjectNSKeyValueObserverRegistration;
+    use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+
+    define_class!(
+        // tao's window class, as far as window_init knows it.
+        #[unsafe(super(NSWindow, NSResponder, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "TaoWindow"]
+        struct TestWindow;
+    );
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "MorseTestWatcher"]
+        struct Watcher;
+
+        impl Watcher {
+            #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+            fn saw(&self, _: *mut NSString, _: *mut AnyObject, _: *mut AnyObject, _: *mut std::ffi::c_void) {}
+        }
+    );
+
+    fn window(mtm: MainThreadMarker) -> Retained<NSWindow> {
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(300.0, 200.0));
+        // SAFETY: NSWindow's designated initializer; released by Retained, not by close.
+        unsafe {
+            let w: Retained<TestWindow> = msg_send![TestWindow::alloc(mtm), initWithContentRect: rect, styleMask: NSWindowStyleMask::Borderless, backing: NSBackingStoreType::Buffered, defer: true];
+            w.setReleasedWhenClosed(false);
+            Retained::into_super(w)
+        }
+    }
+
+    /// Everything Morse does with a panel, with something else starting to
+    /// watch it on the way, as macOS does by itself: made, switched between
+    /// taking the keyboard or not, closed, freed.
+    fn panel_life(mtm: MainThreadMarker) {
+        next_window_is_panel(true);
+        objc2::rc::autoreleasepool(|_| {
+            let nw = window(mtm);
+            assert!(is_panel(&nw), "made a panel");
+            let web = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), nw.frame(), &WKWebViewConfiguration::new(mtm)) };
+            nw.contentView().unwrap().addSubview(&web);
+            style_panel(&nw, false);
+            assert!(!nw.canBecomeKeyWindow());
+            let watcher: Retained<Watcher> = unsafe { msg_send![Watcher::alloc(), init] };
+            let key = NSString::from_str("title");
+            unsafe { nw.addObserver_forKeyPath_options_context(&watcher, &key, objc2_foundation::NSKeyValueObservingOptions::empty(), std::ptr::null_mut()) };
+            assert!(is_panel(&nw), "still a panel while watched");
+            set_focusable(&nw, true);
+            assert!(nw.canBecomeKeyWindow() && !nw.canBecomeMainWindow());
+            assert!(nw.styleMask().contains(NSWindowStyleMask::NonactivatingPanel) && !nw.hidesOnDeactivate());
+            web.removeFromSuperview();
+            unsafe { nw.removeObserver_forKeyPath(&watcher, &key) };
+            nw.close();
+        });
+        next_window_is_panel(false);
+        objc2::rc::autoreleasepool(|_| {
+            let nw = window(mtm);
+            assert!(!is_panel(&nw), "only the window asked for is a panel");
+            nw.close();
+        });
+    }
+
+    /// A window goes where it is put, whatever size it had, before it is shown.
+    fn window_placed(mtm: MainThreadMarker) {
+        let nw = window(mtm);
+        for want in [Rect::new(372.0, 33.0, 384.0, 72.0), Rect::new(10.0, 120.0, 640.0, 400.0), Rect::new(10.0, 120.0, 200.0, 60.0)] {
+            place(&nw, want, 982.0);
+            let is = flip(nw.frame(), 982.0);
+            assert_eq!((is.x, is.y, is.width, is.height), (want.x, want.y, want.width, want.height));
+        }
+        nw.close();
+    }
+
+    /// AppKit makes windows on the main thread only, which the test runner
+    /// never gives a test. So a test starts this program again, and that one
+    /// does the work here, before the runner's main: an uncaught exception
+    /// ends it.
+    extern "C" fn before_main() {
+        let Some(which) = std::env::var_os("MORSE_PANEL_TEST") else { return };
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        if which == "placed" {
+            window_placed(mtm);
+        } else {
+            panel_life(mtm);
+        }
+        println!("done: {}", which.to_string_lossy());
+        std::process::exit(0);
+    }
+    #[used]
+    #[link_section = "__DATA,__mod_init_func"]
+    static BEFORE_MAIN: extern "C" fn() = before_main;
+
+    fn on_a_main_thread(which: &str) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).env("MORSE_PANEL_TEST", which).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains(&format!("done: {which}")), "{said}");
+    }
+
+    #[test]
+    fn a_panel_closes_cleanly_when_something_else_watched_it() {
+        on_a_main_thread("panel");
+    }
+
+    #[test]
+    fn a_window_sized_before_it_is_shown_is_where_it_was_put() {
+        on_a_main_thread("placed");
+    }
 }

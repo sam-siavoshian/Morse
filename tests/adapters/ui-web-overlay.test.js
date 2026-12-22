@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { validateOverlayPart, normaliseOverlay, isWebOverlay } from "../../src/adapters/ui/overlay.js";
 import uiAdapter from "../../src/adapters/ui/index.js";
+import osAdapter from "../../src/adapters/os/index.js";
 import { createPartsLayer } from "../../app/parts.js";
 
 test("web overlay parts validate, normalise, and preserve interactive flag", () => {
@@ -76,6 +77,27 @@ test("ui session grantBackend + callBridge proxies backend, ui.act, os.act, and 
 
   release();
   await assert.rejects(() => session.callBridge(handle.id, { op: "backend", feature: "search", path: "/query" }), /not granted/);
+  await session.detach();
+});
+
+// Real failure (Finder, 2.1.24): a search page Morse wrote called
+// morse.os.act({ surface, verb, args }), as the guide shows it, and every
+// search was refused because the part didn't also say kind: "os".
+test("morse.os.act(part) in an added page runs without the part repeating its kind", async () => {
+  const session = await uiAdapter.attach({ id: "com.apple.finder", name: "Finder", pid: 100, platform: "darwin" }, {
+    platform: "darwin", run: async () => JSON.stringify({ x: 0, y: 0, w: 800, h: 600 }),
+  });
+  const { handle } = await session.apply({ kind: "ui", overlay: { mode: "web", interactive: true, html: "<form></form>" } });
+  const os = await osAdapter.attach({ id: "com.apple.finder", name: "Finder", platform: "darwin" }, {
+    platform: "darwin", run: async () => ({ ok: true, stdout: "a line\n" }),
+  });
+  const part = { surface: "scripting", verb: "run", args: { script: 'return "a line"' } };
+  const r = await session.callBridge(handle.id, { op: "os.act", part }, { osAct: (p) => os.apply(p) });
+  assert.equal(r.ok, true);
+  assert.equal(r.output, "a line");
+  // Still checked: a part that names no surface is refused, not run.
+  await assert.rejects(() => session.callBridge(handle.id, { op: "os.act" }, { osAct: (p) => os.apply(p) }), /surface must be/);
+  await os.detach();
   await session.detach();
 });
 

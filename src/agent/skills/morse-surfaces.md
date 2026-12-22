@@ -125,7 +125,10 @@ overlay part:
 
 Inside the overlay, `window.morse` exposes `morse.backend(feature)`,
 `morse.ui.act(step)`, `morse.ui.tree()`, `morse.os.act(part)`,
-`morse.audio(part)`, and `morse.emit(name, data)`.
+`morse.audio(part)`, and `morse.emit(name, data)`. Each returns a promise that
+rejects when the call fails: show the person that message, not a guess at the
+cause. A script's text comes back as `output`:
+`const { output } = await morse.os.act({ surface: "scripting", verb: "run", args: { script } })`.
 
 ## 6. Multi-app mods, OS substrates, vision, and backend capabilities
 

@@ -49,10 +49,11 @@ export async function probe(target, { platform = target?.platform || process.pla
 
 // opts: run (injected shell), helper (macOS AX helper path), platform,
 //       pollMs (window-follow interval, default 500), subscribe(fn)->unsubscribe
-//       (a push source of window moves, replaces polling).
+//       (a push source of window moves, replaces polling),
+//       aside(what, fn) (run fn with Morse's bar out of the way of "keys" or a "click").
 export async function attach(target, opts = {}) {
   // cache: the window this session follows (X11), so following it is cheap.
-  const env = { run: opts.run, helper: opts.helper || null, cache: {}, ...(opts.platform ? { platform: opts.platform } : {}) };
+  const env = { run: opts.run, helper: opts.helper || null, aside: opts.aside, cache: {}, ...(opts.platform ? { platform: opts.platform } : {}) };
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
   const emitter = new EventEmitter();
   const overlays = new Map(); // id -> overlay
@@ -256,7 +257,7 @@ export async function attach(target, opts = {}) {
       }
       if (op === "os.act") {
         if (typeof osAct !== "function") throw new Error("os surface bridge is not available");
-        return osAct(req.part);
+        return osAct({ ...req.part, kind: "os" }); // the call names the kind; the part needn't repeat it
       }
       if (op === "audio") {
         if (typeof audioApply !== "function") throw new Error("audio surface bridge is not available");

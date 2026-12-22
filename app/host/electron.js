@@ -244,6 +244,7 @@ async function onIpc(p, size) {
   if (typeof p.channel !== "string" || !w || w.isDestroyed()) { if (invoke) reply(false, "blocked"); return; }
   const event = Object.freeze({ sender: w.webContents });
   if (!invoke) {
+    if (p.channel === w._opts.listensOn) w.webContents._listens();
     for (const fn of [...(listeners.get(p.channel) || [])]) safely(() => fn(event, p.payload));
     return;
   }
@@ -380,7 +381,10 @@ export class BrowserWindow extends EventEmitter {
   }
   _event(type) {
     if (this._destroyed) return;
-    if (type === "did-finish-load") this.webContents.emit("did-finish-load");
+    if (type === "did-finish-load") {
+      if (!this._opts.listensOn) this.webContents._listens();
+      this.webContents.emit("did-finish-load");
+    }
     else if (type === "ready-to-show") this.emit("ready-to-show");
     else if (type === "focus") { this._focused = true; this.emit("focus"); }
     else if (type === "blur") { this._focused = false; this.emit("blur"); }
@@ -398,13 +402,29 @@ export class BrowserWindow extends EventEmitter {
   }
 }
 
+// What waits for a page to listen, at most: only a page that never starts gets there.
+export const HELD_MAX = 1024;
+
 class WebContents extends EventEmitter {
-  constructor(win) { super(); this._win = win; }
+  // Messages sent before the page listens are kept and go to it in order once
+  // it does: the host has no page to give them to yet, and the page has no one
+  // to hear them. Morse opened by the person draws the bar within a third of a
+  // second, sooner than its page is there. The page listens once it has loaded,
+  // or, for a window made with `listensOn`, once it sends that message.
+  constructor(win) { super(); this._win = win; this._held = []; }
+  _listens() {
+    const held = this._held;
+    this._held = null;
+    for (const p of held || []) this._win._call("win.send", p);
+  }
   get id() { return this._win.id; }
   isDestroyed() { return this._win._destroyed; }
   send(channel, payload) {
     if (typeof channel !== "string") throw new TypeError("channel must be a string");
-    this._win._call("win.send", { channel, ...(payload !== undefined && { payload }) });
+    const msg = { channel, ...(payload !== undefined && { payload }) };
+    if (!this._held) this._win._call("win.send", msg);
+    else if (this._held.length < HELD_MAX) this._held.push(JSON.parse(JSON.stringify(msg))); // as it is now
+    else log(`window ${this._win.id}: its page never listened; dropped ${channel}`);
   }
   // The screenshot harness only (the host refuses these outside it).
   executeJavaScript(js) { return request("win.eval", { id: this._win.id, js: String(js) }); }
@@ -718,6 +738,13 @@ class App extends EventEmitter {
     if (!f || !Number.isInteger(f.pid) || f.pid <= 0) return null;
     const text = (v) => (typeof v === "string" && v ? v.slice(0, 4096) : null);
     return { pid: f.pid, name: text(f.name), path: text(f.path) };
+  }
+  // Make the app with this pid the active one, its windows in front (macOS;
+  // false elsewhere, or when it couldn't).
+  async activateApp(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    const r = await request("app.activate", { pid }).catch((e) => { log("activate", e?.message || e); return null; });
+    return r?.activated === true;
   }
   // The OS's icon for a file or app, at 32 px (Electron's "normal").
   async getFileIcon(file, { size = "normal" } = {}) {

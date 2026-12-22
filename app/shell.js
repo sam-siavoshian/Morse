@@ -37,7 +37,9 @@ export const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'uns
 export const CSP_FRAMING = `${CSP}; frame-src 'self'`;
 // frame.html: its own opaque origin (sandbox), no network, and eval, because
 // the code a change added arrives as a message (app/renderer/src/frame).
-export const FRAME_CSP = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
+// frame.js is named by its address too (macOS and Linux, then Windows): the frame's
+// origin is opaque, and there WebKit's 'self' matches nothing on a custom scheme.
+export const FRAME_CSP = "default-src 'none'; script-src 'self' morse-app://localhost/frame.js http://morse-app.localhost/frame.js 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
 /** The CSP the host sends with `pathname` (app/host/src/scheme.rs csp_for). */
 export const cspFor = (pathname) => (pathname === "/frame.html" ? FRAME_CSP : pathname === "/settings.html" || pathname === "/parts.html" ? CSP_FRAMING : CSP);
 
@@ -49,6 +51,7 @@ export function createOverlayWindow(electron) {
     show: false, frame: false, transparent: true, backgroundColor: "#00000000",
     resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
     skipTaskbar: true, hasShadow: false, focusable: true, acceptFirstMouse: true,
+    listensOn: "morse:ready", // what the shell sends before then waits for it (host/electron.js)
   });
   win.setAlwaysOnTop(true, "screen-saver");
   win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });

@@ -18,7 +18,8 @@ pub fn displays(app: &AppHandle) -> serde_json::Value {
 
 pub fn style(_w: &WebviewWindow, _top: Top, _all_workspaces: bool, _focusable: bool) {}
 
-/// Panels are macOS's (macos::make_panel); nothing to do here.
+/// Panels are macOS's (macos::window_init); nothing to do here.
+pub fn next_window_is_panel(_on: bool) {}
 pub fn panel_focusable(_w: &WebviewWindow, _focusable: bool) {}
 pub fn before_destroy(_w: &WebviewWindow) {}
 
@@ -26,6 +27,12 @@ pub fn before_destroy(_w: &WebviewWindow) {}
 /// here in a way that hides the app the person was in.
 pub fn app_behind(_app: &AppHandle, _activate: bool) -> Option<super::Front> {
     None
+}
+
+/// macOS only (macos::activate_app): here the overlay is put away, and the app
+/// it was over is the one in front.
+pub fn activate_app(_app: &AppHandle, _pid: u32) -> bool {
+    false
 }
 
 pub fn show_inactive(w: &WebviewWindow) {

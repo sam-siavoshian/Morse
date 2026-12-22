@@ -57,6 +57,19 @@ test("findNodes: case-insensitive substring, or a regex as ui_tree's `text` says
   assert.equal(findNodes(t, "", { role: "textfield" })[0].name, "Search");
 });
 
+// Real failure (ChatGPT, 2.1.24): the app's first accessibility window was its
+// floating pet, 1138x1867 at (-509,-754), and its main window wasn't in the
+// list at all, so a button Morse added there was drawn above the screen.
+test("macOS windowBounds takes the app's front window on screen, not its first accessibility window", async () => {
+  const run = async () => JSON.stringify({ ax: { x: -509, y: -754, w: 1138, h: 1867 }, screen: { x: 0, y: 33, w: 1512, h: 861 } });
+  assert.deepEqual((await windowBounds({ pid: 7 }, { platform: "darwin", run })).bounds, { x: 0, y: 33, width: 1512, height: 861 });
+  // A hidden app has nothing on screen: its accessibility window still counts.
+  const hidden = async () => JSON.stringify({ ax: { x: 5, y: 6, w: 700, h: 500 }, screen: null });
+  assert.deepEqual((await windowBounds({ pid: 7 }, { platform: "darwin", run: hidden })).bounds, { x: 5, y: 6, width: 700, height: 500 });
+  const none = async () => JSON.stringify({ ax: null, screen: null });
+  assert.equal((await windowBounds({ pid: 7 }, { platform: "darwin", run: none })).ok, false);
+});
+
 test("readTree / windowBounds per platform via an injected run; unavailable when the tool fails", async () => {
   const calls = [];
   const run = async (file, args) => { calls.push([file, args[0]]); return file === "osascript" ? (args[3] === "7" && args[2].includes("uiElements") ? MAC_AX : JSON.stringify({ x: 1, y: 2, w: 3, h: 4 })) : null; };
@@ -387,6 +400,23 @@ test("ui adapter: tree, find, and depth via the same platform path", () => withC
   assert.equal((await session.inspect({ what: "find", text: "New Note" })).matches.length, 1);
   assert.equal((await session.inspect({ what: "tree", query: "search" })).matches[0].id, "[1]");
   await session.detach();
+}));
+
+test("ui adapter: keys and blind clicks go with Morse's bar out of the way; a press through the accessibility layer needs no such thing", () => withChild(async target => {
+  const order = [];
+  const run = async (f, a) => { if (a[0] === "act") { order.push(JSON.parse(a[2]).kind); return "ok"; } if (f === "osascript") { order.push("mouse"); return "ok"; } if (a[0] === "bounds") return JSON.stringify({ x: 0, y: 0, w: 4000, h: 3000 }); return MAC_AX; };
+  const aside = async (what, fn) => { order.push(`aside ${what}`); try { return await fn(); } finally { order.push("over"); } };
+  const session = await ui.attach(target, { platform: "darwin", helper: "/h", run, aside });
+  await session.apply({ kind: "ui", automation: { kind: "key", value: "Return" } });
+  await session.apply({ kind: "ui", automation: { kind: "type", value: "hi" } });
+  await session.apply({ kind: "ui", automation: { kind: "press", path: [0] } });
+  await session.apply({ kind: "ui", automation: { kind: "press", position: { x: 3900, y: 2900 } } });
+  assert.deepEqual(order, ["aside keys", "key", "over", "aside keys", "type", "over", "press", "aside click", "mouse", "over"]);
+  const stuck = await ui.attach(target, { platform: "darwin", helper: "/h", run, aside: async () => { throw new Error("Morse's bar didn't get out of the way"); } });
+  order.length = 0;
+  await assert.rejects(stuck.apply({ kind: "ui", automation: { kind: "key", value: "Return" } }), /out of the way/);
+  assert.deepEqual(order, [], "nothing was sent");
+  await session.detach(); await stuck.detach();
 }));
 
 test("ui adapter: automation by element id or selector; setValue reverts to the old value; press is one-shot", () => withChild(async target => {

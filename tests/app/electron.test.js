@@ -9,8 +9,9 @@ import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createConnection, streamTransport, useTransport, pageFor, IPC_MAX, QUEUE_MAX, app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, globalShortcut, clipboard, shell, Notification, screen, autoUpdater, nativeTheme, systemPreferences } from "../../app/host/electron.js";
+import { createConnection, streamTransport, useTransport, pageFor, IPC_MAX, QUEUE_MAX, HELD_MAX, app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, globalShortcut, clipboard, shell, Notification, screen, autoUpdater, nativeTheme, systemPreferences } from "../../app/host/electron.js";
 import { createFakeHost } from "../../app/host/dev/fake-host.js";
+import { createPartsLayer } from "../../app/parts.js";
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 const read = (f) => readFileSync(path.join(APP, f), "utf8");
@@ -173,6 +174,15 @@ test("app: ready after host.hello; version, packaged, argv, login and update mar
   host.answers["app.frontmost"] = { pid: -3, name: "x" };
   assert.equal(await app.frontmost({ besideMorse: true }), null, "no app the host could name");
   delete host.answers["app.frontmost"];
+  // Show me brings the app with the change to the front: by pid, a real one only.
+  assert.equal(await app.activateApp(4242), true);
+  assert.deepEqual(host.callsOf("app.activate").at(-1), { pid: 4242 });
+  const asks = host.callsOf("app.activate").length;
+  for (const bad of [0, -1, 1.5, "4242", null]) assert.equal(await app.activateApp(bad), false);
+  assert.equal(host.callsOf("app.activate").length, asks, "nothing asked for a pid that isn't one");
+  host.answers["app.activate"] = () => { throw new Error("no such app"); };
+  assert.equal(await app.activateApp(4243), false, "the host couldn't: false, not a throw");
+  delete host.answers["app.activate"];
 });
 
 test("a window: made from its options and the setters before loadURL, on Morse's pages only", async () => {
@@ -330,6 +340,70 @@ test("invoke: the handler's answer goes back; a throw, no handler, an unknown wi
   for (const c of ["__proto__", "error", "constructor", "newListener"]) host.ipc(win.id, c, {});
   assert.equal((await host.invoke(win.id, "__proto__")).ok, false);
   win.destroy();
+});
+
+test("what the shell sends before a page listens waits for it and arrives in order; nothing is lost", async () => {
+  host.holdPages = true;
+  try {
+    const sent = (w) => host.windows.get(w.id).sent.map((m) => [m.channel, m.payload]);
+    // Most windows: once the page has loaded.
+    const plain = new BrowserWindow({ show: false });
+    const loaded = plain.loadURL("morse-app://ui/settings.html");
+    const p = { page: "account" };
+    plain.webContents.send("settings:page", p);
+    p.page = "changed since";
+    plain.webContents.send("morse:hide");
+    await tick();
+    assert.deepEqual(sent(plain), []);
+    assert.equal(host.callsOf("win.send").filter((c) => c.id === plain.id).length, 0, "not given to a host that would drop it");
+    host.loadPage(plain.id);
+    await loaded;
+    plain.webContents.send("settings:page", { page: "keys" });
+    await until(() => sent(plain).length >= 3);
+    assert.deepEqual(sent(plain), [["settings:page", { page: "account" }], ["morse:hide", undefined], ["settings:page", { page: "keys" }]]);
+    // The overlay's: once its page says it listens, which is after it has loaded.
+    const bar = new BrowserWindow({ show: false, listensOn: "morse:ready" });
+    const barLoaded = bar.loadURL("morse-app://ui/overlay.html");
+    bar.webContents.send("morse:open", { pending: true });
+    await tick(); // the host makes the window
+    host.loadPage(bar.id, { ready: false });
+    await barLoaded;
+    bar.webContents.send("morse:session", { sessionId: "s1" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(sent(bar), []);
+    host.pageReady(bar.id);
+    await until(() => sent(bar).length >= 2);
+    assert.deepEqual(sent(bar), [["morse:open", { pending: true }], ["morse:session", { sessionId: "s1" }]]);
+    host.pageReady(bar.id);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sent(bar).length, 2, "given once");
+    // A page that never starts doesn't fill the memory.
+    const dead = new BrowserWindow({ show: false });
+    dead.loadURL("morse-app://ui/settings.html").catch(() => {});
+    for (let i = 0; i < HELD_MAX + 50; i++) dead.webContents.send("morse:hide");
+    await tick();
+    host.loadPage(dead.id);
+    await until(() => sent(dead).length >= HELD_MAX);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sent(dead).length, HELD_MAX);
+    for (const w of [plain, bar, dead]) w.destroy();
+  } finally { host.holdPages = false; }
+});
+
+test("a part shown over an app is drawn the first time, though its page listens only after it has loaded", async () => {
+  host.holdPages = true;
+  const layer = createPartsLayer({ BrowserWindow, screen, url: "morse-app://ui/parts.html", onClick: async () => ({ ok: true }) });
+  try {
+    const overlay = { anchor: "top-right", elements: [{ type: "button", key: "e0", label: "Go" }] };
+    layer.update({ id: "p1", targetId: "com.example", pid: 7, visible: true, overlay, bounds: { x: 0, y: 33, width: 756, height: 861 }, region: { x: 384, y: 45, width: 360, height: 48 } });
+    const [win] = layer.windows();
+    await until(() => host.windows.has(win.id));
+    host.loadPage(win.id, { ready: false });
+    await new Promise((r) => setTimeout(r, 20));
+    host.pageReady(win.id);
+    await until(() => host.windows.get(win.id).sent.length);
+    assert.deepEqual(host.windows.get(win.id).sent, [{ channel: "morse:parts", payload: { parts: [{ id: "p1", overlay, rect: { x: 12, y: 12, width: 360, height: 48 } }] } }]);
+  } finally { host.holdPages = false; layer.destroy(); }
 });
 
 test("a listener that throws: the shell carries on, the error is reported, the other listeners still run", async () => {

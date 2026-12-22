@@ -38,7 +38,7 @@ import { psArgs } from "../../shared/powershell.js";
 import { WIN_UIA_CS } from "./win-uia.js";
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
-import { isMorseProcess, isSelfTarget } from "../../targets/self.js";
+import { hostPid, isMorseProcess, isSelfTarget } from "../../targets/self.js";
 import { fitImage } from "../../shared/image.js";
 
 const MAX_DEPTH = 6, MAX_KIDS = 40;            // macOS / Windows scripts (each step is slow there)
@@ -247,9 +247,14 @@ export function nodeAtPosition(tree, pos, { includeRoot = false } = {}) {
   return best;
 }
 
+// opts.aside(what, fn), for clicks at a point and for keys: runs fn with Morse's
+// bar out of their way (src/service/aside.js). It is here, not in the callers, so
+// none can forget it. Without a service there is no bar.
+const noBar = (_what, fn) => fn();
+
 // Click directly at a window-relative (default) or screen-absolute position { x, y }.
 // Used for unnamed controls or canvas/nib items that do not expose AXPress.
-export async function clickAtPosition(target, pos, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null } = {}) {
+export async function clickAtPosition(target, pos, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null, aside = noBar } = {}) {
   if (ownWindows(target)) return unavailable(OWN_WINDOWS);
   if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
     return { ok: false, reason: "clickAtPosition needs finite numeric { x, y }" };
@@ -262,6 +267,10 @@ export async function clickAtPosition(target, pos, { platform = target?.platform
     x = Math.round(b.bounds.x + pos.x);
     y = Math.round(b.bounds.y + pos.y);
   }
+  return aside("click", () => clickAt(x, y, { platform, run }));
+}
+
+async function clickAt(x, y, { platform, run }) {
   if (platform === "darwin") {
     const jxa = `ObjC.import("CoreGraphics");
 var p = { x: ${x}, y: ${y} };
@@ -324,7 +333,9 @@ export async function windowBounds(target, { platform = target?.platform || proc
   const pid = String(target.pid);
   if (platform === "darwin") {
     const out = helper ? await run(helper, ["bounds", pid]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_BOUNDS, pid]);
-    const b = out ? frameOf(json(out)) : null;
+    const r = json(out);
+    // The window on screen wins; a helper answers with one frame.
+    const b = r && ("ax" in r || "screen" in r) ? frameOf(r.screen) || frameOf(r.ax) : frameOf(r);
     return b ? { ok: true, bounds: b } : unavailable("couldn't read the window's position (Accessibility permission, or no window)");
   }
   if (platform === "win32") {
@@ -468,7 +479,7 @@ const KEY_COMBO = /^[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*( [A-Za-z0-9_]+(\+[A-Za-z0-9_
 // what the caller saw at that path; when the app's controls moved since, the
 // action refuses instead of pressing something else. Succeeds only when the
 // platform reports it did it.  { ok } | { ok:false, reason, unavailable? }
-export async function performAction(target, action, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null } = {}) {
+export async function performAction(target, action, { platform = target?.platform || process.platform, run = defaultRun, helper = null, cache = null, aside = noBar } = {}) {
   if (ownWindows(target)) return unavailable(OWN_WINDOWS);
   if (!ACTION_KINDS.includes(action?.kind)) return { ok: false, reason: `ui action must be one of ${ACTION_KINDS.join(", ")}` };
   const pathless = PATHLESS.has(action.kind) && action.path == null;
@@ -483,7 +494,12 @@ export async function performAction(target, action, { platform = target?.platfor
   }
   const expect = action.expect && typeof action.expect === "object" ? { role: action.expect.role ?? null, name: action.expect.name ?? null } : null;
   const axAction = typeof action.axAction === "string" && action.axAction ? action.axAction : null;
-  const a = JSON.stringify({ kind: action.kind, path: pathless ? null : action.path, value: action.value == null ? null : String(action.value), ...(axAction && { axAction }), ...(expect && { expect }), ...(keys != null && { keys }) });
+  const a = JSON.stringify({ kind: action.kind, path: pathless ? null : action.path, value: action.value == null ? null : String(action.value), ...(axAction && { axAction }), ...(expect && { expect }), ...(keys != null && { keys, host: hostPid() }) });
+  const send = () => sendAction(target, action, a, { platform, run, helper, cache });
+  return PATHLESS.has(action.kind) ? aside("keys", send) : send();
+}
+
+async function sendAction(target, action, a, { platform, run, helper, cache }) {
   const pid = String(target.pid);
   let out;
   if (platform === "darwin") out = helper ? await run(helper, ["act", pid, a]) : await run("osascript", ["-l", "JavaScript", "-e", JXA_ACT, pid, a]);
@@ -708,10 +724,35 @@ function single(el) {
 }
 function run(argv) { var w = win(Number(argv[0])); return w ? JSON.stringify(shape(w, 0, single(w))) : ""; }`;
 
-const JXA_BOUNDS = `${JXA_PRELUDE}
-function run(argv) { var w = win(Number(argv[0])); if (!w) return ""; var p = w.position(), s = w.size(); return JSON.stringify({ x: p[0], y: p[1], w: s[0], h: s[1] }); }`;
+// Two answers, as windowBounds picks between them: the first window the app
+// shows accessibility (ax), and its front window on screen (screen: layer 0,
+// not see-through, from the window server's list, front to back). They are the
+// same for most apps, but an app can list a floating panel first, or leave its
+// main window out of accessibility entirely.
+export const JXA_BOUNDS = `${JXA_PRELUDE}
+ObjC.import("CoreGraphics");
+function onScreen(pid) {
+  var list = safe(function () { return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))); }) || [];
+  for (var i = 0; i < list.length; i++) {
+    var w = list[i], b = w.kCGWindowBounds;
+    if (w.kCGWindowOwnerPID === pid && w.kCGWindowLayer === 0 && !(w.kCGWindowAlpha <= 0) && b && b.Width >= 80 && b.Height >= 60) return { x: b.X, y: b.Y, w: b.Width, h: b.Height };
+  }
+  return null;
+}
+function run(argv) {
+  var pid = Number(argv[0]), w = win(pid), ax = null;
+  if (w) { var p = w.position(), s = w.size(); ax = { x: p[0], y: p[1], w: s[0], h: s[1] }; }
+  return JSON.stringify({ ax: ax, screen: onScreen(pid) });
+}`;
 
 const JXA_ACT = `${JXA_PRELUDE}
+// AXFrontmost is true for the process the keys go to, and so for Morse while its
+// bar has them, with the app still in front (System Events' frontmost names the
+// app). Its focused window doesn't tell: macOS goes on naming the bar after it let go.
+function barHasKeys(host) {
+  var p = host ? proc(host) : null;
+  return !!p && safe(function () { return p.attributes.byName("AXFrontmost").value(); }) === true;
+}
 function secure(el) { return /SecureTextField/.test(String(safe(function () { return el.subrole(); }) || "")); }
 function run(argv) {
   var a = JSON.parse(argv[1]), pid = Number(argv[0]), el = win(pid);
@@ -731,10 +772,15 @@ function run(argv) {
     for (var w = 0; w < 20 && !safe(function () { return p.frontmost(); }); w++) delay(0.05);
     if (!safe(function () { return p.frontmost(); })) return "the app's window couldn't be brought to the front; nothing was typed";
     if (a.path) el.focused = true;
+    // Morse's bar can hold the keyboard with the app in front: a Return would press its Keep.
+    for (var h = 0; h < 20 && barHasKeys(a.host); h++) delay(0.05);
+    if (barHasKeys(a.host)) return "Morse's bar still had the keyboard; nothing was typed";
     var f = safe(function () { return p.attributes.byName("AXFocusedUIElement").value(); });
     if ((f && secure(f)) || (a.path && secure(el))) return "refused: Morse doesn't type into password fields";
-    if (a.kind === "type") se.keystroke(a.keys);
-    else for (var j = 0; j < a.keys.length; j++) { var c = a.keys[j]; if (c.code != null) se.keyCode(c.code, { using: c.using }); else se.keystroke(c.char, { using: c.using }); }
+    // The person may open the bar while this types, so it is looked at again before each piece (a new line on its own).
+    var parts = a.kind === "type" ? a.keys.match(/[\\r\\n]|[^\\r\\n]{1,20}/g) : a.keys;
+    for (var j = 0; j < parts.length; j++) { var c = parts[j]; if (j && barHasKeys(a.host)) return "Morse's bar took the keyboard, so it stopped typing part of the way";
+      if (a.kind === "type") se.keystroke(c); else if (c.code != null) se.keyCode(c.code, { using: c.using }); else se.keystroke(c.char, { using: c.using }); }
   }
   return "ok";
 }`;

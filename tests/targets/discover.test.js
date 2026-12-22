@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 
 import { fromPid, frontmost, list, find, windowed } from "../../src/targets/index.js";
 import { groupPids, stableId, ownerOf, isSystemProcess } from "../../src/targets/discover.js";
+import { parseLsappinfo } from "../../src/targets/host.js";
 import { makeHost, elf, linuxElfApp, macElectronBundle, macNotesApp } from "./helpers.js";
 
 const TUNES = "/Applications/Tunes.app";
@@ -197,4 +198,29 @@ test("visiblePids reads each OS's own answer", () => {
   assert.deepEqual([...ask("win32", "1200\r\n88\r\n")], [1200, 88], "PowerShell: one per line");
   assert.equal(ask("darwin", ""), null, "no answer: unknown, not none");
   assert.equal(ask("darwin", "execution error: not allowed"), null);
+});
+
+test("macOS: the apps with a window come from Launch Services (lsappinfo), System Events only when it has no answer", () => {
+  const LSAPPINFO = [
+    ' 1) "loginwindow" ASN:0x0-0x1001: ',
+    '    bundle path="/System/Library/CoreServices/loginwindow.app"',
+    '    pid = 607 token=[sess=100014 pid=607 uid:0,0,4294967295] type="UIElement" flavor=3 Version="3109.2.5"',
+    ' 2) "sharingd" ASN:0x0-0xa00a: ',
+    '    pid = 1005 token=[sess=100014 pid=1005] !signalled type="BackgroundOnly" flavor=2',
+    ' 3) "Slack" ASN:0x0-0x1c01c: ',
+    '    bundle path="/Applications/Slack.app"',
+    '    pid = 4242 token=[sess=100014 pid=4242 uid:501,501,501] type="Foreground" flavor=3 Version="4.41"',
+    ' 4) "Tailscale" ASN:0x0-0x2d02d: ',
+    '    pid = 777 token=[sess=100014 pid=777] type="UIElement" flavor=3',
+  ].join("\n");
+  assert.deepEqual([...parseLsappinfo(LSAPPINFO)], [607, 4242, 777], "a Dock icon or a menu bar item; never a background-only one");
+  assert.equal(parseLsappinfo(""), null);
+  assert.equal(parseLsappinfo('pid = 9 type="BackgroundOnly"'), null, "none to switch to: unknown, not none");
+  const asked = [];
+  const visible = (answers) => makeHost({ platform: "darwin", run: (f, a) => { asked.push(f); return answers[f] ?? null; } }).process.visiblePids();
+  assert.deepEqual([...visible({ "/usr/bin/lsappinfo": LSAPPINFO })], [607, 4242, 777]);
+  assert.deepEqual(asked, ["/usr/bin/lsappinfo"], "one call, no System Events");
+  asked.length = 0;
+  assert.deepEqual([...visible({ osascript: "4242, 777" })], [4242, 777]);
+  assert.deepEqual(asked, ["/usr/bin/lsappinfo", "osascript"], "lsappinfo had no answer: System Events");
 });
