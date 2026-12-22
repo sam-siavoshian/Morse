@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, readlinkSyn
 import os from "node:os";
 import path from "node:path";
 import { checkDisk } from "./disk.js";
+import "./no-telemetry.js";
 
 const made = [];
 

@@ -61,7 +61,7 @@ const log = (...a) => { const line = `${((Date.now() - t0) / 1000).toFixed(0).pa
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); log(ok ? "PASS" : "FAIL", name, detail); return !!ok; };
 const kids = [];
-let env = { ...process.env, MORSE_HOME: HOME };
+let env = { ...process.env, MORSE_HOME: HOME, MORSE_TELEMETRY: "off", DO_NOT_TRACK: "1" };
 const start = (file, args, { out, ...opts } = {}) => {
   const c = spawn(file, args, { env, stdio: ["ignore", out ? "pipe" : "ignore", out ? "pipe" : "ignore"], ...opts });
   if (out) { c.stdout.on("data", (d) => appendFileSync(out, d)); c.stderr.on("data", (d) => appendFileSync(out, d)); }

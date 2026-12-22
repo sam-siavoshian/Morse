@@ -76,7 +76,7 @@ const log = (...a) => { const line = `${stamp()} ${a.map((x) => (typeof x === "s
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); log(ok ? "PASS" : "FAIL", name, detail); return !!ok; };
 const kids = [];
-let env = { ...process.env, MORSE_HOME: HOME };
+let env = { ...process.env, MORSE_HOME: HOME, MORSE_TELEMETRY: "off", DO_NOT_TRACK: "1" };
 const start = (file, args, { out, ...opts } = {}) => {
   const fd = out ? (mkdirSync(path.dirname(out), { recursive: true }), out) : null;
   const c = spawn(file, args, { env, stdio: ["ignore", fd ? "pipe" : "ignore", fd ? "pipe" : "ignore"], ...opts });

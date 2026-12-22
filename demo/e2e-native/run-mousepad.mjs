@@ -49,7 +49,7 @@ const log = (...a) => { const line = `${((Date.now() - t0) / 1000).toFixed(0).pa
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); log(ok ? "PASS" : "FAIL", name, detail); return !!ok; };
 const kids = [];
-const env = { ...process.env, MORSE_HOME: HOME };
+const env = { ...process.env, MORSE_HOME: HOME, MORSE_TELEMETRY: "off", DO_NOT_TRACK: "1" };
 // Mousepad keeps settings and session state through GSettings and XDG folders:
 // give it its own, so no earlier session's restore dialog appears.
 const appEnv = () => ({ ...env, GSETTINGS_BACKEND: "memory", XDG_CONFIG_HOME: path.join(OUT, "xdg", "config"), XDG_DATA_HOME: path.join(OUT, "xdg", "data"), XDG_CACHE_HOME: path.join(OUT, "xdg", "cache") });
