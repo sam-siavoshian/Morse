@@ -283,9 +283,10 @@ export async function attach(target, opts = {}) {
   }
   // A feature that is on was refused where a part puts the name of a server together
   // itself, which Morse can't read: that part may have meant it (service/watcher.js).
+  // A page can ask as fast as it likes, so each part's js is read once.
   function missed(p, feature, { doc }) {
     if (!grants.has(feature)) return;
-    for (const rec of parts.values()) if (rec.mod && buildsNames(rec.code) && rec.on.has(p.id) && doc.on.has(rec)) emit("refused", { mod: rec.mod, feature });
+    for (const rec of parts.values()) if (rec.mod && rec.on.has(p.id) && doc.on.has(rec) && (rec.builds ??= buildsNames(rec.code))) emit("refused", { mod: rec.mod, feature });
   }
   // Which parts ran in the page's document: noted when a part goes on the page, and at
   // each address of the document, since that is when Morse makes one run. A part stays
