@@ -395,7 +395,9 @@ test("a part shown over an app is drawn the first time, though its page listens 
   const layer = createPartsLayer({ BrowserWindow, screen, url: "morse-app://ui/parts.html", onClick: async () => ({ ok: true }) });
   try {
     const overlay = { anchor: "top-right", elements: [{ type: "button", key: "e0", label: "Go" }] };
-    layer.update({ id: "p1", targetId: "com.example", pid: 7, visible: true, overlay, bounds: { x: 0, y: 33, width: 756, height: 861 }, region: { x: 384, y: 45, width: 360, height: 48 } });
+    // Linux gives these in the screen's own pixels (the fake display is 2x), a Mac in points.
+    const px = (r) => (process.platform === "linux" ? Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v * 2])) : r);
+    layer.update({ id: "p1", targetId: "com.example", pid: 7, visible: true, overlay, bounds: px({ x: 0, y: 33, width: 756, height: 861 }), region: px({ x: 384, y: 45, width: 360, height: 48 }) });
     const [win] = layer.windows();
     await until(() => host.windows.has(win.id));
     host.loadPage(win.id, { ready: false });

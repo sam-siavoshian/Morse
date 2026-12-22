@@ -77,7 +77,8 @@ test("real REA: this Node binary (ELF/Mach-O/PE, larger than REA's default cap)"
     assert.ok(d.native.exports.count > 1000, "node exports V8/libuv symbols");
   }
   assert.equal(d.native.rust, undefined, "node is not a Rust binary");
-  assert.ok(d.native.procedures || d.limits.some(l => /no decompiler is bound/.test(l)));
+  // With no decompiler: the symbols Morse reads itself, or it says it has none.
+  assert.ok(d.native.procedures || d.native.localSymbols?.count > 0 || d.limits.some(l => /no decompiler is bound/.test(l)));
 });
 
 test("real REA: Electron fuses from the Electron binary the desktop shell ships", { skip: skip || (!existsSync(path.join(repo, "app/node_modules/electron/dist")) && "app/ dependencies not installed") }, async () => {

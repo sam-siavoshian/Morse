@@ -72,6 +72,7 @@ function setup({ uname, latest = "v2.0.6" } = {}) {
   const fixture = path.join(dir, "github");
   mkdirSync(bin);
   mkdirSync(fixture);
+  mkdirSync(path.join(dir, "tmp")); // TMPDIR below: Linux's mktemp needs it there
   writeFileSync(path.join(fixture, "latest"), latest);
   writeFileSync(path.join(bin, "curl"), FAKE_CURL, { mode: 0o755 });
   writeFileSync(path.join(bin, "pgrep"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -119,7 +120,7 @@ function spawnAsync(cmd, args, opts) {
 async function run(t, env = {}) {
   const r = await spawnAsync("/bin/sh", [SCRIPT], {
     timeout: 60_000,
-    env: { PATH: `${t.bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: t.dir, TMPDIR: path.join(t.dir, "tmp"), FIXTURE: t.fixture, MORSE_INSTALL_DIR: t.dest, MORSE_NO_OPEN: "1", ...env },
+    env: { PATH: `${t.bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: t.dir, TMPDIR: path.join(t.dir, "tmp"), FIXTURE: t.fixture, MORSE_INSTALL_DIR: t.dest, MORSE_NO_OPEN: "1", PERL_BADLANG: "0", ...env },
   });
   return { ...r, out: r.stdout + r.stderr, requests: existsSync(path.join(t.fixture, "requests")) ? readFileSync(path.join(t.fixture, "requests"), "utf8").trim().split("\n") : [] };
 }
@@ -442,7 +443,6 @@ function Start-Process {
 
   test("on a terminal: the banner, a tick per step, and the cursor given back; NO_COLOR still turns it all off", { skip: skip || (!SCRIPT_BIN && "no script(1) for a terminal") }, async () => {
     const t = setup({ uname: ["Linux", "x86_64"] });
-    mkdirSync(path.join(t.dir, "tmp"));
     try {
       await linux(t);
       const r = await runTty(t);

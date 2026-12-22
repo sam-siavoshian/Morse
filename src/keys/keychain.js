@@ -19,7 +19,7 @@
 
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
-import { promises as fs, existsSync } from "node:fs";
+import { promises as fs } from "node:fs";
 import path from "node:path";
 
 const SERVICE = "Morse keys";
@@ -74,7 +74,7 @@ export function createKeychain({ home, platform = process.platform, env = proces
     const security = "/usr/bin/security";
     return {
       kind: "keychain",
-      async available() { return existsSync(security) && (await runCmd(security, ["default-keychain"])).code === 0; },
+      async available() { return (await runCmd(security, ["default-keychain"])).code === 0; },
       async read() {
         const r = await runCmd(security, ["find-generic-password", "-s", SERVICE, "-a", account, "-w"]);
         if (r.code === 0) return fromHex(r.stdout);

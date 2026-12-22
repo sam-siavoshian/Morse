@@ -22,7 +22,9 @@ process.env.MORSE_FAKE_AX = "off";
 delete process.env.MORSE_UPDATE_URL;
 
 // Started with the computer (--login): Morse stays out of sight until the shortcut.
-const host = createFakeHost({ hello: { userData: path.join(HOME, "profile"), argv: ["Morse", "--login"] } });
+// Linux gives an app's window in the screen's own pixels, a Mac in points: at 1x they are the same.
+const display = { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 875 }, scaleFactor: process.platform === "linux" ? 1 : 2, primary: true };
+const host = createFakeHost({ displays: [display], hello: { userData: path.join(HOME, "profile"), argv: ["Morse", "--login"] } });
 useTransport(host.transport);
 
 const sentTo = (id, channel) => (host.windows.get(id)?.sent || []).filter((m) => m.channel === channel).map((m) => m.payload);
@@ -75,7 +77,7 @@ test("the shortcut opens the overlay over the app in front: placed, shown withou
   assert.ok(host.calls.slice(from).some((c) => c.m === "screen.cursor"), "where the pointer is, from the host");
   // Placed over the fake app's window (1200×800 at 100,80): bottom centre.
   assert.deepEqual(host.windows.get(overlay).bounds, { x: 320, y: 216, width: 760, height: 640 });
-  assert.deepEqual(host.windows.get(overlay).mouse, { ignore: true, forward: true });
+  assert.deepEqual(host.windows.get(overlay).mouse, process.platform === "linux" ? { ignore: false, forward: false } : { ignore: true, forward: true }, "clicks pass through, except on Linux (setClickThrough)");
   assert.ok(sentTo(overlay, "morse:mods").length >= 1);
 });
 
