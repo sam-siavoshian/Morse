@@ -13,15 +13,22 @@
 //                             page the person looks at). query.what "pages"
 //                             lists every page and window; "program" runs a
 //                             program action (see program.js)
-//     apply(part) -> {handle} install a part; part.where picks the pages
+//     apply(part, { mod }?) -> {handle}
+//                             install a part; part.where picks the pages
 //                             (pages.js): one page, a URL pattern, a window or
-//                             all of them — including pages opened later
+//                             all of them — including pages opened later. mod:
+//                             { id, features, code }, the mod it belongs to, its
+//                             Morse Backend features and the js of all its parts.
+//                             A page reaches only those features, and the ones the
+//                             js names, while the part is there
 //     revert(handle)          a part's or a program action's handle
 //     pages()                 { current, pages, windows }
 //     program(action)         a program action -> { ok, handle?, ... }
 //     detach()                reverts every part and action, leaves the
 //                             program as found
-//     on(event, fn)           "detached", "navigated" {url, page}, "page-opened",
+//     on(event, fn)           "refused" { mod, feature }: a mod's part may have asked
+//                             for a server it doesn't name; "detached",
+//                             "navigated" {url, page}, "page-opened",
 //                             "page-closed", "error"
 //     grantBackend(feature, endpoint) -> release
 //     grantProgram(actions)   -> { token, release }: the runtime program
@@ -49,7 +56,8 @@ import { BrowserConnection, targetInfo } from "./transport.js";
 import { discoverEndpoint, versionAt } from "./discovery.js";
 import { isFirefox, bidiStatusAt, attachBidi } from "./bidi.js";
 import { runNowSource, onNewDocumentSource, offSource, DISPOSE_SOURCE } from "./kit.js";
-import { createBackendBridge } from "./backend-bridge.js";
+import { createDocuments } from "./documents.js";
+import { createBackendBridge, mayNotUse } from "./backend-bridge.js";
 import { createProgramBridge, PROGRAM_ACTIONS } from "./program-bridge.js";
 import { classify, writableUrl, normalizeWhere, reachesNewPages, matches, urlMatches, globsSource, screenCode, primaryTarget, resolvePageRef, PROTECTED_PAGE } from "./pages.js";
 import { createProgram } from "./program.js";
@@ -149,9 +157,11 @@ export async function attach(target, opts = {}) {
   const root = conn.root;
   const emitter = new EventEmitter();
   const emit = (ev, v) => { if (ev !== "error" || emitter.listenerCount("error")) emitter.emit(ev, v); };
-  const pages = new Map();   // target id -> { id, info, session, ready, engaged, bridge }
-  const parts = new Map();   // part id -> { id, where, internal, bodies:[{id, body}], on: Map(page id -> [{ bodyId, identifier }]) }
+  const pages = new Map();   // target id -> { id, info, session, docs, ready, engaged, bridge }
+  const parts = new Map();   // part id -> { id, where, servers, bodies:[{id, body}], on: Map(page id -> [{ bodyId, identifier }]) }
+  const leaving = new Set(); // parts being taken off: their cleanup() may still call
   const grants = new Map();  // shared by every page's backend bridge
+  const hearing = new Map(); // so is this: feature -> the documents that hear the app for it
   for (const f of opts.features || []) grants.set(f, { count: 1, endpoint: null });
   // The runtime program capability (program-bridge.js): a secret token per
   // granted web part -> { actions, opened tab ids }. Shared by every page's
@@ -213,6 +223,7 @@ export async function attach(target, opts = {}) {
 
   function setSession(p, s) {
     p.session = s;
+    p.docs = createDocuments(s);
     wake(p.id);
     s.on("close", () => { if (p.session === s) { p.session = null; p.ready = p.engaged = null; p.bridge = null; p.progBridge = null; } });
     s.on("Page.frameNavigated", ({ frame }) => {
@@ -238,7 +249,7 @@ export async function attach(target, opts = {}) {
   function ready(p) {
     return p.ready ??= (async () => {
       const s = await sessionFor(p.id);
-      await Promise.all([s.send("Page.enable"), s.send("Runtime.enable")]);
+      await Promise.all([s.send("Page.enable"), s.send("Runtime.enable"), p.docs.look()]);
       return s;
     })().catch(e => { p.ready = null; throw e; });
   }
@@ -248,22 +259,37 @@ export async function attach(target, opts = {}) {
   function engage(p) {
     return p.engaged ??= (async () => {
       const s = await ready(p);
-      const bridge = createBackendBridge(s, { endpoint: opts.backend || null, grants, allow: () => backendRefusal(p), audio: opts.audio || null, onRelease: opts.onRelease || (() => {}) });
-      const progBridge = createProgramBridge(s, { grants: programGrants, program, allow: () => backendRefusal(p) });
+      const documents = p.docs; // whose calls these are
+      const bridge = createBackendBridge(s, { endpoint: opts.backend || null, grants, hearing, documents, allow: (feature, who) => refusal(p, who, r => hasServer(r, feature), mayNotUse(feature)), onRefused: (feature, who) => missed(p, feature, who), audio: opts.audio || null, onRelease: opts.onRelease || (() => {}) });
+      const progBridge = createProgramBridge(s, { grants: programGrants, program, documents, allow: (token, who) => refusal(p, who, r => r.programToken === token, "The feature with this capability isn't on this page.") });
       await Promise.all([bridge.install(), progBridge.install()]);
       p.bridge = bridge;
       p.progBridge = progBridge;
       return s;
     })().catch(e => { p.engaged = null; throw e; });
   }
-  // The page the person looks at may call granted features; any other page
-  // only while a part of Morse's is installed on it.
-  function backendRefusal(p) {
-    if (p.info.url && !writableUrl(p.info.url)) return classify(p.info).why || "this page has no document to change";
-    if (p.id === current) return null;
-    for (const rec of parts.values()) if (rec.on.has(p.id)) return null;
-    return "Morse has no part on this page, so it may not call the Morse Backend.";
+  // Any script on a page can make these calls, so what it says of itself counts
+  // for nothing. A document gets through only with a part on it that has the thing
+  // it asks for: the document that made the call, whatever the tab shows by now.
+  function refusal(p, { doc }, has, why) {
+    if (doc.url && !writableUrl(doc.url)) return classify({ ...p.info, url: doc.url }).why || "this page has no document to change";
+    for (const rec of [...parts.values(), ...leaving]) if (has(rec) && rec.on.has(p.id) && isOn(rec, doc)) return null;
+    return why;
   }
+  // Asked for features that are on only, so what is remembered stays small.
+  function hasServer(rec, feature) {
+    if (!rec.servers.has(feature)) rec.servers.set(feature, namesServer(rec.code, feature));
+    return rec.servers.get(feature);
+  }
+  // A feature that is on was refused where a part puts the name of a server together
+  // itself, which Morse can't read: that part may have meant it (service/watcher.js).
+  function missed(p, feature, { doc }) {
+    if (!grants.has(feature)) return;
+    for (const rec of parts.values()) if (rec.mod && buildsNames(rec.code) && rec.on.has(p.id) && isOn(rec, doc)) emit("refused", { mod: rec.mod, feature });
+  }
+  // A part goes on as a document starts, by its address then, or later, when it is
+  // applied; and stays when the app moves to another address in the same document.
+  const isOn = (rec, doc) => doc.on.has(rec) || urlMatches(rec.where, doc.start) || urlMatches(rec.where, doc.url);
 
   async function windowOf(id) {
     try { const r = await root.send("Browser.getWindowForTarget", { targetId: id }, { timeoutMs: 3000 }); return { windowId: r.windowId, bounds: r.bounds }; }
@@ -346,6 +372,7 @@ export async function attach(target, opts = {}) {
       const reg = await s.send("Page.addScriptToEvaluateOnNewDocument", { source });
       regs.push({ bodyId: id, identifier: reg.identifier, source });
       if (runNow) {
+        p.docs.now()?.on.add(rec); // before it runs: its first line may call
         const r = await evaluate(s, runNowSource(id, body, rec.programToken), true);
         if (r.exceptionDetails) throw new Error(describeException(r.exceptionDetails));
         if (r.result?.value?.ok === false) throw new Error(`mod code threw${r.result.value.line ? ` at line ${r.result.value.line} of its js` : ""}: ${r.result.value.error}`);
@@ -376,6 +403,7 @@ export async function attach(target, opts = {}) {
     const rec = parts.get(partId);
     if (!rec) return;
     parts.delete(partId);
+    leaving.add(rec);
     // Revoke this part's program grant: the token stops working at once, on
     // every page, whoever minted it (the adapter here, or apply.js via
     // grantProgram). Idempotent with any release the caller also holds.
@@ -388,6 +416,7 @@ export async function attach(target, opts = {}) {
         await evaluate(s, offSource(r.bodyId)).catch(() => {});
       }
     }));
+    leaving.delete(rec);
     if (Array.isArray(rec.netCleanups)) {
       for (const off of rec.netCleanups) { try { await off(); } catch {} }
     }
@@ -438,7 +467,7 @@ export async function attach(target, opts = {}) {
     };
   }
 
-  async function applyPart(part) {
+  async function applyPart(part, { mod } = {}) {
     alive();
     const bodies = normalize(part);
     const networkRules = Array.isArray(part.network) ? part.network.filter((r) => r && typeof r === "object") : [];
@@ -484,7 +513,8 @@ export async function attach(target, opts = {}) {
       ? (typeof part.programToken === "string" && part.programToken ? part.programToken : grantProgram(programActions).token)
       : null;
 
-    const rec = { id, where, programToken, bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map(), netCleanups: [] };
+    const code = mod?.code ?? bodies.map(b => b.js || "").join("\n");
+    const rec = { id, where, programToken, mod: mod?.id, code, servers: new Map((mod?.features || []).map(f => [f, true])), bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map(), netCleanups: [] };
     parts.set(id, rec);
     // Every page at once; wait for all to settle so a failure's cleanup sees
     // everything that was installed.
@@ -703,6 +733,19 @@ function normalize(part) {
   if (typeof part.css === "string" && part.css) out.push({ kind: "css", css: part.css, deep });
   if (typeof part.js === "string" && part.js) out.push({ kind: "js", js: part.js });
   return out;
+}
+
+// Does a feature's js name this Morse Backend feature? Its id anywhere in it counts, in
+// a string, as a key, in one part for another: the js isn't followed, so nothing that
+// names it is missed. Js that never says backend or audio asks for none.
+export function namesServer(code, id) {
+  return /backend|audio/i.test(code) && new RegExp(`(?:^|[^A-Za-z0-9]|\\\\[nrt])${id.replaceAll(".", "\\.")}(?![A-Za-z0-9])`).test(code);
+}
+// Does js ask for one by something else than a plain name? morse.backend(a + b), or
+// morse or its backend() under another name.
+const NOT_A_NAME = /\bmorse\s*(?:\?\.|\.)\s*(?:backend|audio)\b(?!\s*\(\s*(["'`])[A-Za-z0-9._-]+\1\s*\))|\bmorse\s*(?:\?\.\s*)?\[|[=(,]\s*morse\s*(?:[;,)\n]|$)/;
+export function buildsNames(js) {
+  return /backend|audio/i.test(js) && NOT_A_NAME.test(js);
 }
 
 function describeException(d) {

@@ -11,7 +11,8 @@
 // Backend parts go first, so the feature is up before any client part's code
 // calls it, and each one is granted to the client adapter sessions that can
 // route to it (grantBackend): the web page, and native-injected code, may then
-// reach that feature, and no other, through morse.backend(). Revert takes the
+// reach that feature through morse.backend(): a page only while a part of the
+// mod is on it (each web part is told the mod's features). Revert takes the
 // grant back. It does not undeploy the feature: features are shared, idle when
 // unused, and another mod may use the same one.
 //
@@ -74,12 +75,7 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
         applied = { ...part, programToken: grant.token };
         tx.program.push({ index, actions: [...part.program] });
       }
-      // A self part learns which mod it belongs to, and that mod's Backend
-      // features (applied above): its page in the Morse window may call those
-      // and no other. From here, never from the part (src/adapters/self).
-      const { handle } = part.kind === "self"
-        ? await session.apply(applied, { mod: { id: mod.id, title: mod.title, features: tx.backend.map((b) => b.feature) } })
-        : await session.apply(applied);
+      const { handle } = await applyFor(tx, session, applied);
       tx.parts.push({ index, adapter, handle, ...(targetKey ? { targetKey } : {}) });
     } catch (e) {
       await revertTransaction(tx);
@@ -89,6 +85,17 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
   routeOverlayText(tx, sessions);
   routeModEvents(tx, mod, sessions, sessionsByTarget || {});
   return tx;
+}
+
+// A self or web part learns which mod it belongs to, and that mod's Backend
+// features (applied first): its page may call those. From here, never from the
+// part (src/adapters/self, src/adapters/web).
+// A page may also call the ones the mod's js names: code is the js of all its parts.
+function applyFor({ mod, backend }, session, part) {
+  if (part.kind !== "self" && part.kind !== "web") return session.apply(part);
+  const info = { id: mod.id, title: mod.title, features: backend.map((b) => b.feature) };
+  if (part.kind === "web") info.code = [...mod.parts, ...(mod.routes || []).map((r) => r.part)].map((p) => p?.js).filter((js) => typeof js === "string").join("\n");
+  return session.apply(part, { mod: info });
 }
 
 // Cross-part / cross-app event bus: forwards events emitted by one adapter session
@@ -125,7 +132,7 @@ function routeModEvents(tx, mod, sessions, sessionsByTarget = {}) {
         } else if (dstOp === "apply" && typeof dst.apply === "function" && r.part) {
           // Only a part of the destination's own kind (validateMod checks it too).
           const adapter = String(r.to).split(":").length >= 3 ? String(r.to).split(":")[1] : String(r.to).split(":")[0];
-          if (r.part.kind === adapter) Promise.resolve(dst.apply(r.part)).catch(() => {});
+          if (r.part.kind === adapter) Promise.resolve(applyFor(tx, dst, r.part)).catch(() => {});
         } else if (typeof dst.emit === "function") {
           dst.emit(dstOp || "event", { route: r, payload });
         }

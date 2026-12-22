@@ -26,7 +26,7 @@ import { amendOverlayPart } from "../adapters/ui/overlay.js";
 // selfOn() says so (the "Changes to Morse" switch in Morse's menu), so a change
 // that spoiled Morse's own pages can always be turned off from the menu, which
 // no page draws.
-export function createWatcher({ comp, attachments, emit = () => {}, log = () => {}, interval = 4000, crashWindowMs = 20_000, retryMs = 60_000, platform = process.platform, selfTarget = null, selfOn = async () => true } = {}) {
+export function createWatcher({ comp, attachments, emit = () => {}, tell = () => {}, log = () => {}, interval = 4000, crashWindowMs = 20_000, retryMs = 60_000, platform = process.platform, selfTarget = null, selfOn = async () => true } = {}) {
   const tracked = new Map();   // "<targetId>:<instance pid>" -> { target, sessions: {name: Promise<lease>}, applied: Map<modId, { tx, sessions, key, at }>, unreachable }
   let timer = null;
   let modsCache = null;
@@ -134,6 +134,21 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     });
   }
 
+  // A page reaches another feature's server only when a part on it names that one.
+  // A feature kept before that was so may put the name together itself, and would do
+  // nothing without a word: the person hears it, once for each feature.
+  const told = new Set(); // mod ids
+  function tellRefused(web, mod) {
+    if (typeof web?.on !== "function") return null;
+    return web.on("refused", (e) => {
+      if (e?.mod !== mod.id || told.has(mod.id)) return;
+      told.add(mod.id);
+      log("watcher:", mod.id, "may not use the server of", e.feature, "which its js doesn't name");
+      const title = mod.title || "One of your features";
+      tell({ featureName: title, title: `${title} needs a small change`, body: "It uses another feature's data in a way Morse no longer allows. Ask Morse to fix it.", at: Date.now() });
+    });
+  }
+
   async function revertOne(entry, modId) {
     const rec = entry.applied.get(modId);
     entry.applied.delete(modId);
@@ -203,12 +218,15 @@ export function createWatcher({ comp, attachments, emit = () => {}, log = () => 
     if (recheck && !(await stillWanted(mod))) return;
     await before?.();
     const target = entry.target;
+    const offRefused = tellRefused(sessions.web, mod); // before it goes on: its first line may ask
     try {
       const tx = await comp.mods.apply(modSlice(mod, target), sessions, comp.backend.forMods);
+      const offNative = logNativeErrors(sessions.native, mod.id, tx);
       entry.lost.delete(mod.id);
-      entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now(), off: logNativeErrors(sessions.native, mod.id, tx) });
+      entry.applied.set(mod.id, { tx, sessions, key: partsKey(mod), at: Date.now(), off: () => { offRefused?.(); offNative?.(); } });
       emit({ type: "mod.applied", modId: mod.id, targetId: target.id });
     } catch (e) {
+      offRefused?.();
       log("watcher: apply", mod.id, e?.message || e);
       if (Object.values(sessions).some((s) => entry.dead.has(s))) {
         // The connection went, which may not be the mod's doing: later, through a new one.

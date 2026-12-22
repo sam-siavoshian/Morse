@@ -140,6 +140,8 @@ test("web adapter: live attach, parts, revert, reload, backend, screenshot, deta
     const call = p => ev(session, `new Promise(r => { window.__morseBackendCall('f', ${JSON.stringify(p)}, {}).then(x => r({ ok: x.ok, body: x.body }), e => r({ error: e.message })); })`);
     assert.match((await call("rows")).error, /may not use/, "ungranted feature refused");
     const release = session.grantBackend("f", backend);
+    assert.match((await call("rows")).error, /may not use/, "nor one that has no part on the page");
+    await session.apply({ kind: "web", id: "rows", js: "morse.backend('f')" });
     const ok = await call("rows");
     assert.equal(ok.ok, true, JSON.stringify(ok));
     assert.equal(ok.body.path, "/f/f/rows");

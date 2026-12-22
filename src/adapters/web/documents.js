@@ -1,0 +1,132 @@
+// Which document of a page made a call (backend-bridge.js, program-bridge.js),
+// and when that document goes.
+//
+// A tab goes from one site to another while calls are still on their way to
+// Morse, and the address the browser gives for the tab can be the next page's
+// by then. So a call is judged by what the page's own session has said up to
+// that moment, which comes in the order it happened: the browser's word of where
+// the tab is now is never asked for a call.
+//
+//   navigation:                contexts cleared, navigated, the new context, its calls
+//   back from the browser's    contexts cleared, the context it had, its calls, navigated
+//   memory (back/forward):
+//   a window's first, empty    navigated (or opened, for document.write), with the
+//   document replaced:         context it had
+//
+// A call names its context only by a number, and every process counts from 1: the
+// next document can have the same one. So each document also has a mark of its own
+// (backend-bridge.js PAGE_SHIM), which its calls carry. Where a number was there
+// before, Morse asks the document it takes the call for: a call that came late has
+// another one's mark.
+// (A page that is open since 2.1.26 has that version's helper, and no mark, until it
+// is loaded again: its calls carry none.)
+//
+// Only the main world of the page itself counts: a frame in it, whose site can be
+// another one, and an extension's script have contexts of their own.
+
+const KEPT = 12; // documents remembered: the browser can bring the last few back as they were
+
+// For a bridge that isn't told whose calls it gets: every context there, by its id.
+const ANY = {};
+export const anyDocument = {
+  watch() {},
+  caller: (contextId) => ({ doc: ANY, here: () => true, sure: async () => true, to: () => (contextId != null ? { contextId } : {}) }),
+};
+
+export function createDocuments(session) {
+  const contexts = new Map(); // context id -> { id, unique, frame, sole, mark }, those there now
+  const known = new Map();    // unique context id -> document
+  // { frame, loader, start, url, on: parts put on after it started }; start: the address a part's guard saw
+  let doc = null, seen = 0;
+  let top = 0;                // the highest context id so far: each one above it is nobody else's (sole)
+  let watcher = null;         // { left(doc, forGood), back(doc) }
+  const settled = [];         // told when the document of a context that is there already is known
+
+  const settle = () => { for (const fn of settled.splice(0)) fn(); };
+  const remember = (c) => {
+    if (!c.unique || c.frame !== doc.frame) return;
+    known.delete(c.unique); known.set(c.unique, doc);
+    if (known.size <= KEPT) return;
+    const [oldest, old] = known.entries().next().value;
+    known.delete(oldest);
+    watcher?.left(old, true);
+  };
+  function leave(forGood) {
+    const old = doc;
+    doc = null;
+    if (old) watcher?.left(old, forGood);
+  }
+  function arrived(frame) {
+    seen++;
+    const url = frame.url + (frame.urlFragment || "");
+    if (doc?.loader === frame.loaderId) { doc.url = url; return; } // back from memory
+    leave(true);
+    doc = { frame: frame.id, loader: frame.loaderId, start: url, url, on: new Set() };
+    for (const c of contexts.values()) remember(c);
+    settle();
+  }
+  // The document that is there before the first navigation Morse hears of.
+  async function look() {
+    const at = seen;
+    const r = await session.send("Page.getFrameTree").catch(() => null);
+    if (at === seen && r?.frameTree) arrived(r.frameTree.frame);
+  }
+
+  const to = (c) => (c.unique ? { uniqueContextId: c.unique } : contexts.get(c.id) === c ? { contextId: c.id } : null);
+  // -> its mark, undefined when it has none, null when it is gone. Asked once, as soon
+  // as the document is there: a page may make its only call as it is left, when there
+  // is nobody to ask any more.
+  function markOf(c) {
+    return c.mark ??= (async () => {
+      const at = to(c);
+      const r = at && await session.send("Runtime.evaluate", { expression: "globalThis.__morseBackendDoc", ...at, returnByValue: true }).catch(() => null);
+      const mark = r?.result ? r.result.value : null;
+      if (typeof mark !== "string") c.mark = null; // asked again at the next call
+      return mark;
+    })();
+  }
+
+  const gone = () => { seen++; contexts.clear(); leave(true); };
+  session.on("close", gone);
+  session.on("Inspector.targetCrashed", gone);
+  session.on("Runtime.executionContextsCleared", () => { seen++; contexts.clear(); leave(false); });
+  session.on("Runtime.executionContextDestroyed", ({ executionContextId }) => { contexts.delete(executionContextId); });
+  session.on("Runtime.executionContextCreated", ({ context: { id, uniqueId: unique, auxData } }) => {
+    const sole = id > top;
+    if (sole) top = id;
+    if (!auxData?.isDefault) return;
+    const c = { id, unique, frame: auxData.frameId, sole, mark: null };
+    contexts.set(id, c);
+    const back = doc ? null : known.get(unique);
+    if (back) { seen++; doc = back; }
+    if (doc) remember(c); else look();
+    if (watcher && !sole && (!doc || c.frame === doc.frame)) markOf(c);
+    if (back) { watcher?.back(back); settle(); }
+  });
+  session.on("Page.frameNavigated", ({ frame }) => { if (frame && !frame.parentId) arrived(frame); });
+  session.on("Page.navigatedWithinDocument", ({ frameId, url }) => { if (doc?.frame === frameId) doc.url = url; });
+  session.on("Page.documentOpened", ({ frame }) => { if (frame && doc?.frame === frame.id) doc.start = doc.url = frame.url; });
+
+  return {
+    look,
+    now: () => doc,
+    // left(doc, forGood): the page is another document now, or none.
+    // back(doc): the browser brought back one that hadn't left for good.
+    watch(w) { watcher = w; },
+    // The document a call came from, or null: one that is gone, or no page's own. A
+    // promise of it for a page from before Morse that the browser brought back: it can
+    // call before the browser says which one it is.
+    //   here():     it is still the page's document
+    //   sure(mark): the call that carries this mark is its own
+    //   to():       where to answer, for Runtime.evaluate, or null
+    caller(contextId) {
+      const c = contexts.get(contextId);
+      const whose = () => {
+        const mine = doc;
+        if (contexts.get(contextId) !== c || c.frame !== mine.frame) return null;
+        return { doc: mine, here: () => doc === mine, sure: async (mark) => c.sole || (mark !== null && mark === await markOf(c)), to: () => to(c) };
+      };
+      return !c ? null : doc ? whose() : new Promise((r) => settled.push(() => r(whose())));
+    },
+  };
+}

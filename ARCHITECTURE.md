@@ -232,8 +232,11 @@ gets a feature the app's own backend does not have.
   code (`src/adapters/native/backend-bridge.js`), which asks the Node host to
   make the call. `src/mods/apply.js` grants a mod's backend part to each client
   adapter session attached (`grantBackend`); a page or injected script reaches
-  only this mod's declared features, only paths under `/f/<id>/`, and the grant
-  is taken back on revert. The token stays in Node in both paths.
+  only declared features, only paths under `/f/<id>/`, and the grant is taken
+  back on revert. A page reaches a feature only while a part is on it whose mod
+  has that feature, or whose js names it; Morse decides by the document that
+  made the call (`src/adapters/web/documents.js`). The token stays in Node in
+  both paths.
 
 ### Agent (`src/agent`)
 

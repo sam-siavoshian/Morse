@@ -7,6 +7,8 @@ import {
 import { primaryTarget, isChromium } from "../../src/adapters/web/index.js";
 import { runNowSource, onNewDocumentSource, offSource } from "../../src/adapters/web/kit.js";
 import { createBackendBridge, featureUrl, BACKEND_BINDING } from "../../src/adapters/web/backend-bridge.js";
+import { createDocuments } from "../../src/adapters/web/documents.js";
+import { namesServer, buildsNames } from "../../src/adapters/web/index.js";
 
 test("portFromCommandLine: joined and split forms; 0 is not a usable port", () => {
   assert.equal(portFromCommandLine("/opt/App/app --remote-debugging-port=9222 --x"), 9222);
@@ -284,4 +286,164 @@ test("discoverEndpoint: running with a port nothing answers on says so (portIgno
   const plain = await probe(electron, { ...opts, commandLine: "/Applications/OpenCode.app/Contents/MacOS/OpenCode" });
   assert.equal(plain.needsRelaunch, true);
   assert.equal(plain.needsShadowRelaunch, undefined);
+});
+
+// ---- which document a call came from ---------------------------------------------
+
+// A page's session, played event by event; tree is what the page would answer now.
+// A document's mark is "mark-" and its context's unique id.
+function pagePlayed({ unique = true } = {}) {
+  const handlers = {}, asked = [], ran = [];
+  const session = { handlers, ran, on(ev, fn) { const before = handlers[ev]; handlers[ev] = before ? (e) => { before(e); fn(e); } : fn; return () => {}; }, async send(method, p) {
+    if (method === "Page.getFrameTree") return new Promise((r) => asked.push(r));
+    if (method === "Runtime.evaluate" && /__morseBackendDoc$/.test(p.expression)) return { result: { value: `mark-${p.uniqueContextId}` } };
+    if (method === "Runtime.evaluate") ran.push(p);
+    return {};
+  } };
+  const docs = createDocuments(session);
+  const frame = (url, loaderId) => ({ id: "MAIN", loaderId, url });
+  return {
+    docs, session,
+    cleared: () => handlers["Runtime.executionContextsCleared"]({}),
+    context: (id, u, frameId = "MAIN", isDefault = true) => handlers["Runtime.executionContextCreated"]({ context: { id, ...(unique && { uniqueId: u }), auxData: { frameId, isDefault } } }),
+    navigated: (url, loader, more) => handlers["Page.frameNavigated"]({ frame: { ...frame(url, loader), ...more } }),
+    within: (url) => handlers["Page.navigatedWithinDocument"]({ frameId: "MAIN", url }),
+    async tree(url, loader) { for (const r of asked.splice(0)) r({ frameTree: { frame: frame(url, loader) } }); await new Promise((r) => setTimeout(r, 0)); },
+    from: (id) => docs.caller(id)?.doc?.url ?? null, // null too while it isn't known (a promise)
+  };
+}
+
+test("documents: a call is its own document's, in the order a page's session tells it", async () => {
+  const p = pagePlayed();
+  p.context(1, "a"); assert.equal(p.from(1), null, "nothing is known yet");
+  await p.tree("https://a/", "L1"); assert.equal(p.from(1), "https://a/");
+  p.context(2, "f", "FRAME"); p.context(3, "x", "MAIN", false);
+  assert.deepEqual([p.from(2), p.from(3), p.from(9)], [null, null, null], "a frame, an extension's world, a context nobody announced");
+  p.within("https://a/2"); assert.equal(p.from(1), "https://a/2");
+  assert.equal(p.docs.now().start, "https://a/");
+  p.cleared(); assert.equal(p.from(1), null, "it is gone, and the next one isn't there yet");
+  p.navigated("https://b/", "L2", { urlFragment: "#x" }); assert.equal(p.from(1), null);
+  p.context(1, "b"); assert.equal(p.from(1), "https://b/#x", "the same number in another process is the new page");
+  p.navigated("https://ad/", "L9", { id: "FRAME", parentId: "MAIN" }); assert.equal(p.from(1), "https://b/#x");
+  assert.deepEqual(p.docs.caller(1).to(), { uniqueContextId: "b" });
+  // Back: the first page's context comes first, and may call before the browser says where the tab is.
+  const first = p.docs.caller(1);
+  p.cleared(); p.context(1, "a"); assert.equal(p.from(1), "https://a/2");
+  p.navigated("https://a/2", "L1"); assert.equal(p.from(1), "https://a/2");
+  assert.equal(p.docs.now().start, "https://a/", "the same document as before");
+  assert.deepEqual(first.to(), { uniqueContextId: "b" }, "an answer still goes to the page that asked");
+});
+
+test("documents: a page from before Morse, brought back, is never taken for the one it replaces", async () => {
+  const p = pagePlayed();
+  p.navigated("https://own/", "L2"); p.context(5, "own");
+  p.cleared(); p.context(4, "old"); assert.equal(p.from(4), null);
+  const early = [p.docs.caller(4), p.docs.caller(4)]; // it calls the moment it is back
+  p.navigated("https://old/", "L1"); assert.equal(p.from(4), "https://old/");
+  assert.deepEqual((await Promise.all(early)).map((w) => w.doc.url), ["https://old/", "https://old/"]);
+  await p.tree("https://own/", "L2"); assert.equal(p.from(4), "https://old/", "a late answer changes nothing");
+});
+
+test("documents: a call from a page that went before it was known who it was is nobody's, whatever has its number now", async () => {
+  const p = pagePlayed();
+  p.navigated("https://own/", "L2"); p.context(5, "own");
+  p.cleared(); p.context(4, "old"); const early = p.docs.caller(4);
+  p.cleared(); p.navigated("https://own/", "L3"); p.context(4, "own2");
+  assert.equal(await early, null);
+});
+
+test("documents: an app that tells it in another order, or has no unique ids (older Chromium), still has its features", async () => {
+  const p = pagePlayed({ unique: false });
+  p.context(1); await p.tree("app://x/", "L1"); assert.equal(p.from(1), "app://x/");
+  const before = p.docs.caller(1); assert.deepEqual(before.to(), { contextId: 1 });
+  p.navigated("app://x/two", "L2"); p.cleared(); p.context(1); assert.equal(p.from(1), null);
+  await p.tree("app://x/two", "L2"); assert.equal(p.from(1), "app://x/two");
+  assert.equal(before.to(), null, "the number is another page's now: no answer goes there");
+});
+
+test("documents: a window's empty first document replaced under the same context", () => {
+  const p = pagePlayed();
+  p.navigated("about:blank", "L1"); p.context(1, "w"); p.navigated("https://a/pop", "L2");
+  assert.deepEqual([p.from(1), p.docs.now().start], ["https://a/pop", "https://a/pop"]);
+});
+
+// What a feature's js asks for when it runs must be named in it, however it gets there.
+const asks = (...parts) => {
+  const asked = new Set(), handle = new Proxy(() => handle, { get: () => handle, apply: () => handle });
+  const morse = { backend: (id) => { asked.add(String(id)); return handle; } }, window = {};
+  for (const js of parts) new Function("morse", "window", js)(morse, window);
+  return [...asked];
+};
+for (const [name, ...parts] of [
+  ["in the call", "morse.backend('notes').get('/a b')"],
+  ["through a variable", 'const id = "my-notes.2"; morse.backend(id).get("/")'],
+  ["a default in a function that is a member", 'window.load = (id = "notes") => morse.backend(id).get("/"); window.load(); window.load("todo")'],
+  ["a default in what is taken out of an object", 'const { id = "notes" } = { id: "todo" }; morse.backend(id).get("/")'],
+  ["a list of sources, one with a default", 'for (const { id = "notes" } of [{ id: "todo" }, {}]) morse.backend(id).get("/")'],
+  ["the keys of an object, in", 'const names = { notes: "My notes", todo: "To do" }; for (const id in names) morse.backend(id).get("/")'],
+  ["the keys of an object, Object.entries", 'const names = { notes: "My notes", todo: "To do" }; for (const [id, name] of Object.entries(names)) morse.backend(id).get("/")'],
+  ["the keys of an object, Object.keys", 'const names = { notes: "My notes", todo: "To do" }; Object.keys(names).forEach((id) => morse.backend(id).get("/"))'],
+  ["one string split", '"notes,todo".split(",").forEach((id) => morse.backend(id).get("/"))'],
+  ["one string split, by lines", '"todo\\nnotes".split("\\n").forEach((id) => morse.backend(id).get("/"))'],
+  ["two parts of one feature: morse handed over", "window.kit = morse;", 'window.kit.backend("notes").get("/")'],
+  ["two parts of one feature: the id handed over", 'window.server = "notes";', "morse.backend(window.server).get('/')"],
+]) test(`a feature names the servers its js asks for: ${name}`, () => {
+  const real = asks(...parts), code = parts.join("\n");
+  assert.ok(real.length);
+  assert.deepEqual(real.filter((id) => !namesServer(code, id)), []);
+  assert.equal(namesServer(code, "calendar"), false);
+});
+
+test("a feature doesn't name a server: put together, part of a longer word, or in js that asks for none", () => {
+  const pieces = 'const area = "todo"; morse.backend(`my-${area}`).get("/")';
+  assert.deepEqual([asks(pieces), namesServer(pieces, "my-todo"), buildsNames(pieces)], [["my-todo"], false, true]);
+  assert.equal(namesServer("morse.backend('notebook'); footnotes()", "note"), false);
+  assert.equal(namesServer("morse.backend('aXb')", "a.b"), false);
+  assert.equal(namesServer("document.querySelector('notes')", "notes"), false);
+  assert.equal(namesServer("", "notes"), false);
+});
+
+test("a call that comes when the next page is there is that page's by its number, and refused by its mark: nothing is done, and nobody is told", async () => {
+  const p = pagePlayed(), done = [];
+  const bridge = createBackendBridge(p.session, {
+    endpoint: { url: "http://127.0.0.1:9", token: "T" }, features: ["notes"], documents: p.docs,
+    fetchImpl: async (url) => { done.push(url); return new Response("{}"); }, audio: async () => { done.push("heard"); return { ok: true }; },
+  });
+  await bridge.install();
+  p.navigated("https://bad/", "L1"); p.context(1, "bad");
+  assert.deepEqual([await p.docs.caller(1).sure(undefined), await p.docs.caller(1).sure("x")], [true, true]);
+  p.cleared(); p.navigated("https://own/", "L2"); p.context(1, "own");
+  const { ran } = p.session, before = ran.length;
+  const call = async (doc, more) => {
+    p.session.handlers["Runtime.bindingCalled"]({ name: BACKEND_BINDING, executionContextId: 1, payload: JSON.stringify({ rid: 1, doc, featureId: "notes", path: "/x", init: {}, ...more }) });
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  // (its first page, whose number nobody had before, needs no mark: one kept from 2.1.26 has none)
+  for (const doc of ["mark-bad", undefined, null, 1]) {
+    await call(doc);
+    await call(doc, { path: "/_morse/audio", init: { method: "POST", body: "{}" } });
+    await call(doc, { wsOp: "open", sid: "a" }); await call(doc, { wsOp: "send", sid: "a", data: "x" });
+  }
+  assert.deepEqual([done, ran.length - before], [[], 0]);
+  await call("mark-own");
+  assert.deepEqual([done, ran.length - before, ran.at(-1).uniqueContextId], [["http://127.0.0.1:9/f/notes/x"], 1, "own"]);
+  await bridge.dispose();
+});
+
+test("documents: it is told when one goes, once, and when one comes back; one of many is forgotten", () => {
+  const p = pagePlayed(), told = [];
+  p.docs.watch({ left: (d, forGood) => told.push(`${d.url} ${forGood ? "for good" : "left"}`), back: (d) => told.push(`${d.url} back`) });
+  p.navigated("a", "L1"); p.context(1, "a");
+  p.cleared(); p.navigated("b", "L2"); p.context(1, "b");
+  p.cleared(); p.context(1, "a"); p.navigated("a", "L1");
+  assert.deepEqual(told.splice(0), ["a left", "b left", "a back"]);
+  for (let i = 0; i < 12; i++) { p.cleared(); p.navigated(`n${i}`, `N${i}`); p.context(1, `n${i}`); }
+  assert.deepEqual(told.filter((x) => /good/.test(x)), ["b for good", "a for good"]);
+  told.length = 0; p.session.handlers["Inspector.targetCrashed"]({}); p.session.handlers.close();
+  assert.deepEqual(told, ["n11 for good"]);
+});
+
+test("a part that asks for a server by something else than its plain name is known as one", () => {
+  for (const js of ["morse.backend('no' + 'tes')", "morse.backend(id).get('/')", "const { backend } = 1, m = morse; m.backend('a')", "morse['backend']('a')", "use(morse); // backend", "const b = morse.backend;", "morse.audio(`${a}`)"]) assert.equal(buildsNames(js), true, js);
+  for (const js of ["morse.backend('notes').get('/a')", 'morse.backend( "a.b" ).ws(); morse.audio(`x`).start()', "morse.css('.a{}'); /* a backend(ground) */", "morse.on(window, 'x', f)", ""]) assert.equal(buildsNames(js), false, String(js));
 });

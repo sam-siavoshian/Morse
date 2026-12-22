@@ -1021,6 +1021,26 @@ test("watcher: a pass matches mods to apps once per pass, not once per process",
   assert.ok(calls <= 3 * A * N, `${calls} mod-to-app checks for ${A} apps and ${N} mods (at most ${3 * A * N})`);
 });
 
+test("watcher: a feature that asks for a server it doesn't name is told to the person once, also when it asks at once", async () => {
+  const { createWatcher } = await import("../../src/service/watcher.js");
+  const { createMod, matchFor } = await import("../../src/mods/index.js");
+  const app = fakeTarget({ name: "App", id: "app:1", pid: 10000 });
+  const comp = fakeComposition({ targets: [app] });
+  comp.targets.processes = async () => [{ pid: 10000, ppid: 1, exe: app.exe, cmd: app.exe }];
+  const mod = createMod({ request: "x", title: "Weekly plan", parts: [{ kind: "web", css: ".a{}" }], match: matchFor(app), active: true });
+  await comp.mods.save(mod);
+  const listeners = new Set(), notes = [];
+  const refused = (e) => { for (const fn of [...listeners]) fn(e); };
+  const session = { on: (ev, fn) => { if (ev !== "refused") return () => {}; listeners.add(fn); return () => listeners.delete(fn); }, apply: async () => { refused({ mod: mod.id, feature: "notes" }); return { handle: { id: "1" } }; }, revert: async () => true };
+  const watcher = createWatcher({ comp, attachments: { acquire: async () => ({ session, release: async () => {} }) }, tell: (n) => notes.push(n), interval: 1e9, platform: "linux" });
+  await watcher.tick();
+  assert.deepEqual(notes.map(({ title, featureName }) => [title, featureName]), [["Weekly plan needs a small change", "Weekly plan"]]);
+  refused({ mod: mod.id, feature: "notes" }); refused({ mod: "another", feature: "notes" });
+  assert.equal(notes.length, 1);
+  await watcher.stop();
+  assert.equal(listeners.size, 0);
+});
+
 test("targets.windowed: the apps the overlay offers to switch to; every app where the platform can't tell", async (t) => {
   const comp = fakeComposition();
   const a = fakeTarget({ pid: 100, exe: "/opt/a/a" });

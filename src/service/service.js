@@ -24,6 +24,7 @@ import { createSessionManager } from "./sessions.js";
 import { createIdeas } from "./ideas.js";
 import { createWatcher } from "./watcher.js";
 import { createFeatureNotes } from "./feature-notes.js";
+import { osNotify } from "./os-notify.js";
 import { createAttachments } from "./attach.js";
 import { createAside } from "./aside.js";
 import { doctor as runDoctor } from "./doctor.js";
@@ -93,6 +94,8 @@ export async function createService({
     for (const peer of noteShowers) { try { peer.notify(method, params); } catch {} }
     return noteShowers.size > 0;
   }
+  // To the person: by the Morse app when it's open, else by the system.
+  const tell = (note) => { if (!toApp("feature.notify", note)) Promise.resolve((showNote || osNotify)(note)).catch((e) => log("notes", e?.message || e)); };
   const aside = createAside({ emit: toApp });
   const attachments = createAttachments({
     comp, log, aside: (what, fn) => aside.during(what, fn),
@@ -104,7 +107,7 @@ export async function createService({
   const selfOn = async () => (await settings.resolved().catch(() => ({}))).selfChanges !== false;
   const selfState = async () => ({ ...selfSurface.state(), on: await selfOn() });
   const offSelf = selfSurface.on(() => { selfState().then((st) => broadcast("self.state", st), () => {}); });
-  const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event), selfTarget: self.target, selfOn });
+  const watcher = createWatcher({ comp, attachments, log, interval: watchInterval, emit: (event) => broadcast("mods.changed", event), tell, selfTarget: self.target, selfOn });
   const sessions = createSessionManager({
     comp, settings, credits: ledger, account, log, workRoot, watcher, attachments, idleMs: sessionIdleMs, telemetry,
     emit: (sessionId, event) => broadcast("session.event", { sessionId, event }),

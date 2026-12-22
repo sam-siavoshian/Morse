@@ -123,6 +123,22 @@ test("applyMod: backend parts go first, are granted to the web session, and reve
   assert.deepEqual(web.log.slice(2), [["revert", "web1"], ["release", "transcribe"]]);
 });
 
+test("applyMod: a web part is told its mod and that mod's features, also when a route puts it on; other kinds aren't", async () => {
+  const told = [], events = {};
+  const session = (name) => ({ apply: async (part, opts) => { told.push([name, part.js ?? null, opts?.mod]); return { handle: { id: `${name}1` } }; }, revert: async () => true, grantBackend: () => () => {}, on: (ev, fn) => { events[ev] = fn; return () => {}; } });
+  const web = session("web"), native = session("native");
+  const mod = createMod({ title: "Notes", match: { id: "a" }, routes: [{ from: "native:hit", to: "web:apply", part: { kind: "web", js: "routed" } }], parts: [
+    { kind: "web", js: "first" },
+    { kind: "native", target: { kind: "export", symbol: "f" }, action: { kind: "observe", onEnter: "log(1)" } },
+    { kind: "backend", feature: "notes" },
+  ] });
+  const tx = await applyMod(mod, { web, native }, { backend: fakeBackend() });
+  assert.equal(tx.ok, true, tx.error);
+  events.hit({});
+  const me = { id: mod.id, title: "Notes", features: ["notes"], code: "first\nrouted" };
+  assert.deepEqual(told, [["web", "first", me], ["native", null, undefined], ["web", "routed", me]]);
+});
+
 test("validatePart: a web part may declare the program capability; bad declarations are refused", () => {
   assert.equal(validatePart({ kind: "web", js: "morse.program.tabs.list()", program: ["tabs.list", "tabs.open"] }).ok, true);
   assert.equal(validatePart({ kind: "web", js: "x", program: [] }).ok, false, "an empty program is refused");

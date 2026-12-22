@@ -36,7 +36,7 @@ from the allowlist `PROGRAM_ACTIONS` (`tabs.list`, `tabs.open`, `tabs.close`,
 keeps, so the declaration is the person's consent, visible in the saved mod.
 
 **Granted to that mod's code only, with a secret token.** The backend bridge
-gates on "a mod declared this feature" + "a part is on this page": any script on
+gates on "a part of a feature with this server is on this page": any script on
 such a page may reach a granted feature. That is too loose here — a third-party
 script (an ad) on a page where a tab feature is installed could then list the
 person's other tabs. So the program capability is tied to a **capability

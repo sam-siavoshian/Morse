@@ -300,6 +300,7 @@ function installKit() {
     delete W.__morseKit;
     delete W.__morseBackendCall;
     delete W.__morseBackendResolve;
+    delete W.__morseBackendDoc;
     try { delete W.__morseBackendBinding; } catch {}
     delete W.__morseProgramCall;
     delete W.__morseProgramResolve;

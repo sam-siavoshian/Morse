@@ -31,6 +31,8 @@
 // content, cookies, passwords or other sites' data), opens/closes/focuses only,
 // and a feature may close only the tabs it opened (tracked per grant).
 
+import { anyDocument } from "./documents.js";
+
 const BINDING = "__morseProgramBinding";
 
 // The allowlist of actions a feature may be granted. Kept here (not in
@@ -68,10 +70,13 @@ export const PROGRAM_SHIM = `(() => {
 //            program's pages (one program, one set of grants; index.js owns it)
 //   program: the createProgram(ctx) instance; its `feature` methods run the
 //            actual tab operations, reusing program.js's own open/close/list
-//   allow(): null when this page may call now, else the reason it may not
-//            (defence in depth; the token is the real gate)
+//   documents: the page's documents (documents.js): which one a call came from,
+//            asked once, as the call arrives
+//   allow(token, caller): null when the part with that token is on that document,
+//            else the reason it may not call. The token is the gate; this keeps
+//            one that got out of its page from working in another
 // Returns { install, dispose }.
-export function createProgramBridge(session, { grants = new Map(), program, allow = () => null } = {}) {
+export function createProgramBridge(session, { grants = new Map(), program, documents = anyDocument, allow = () => null } = {}) {
   let disposed = false, offBinding = null, scriptId = null;
 
   async function run(grant, action, args) {
@@ -110,12 +115,12 @@ export function createProgramBridge(session, { grants = new Map(), program, allo
     }
   }
 
-  async function answer(req) {
+  async function answer(req, who) {
     const { token, action, args = {} } = req;
-    const refused = allow();
-    if (refused) return { error: refused };
     const grant = token && grants.get(String(token));
     if (!grant) return { error: "This page has no program capability. A mod grants it by declaring `program` on its web part." };
+    const refused = allow(token, who);
+    if (refused) return { error: refused };
     if (!grant.actions.has(action)) return { error: `This feature wasn't granted the program action "${action}".` };
     if (!PROGRAM_ACTIONS.has(action)) return { error: `unknown program action: ${action}` };
     try { return await run(grant, action, args || {}); }
@@ -127,11 +132,12 @@ export function createProgramBridge(session, { grants = new Map(), program, allo
     let req;
     try { req = JSON.parse(payload); } catch { return; }
     if (!req || !Number.isInteger(req.rid)) return;
-    const result = await answer(req);
-    if (disposed) return;
-    await session.send("Runtime.evaluate", {
+    const who = await documents.caller(executionContextId);
+    if (!who) return; // that document is gone, or it's a frame's: nobody to answer
+    const result = await answer(req, who), to = disposed ? null : who.to();
+    if (to) await session.send("Runtime.evaluate", {
       expression: `globalThis.__morseProgramResolve && globalThis.__morseProgramResolve(${JSON.stringify(req.rid)}, ${JSON.stringify(result)})`,
-      ...(executionContextId != null ? { contextId: executionContextId } : {}),
+      ...to,
       returnByValue: true,
     }).catch(() => {}); // that document is gone; nothing to answer
   }
