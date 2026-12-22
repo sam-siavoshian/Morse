@@ -7,6 +7,13 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+- **A feature's data is only for the pages that feature is on.** In a browser,
+  another page with one of your features on it could ask for more than it
+  should. Morse now checks which page is asking, each time. Your features work
+  as before, and you don't have to load any page again. If one of them used
+  another feature's data in a way that no longer works, Morse tells you once,
+  and you can ask it to fix that feature.
+
 ## 2.1.28 (2026-12-22)
 
 - **Morse can see where people get stuck.** With "Share usage and crash
