@@ -373,9 +373,11 @@ test("documents: a late word about the page before, on another site, isn't taken
 
 test("documents: a page its site shut in a sandbox has the address it came with, whatever it gives itself", async () => {
   const told = [], p = pagePlayed({ at: (doc, urls) => told.push(...urls), history: ["https://a/u/0", "https://a/shut"] }), shut = { securityOrigin: "://" };
-  p.navigated("https://a/shut", "L1", shut); p.within("https://a/u/0"); p.session.handlers["Page.documentOpened"]({ frame: { id: "MAIN", loaderId: "L1", url: "https://a/u/0" } });
+  p.navigated("https://a/shut", "L1", shut); p.context(1, "a"); p.within("https://a/u/0"); p.session.handlers["Page.documentOpened"]({ frame: { id: "MAIN", loaderId: "L1", url: "https://a/u/0" } });
   assert.equal(p.docs.now().url, "https://a/shut");
-  p.cleared(); p.navigated("https://a/u/0", "L1", shut); p.navigated("https://a/open", "L2", { securityOrigin: "https://a" }); p.within("https://a/u/0");
+  p.cleared(); p.navigated("https://a/open", "L2", { securityOrigin: "https://a" }); p.context(2, "b"); p.within("https://a/u/0");
+  p.cleared(); p.context(1, "a"); p.navigated("https://a/u/0", "L1", shut); // back from memory, with the address it had
+  assert.equal(p.docs.now().url, "https://a/shut");
   assert.deepEqual(told, ["https://a/shut", "https://a/open", "https://a/u/0"]);
 });
 
