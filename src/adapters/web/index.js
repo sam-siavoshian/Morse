@@ -272,7 +272,7 @@ export async function attach(target, opts = {}) {
   // for nothing. A document gets through only with a part on it that has the thing
   // it asks for: the document that made the call, whatever the tab shows by now.
   function refusal(p, { doc }, has, why) {
-    if (doc.url && !writableUrl(doc.url)) return classify({ ...p.info, url: doc.url }).why || "this page has no document to change";
+    if (doc.url && !writableUrl(doc.url)) return why;
     for (const rec of [...parts.values(), ...leaving]) if (has(rec) && rec.on.has(p.id) && isOn(rec, doc)) return null;
     return why;
   }
@@ -513,8 +513,9 @@ export async function attach(target, opts = {}) {
       ? (typeof part.programToken === "string" && part.programToken ? part.programToken : grantProgram(programActions).token)
       : null;
 
-    const code = mod?.code ?? bodies.map(b => b.js || "").join("\n");
-    const rec = { id, where, programToken, mod: mod?.id, code, servers: new Map((mod?.features || []).map(f => [f, true])), bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map(), netCleanups: [] };
+    // A part that only styles its page puts nothing there that could call.
+    const calls = bodies.some(b => b.js) || networkRules.length > 0, code = calls ? mod?.code ?? bodies.map(b => b.js || "").join("\n") : "";
+    const rec = { id, where, programToken, mod: mod?.id, code, servers: new Map((calls && mod?.features || []).map(f => [f, true])), bodies: bodies.map((b, i) => ({ id: bodies.length > 1 ? `${id}#${i}` : id, body: b })), on: new Map(), netCleanups: [] };
     parts.set(id, rec);
     // Every page at once; wait for all to settle so a failure's cleanup sees
     // everything that was installed.
@@ -736,10 +737,11 @@ function normalize(part) {
 }
 
 // Does a feature's js name this Morse Backend feature? Its id anywhere in it counts, in
-// a string, as a key, in one part for another: the js isn't followed, so nothing that
-// names it is missed. Js that never says backend or audio asks for none.
+// a string, as a key, in one part for another, but not inside a longer name: the js
+// isn't followed, so nothing that names it is missed. Js that never says backend or
+// audio asks for none.
 export function namesServer(code, id) {
-  return /backend|audio/i.test(code) && new RegExp(`(?:^|[^A-Za-z0-9]|\\\\[nrt])${id.replaceAll(".", "\\.")}(?![A-Za-z0-9])`).test(code);
+  return /backend|audio/i.test(code) && new RegExp(`(?:^|[^A-Za-z0-9_-]|\\\\[nrt])${id.replaceAll(".", "\\.")}(?![A-Za-z0-9_-])`).test(code);
 }
 // Does js ask for one by something else than a plain name? morse.backend(a + b), or
 // morse or its backend() under another name.

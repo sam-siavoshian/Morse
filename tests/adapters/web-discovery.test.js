@@ -397,7 +397,8 @@ for (const [name, ...parts] of [
 test("a feature doesn't name a server: put together, part of a longer word, or in js that asks for none", () => {
   const pieces = 'const area = "todo"; morse.backend(`my-${area}`).get("/")';
   assert.deepEqual([asks(pieces), namesServer(pieces, "my-todo"), buildsNames(pieces)], [["my-todo"], false, true]);
-  assert.equal(namesServer("morse.backend('notebook'); footnotes()", "note"), false);
+  for (const longer of ["'notebook'", "'my-note'", "'note-list'", "foot_note", "note_2", "'2note'"]) assert.equal(namesServer(`morse.backend(${longer})`, "note"), false, longer);
+  for (const itself of ["'note'", "ids.note", "'note.list'", "{ note: 1 }", "'a,note'", "note"]) assert.equal(namesServer(`morse.backend(${itself})`, "note"), true, itself);
   assert.equal(namesServer("morse.backend('aXb')", "a.b"), false);
   assert.equal(namesServer("document.querySelector('notes')", "notes"), false);
   assert.equal(namesServer("", "notes"), false);
