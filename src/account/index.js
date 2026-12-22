@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import { RpcError, RPC } from "../service/errors.js";
 import { catalog, offerFor, planByKey } from "../billing/plans.js";
 import { AccountError } from "./account.js";
+import { createPaymentReports } from "../telemetry/payments.js";
 
 export { createAccount, AccountError } from "./account.js";
 export { createRemoteCredits, accountCredits } from "./credits.js";
@@ -41,7 +42,20 @@ export function safeUrl(u) {
 
 export function accountMethods({ account, credits, broadcast = () => {}, log = () => {}, telemetry = null }) {
   const identify = (id) => { try { telemetry?.identify?.(id || null); } catch (e) { log("telemetry", e?.message || e); } };
+  const payments = createPaymentReports({ account, telemetry, log });
+  const report = (event, props) => { try { telemetry?.capture?.(event, props); } catch (e) { log("telemetry", e?.message || e); } };
+  let provider = null; // the provider the sign-in waiting on the browser is with
+
+  // What the usage reports say about the account: its plan, and what it paid.
   async function status() {
+    const s = await readStatus();
+    if (s.signedIn && !s.offline) {
+      telemetry?.setPlan?.(s.plan || "free");
+      payments.check();
+    }
+    return s;
+  }
+  async function readStatus() {
     const base = await account.status();
     const providers = base.configured && !base.signedIn ? await account.providers?.().catch(() => []) ?? [] : [];
     const out = { configured: base.configured, signedIn: base.signedIn, email: base.email, providers, plan: null, planName: null, status: null, renews: null, cancelAtPeriodEnd: false, balance: null, source: base.signedIn ? "account" : "local" };
@@ -92,8 +106,9 @@ export function accountMethods({ account, credits, broadcast = () => {}, log = (
   return {
     "account.status": wrap(status),
     "account.providerStart": wrap(async (p) => {
-      const provider = typeof p?.provider === "string" ? p.provider : "";
-      const { url, done } = await account.startProviderSignIn(provider);
+      const name = typeof p?.provider === "string" ? p.provider : "";
+      const { url, done } = await account.startProviderSignIn(name);
+      provider = name;
       const id = randomUUID();
       flow = { id, done };
       done.catch(() => {}).finally(() => { if (flow?.id === id) flow = null; });
@@ -103,20 +118,24 @@ export function accountMethods({ account, credits, broadcast = () => {}, log = (
       if (!flow || flow.id !== p?.id) throw new RpcError("That sign-in isn’t waiting anymore. Start again.", RPC.invalidParams);
       const r = await flow.done;
       identify(r?.userId);
-      return changed();
+      const s = await changed();
+      report("signed_in", { method: provider });
+      return s;
     }),
     "account.providerCancel": wrap(async () => account.cancelProviderSignIn()),
     "account.sendCode": wrap(async (p) => account.sendCode(p?.email)),
-    "account.verify": wrap(async (p) => { const r = await account.verify(p?.email, p?.code); identify(r?.userId); return changed(); }),
-    "account.signOut": wrap(async () => { await account.signOut(); identify(null); await changed(); return { ok: true }; }),
+    "account.verify": wrap(async (p) => { const r = await account.verify(p?.email, p?.code); identify(r?.userId); const s = await changed(); report("signed_in", { method: "email" }); return s; }),
+    "account.signOut": wrap(async () => { await account.signOut(); report("signed_out"); identify(null); await changed(); return { ok: true }; }),
     "billing.plans": () => catalog(),
     "billing.checkout": wrap(async (p) => {
       const kind = p?.kind, key = p?.key;
       if ((kind !== "plan" && kind !== "pack") || typeof key !== "string" || !offerFor(kind, key)) {
         throw new RpcError("kind must be \"plan\" or \"pack\", and key one of billing.plans", RPC.invalidParams);
       }
-      return openable("create-checkout", { kind, key });
+      const page = await openable("create-checkout", { kind, key });
+      report("checkout_opened", { kind, offer: key, price_usd: offerFor(kind, key).usd });
+      return page;
     }),
-    "billing.portal": wrap(async () => openable("billing-portal", {})),
+    "billing.portal": wrap(async () => { const page = await openable("billing-portal", {}); report("plan_page_opened"); return page; }),
   };
 }

@@ -62,6 +62,10 @@ export function MorseWindow() {
     return () => offs.forEach((off) => off());
   }, []);
 
+  // Which page is open, for the usage counts (never what an added page is).
+  const shown = !settings ? null : welcome ? "welcome" : panelId ? "panel" : page === "backend" ? "features" : page;
+  useEffect(() => { if (shown) morse.send("morse:page", { page: shown }); }, [shown]);
+
   const save = useCallback(async (patch: Partial<Settings>) => {
     setSettings((s) => ({ ...(s || {}), ...patch }));
     setSaved({ text: "Saving…", tone: "" });
@@ -824,7 +828,7 @@ function SettingsPage({ settings, save, update, access }: { settings: Settings |
         <ListRow
           media={<Icon><ActivityIcon /></Icon>}
           title="Share usage and crash reports"
-          description="Counts and crashes only. Never what you ask for or what’s in your apps."
+          description="Counts, crashes and recordings of Morse’s own windows with the words hidden. Never what you ask for or what’s in your apps."
           control={<Switch checked={settings.telemetry !== false} aria-label="Share usage and crash reports" onCheckedChange={(on) => save({ telemetry: on })} />}
         />
         <ListRow

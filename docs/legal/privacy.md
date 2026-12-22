@@ -1,6 +1,6 @@
 # Morse privacy policy
 
-Effective date: 18 December 2026
+Effective date: 22 December 2026
 
 This policy says what information Morse collects, what stays on your computer, where information goes, and the choices you have. It covers the Morse desktop app, the Morse website, your Morse account, and the online services Morse runs for them ("the service"). The [terms of service](terms.md) use the same words.
 
@@ -9,7 +9,7 @@ This policy says what information Morse collects, what stays on your computer, w
 - Your apps, the features Morse builds into them, their data and the Morse server stay on your computer.
 - Morse's online services keep your account, your plan and credits, and what each request used.
 - When you ask for a feature, your request and what the model reads from the app go to OpenAI, through Morse's online services, to build it.
-- Morse collects usage analytics and crash reports. You can turn them off in Settings.
+- Morse collects usage analytics, crash reports and recordings of its own windows with the words hidden. You can turn them off in Settings.
 - Morse doesn't sell your information or use it for ads.
 
 ## 1. Who Morse is
@@ -48,12 +48,20 @@ Morse needs this to charge credits, show your balance and keep its limits (such 
 The app sends product usage events, such as:
 
 - that you opened the bar, sent a request, kept, changed or undid a feature, or opened a page in the Morse window;
+- what kind of thing you asked for (for example, "export" or "timer") and whether the request was short or long. Your computer works this out, and your words aren't sent;
+- that you signed in or out, opened a page to pay, or paid: which plan or credit pack, how much, and when;
 - the kind of app a feature was for (for example, "built like a web page" or "the app's own program"), and a one-way code made from the app's ID, so the same app can be counted without its name;
 - which model was used, the tokens and credits a request used, and what it cost Morse;
 - whether you changed a setting, and for the model and this switch, the new value;
-- your app version, operating system and its version, whether you are signed in, and a random ID for the install. Once you sign in, your account ID is used instead, linked to the install ID.
+- your app version, operating system and its version, whether you are signed in, your plan, and a random ID for the install. Once you sign in, your account ID is used instead, linked to the install ID.
 
 Analytics events don't include what you typed or said, the app's name, window titles or file paths, the app's code or content, screenshots, or the data your features keep. Morse sends only the events and details on a fixed list, and asks the analytics provider not to work out your location from your IP address.
+
+### Recordings of Morse's own windows
+
+The app records how its own two windows are used: the bar and the Morse window. A recording shows where the buttons are, where the pointer goes and what is clicked. Before it leaves your computer, Morse hides the words: only the fixed words on Morse's own buttons and pages can be read. What you type, the names and icons of your apps, your features and Morse's answers are replaced or left out. The app under the bar, and the rest of your screen, are never recorded.
+
+If you had Morse before version 2.1.27, recordings start 30 days after Morse tells you about them in the app. You can turn them off before then.
 
 ### Crash reports
 
@@ -61,7 +69,7 @@ When the app or one of its parts crashes or hits an error, it sends a crash repo
 
 ### One switch
 
-**Usage analytics and crash reports are on by default.** One switch turns both off: Settings, **Share usage and crash reports**. Off, the app stops sending them at once, and drops what it hadn't sent yet.
+**Usage analytics, recordings and crash reports are on by default.** One switch turns all of them off: Settings, **Share usage and crash reports**. Off, the app stops sending them at once, and drops what it hadn't sent yet.
 
 ### Support
 
@@ -69,7 +77,9 @@ If you email Morse, Morse keeps your email address, what you wrote, and anything
 
 ### The website
 
-The website keeps standard server logs: your IP address, browser, the pages you asked for, and when. See section 9 for cookies.
+The website keeps standard server logs: your IP address, browser, the pages you asked for, and when.
+
+It also uses analytics: the pages you see, what you click, where you came from, your browser and kind of computer, a rough location worked out from your IP address, and a recording of the visit (the page, the pointer and scrolling, never what you type). See section 9 for your choice about this.
 
 ## 3. What stays on your computer
 
@@ -112,8 +122,9 @@ What you can do:
 | Build the features you ask for | Request content sent to OpenAI | Contract |
 | Charge credits, bill you, show your balance | Payments, usage and credits | Contract |
 | Keep tax and accounting records | Payments | Legal obligation |
-| Fix crashes and errors | Crash reports | Legitimate interests: keeping Morse working |
-| Understand how Morse is used, and improve it | Usage analytics | Legitimate interests: improving Morse. You can turn it off. |
+| Fix crashes and errors | Crash reports, recordings | Legitimate interests: keeping Morse working |
+| Understand how the app is used, and improve it | Usage analytics, recordings | Legitimate interests: improving Morse. You can turn it off. |
+| Understand how the website is used, and improve it | Website analytics and recordings | Consent |
 | Stop abuse and fraud, and enforce the terms | Account, usage and credits, logs | Legitimate interests: protecting users and the service |
 | Answer you | Support emails | Contract or legitimate interests |
 | Tell you about changes to the service, the terms or prices | Account | Contract or legal obligation |
@@ -129,7 +140,7 @@ These companies process information for Morse, only to provide the service:
 | Stripe | Payments | Payments, and your full card details |
 | OpenAI | Morse's models | Request content (section 4), and a one-way code made from your account ID, which OpenAI uses to spot abuse |
 | Amazon Web Services | Morse's servers: accounts and sign-in, credits, the server that runs Morse's models, and email (sign-in codes and support email) | Account, request content on its way to OpenAI, usage and credits, support emails |
-| PostHog | Usage analytics and crash reports | Analytics and crash reports |
+| PostHog | Usage analytics, recordings and crash reports, for the app and the website | Analytics, recordings and crash reports |
 | Vercel | The website | Website logs |
 
 Morse may also share information:
@@ -154,6 +165,7 @@ When information from the EU, the UK or Switzerland goes to a country without an
 | A step's answer from the model, on Morse's server | Up to 1 day |
 | Morse's server logs (IDs, counts and errors) | 14 days |
 | Usage analytics | 12 months |
+| Recordings | 30 days |
 | Crash reports | 90 days |
 | Support emails | 2 years after the conversation ends |
 | Website logs | 30 days |
@@ -166,7 +178,7 @@ Morse may keep information longer where the law requires it, or to settle a disp
 The website uses:
 
 - **Needed cookies and storage**, to sign you in and remember your choices, such as light or dark.
-- **Analytics cookies**, to see how the website is used, from the analytics provider in section 6. Where the law requires it, the website asks before setting them, and you can change your choice at any time.
+- **Analytics cookies**, to see how the website is used and record visits, from the analytics provider in section 6. Where the law requires it, the website asks before setting them. You can change your choice at any time with **Cookies** at the foot of every page.
 
 The website doesn't use advertising cookies. You can also block or delete cookies in your browser. The desktop app doesn't use cookies for analytics; it uses the setting in section 2.
 
@@ -178,7 +190,7 @@ Wherever you live, you can:
 - **get a copy** of it in a common format;
 - **correct** it;
 - **delete** it, by closing your account or asking Morse;
-- **turn off** usage analytics and crash reports in Settings;
+- **turn off** usage analytics, recordings and crash reports in Settings;
 - **stop** marketing email.
 
 To use these rights, email support@trymorse.xyz from your account's email address. Morse may need to confirm it's you. Morse answers within one month, or sooner where the law requires. It's free.
@@ -198,7 +210,7 @@ Under the GDPR and UK GDPR you also have the right to:
 
 Under the CCPA, as changed by the CPRA:
 
-- In the last 12 months Morse collected: identifiers (email, install ID, IP address), commercial information (plans, packs, credits), internet activity (usage analytics, crash reports, website logs), and the request content sent to OpenAI. The sources, uses and processors are in sections 2 to 6.
+- In the last 12 months Morse collected: identifiers (email, install ID, IP address), commercial information (plans, packs, credits), internet activity (usage analytics, recordings, crash reports, website logs), and the request content sent to OpenAI. The sources, uses and processors are in sections 2 to 6.
 - You can ask to know what Morse collected, to delete it, and to correct it.
 - Morse doesn't sell or share personal information, as the CCPA defines those words, and doesn't use sensitive personal information for anything beyond providing the service.
 - Morse won't treat you differently for using these rights.

@@ -164,7 +164,7 @@ app crash twice is turned off on its own, so the app always opens.
   through Stripe.
 - When you ask for a feature, your request and what Morse reads from the app go
   to the AI model, through Morse's server, to build it.
-- Morse sends usage counts and crash reports, never what you ask for or what's
+- Morse sends usage counts, crash reports and recordings of its own windows with the words hidden, never what you ask for or what's
   in your apps. One switch in Settings turns them off.
 
 More: [Privacy policy](docs/legal/privacy.md) and [terms of service](docs/legal/terms.md).

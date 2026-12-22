@@ -7,6 +7,19 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.27 (2026-12-22)
+
+- **Morse can see where people get stuck.** With "Share usage and crash
+  reports" on, Morse records how its own windows are used: the buttons, the
+  pointer and the clicks, with the words hidden. It never records the app under
+  the bar, what you type or what Morse answers. If you already have Morse, it
+  tells you now and starts in 30 days. The same switch turns it off.
+- **Reports say what kind of thing you asked for**, like "export" or "timer",
+  worked out on your computer. Your words still aren't sent. They also say
+  which plan you have and what you paid.
+- **The website asks before it uses analytics cookies** where the law says it
+  must, and "Cookies" at the foot of every page changes your choice.
+
 ## 2.1.26 (2026-12-21)
 
 - **Old copies of an app don't pile up.** When Morse reopens an app as a copy

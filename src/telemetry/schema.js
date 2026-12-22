@@ -14,19 +14,35 @@
 
 import crypto from "node:crypto";
 import { modelById } from "../agent/models.js";
+import { PACKS, PLANS } from "../billing/plans.js";
+import { KINDS as REQUEST_KINDS, LENGTHS } from "./request-kind.js";
 
-export const COMMON = ["source", "morse_version", "os", "arch", "install_id", "signed_in"];
+// surface: "app" for everything the desktop app sends; the website's events
+// say "website" (site/assets/analytics.js), so the two never mix in a chart.
+// platform: the OS by name (Mac, Windows, Linux). plan: signed_out, free, or a
+// plan's key. $session_id ties an event to the recording it happened in.
+export const COMMON = ["surface", "source", "morse_version", "app_version", "platform", "os", "os_version", "arch", "install_id", "signed_in", "plan", "$session_id"];
+export const PLATFORMS = { darwin: "Mac", win32: "Windows", linux: "Linux" };
+export const PLAN_FACTS = ["signed_out", "free", ...PLANS.map((p) => p.key)];
 
 const APP = ["app_kind", "app_hash"];
 const COST = ["input_tokens", "cached_tokens", "output_tokens", "credits", "cost_usd", "revenue_usd", "margin_usd", "billed"];
 
 export const EVENTS = {
-  app_installed: [],
-  app_opened: [],
+  app_installed: ["already_installed"],      // already_installed: Morse was here before it could report (an update, not a new person)
+  app_opened: ["at_login"],
+  app_updated: [],
+  window_opened: ["page"],                    // the Morse window
+  signed_in: ["method"],
+  signed_out: [],
+  checkout_opened: ["kind", "offer", "price_usd"],
+  plan_page_opened: [],                       // Stripe's page for the plan (change, cancel)
+  payment_received: ["kind", "offer", "amount_usd", "credits", "first_payment"],
+  payment_refunded: ["kind", "offer", "amount_usd", "credits"],
   overlay_opened: [...APP, "ok", "resumed", "web_ok", "native_ok", "ui_ok", "saved_changes", "error_category"],
-  request_sent: [...APP, "runner", "model", "turn", "attachments", "has_preview"],
-  run_finished: [...APP, "outcome", "runner", "model", ...COST, "duration_ms", "steps", "tool_calls", "turn", "error_category"],
-  change_kept: [...APP, "runner", "model", "web_parts", "native_parts", "ui_parts", "backend_parts"],
+  request_sent: [...APP, "runner", "model", "turn", "attachments", "has_preview", "request_kind", "request_length"],
+  run_finished: [...APP, "outcome", "runner", "model", ...COST, "duration_ms", "steps", "tool_calls", "turn", "error_category", "request_kind"],
+  change_kept: [...APP, "runner", "model", "web_parts", "native_parts", "ui_parts", "backend_parts", "request_kind"],
   change_undone: [...APP, "runner", "model"],
   feature_removed: [...APP, "scope", "backend_features_removed"],
   model_picked: ["model"],
@@ -51,6 +67,12 @@ export const ENUMS = {
   runner: ["openai"],
   scope: ["change", "server_feature"],
   from: ["overlay", "window"],
+  request_kind: REQUEST_KINDS,
+  request_length: LENGTHS,
+  page: ["welcome", "features", "keys", "account", "settings", "panel"],
+  method: ["email", "google", "github"],
+  kind: ["plan", "pack"],
+  offer: [...PLANS, ...PACKS].map((o) => o.key),
   setting: ["hotkey", "model", "backendMode", "transcription", "startAtLogin", "telemetry", "loginSet"],
   crash_kind: ["uncaught_exception", "unhandled_rejection", "render_process_gone", "reported"],
   process_type: ["service", "main", "renderer"],

@@ -31,7 +31,7 @@ docs/launch/*.gif
 # The README's Obsidian timer stays. It is a short clip, not a launch film.
 !docs/launch/readme-obsidian-ask.gif
 
-# The PostHog project key a release build writes (src/telemetry). Not committed:
+# Written into the package at release from config/posthog.json (app/scripts/stage.mjs). Not committed, so a checkout sends nothing:
 # config/telemetry.example.json shows its shape.
 /config/telemetry.json
 # Written into the package at release (app/scripts/stage.mjs); config/services.example.json shows its shape.

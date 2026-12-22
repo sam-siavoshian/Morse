@@ -36,6 +36,7 @@ import { paths } from "../shared/paths.js";
 import { RpcError, RPC } from "./errors.js";
 import { self } from "./compose.js";
 import { noopTelemetry, appFacts, runCost, errorCategory } from "../telemetry/index.js";
+import { requestKind, requestLength } from "../telemetry/request-kind.js";
 import { normalisePlan } from "../agent/tools.js";
 import { partIndexOf } from "../mods/apply.js";
 import { adapterForPart } from "../mods/schema.js";
@@ -1060,9 +1061,9 @@ class Session {
     // A request while a change is on screen asks for a change to it.
     if (this.run?.ended) this.finishRun("revised");
     const s0 = await this.settings.resolved().catch(() => ({}));
-    this.run = { turn: turnId, startedAt: Date.now(), runner: "openai", model: s0.model || "auto", toolCalls: 0, usage: null, ended: null };
+    this.run = { turn: turnId, startedAt: Date.now(), runner: "openai", model: s0.model || "auto", toolCalls: 0, usage: null, ended: null, kind: requestKind(text) };
     this.telemetry.capture("request_sent", { ...appFacts(this.target), runner: this.run.runner, model: this.run.model, turn: turnId,
-      attachments: Array.isArray(attachments) ? attachments.length : 0, has_preview: !!this.preview });
+      attachments: Array.isArray(attachments) ? attachments.length : 0, has_preview: !!this.preview, request_kind: this.run.kind, request_length: requestLength(text) });
     this._lastLabel = "";
     this.emit({ type: "progress", line: "Thinking" });
 
@@ -1242,7 +1243,7 @@ class Session {
       ...runCost({ runner: r.runner, model, usage }),
       duration_ms: Math.max(0, ended - r.startedAt),
       steps: Number.isFinite(usage.steps) ? usage.steps : Number.isFinite(usage.turns) ? usage.turns : undefined,
-      tool_calls: r.toolCalls, turn: r.turn,
+      tool_calls: r.toolCalls, turn: r.turn, request_kind: r.kind,
       ...(outcome === "failed" && { error_category: category || "other" }),
     });
   }
@@ -1322,7 +1323,7 @@ class Session {
     await this.revertProbes();
     const kinds = (k) => (saved.parts || []).filter((p) => p?.kind === k).length;
     this.telemetry.capture("change_kept", { ...appFacts(this.target), runner: this.run?.runner, model: this.run?.model,
-      web_parts: kinds("web"), native_parts: kinds("native"), ui_parts: kinds("ui"), backend_parts: kinds("backend") });
+      web_parts: kinds("web"), native_parts: kinds("native"), ui_parts: kinds("ui"), backend_parts: kinds("backend"), request_kind: this.run?.kind });
     this.finishRun("kept");
     this.emit({ type: "kept", mod: saved });
     return saved;

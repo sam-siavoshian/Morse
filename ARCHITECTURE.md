@@ -57,7 +57,7 @@ src/service/    the daemon: sessions, JSON-RPC API, CLI (`morse`)
 src/shared/     paths (~/.morse), logging, errors, small utilities
 src/account/    the Morse account (Supabase) and which credits a run spends
 src/billing/    the local credit ledger, and the plans and packs for sale
-src/telemetry/  usage, cost and crash reports to PostHog, behind one switch
+src/telemetry/  usage, cost and crash reports and recordings of Morse's windows, to PostHog, behind one switch
 supabase/       accounts, credit ledger, abuse controls and Stripe functions
 cloud/          Morse's server for Morse's models (AWS Lambda)
 backend/        the Morse Backend server itself + Dockerfile

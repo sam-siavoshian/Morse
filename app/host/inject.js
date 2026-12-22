@@ -49,6 +49,8 @@
 //                   to the bar { on, css, commands:[{ id, label, request }] },
 //                   to the Morse window { on, css, panels:[{ id, title, html, css, js }], items:[{ id, label, panel? }] }
 //   morse:run       { text }  the bar opened for a request from an item in the Morse window: send it as if typed
+//   morse:replay    { on, full?, keep? }  hand what happens on this page to the shell, or stop (src/telemetry/replay.js);
+//                                    full: a full picture again; keep: send what is held before stopping
 // To the shell (window.morse.send):
 //   morse:submit { text } · morse:answer { id, answer } | { id, grant } · morse:keep { title? }
 //   morse:undo · morse:cancel · morse:close · morse:settings { page? } · morse:interactive { on }
@@ -64,6 +66,8 @@
 //   parts:shape { rects }    where the parts window has something drawn (CSS px); it takes clicks only there
 //   parts:drag { id, phase: "start"|"end" }   the person drags part `id` by its surface (the shell reads the cursor)
 //   parts:set { id, key, seconds }   the person set countdown `key` of part `id` to `seconds`
+//   morse:replay { events }  what happened on this page (rrweb events); the shell masks them again
+//   morse:page { page }      the Morse window's page that is open, for the usage counts
 // window.morse.invoke("settings:set", patch) resolves with the new settings.
 // window.morse.invoke("account:action", { action: "sendCode", email } | { action: "verify", email, code }
 //   | { action: "provider", provider: "google"|"github" } (waits for the browser) | { action: "providerCancel" }
@@ -98,14 +102,14 @@
     "morse:open", "morse:session", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:shown", "morse:hide", "morse:parts",
     "morse:render", "morse:state", "settings:state", "parts:result", "settings:page", "account:state", "update:state", "keys:changed",
     "morse:accessibility", "perms:state",
-    "morse:self", "morse:run", "parts:pulse", "morse:mini",
+    "morse:self", "morse:run", "parts:pulse", "morse:mini", "morse:replay",
   ]);
   const TO_MAIN = new Set([
     "morse:submit", "morse:cancel", "morse:answer", "morse:keep", "morse:undo",
     "morse:close", "morse:settings", "morse:interactive", "morse:mod", "morse:ready", "morse:size", "morse:drag",
     "features:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set", "parts:focus", "parts:bridge", "account:action",
     "update:restart", "update:check", "keys:list", "keys:set", "keys:remove", "morse:apps", "morse:switch",
-    "morse:accessibility", "perms:allow", "morse:show", "self:bridge", "morse:minimize", "morse:end", "morse:ideas",
+    "morse:accessibility", "perms:allow", "morse:show", "self:bridge", "morse:minimize", "morse:end", "morse:ideas", "morse:replay", "morse:page",
   ]);
   const INVOKE = new Set(["settings:set", "account:action", "keys:list", "keys:set", "keys:remove", "parts:bridge", "morse:apps", "self:bridge", "morse:end", "morse:ideas"]);
   const MAX = 1 << 20; // a message, serialized (the host and the shell refuse bigger ones too)

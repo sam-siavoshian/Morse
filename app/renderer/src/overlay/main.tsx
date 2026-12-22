@@ -6,7 +6,10 @@ import { StrictMode, startTransition } from "react";
 import { createRoot } from "react-dom/client";
 
 import { morse } from "../lib/bridge";
+import { watchReplay } from "../lib/replay";
 import { Overlay, Warmup } from "./Overlay";
+
+watchReplay();
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>

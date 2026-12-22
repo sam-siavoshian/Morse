@@ -330,6 +330,10 @@ export async function createService({
       return { ok: true, revoked: lost.map((id) => titles.get(id) || id) };
     },
 
+    // The app is recording its own windows (src/telemetry/replay.js): this
+    // service's reports say which recording they belong to.
+    "telemetry.session": (p) => { telemetry.setSession?.(typeof p?.id === "string" ? p.id : null); return { ok: true }; },
+
     "settings.get": () => settings.resolved(),
     async "settings.set"(p) {
       const before = await settings.load().catch(() => ({}));
@@ -404,7 +408,7 @@ export async function createService({
     sweeper = setInterval(() => sessions.sweep().catch((e) => log("sweep", e?.message || e)), sweepInterval);
     sweeper.unref?.();
     // Still signed in from last time: the usage reports go under the account.
-    account?.status?.().then((s) => { if (s?.signedIn && s.userId) telemetry.identify?.(s.userId); }).catch(() => {});
+    account?.status?.().then((s) => { if (s?.signedIn && s.userId) telemetry.identify?.(s.userId); return methods["account.status"]?.(); }).catch(() => {});
     log("service up", socketPath);
     return { socketPath };
   }

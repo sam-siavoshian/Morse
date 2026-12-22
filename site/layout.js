@@ -1,6 +1,6 @@
 // The frame every page shares: <head>, the top bar and the footer.
 
-import { SITE } from "./config.js";
+import { ANALYTICS, SITE } from "./config.js";
 import { escapeHtml as esc } from "./markdown.js";
 import { markSvg } from "./mark.js";
 import { osIcon } from "./os.js";
@@ -65,7 +65,7 @@ export function page({ path, title, description, body, current, version, scripts
 <link rel="preload" as="font" type="font/woff2" href="/assets/fonts/interdisplay-semibold.woff2" crossorigin>
 <link rel="stylesheet" href="/assets/site.css${v}">
 <script src="/assets/site.js${v}" defer></script>
-${scripts.map(s => `<script type="module" src="/assets/${esc(s)}${v}"></script>\n`).join("")}${structured.map(jsonLd).join("")}
+${ANALYTICS ? `<script src="/assets/analytics.js${v}" data-key="${esc(ANALYTICS.key)}" data-host="${esc(ANALYTICS.host)}" defer></script>\n` : ""}${scripts.map(s => `<script type="module" src="/assets/${esc(s)}${v}"></script>\n`).join("")}${structured.map(jsonLd).join("")}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -92,6 +92,7 @@ ${body}
       <a href="/alternatives"${current === "alternatives" ? ' aria-current="page"' : ""}>Compare</a>
       <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
+      ${ANALYTICS ? `<button type="button" class="foot-button" data-analytics-choices hidden>Cookies</button>` : ""}
       ${email}
     </nav>
     <p class="foot-small">© ${year} Morse</p>

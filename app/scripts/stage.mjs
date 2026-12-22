@@ -14,6 +14,7 @@
 //     src/              the service
 //     backend/          the Morse Backend's server
 //     design/tokens.css
+//     config/telemetry.json  the PostHog project key (from config/posthog.json)
 //     config/services.json   where this package signs in (from the environment)
 //     native/morse-audio-tap  the audio helper (macOS, universal)
 //     node_modules/     production dependencies, one bundle each (bun build)
@@ -289,6 +290,17 @@ async function main() {
     } else {
       console.warn("stage: no MORSE_SUPABASE_URL / MORSE_SUPABASE_ANON_KEY / MORSE_CLOUD_URL: this package can't sign in or reach Morse's server.");
     }
+  }
+
+  // Where usage and crash reports go (src/telemetry). Only a package sends
+  // them: from the source tree there is no config/telemetry.json, so
+  // development and the tests stay silent. A PostHog project key is public.
+  {
+    const { posthogKey, posthogHost } = JSON.parse(readFileSync(path.join(ROOT, "config", "posthog.json"), "utf8"));
+    if (!/^phc_[A-Za-z0-9]{20,}$/.test(posthogKey || "") || !/^https:\/\//.test(posthogHost || "")) throw new Error("config/posthog.json needs posthogKey (phc_…) and posthogHost (https://…)");
+    mkdirSync(path.join(STAGE, "config"), { recursive: true });
+    writeFileSync(path.join(STAGE, "config", "telemetry.json"), JSON.stringify({ posthogKey, posthogHost }, null, 2) + "\n");
+    console.log("stage: config/telemetry.json");
   }
 
   // Production dependencies, exactly as the repository's lockfile has them.

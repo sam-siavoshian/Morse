@@ -1,6 +1,7 @@
 // Everything on the site that the owner is likely to change: the address,
 // the words around the prices and the install commands. Every page reads them.
 
+import { readFileSync } from "node:fs";
 import { CREDIT_USD, PACKS, PLANS, STARTER_CREDITS } from "../src/billing/plans.js";
 
 export const SITE = {
@@ -58,3 +59,14 @@ export const AGENT_PROMPT = [
   `On Windows, in PowerShell: ${INSTALL.windows}`,
   "When it's done, tell me where Morse was installed and that it's open.",
 ].join("\n");
+
+// Visits and recordings (site/assets/analytics.js), in the same PostHog
+// project as the app; every event from here says surface: "website". Only the
+// live site sends them: Vercel's production build, never a preview, a local
+// build or the tests. MORSE_SITE_ANALYTICS=1 turns it on to try it.
+export function siteAnalytics(env = process.env) {
+  if (env.VERCEL_ENV !== "production" && env.MORSE_SITE_ANALYTICS !== "1") return null;
+  const { posthogKey, posthogHost } = JSON.parse(readFileSync(new URL("../config/posthog.json", import.meta.url), "utf8"));
+  return posthogKey ? { key: posthogKey, host: posthogHost } : null;
+}
+export const ANALYTICS = siteAnalytics();

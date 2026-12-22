@@ -8,7 +8,7 @@ pub const FROM_MAIN: &[&str] = &[
     "morse:open", "morse:session", "session.event", "morse:mods", "morse:credits", "morse:show-mods", "morse:shown", "morse:hide", "morse:parts",
     "morse:render", "morse:state", "settings:state", "parts:result", "settings:page", "account:state",
     "update:state", "keys:changed", "morse:accessibility", "perms:state",
-    "morse:self", "morse:run", "parts:pulse", "morse:mini",
+    "morse:self", "morse:run", "parts:pulse", "morse:mini", "morse:replay",
 ];
 
 /// Channels a page may send to the shell (window.morse.send).
@@ -18,7 +18,7 @@ pub const TO_MAIN: &[&str] = &[
     "features:action", "settings:set", "settings:ready", "parts:click", "parts:ready", "parts:shape", "parts:drag", "parts:set",
     "parts:focus", "parts:bridge", "account:action", "update:restart", "update:check", "keys:list", "keys:set", "keys:remove",
     "morse:apps", "morse:switch", "morse:accessibility", "perms:allow", "morse:show",
-    "self:bridge", "morse:minimize", "morse:end", "morse:ideas",
+    "self:bridge", "morse:minimize", "morse:end", "morse:ideas", "morse:replay", "morse:page",
 ];
 
 /// Channels a page may invoke and await an answer on (window.morse.invoke).

@@ -18,16 +18,25 @@ import { startTestService, collect } from "../service/helper.js";
 import { fakeTarget } from "../service/fakes.js";
 import { fakeWire, telemetryOn } from "./wire.js";
 
-const COMMON = ["source", "morse_version", "os", "arch", "install_id", "signed_in", "$lib", "$lib_version", "$geoip_disable"];
+const COMMON = ["surface", "source", "morse_version", "app_version", "platform", "os", "os_version", "arch", "install_id", "signed_in", "plan", "$session_id",
+  "$set", "$set_once", "$lib", "$lib_version", "$geoip_disable"];
 const APP = ["app_kind", "app_hash"];
 const COST = ["input_tokens", "cached_tokens", "output_tokens", "credits", "cost_usd", "revenue_usd", "margin_usd", "billed"];
 const ALLOWED = {
-  app_installed: [],
-  app_opened: [],
+  app_installed: ["already_installed"],
+  app_opened: ["at_login"],
+  app_updated: [],
+  window_opened: ["page"],
+  signed_in: ["method"],
+  signed_out: [],
+  checkout_opened: ["kind", "offer", "price_usd"],
+  plan_page_opened: [],
+  payment_received: ["kind", "offer", "amount_usd", "credits", "first_payment"],
+  payment_refunded: ["kind", "offer", "amount_usd", "credits"],
   overlay_opened: [...APP, "ok", "resumed", "web_ok", "native_ok", "ui_ok", "saved_changes", "error_category"],
-  request_sent: [...APP, "runner", "model", "turn", "attachments", "has_preview"],
-  run_finished: [...APP, "outcome", "runner", "model", ...COST, "duration_ms", "steps", "tool_calls", "turn", "error_category"],
-  change_kept: [...APP, "runner", "model", "web_parts", "native_parts", "ui_parts", "backend_parts"],
+  request_sent: [...APP, "runner", "model", "turn", "attachments", "has_preview", "request_kind", "request_length"],
+  run_finished: [...APP, "outcome", "runner", "model", ...COST, "duration_ms", "steps", "tool_calls", "turn", "error_category", "request_kind"],
+  change_kept: [...APP, "runner", "model", "web_parts", "native_parts", "ui_parts", "backend_parts", "request_kind"],
   change_undone: [...APP, "runner", "model"],
   feature_removed: [...APP, "scope", "backend_features_removed"],
   model_picked: ["model"],
@@ -39,6 +48,8 @@ const ALLOWED = {
   $create_alias: ["distinct_id", "alias"],
 };
 const MESSAGE_KEYS = ["distinct_id", "event", "properties", "type", "library", "library_version", "timestamp", "uuid"];
+// What PostHog keeps about the person: how Morse is set up, never who they are.
+const PERSON_KEYS = ["platform", "app_version", "arch", "signed_in", "plan", "first_platform", "first_app_version"];
 const EXCEPTION_KEYS = ["type", "value", "mechanism", "stacktrace"];
 const FRAME_KEYS = ["platform", "filename", "in_app", "function", "lineno", "colno"];
 
@@ -51,7 +62,12 @@ export function assertAllowed(events) {
     for (const k of Object.keys(e)) assert.ok(MESSAGE_KEYS.includes(k), `${e.event}: message field ${k}`);
     for (const [k, v] of Object.entries(e.properties)) {
       assert.ok(allowed.includes(k) || COMMON.includes(k), `${e.event}: property "${k}" is not on the allowlist`);
-      if (k === "$exception_list") {
+      if (k === "$set" || k === "$set_once") {
+        for (const [pk, pv] of Object.entries(v)) {
+          assert.ok(PERSON_KEYS.includes(pk), `${e.event}: person property "${pk}" is not on the allowlist`);
+          assert.ok(["string", "boolean"].includes(typeof pv) && String(pv).length <= 64, `${k}.${pk}`);
+        }
+      } else if (k === "$exception_list") {
         for (const x of v) {
           for (const xk of Object.keys(x)) assert.ok(EXCEPTION_KEYS.includes(xk), `$exception_list field ${xk}`);
           for (const f of x.stacktrace?.frames || []) for (const fk of Object.keys(f)) assert.ok(FRAME_KEYS.includes(fk), `frame field ${fk}`);
@@ -117,6 +133,10 @@ test("every event that leaves the computer stays inside the allowlist and carrie
   const outcomes = wire.named("run_finished").map((e) => e.properties.outcome);
   assert.deepEqual(outcomes, ["kept", "failed", "undone", "revised", "abandoned"]);
   assert.equal(wire.named("run_finished")[1].properties.error_category, "model_service", "the model call failed");
+
+  // What a request was for: a kind and a length, worked out here.
+  for (const e of wire.named("request_sent").slice(0, 5)) assert.ok(e.properties.request_kind && e.properties.request_length, "each request has a kind");
+  assert.ok(events.every((e) => e.event === "$create_alias" || e.properties.surface === "app"), "every event says it is the app's");
 
   // Settings say which setting; the value only for the model and the switch.
   const settings = Object.fromEntries(wire.named("settings_changed").map((e) => [e.properties.setting, e.properties.value]));

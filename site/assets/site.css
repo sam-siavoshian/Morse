@@ -332,6 +332,17 @@ kbd {
 .foot-nav { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-left: auto; }
 .foot-nav a { color: var(--text-2); text-decoration: none; }
 .foot-nav a:hover { color: var(--text); }
+.foot-button { padding: 0; border: 0; background: none; font: inherit; color: var(--text-2); cursor: pointer; }
+.foot-button:hover { color: var(--text); }
+/* The question about analytics cookies (site/assets/analytics.js). */
+.cookies {
+  position: fixed; z-index: 60; left: 16px; right: 16px; bottom: 16px; max-width: 420px;
+  padding: 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); box-shadow: var(--shadow); color: var(--text);
+}
+.cookies p { margin: 0 0 12px; font-size: 14px; line-height: 1.5; color: var(--text-2); }
+.cookies a { color: var(--text); }
+.cookies-row { display: flex; gap: 8px; }
+.cookies-row .btn { flex: 1; }
 .foot-small { margin: 0; color: var(--text-3); font-size: 14px; }
 
 /* phones and tablets */

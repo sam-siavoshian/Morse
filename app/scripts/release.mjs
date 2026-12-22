@@ -323,7 +323,7 @@ function verifyStage() {
     cpSync(path.join(ROOT, "app", "renderer", "src"), path.join(work, "app", "renderer", "src"), { recursive: true });
     const files = ["agent", "telemetry"].flatMap((d) => readdirSync(path.join(work, "tests", d)).filter((f) => f.endsWith(".test.js")).map((f) => path.join("tests", d, f)));
     console.log(`release: checking the bundled dependencies with ${files.length} test files`);
-    run(process.execPath, ["--test", "--test-reporter=dot", ...files], { cwd: work, env: { ...buildEnv(), MORSE_HOME: path.join(work, "home") } });
+    run(process.execPath, ["--test", "--test-reporter=dot", ...files], { cwd: work, env: { ...buildEnv(), MORSE_HOME: path.join(work, "home"), MORSE_TELEMETRY: "off" } });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

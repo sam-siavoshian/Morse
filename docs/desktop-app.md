@@ -73,7 +73,8 @@ menu. It has these pages:
 - **Account:** your Morse account and its credits.
 - **Settings:** the shortcut (and whether another app took it), letting Morse
   use your apps, voice to text, starting Morse when you sign in, usage and
-  crash reports, and your changes to Morse. At the bottom: the version of
+  crash reports (with recordings of Morse's own windows, the words hidden), and
+  your changes to Morse. At the bottom: the version of
   Morse, and its update. Morse follows your computer's reduce motion setting.
 
 ## Changing Morse itself

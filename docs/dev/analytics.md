@@ -21,29 +21,60 @@ and a second SDK for less than PostHog's error tracking already gives here.
 
 ## Turning it on
 
-Telemetry is a no-op until Morse has a project key. Set either:
+The project key is in `config/posthog.json`. It is public by design: it can
+only send events. Nothing is sent from a source checkout or the tests, only from:
 
-| Where | What |
+| What | How it gets the key |
 |---|---|
-| Environment | `POSTHOG_KEY` (the project API key, `phc_…`) and `POSTHOG_HOST` (default `https://us.i.posthog.com`; EU projects use `https://eu.i.posthog.com`) |
-| Release build | `config/telemetry.json` at the root of the Morse tree: `{ "posthogKey": "phc_…", "posthogHost": "https://us.i.posthog.com" }` (gitignored; see `config/telemetry.example.json`) |
+| The app | `app/scripts/stage.mjs` writes `config/telemetry.json` into each package |
+| The website | `site/config.js` `siteAnalytics()`, only in Vercel's production build |
 
-The environment wins over the file. The shell starts the service with its own
-environment, so one setting covers both. A project key is public by design
-(it can only send events), but it isn't kept in the code.
-`MORSE_TELEMETRY=off` or `DO_NOT_TRACK=1` turns it off on one computer.
+To try it from source, set `POSTHOG_KEY` (and `POSTHOG_HOST`) for the app, or
+`MORSE_SITE_ANALYTICS=1` when building the site. `MORSE_TELEMETRY=off` or
+`DO_NOT_TRACK=1` turns the app's off on one computer; set one on your own
+computers to keep your use out of the numbers.
 
-In the PostHog project, also turn on **Settings, Project, Discard client IP
-data**: Morse already asks PostHog not to look up a location
-(`$geoip_disable`), and this keeps the IP address itself out.
+## The app and the website, apart
+
+Both go to one PostHog project. Every event says which it is from:
+
+- `surface`: `app` or `website`. Every chart filters on it.
+- `platform`: `Mac`, `Windows` or `Linux` (the website adds `Phone or tablet`
+  and `other`). It is on the person too.
+
+The project also gets events from another website, which have no `surface`.
+Always filter on `surface`, or they mix in.
+
+## Recordings
+
+- **The website**: PostHog's own, from `site/assets/analytics.js`. In the EU,
+  the UK and near them (by the computer's time zone) nothing loads before a
+  yes.
+- **The app**: the bar and the Morse window. The pages can't reach the network
+  (`connect-src 'none'`), so `app/renderer/src/lib/replay.ts` hands rrweb events
+  to the shell over `morse:replay`, and `src/telemetry/replay.js` masks and
+  sends them. It lets known-safe parts through (layout, Morse's own labels in
+  `LABELS`) and drops the rest. A new fixed label shows as asterisks until it is
+  added there; never add one that can hold a person's words.
+- **When**: a new install at once. An install older than 2.1.27 is told in a
+  notification, and recorded from 30 days later, because the privacy policy
+  promises that notice. The date is in `~/.morse/recordings.json`.
+- Find the app's under **Session replay** with the URL `https://app.morse/`.
+
+## Payments
+
+`src/telemetry/payments.js` reads the signed-in person's own rows of the
+credit ledger and reports each payment once, at its own time, past ones too. It
+happens when their app next reads the account, so someone who paid and never
+opened Morse again isn't counted. Stripe stays the source for accounting.
 
 ## How it works
 
 - `src/telemetry/index.js`: `createTelemetry({ source })` gives `capture(event,
   props)`, `exception(err, context)`, `identify(userId)`, `setEnabled(on)`,
-  `flush()`, `shutdown(ms)`. The service (`src/service/index.js`) and the shell
+  `setPlan(plan)`, `setSession(id)`, `flush()`, `shutdown(ms)`. The service (`src/service/index.js`) and the shell
   (`app/main.js`) each make one. Pages in the shell send nothing themselves:
-  the model menu's choice reaches `main.js` over IPC first.
+  what they report reaches `main.js` over IPC first.
 - `posthog-node` is pinned to 5.21.2. It was the last release for the Node
   20.18 inside Electron 33; the shell now runs Electron 45 (Node 24.22), so a
   later release can be tried, with the telemetry tests.
@@ -64,8 +95,10 @@ data**: Morse already asks PostHog not to look up a location
 
 ## Events
 
-Every event carries: `source` (`service` or `shell`), `morse_version`, `os`
-(`darwin`, `win32`, `linux`), `arch`, `install_id`, `signed_in`, plus the SDK's
+Every event carries: `surface` (`app`), `platform`, `source` (`service` or
+`shell`), `app_version`, `morse_version`, `os` (`darwin`, `win32`, `linux`),
+`os_version`, `arch`, `install_id`, `signed_in`, `plan` (`signed_out`, `free`,
+`starter`, `pro`), `$session_id` while a recording runs, plus the SDK's
 `$lib`, `$lib_version` and `$geoip_disable`.
 
 `app_kind` is the target app's kind (`electron`, `cef`, `browser`, `tauri`,
@@ -77,10 +110,17 @@ GPT or GLM name, `auto`, or `other`.
 
 | Event | Sent by | When | Properties |
 |---|---|---|---|
-| `app_installed` | either | the first event after the install id is made | (common only) |
-| `app_opened` | shell | the desktop app starts | (common only) |
+| `app_installed` | either | the first event after the install id is made | `already_installed`: true for someone who had Morse before it reported. Leave these out of "new people" |
+| `app_opened` | shell | the desktop app starts | `at_login` |
+| `app_updated` | shell | back from restarting into an update | (common only) |
+| `window_opened` | shell | a page of the Morse window opened | `page` |
+| `signed_in`, `signed_out` | service | the account | `method` (`email`, `google`, `github`) |
+| `checkout_opened` | service | Stripe's page to pay opened | `kind` (`plan`, `pack`), `offer`, `price_usd` |
+| `plan_page_opened` | service | Stripe's page for the plan opened | (common only) |
+| `payment_received` | service | a payment in the ledger | `kind`, `offer`, `amount_usd`, `credits`, `first_payment` |
+| `payment_refunded` | service | a refund in the ledger | `kind`, `offer`, `amount_usd`, `credits` |
 | `overlay_opened` | service | the shortcut opened the overlay over an app (`session.open`) | `app_kind`, `app_hash`, `ok`, `resumed` (Morse picked up the session already open on that app), `web_ok`, `native_ok`, `ui_ok`, `saved_changes` (count), `error_category` when `ok` is false |
-| `request_sent` | service | the person sent a request | `app_kind`, `app_hash`, `runner` and `model` (the settings), `turn` (1, 2… in the session), `attachments` (count), `has_preview` |
+| `request_sent` | service | the person sent a request | `app_kind`, `app_hash`, `runner` and `model` (the settings), `turn` (1, 2… in the session), `attachments` (count), `has_preview`, `request_kind` (`src/telemetry/request-kind.js`), `request_length` |
 | `run_finished` | service | a request's outcome is known | `app_kind`, `app_hash`, `outcome`, `runner`, `model`, `input_tokens`, `cached_tokens`, `output_tokens`, `credits`, `cost_usd`, `revenue_usd`, `margin_usd`, `billed`, `duration_ms`, `steps`, `tool_calls`, `turn`, `error_category` (failed only) |
 | `change_kept` | service | Keep | `app_kind`, `app_hash`, `runner`, `model`, `web_parts`, `native_parts`, `ui_parts`, `backend_parts` |
 | `change_undone` | service | Undo | `app_kind`, `app_hash`, `runner`, `model` |
@@ -142,6 +182,13 @@ path becomes `<path>`; messages lose paths, the home folder, the user name,
 URLs, emails and anything key-shaped. A thrown value that isn't an Error is
 sent as only that. They show up in PostHog's **Error tracking**, grouped by
 `$exception_fingerprint`.
+
+## Dashboards
+
+`node infra/posthog/dashboards.mjs` makes or updates three dashboards in the
+project, "Morse app", "Morse money" and "Morse website". Set `POSTHOG_PERSONAL_KEY`
+to a personal API key for the project. Change a chart there, not in PostHog:
+the next run puts it back.
 
 ## Insights
 

@@ -3,6 +3,8 @@
 //   const t = createTelemetry({ source: "service" | "shell", enabled, config?, transport?, ... })
 //   t.capture(event, props)      queue one event (src/telemetry/schema.js says which, and what it may carry)
 //   t.exception(err, context)    queue a crash or error report, its message and stack scrubbed
+//   t.setPlan(plan)              the account's plan ("free", "starter", ...; null when signed out)
+//   t.setSession(id | null)      the recording's session (src/telemetry/replay.js), on each event while it runs
 //   t.identify(userId | null)    the signed-in account, once there are accounts; null on sign-out
 //   t.setEnabled(on)             the "Share usage and crash reports" switch
 //   await t.flush()              send what is queued now
@@ -24,12 +26,14 @@
 // until identify(accountId) is called; then the account id, with the install
 // id aliased to it so the history before sign-in joins the account.
 
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import os from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import crypto from "node:crypto";
 import { paths } from "../shared/paths.js";
-import { COMMON, sanitize } from "./schema.js";
+import { VERSION as APP_VERSION } from "../service/version.js";
+import { COMMON, PLATFORMS, PLAN_FACTS, sanitize } from "./schema.js";
 import { exceptionList, fingerprint, errorCategory, ROOT } from "./scrub.js";
 
 export { appFacts, appHash, appKind, modelFact, EVENTS, COMMON } from "./schema.js";
@@ -66,10 +70,22 @@ export function installId(file = paths.installId) {
   }
 }
 
+// Was Morse used on this computer before now? Its folder then holds something
+// older than this start. Reports came later than Morse did, so the first
+// report from an older install must not count as a new person.
+const NEW_FOR_MS = 15 * 60_000;
+export function usedBefore(home = paths.home, now = Date.now()) {
+  try {
+    return readdirSync(home).some((f) => {
+      try { const s = statSync(path.join(home, f)); return now - Math.min(s.birthtimeMs || s.mtimeMs, s.mtimeMs) > NEW_FOR_MS; } catch { return false; }
+    });
+  } catch { return false; }
+}
+
 export function noopTelemetry() {
   return {
     active: false, enabled: false,
-    capture() {}, exception() {}, identify() {}, setEnabled() {},
+    capture() {}, exception() {}, identify() {}, setPlan() {}, setSession() {}, setEnabled() {},
     flush: async () => {}, shutdown: async () => {},
     get distinctId() { return null; },
   };
@@ -114,6 +130,8 @@ export function createTelemetry({
   let client = null;
   let ids = null;               // { id, created }: read on the first event, not before
   let account = null;
+  let plan = null;              // the account's plan, once known
+  let session = null;           // the recording's session id
   let closed = false;
   const stats = { sent: 0, dropped: 0, blocked: 0 };
   const pending = [];
@@ -144,22 +162,45 @@ export function createTelemetry({
   function who() {
     if (!ids) {
       ids = installId(idFile);
-      if (ids.created) pending.push(["app_installed", {}]);
+      if (ids.created) pending.push(["app_installed", { already_installed: usedBefore(path.dirname(idFile)) }]);
     }
     return account || ids.id;
   }
 
+  // The service signs people in, so it knows. The shell is only told
+  // (setPlan): until then it says nothing, rather than "signed out".
+  const accountFacts = () => (source === "shell"
+    ? { signed_in: plan ? plan !== "signed_out" : undefined, plan: plan || undefined }
+    : { signed_in: !!account, plan: account ? plan || undefined : "signed_out" });
+
   const common = () => ({
-    source, morse_version: VERSION, os: process.platform, arch: process.arch,
-    install_id: ids?.id, signed_in: !!account,
+    surface: "app", source, morse_version: VERSION, app_version: APP_VERSION,
+    platform: PLATFORMS[process.platform] || "other", os: process.platform, os_version: os.release().slice(0, 40), arch: process.arch,
+    install_id: ids?.id, ...accountFacts(),
+    $session_id: session || undefined,
   });
 
-  function send(event, props) {
+  // The person, as PostHog's people list shows them: which computer, version
+  // and plan last, and what they began with. No name or email, ever.
+  const person = () => {
+    const c = common();
+    return {
+      $set: pickPerson({ platform: c.platform, app_version: c.app_version, arch: c.arch, signed_in: c.signed_in, plan: c.plan }),
+      $set_once: { first_platform: c.platform, first_app_version: c.app_version },
+    };
+  };
+
+  // extra: { uuid, timestamp } for something that happened earlier (a payment).
+  function send(event, props, extra = {}) {
     const c = sdk();
     if (!c) return;
     const distinctId = who();
-    for (const [e, p] of pending.splice(0)) c.capture({ distinctId, event: e, properties: { ...p, ...pick(common()) } });
-    c.capture({ distinctId, event, properties: { ...props, ...pick(common()) } });
+    for (const [e, p] of pending.splice(0)) c.capture({ distinctId, event: e, properties: { ...p, ...pick(common()), ...person() } });
+    const past = extra.timestamp instanceof Date;
+    const facts = pick(common());
+    // It didn't happen in this recording, nor does it say how the person is set up now.
+    if (past) delete facts.$session_id;
+    c.capture({ distinctId, event, properties: { ...props, ...facts, ...(past ? {} : person()) }, ...(extra.uuid && { uuid: extra.uuid }), ...(past && { timestamp: extra.timestamp }) });
   }
 
   const api = {
@@ -168,12 +209,12 @@ export function createTelemetry({
     get distinctId() { return on ? who() : null; },
     get stats() { return { ...stats }; },
 
-    capture(event, props = {}) {
+    capture(event, props = {}, extra = {}) {
       if (!on || closed) return;
       try {
         const clean = sanitize(event, props);
         if (!clean) { log("telemetry", `not an event Morse sends: ${event}`); return; }
-        send(event, clean);
+        send(event, clean, extra);
       } catch (e) { log("telemetry", e?.message || e); }
     },
 
@@ -194,9 +235,10 @@ export function createTelemetry({
     },
 
     identify(userId) {
-      if (userId == null || userId === "") { account = null; return; }
+      if (userId == null || userId === "") { account = null; plan = null; return; }
       const id = String(userId);
       if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(id) || id === account) return;
+      if (account) plan = null;
       account = id;
       if (!on || closed) return;
       try {
@@ -205,6 +247,9 @@ export function createTelemetry({
         c?.alias?.({ distinctId: id, alias: ids.id });
       } catch (e) { log("telemetry", e?.message || e); }
     },
+
+    setPlan(next) { plan = PLAN_FACTS.includes(next) ? next : null; },
+    setSession(id) { session = typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id) ? id : null; },
 
     // Off stops sending at once: nothing more is queued, and the client with
     // what is already queued is closed behind a shut gate (gatedFetch) and
@@ -241,6 +286,7 @@ export function createTelemetry({
   return api;
 }
 
+const pickPerson = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 const pick = (o) => Object.fromEntries(Object.entries(o).filter(([k, v]) => COMMON.includes(k) && v !== undefined));
 
 let sdkClass;

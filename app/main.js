@@ -23,7 +23,9 @@
 // Usage and crash reports (src/telemetry): the shell sends app_opened, the
 // model picked in the overlay's model menu, and its own crashes. The pages
 // send nothing themselves: what they report comes here over IPC first. The
-// service sends the rest. Both follow the "Share usage and crash reports" setting.
+// service sends the rest. Recordings of the bar and the Morse window, words
+// hidden, go out through src/telemetry/replay.js. All of it follows the "Share
+// usage and crash reports" setting.
 
 import { app, BrowserWindow, Tray, Menu, Notification, nativeImage, globalShortcut, ipcMain, clipboard, screen, shell, autoUpdater, systemPreferences } from "./host/electron.js";
 import os from "node:os";
@@ -38,7 +40,8 @@ import { appOf, createFeatureIcons } from "./feature-apps.js";
 import { createAccessibility } from "./accessibility.js";
 import { createClient, ping } from "../src/service/client.js";
 import { createSettings } from "../src/service/settings.js";
-import { createTelemetry, noopTelemetry } from "../src/telemetry/index.js";
+import { createTelemetry, noopTelemetry, telemetryConfig } from "../src/telemetry/index.js";
+import { createReplay, recordingStart } from "../src/telemetry/replay.js";
 import { VERSION } from "../src/service/version.js";
 import { ensureService, stopService } from "./daemon.js";
 import { createUpdater } from "./updater.js";
@@ -69,6 +72,7 @@ let lastCredits = null;      // the last credits balance the service gave, shown
 let hotkey = "", hotkeyOk = true, quitting = false, quitStarted = false, quitDone = false;
 let started = false;         // startup is done: from here, opening Morse again shows the overlay
 let telemetry = noopTelemetry();
+let replay = null;           // recordings of Morse's own windows (src/telemetry/replay.js)
 // What the person's changes to Morse itself add (the service's self.state;
 // src/adapters/self): CSS for each page, pages of their own in the Morse
 // window, buttons in the bar, items in the Morse window (the self part's
@@ -130,6 +134,8 @@ async function connectService() {
   // showsNotes: this app shows what features send with ctx.notify (the service
   // shows them itself only when no Morse app is open).
   await client.call("subscribe", { showsNotes: true });
+  if (replay?.session) quiet("telemetry.session", { id: replay.session });
+  quiet("account.status").then(tellPlan);
   client.on(onNotification);
   client.onClose = () => { if (!quitting) reconnect(); };
   // Sessions opened before this shell started (it restarted): still Morse's to tell about.
@@ -190,8 +196,11 @@ function onNotification(method, params) {
     if (current) sendMods();
   } else if (method === "settings.changed") {
     telemetry.setEnabled(params?.telemetry !== false);
+    if (params?.telemetry === false) replay?.stop();
+    recordWindows();
     syncHotkey(); applyLoginItem(params); refreshSettings(params);
   } else if (method === "account.changed") {
+    tellPlan(params);
     sendAccount(params);
     sendOverlayCredits();
   } else if (method === "keys.changed") {
@@ -277,6 +286,39 @@ async function requestOnce(method, params) {
 
 const call = (m, p) => client.call(m, p).catch((e) => { log(m, e?.message || e); throw e; });
 const quiet = (m, p) => call(m, p).catch(() => undefined);
+
+// ---- recordings ---------------------------------------------------------------
+// The account's plan, for this shell's own events.
+function tellPlan(status) {
+  if (status && typeof status === "object" && !status.offline) telemetry.setPlan(status.signedIn ? status.plan || "free" : "signed_out");
+}
+// A page records only while its window is up and recordings are allowed.
+function recordPage(win, on, extra = {}) {
+  if (win && !win.isDestroyed()) win.webContents.send("morse:replay", { on: on && !!replay?.allowed, ...extra });
+}
+function recordWindows() {
+  if (overlay && !overlay.isDestroyed()) recordPage(overlay, overlay.isVisible());
+  recordPage(settingsWin, true);
+}
+function startReplay() {
+  const start = recordingStart();
+  const sheets = new Map();
+  const css = (page) => {
+    if (!sheets.has(page)) sheets.set(page, readFileSync(new URL(`./ui/${page}.css`, import.meta.url), "utf8"));
+    return sheets.get(page);
+  };
+  replay = createReplay({ telemetry, config: telemetryConfig(), css, from: () => start.from, log,
+    onSession: (id) => { telemetry.setSession(id); if (client) quiet("telemetry.session", { id }); } });
+  return start;
+}
+// Someone who had Morse before recordings existed is told, 30 days ahead.
+function tellAboutRecordings(start) {
+  if (!start?.tell || !telemetry.active || !telemetry.enabled || !Notification.isSupported()) return;
+  const n = new Notification({ title: "Morse will record its own windows", body: "Starting in 30 days, with the words hidden. Turn it off in Settings: Share usage and crash reports.", silent: true });
+  n.on("click", () => openSettings("settings"));
+  n.show();
+  start.told();
+}
 
 // ---- overlay ---------------------------------------------------------------
 // Out of the way of what Morse types and clicks in the app under the bar.
@@ -427,6 +469,7 @@ async function openOverlay({ pid = null, sessionId = null, front: given = null }
     });
   }
   const tShown = performance.now();
+  recordPage(win, true);
   let settings = {};
   try {
     // The settings, the model menu and the session, together; the credits
@@ -536,6 +579,7 @@ function hideOverlay() {
   current = null; mini = null; stopAsking();
   if (!overlay || overlay.isDestroyed()) return;
   overlay.webContents.send("morse:hide");
+  recordPage(overlay, false, { keep: true });
   barAside.release();
   barAside.interactive(false);
   overlay.hide();
@@ -727,6 +771,12 @@ function wireIpc() {
   onOverlay("morse:settings", ({ page }) => openSettings(page === "account" ? "account" : "settings"));
   onOverlay("morse:interactive", ({ on }) => barAside.interactive(on));
   onOverlay("morse:ready", () => sendSelf());
+  // What happened on the bar or the Morse window, for a recording. True back: it needs a full picture first.
+  onUi("morse:replay", (e, { events } = {}) => {
+    const win = fromOverlay(e) ? overlay : settingsWin;
+    if (replay?.push(win === overlay ? "overlay" : "settings", events)) recordPage(win, win !== overlay || overlay.isVisible(), { full: true });
+  });
+  onSettings("morse:page", (_e, { page }) => { if (str(page, 20)) telemetry.capture("window_opened", { page }); });
   // The parts windows: a click on a part goes to the service, which does what
   // the part says on the app; what happened goes back to the part.
   ipcMain.on("parts:click", (e, p) => { if (parts?.isPartsWindow(e.sender)) parts.click(e.sender, p || {}); });
@@ -790,6 +840,7 @@ function wireIpc() {
     quiet("settings.set", p);
   });
   onSettings("settings:ready", (e) => {
+    recordPage(settingsWin, true);
     refreshSettings(); sendAccount(); sendUpdate(); sendSelf(); accessibility.refresh().then(sendAccessibility);
     if (settingsPending) { e.sender.send("settings:page", settingsPending); settingsPending = null; }
   });
@@ -1166,6 +1217,7 @@ async function quit() {
   parts?.destroy();
   try { if (ownService) await bounded(ownService.stop(), 5000); } catch {}
   client?.close();
+  await bounded(replay?.flush(), 2000);
   await telemetry.shutdown(2000).catch(() => {});
   quitDone = true;
   app.quit();
@@ -1176,7 +1228,9 @@ app.whenReady().then(async () => {
   // before Morse knows whether the person shares them.
   const prefs = await createSettings().load().catch(() => ({}));
   telemetry = createTelemetry({ source: "shell", enabled: prefs.telemetry !== false, log });
-  telemetry.capture("app_opened");
+  // Before the first report makes Morse's folder: is this a new install?
+  const recordings = startReplay();
+  telemetry.capture("app_opened", { at_login: app.argv?.includes?.("--login") === true || (MAC && app.getLoginItemSettings().wasOpenedAtLogin === true) });
   wireIpc();
   parts = createPartsLayer({ BrowserWindow, screen, url: PARTS_URL, log, cursor: () => screen.cursor(),
     onClick: ({ id, key }) => client.call("ui.click", { id, key }),
@@ -1207,6 +1261,8 @@ app.whenReady().then(async () => {
   log("start", stayHidden ? "quietly (login or update)" : "opened by the person");
   if (!stayHidden) await showMorse().catch((e) => log("open", e?.message || e));
   else if (note?.reopen) openSettings(undefined, {}, { focus: note.reopen === "front" });
+  if (note?.updated) telemetry.capture("app_updated");
+  tellAboutRecordings(recordings);
   if (note?.updated && Notification.isSupported()) {
     const n = new Notification({ title: `Morse updated to ${app.getVersion()}`, body: "Morse restarted to finish the update.", silent: true });
     n.on("click", () => openSettings("settings"));
