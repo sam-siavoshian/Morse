@@ -91,7 +91,7 @@ test("a feature that goes on just as its tab leaves", { timeout: 60000 }, async 
     await scene("no context, then to another site", { go: (p, own) => { unknown(own); late = true; leave = () => p.goto(elsewhere); }, want: NONE, then: async (p) => { await p.goto("/u/0/a"); assert.deepEqual(await gets(p), HAS); } });
     // The app has moved on by itself to where the feature isn't meant for, and Morse still judged the address before:
     // it has the feature when its code ran there, and nothing of it when it couldn't.
-    const movedOn = { from: "/start", first: async (p, s) => { await s.apply({ kind: "css", css: "p{}" }); await p.goto("/u/0/a"); await s.inspect({ what: "where" }); deaf = true; await p.eval("history.pushState({}, '', '/start'), 1"); await s.inspect({ what: "where" }); } };
+    const movedOn = { from: "/start", first: async (p, s) => { await s.apply({ kind: "css", css: "p{}" }); await p.goto("/u/0/a"); await s.inspect({ what: "eval", expression: "1" }); deaf = true; await p.eval("history.pushState({}, '', '/start'), 1"); await s.inspect({ what: "eval", expression: "1" }); } };
     await scene("moved on before, its code runs", { ...movedOn, go: () => {}, want: HAS });
     let back;
     await scene("moved on before, no context", { ...movedOn, go: (_p, own) => { back = unknown(own); }, want: { feature: false, data: "no answer", tabs: "no way" }, then: async (p) => { back(); assert.deepEqual(await gets(p), NONE); } });
