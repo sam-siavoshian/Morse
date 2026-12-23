@@ -5,6 +5,7 @@ import "../helpers/home.js";
 import { test as every } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { rememberProcess } from "../../src/shared/signal.js";
 import { apart, left } from "../../src/adapters/native/apart.js";
@@ -97,4 +98,25 @@ test("an app that quit in the wait, and whose number another program has, is not
 test("a real program that waits is told apart by when it started", async () => {
   left(process.pid);
   await apart(process.pid);
+});
+
+test("an app that is frozen as Morse leaves it: leaving ends, and nobody goes in meanwhile or after, until it has answered", async () => {
+  let answer;
+  const s = new NativeFridaSession({ pid: 62 }, { answerMs: 500 });
+  s.script = { exports: { detach: () => new Promise(() => {}) }, unload: () => new Promise((r) => { answer = r; }) };
+  s.session = { detach: async () => {} };
+  const at = performance.now(), leaving = s.detach();
+  await assert.rejects(apart(62, { ms: 200 }), /isn't answering/, "before the first wait is over");
+  await leaving;
+  assert.ok(performance.now() - at < 1500, "leaving hangs with the app");
+  await assert.rejects(apart(62, { ms: 200 }), /isn't answering/, "it still hasn't said that Morse is out");
+  answer();
+  await apart(62);
+});
+
+test("the native adapter loads, each file of it", async () => {
+  const dir = new URL("../../src/adapters/native/", import.meta.url);
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".js"))) await import(new URL(file, dir).href);
+  const native = await import(new URL("index.js", dir).href);
+  assert.deepEqual([typeof native.probe, typeof native.attach], ["function", "function"]);
 });

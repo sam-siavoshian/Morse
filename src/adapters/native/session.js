@@ -171,7 +171,14 @@ export class NativeFridaSession extends EventEmitter {
   // Revert every hook, unload the agent, detach. A process we spawned is ended;
   // one we attached to keeps running, as found. Idempotent.
   async detach() {
-    const script = this.script, session = this.session;
+    const script = this.script, session = this.session, here = session && this.spawnedPid == null;
+    // Told to apart.js as it begins: whoever comes meanwhile waits.
+    let out;
+    if (here) left(this.target.pid, [new Promise((resolve) => { out = resolve; })]);
+    try { await this.#leave(script, session, here); } finally { out?.(); }
+  }
+
+  async #leave(script, session, here) {
     if (script && !this.ended) {
       try { await answered(script.exports.detach(), this.answerMs); } catch (e) { if (this.listenerCount("error")) this.emit("error", e); }
     }
@@ -179,7 +186,7 @@ export class NativeFridaSession extends EventEmitter {
     const unloaded = script?.unload();
     try { await answered(unloaded, this.answerMs / 5); } catch {}
     const detached = session?.detach();
-    if (session && this.spawnedPid == null) left(this.target.pid, [unloaded, detached]);
+    if (here) left(this.target.pid, [unloaded, detached]);
     try { await answered(detached, this.answerMs / 5); } catch {}
     if (this.spawnedPid != null) { try { await this.device.kill(this.spawnedPid); } catch {} }
     this.#end("requested");
