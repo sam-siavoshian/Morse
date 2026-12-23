@@ -296,6 +296,7 @@ class Session {
     this.agent = null;              // the runAgent run working on the current request
     this._abort = null;
     this.gen = 0;                   // bumped on cancel / keep / close: stale agent calls are refused
+    this._puts = new Map();         // server feature -> the last time it was put on the server
     this.turn = false;              // a request is being worked on
     this.history = [];              // { text, at }
     this._notes = [];               // what the person did since the agent last heard from us
@@ -858,9 +859,12 @@ class Session {
     await this.comp.backend.ensureRunning?.(); // off, it says it has none
     const there = await this.comp.backend.features?.().catch(() => null), ours = new Set(this._features);
     live();
+    const put = {};
+    this._puts.set(id, put);
     const r = await this.comp.backend.deployFeature(dir);
     const on = r?.id || id, mine = ours.has(on) || (!!there && !there.some((f) => (f?.id || f) === on));
-    try { live(); } catch (e) { if (mine) await this.removeNewFeatures([on]); throw e; }
+    // The next request puts the same one up by now: it is that one's, and goes with it.
+    try { live(); } catch (e) { if (mine && this._puts.get(id) !== put) this._features.add(on); else if (mine) await this.removeNewFeatures([on]); throw e; }
     if (mine) this._features.add(on);
     return r;
   }
