@@ -383,12 +383,13 @@ export async function attach(target, opts = {}) {
       regs.push({ bodyId: id, identifier: reg.identifier, source });
       if (runNow) {
         // Before it runs: its first line may call. The address the tab shows says nothing of a page shut in a sandbox.
-        const now = p.docs.now();
+        const mine = d => !!d && writableUrl(d.url) && (!rec.where?.url || sameApp(judged, d.url));
+        let now, inside = null; // inside: that document and no other. A page still loading has it in a moment
+        for (let i = 0; mine(now = p.docs.now()) && !(inside = p.docs.inside(now.loader)) && i < 25; i++) await new Promise(r => setTimeout(r, 20));
         if (now) note(p, now, now.shut ? now.came : [now.url], [rec]);
-        // The tab went to another site meanwhile, or is on its way: the part's own guard looks at the address there.
-        const mine = !!now && writableUrl(now.url) && (!rec.where?.url || sameApp(judged, now.url));
-        if (mine && !now.shut) now.on.add(rec);
-        const r = mine && await s.send("Runtime.evaluate", { expression: runNowSource(id, body, rec.programToken), returnByValue: true, awaitPromise: true, ...p.docs.inside(now.loader) })
+        if (inside && !now.shut) now.on.add(rec);
+        // Without it the tab went to another site, or is on its way: only the guarded source, which looks at the address there.
+        const r = inside && await s.send("Runtime.evaluate", { expression: runNowSource(id, body, rec.programToken), returnByValue: true, awaitPromise: true, ...inside })
           .catch(e => { if (NOT_THERE.test(e?.message || "")) return null; throw e; });
         if (!r) { await evaluate(s, source).catch(() => {}); continue; }
         if (r.exceptionDetails) throw new Error(describeException(r.exceptionDetails));

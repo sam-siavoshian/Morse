@@ -33,6 +33,13 @@ test("a feature that goes on just as its tab leaves", { timeout: 60000 }, async 
   // Every session's send: `leave` runs once, as the feature goes on the page. `late`: just before its code runs.
   const sessions = Object.getPrototypeOf(b.person.root.constructor.prototype), send = sessions.send;
   let leave = null, late = false;
+  // The page's context as the adapter heard of it, so that a test can take it away and bring it back.
+  const emit = sessions.emit, contexts = new Map();
+  sessions.emit = function (event, params) {
+    if (event === "Runtime.executionContextCreated" && params.context.auxData?.isDefault) contexts.set(this, params);
+    return emit.call(this, event, params);
+  };
+  const unknown = (own) => { const c = contexts.get(own); own.emit("Runtime.executionContextDestroyed", { executionContextId: c.context.id }); return () => own.emit("Runtime.executionContextCreated", c); };
   sessions.send = async function (method, params, ...more) {
     if (leave && (late ? method === "Runtime.evaluate" && /window\.notes = 1/.test(params.expression) : method === "Page.addScriptToEvaluateOnNewDocument" && /window\.notes = 1/.test(params.source))) {
       const go = leave; leave = null;
@@ -73,10 +80,15 @@ test("a feature that goes on just as its tab leaves", { timeout: 60000 }, async 
       await scene(`a file, to another file, ${when}`, { at, from: mine, where: [mine], go: (p) => p.goto(another), want: NONE });
       await scene(`a file, to a site, ${when}`, { at, from: mine, where: [mine], go: (p) => p.goto(elsewhere), want: NONE });
     }
+    // The document is known, where to run code in it not yet: a page still loading gets its feature all the same.
+    await scene("the context comes a moment later", { go: (_p, own) => { setTimeout(unknown(own), 60); }, want: HAS });
+    await scene("the same, and the app changes its own address", { go: async (p, own) => { setTimeout(unknown(own), 60); await p.eval("history.pushState({}, '', '/start'), 1"); }, want: HAS });
+    // It doesn't come, and the tab is on another site by the time code is sent: nothing of the feature runs there.
+    await scene("no context, then to another site", { go: (p, own) => { unknown(own); late = true; leave = () => p.goto(elsewhere); }, want: NONE, then: async (p) => { await p.goto("/u/0/a"); assert.deepEqual(await gets(p), HAS); } });
     // Between two documents Morse knows of none: nobody is counted until the page says which one it is.
     await scene("no document known", { go: (_p, own) => own.emit("Runtime.executionContextsCleared", {}), want: { feature: true, data: "no answer", tabs: "no answer" }, then: async (p) => { await p.reload(); assert.deepEqual(await gets(p), HAS); } });
   } finally {
-    sessions.send = send;
+    sessions.send = send; sessions.emit = emit;
     server.closeAllConnections(); server.close();
     await b.close();
     await fs.rm(dir, { recursive: true, force: true });
