@@ -36,6 +36,12 @@ version number with the date when you cut a release.
 - **Morse tells you in its own window before it records it.** If you had Morse
   before 2.1.28, the 30 days start once you have seen the notice there. The
   switch to turn it off is beside it.
+- **A Mac app no longer crashes when Morse closes with a button of yours in
+  it.** If a feature had put a button in the window of a Mac app and Morse
+  quit, updated or stopped just then, the app could go down with it. Now the
+  button is taken out and the app runs on. Undo and quitting Morse also no
+  longer wait for a dialog that such a button opened. If the app hangs just
+  then, Morse goes back into it a moment later instead of at once.
 
 ## 2.1.28 (2026-12-22)
 

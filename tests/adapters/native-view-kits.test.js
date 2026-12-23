@@ -185,3 +185,52 @@ test("Win32: an anchor that matches nothing says so", async () => {
   v.installView(spec({ anchor: { label: "Nope" }, elements: [{ type: "label", text: "x" }] }, "bad"));
   await assert.rejects(rt.installed.get("bad").ready, /no control in the app's window matches the anchor/);
 });
+
+// Morse killed, or its connection gone: Frida ends the script with the views still in the app.
+test("AppKit: when the script ends without an undo, a press runs nothing of Morse's and the view goes", async () => {
+  const { rt, world } = fakeAppKit();
+  const v = rt.load();
+  v.installView(spec({ anchor: { label: "Archive" }, place: "after", elements: ELEMENTS }));
+  await rt.installed.get("v1").ready;
+  const save = world.byId("morse-v1-save"), q = world.byId("morse-v1-q");
+  world.click(save); // its answer (view.set) is still on its way to the main thread
+  const sent = rt.sent.length;
+  rt.unload();
+  world.click(save); world.enter(q); world.type(q, "x");
+  assert.equal(rt.sent.length, sent, "none of the mod's code ran");
+  await until(() => !world.byId("morse-v1"));
+  assert.deepEqual(world.toolbar.arranged.map((x) => x.identifier || x.title || "field"), ["compose", "Archive", "field"]);
+});
+
+test("AppKit: the title bar's view goes too, and one already taken out is left alone", async () => {
+  const { rt, world } = fakeAppKit();
+  const v = rt.load();
+  v.installView(spec({ elements: ELEMENTS }, "gone"));
+  v.installView(spec({ elements: ELEMENTS }, "bar"));
+  await Promise.all([rt.installed.get("gone").ready, rt.installed.get("bar").ready]);
+  rt.installed.get("gone").cleanup();
+  await v.__viewsSettled();
+  assert.equal(world.accessories.length, 1);
+  rt.unload();
+  await until(() => world.accessories.length === 0);
+});
+
+// The script's end, with each of its steps failing once: the others are still taken.
+for (const step of ["class_replaceMethod", "dispatch_semaphore_create", "dispatch_async_f", "dispatch_time", "dispatch_semaphore_wait", "performSelectorOnMainThread:withObject:waitUntilDone:"]) {
+  test(`AppKit: when ${step} fails as the script ends, the rest is still done`, async () => {
+    const { rt, world } = fakeAppKit();
+    const v = rt.load();
+    v.installView(spec({ anchor: { label: "Archive" }, place: "after", elements: ELEMENTS }));
+    v.installView(spec({ elements: ELEMENTS }, "bar"));
+    await Promise.all([rt.installed.get("v1").ready, rt.installed.get("bar").ready]);
+    const save = world.byId("morse-v1-save"), q = world.byId("morse-v1-q"), sent = rt.sent.length;
+    rt.failOnce(step);
+    rt.unload();
+    assert.equal(rt.fails, null, "it failed");
+    if (step !== "class_replaceMethod") world.click(save); // that one's button only goes
+    world.type(q, "x");
+    assert.equal(rt.sent.length, sent, "none of the mod's code ran");
+    await until(() => world.accessories.length === 0);
+    if (!step.startsWith("perform")) await until(() => !world.byId("morse-v1"));
+  });
+}

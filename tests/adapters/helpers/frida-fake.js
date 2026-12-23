@@ -54,9 +54,16 @@ export function makeRuntime({ platform, arch = "x64", pid = 4242 }) {
   function NativeFunction(p, ret, args) {
     const fn = impls.get(Number(p?.v));
     if (!fn) throw new Error("fake NativeFunction: nothing at " + p);
-    return (...a) => fn(...a);
+    // failOnce(what): makes the next call of that function, or of that ObjC method, throw.
+    const name = [...exportsByName].find(([, x]) => x.v === p.v)?.[0];
+    return (...a) => { if (rt.fails && rt.nameOf(name, a) === rt.fails) { rt.fails = null; throw new Error("on purpose: " + name); } return fn(...a); };
   }
-  function NativeCallback(fn) { const p = fake(); p.__cb = fn; return p; }
+  // The script's own functions. unload() is what Frida does when Morse dies: it says so to
+  // whoever asked (Script.bindWeak), then frees them, and calling one is the app's crash.
+  const ending = [];
+  let freed = false;
+  function NativeCallback(fn) { const p = fake(); p.__cb = (...a) => { if (freed) throw new Error("the app ran freed memory: it would have crashed"); return fn(...a); }; return p; }
+  const unload = () => { for (const fn of ending.splice(0)) fn(); freed = true; hooks.length = 0; };
   const hooks = [];
   const Interceptor = { attach(p, h) { const rec = { p, h, detach() { const i = hooks.indexOf(rec); if (i >= 0) hooks.splice(i, 1); } }; hooks.push(rec); return rec; } };
   let currentTid = 1;
@@ -74,6 +81,8 @@ export function makeRuntime({ platform, arch = "x64", pid = 4242 }) {
   const sent = [], reports = [], installed = new Map();
   const context = vm.createContext({
     NativePointer: FP, NULL, ptr: (n) => new FP(n), Memory, NativeFunction, NativeCallback, Interceptor, Process, Module,
+    Script: { bindWeak: (value, fn) => ending.push(fn) }, uint64: (n) => Number(n),
+    Thread: { sleep: () => rt.meanwhile() },
     setTimeout, clearTimeout, Promise, JSON, Math, Map, Set, Array, Object, String, Number, Error, Function,
     send: (m) => sent.push(m),
     report: (level, id, text) => reports.push({ level, id, text }),
@@ -81,11 +90,15 @@ export function makeRuntime({ platform, arch = "x64", pid = 4242 }) {
     compile: (params, src) => Function(...params, src),
     kitFor: () => ({ kit: true }),
   });
-  return {
+  const rt = {
+    fails: null, failOnce(what) { rt.fails = what; }, nameOf: (name) => name,
+    meanwhile() {}, // what the app's main thread does while the script sleeps
     FP, NULL, Memory, mem, define, writeUtf16, fake, hooks, modules, moduleOf, sent, reports, installed, context,
     setThread(t) { currentTid = t; },
+    unload,
     load() { vm.runInContext(VIEW_AGENT_SOURCE + "\n;globalThis.__view = { installView, __viewWidgets, __viewsSettled, __viewToolkit };", context); return context.__view; },
   };
+  return rt;
 }
 
 export const tick = () => new Promise((r) => setImmediate(r));
@@ -128,6 +141,8 @@ export function fakeAppKit() {
     init: (o) => o.p,
     retain: (o) => { o.rc++; return o.p; },
     release: (o) => { o.rc--; world.released.push(o); },
+    self: (o) => o.p,
+    "performSelectorOnMainThread:withObject:waitUntilDone:": (o, sel) => { onMain(() => findMethod(o, selName.get(sel.v))(o)); },
     "respondsToSelector:": (o, sel) => !!findMethod(o, selName.get(sel.v)),
     "isKindOfClass:": (o, c) => isA(o, obj(c).name) ? 1 : 0,
   });
@@ -207,7 +222,19 @@ export function fakeAppKit() {
   define("objc_allocateClassPair", (sup, name) => { const c = defClass(name.readUtf8String(), obj(sup).name, {}); c.imps = {}; return c.p; });
   define("class_addMethod", (cls, sel, imp) => { const c = obj(cls); const n = selName.get(sel.v); c.imps[n] = (o, ...a) => imp.__cb(o.p, sel, ...a); return 1; });
   define("objc_registerClassPair", () => {});
-  define("dispatch_async_f", (q, ctx, cb) => { setImmediate(() => cb.__cb(ctx)); });
+  define("class_getMethodImplementation", (cls, sel) => { const m = obj(cls).methods[selName.get(sel.v)], p = rt.fake(); p.__cb = (self) => m(obj(self)); return p; });
+  define("class_replaceMethod", (cls, sel, imp) => { obj(cls).imps[selName.get(sel.v)] = (o, ...a) => imp.__cb(o.p, sel, ...a); return NULL; });
+  // The main thread's work: one after the other, as soon as it is free.
+  const queue = [];
+  const next = () => queue.shift()?.();
+  const onMain = (job) => { queue.push(job); setImmediate(next); };
+  define("dispatch_async_f", (q, ctx, cb) => onMain(() => cb.__cb(ctx)));
+  define("dispatch_time", () => 0);
+  define("dispatch_semaphore_create", () => { const p = rt.fake(); world.signals = 0; return p; });
+  define("dispatch_semaphore_signal", () => {}).__cb = () => { world.signals++; };
+  define("dispatch_semaphore_wait", () => { while (!world.signals && queue.length) next(); world.signals--; return 0; });
+  rt.meanwhile = next;
+  rt.nameOf = (name, a) => (name === "objc_msgSend" ? selName.get(a[1].v) : name);
   define("_dispatch_main_q", () => {});
 
   // The app: a window whose content view holds a toolbar row (an NSStackView
