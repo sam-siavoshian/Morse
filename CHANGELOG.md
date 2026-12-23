@@ -13,7 +13,8 @@ version number with the date when you cut a release.
   with.** A page with one of your features on it could ask for more than it
   should. Morse now checks which page is asking, each time. A site can still
   ask for the data of a feature that is on it, and for data that feature
-  itself uses. You don't have to load any page again. If a feature used
+  itself uses. You don't have to load any page again, except one its site keeps
+  in a sandbox and that was open before Morse started. If a feature used
   another one's data in a way that no longer works, Morse tells you, once
   each time it runs, and you can ask it to fix that feature.
 - **A feature for all of a site, like `*.example.com/*`, stays on that site.**

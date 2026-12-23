@@ -293,7 +293,7 @@ export async function attach(target, opts = {}) {
   // when the app moves on to another address by itself. Whether it really ran only the
   // page could say; one of the same site could have gone to that address anyway.
   function note(p, doc, urls, recs = parts.values()) {
-    for (const rec of recs) if (rec.on.has(p.id) && !doc.on.has(rec) && urls.some(url => urlMatches(rec.where, url))) doc.on.add(rec);
+    for (const rec of recs) if (rec.on.has(p.id) && !doc.on.has(rec) && (!rec.where?.url || urls.some(url => urlMatches(rec.where, url)))) doc.on.add(rec);
   }
 
   async function windowOf(id) {
@@ -373,13 +373,15 @@ export async function attach(target, opts = {}) {
     const regs = rec.on.get(p.id) || [];
     rec.on.set(p.id, regs);
     const doc = p.docs.now();
-    if (doc) note(p, doc, [doc.url, ...doc.before], [rec]);
+    if (doc) note(p, doc, doc.shut ? doc.came : [doc.url, ...doc.before], [rec]);
     for (const { id, body } of rec.bodies) {
       const source = onNewDocumentSource(id, body, guardFor(rec), rec.programToken);
       const reg = await s.send("Page.addScriptToEvaluateOnNewDocument", { source });
       regs.push({ bodyId: id, identifier: reg.identifier, source });
       if (runNow) {
-        p.docs.now()?.on.add(rec); // before it runs: its first line may call
+        // Before it runs: its first line may call. The address the tab shows says nothing of a page shut in a sandbox.
+        const now = p.docs.now();
+        if (now?.shut) note(p, now, now.came, [rec]); else now?.on.add(rec);
         const r = await evaluate(s, runNowSource(id, body, rec.programToken), true);
         if (r.exceptionDetails) throw new Error(describeException(r.exceptionDetails));
         if (r.result?.value?.ok === false) throw new Error(`mod code threw${r.result.value.line ? ` at line ${r.result.value.line} of its js` : ""}: ${r.result.value.error}`);

@@ -42,7 +42,8 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
   const contexts = new Map(); // context id -> { id, unique, frame, sole, mark }, those there now
   const known = new Map();    // unique context id -> document
   // { frame, loader, url, before: addresses it may have had before Morse came, on: the parts that ran in it (index.js),
-  //   shut: its site shut it in a sandbox, and it can still give itself any address there: only the one it came with counts }
+  //   shut: its site shut it in a sandbox, and it can still give itself any address there: only the one it came with counts,
+  //   came: that one, or none when it was there before Morse and could have changed it already }
   let doc = null, seen = 0;
   let top = 0;                // the highest context id so far: each one above it is nobody else's (sole)
   let last = null;            // the one before
@@ -63,14 +64,15 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
     doc = null;
     if (old) { last = old; watcher?.left(old, forGood); }
   }
-  function arrived(frame) {
+  function arrived(frame, sure = true) {
     seen++;
     const url = frame.url + (frame.urlFragment || "");
     if (doc?.loader === frame.loaderId) return moved(url); // back from memory
     leave(true);
-    doc = { frame: frame.id, loader: frame.loaderId, url, before: [], on: new WeakSet(), shut: frame.securityOrigin === "://" && /^https?:/i.test(url) };
+    const shut = frame.securityOrigin === "://" && /^https?:/i.test(url);
+    doc = { frame: frame.id, loader: frame.loaderId, url, before: [], on: new WeakSet(), shut, came: shut && !sure ? [] : [url] };
     for (const c of contexts.values()) remember(c);
-    told(doc, [url]);
+    told(doc, doc.came);
     watcher?.now(doc, last);
     settle();
   }
@@ -87,7 +89,7 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
     const at = seen;
     const r = await session.send("Page.getFrameTree").catch(() => null);
     if (at !== seen || !r?.frameTree) return;
-    arrived(r.frameTree.frame);
+    arrived(r.frameTree.frame, false);
     // An app can have moved on since its features went on, before Morse started again.
     // What its tab showed of the same site counts: it could go back there by itself.
     const mine = doc, home = !mine.shut && site(mine.url);
@@ -128,7 +130,7 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
     if (watcher && !sole && (!doc || c.frame === doc.frame)) markOf(c);
     if (back) { watcher?.back(back); watcher?.now(back, last); settle(); }
   });
-  session.on("Page.frameNavigated", ({ frame }) => { if (frame && !frame.parentId) arrived(frame); });
+  session.on("Page.frameNavigated", ({ frame, type }) => { if (frame && !frame.parentId) arrived(frame, type !== "BackForwardCacheRestore"); });
   session.on("Page.navigatedWithinDocument", ({ frameId, url }) => { if (doc?.frame === frameId) moved(url); });
   session.on("Page.documentOpened", ({ frame }) => { if (frame && doc?.frame === frame.id) moved(frame.url); });
 

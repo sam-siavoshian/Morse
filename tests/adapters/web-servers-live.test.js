@@ -310,6 +310,24 @@ live("a page its site shut in a sandbox can't give itself the feature's address;
   await p.eval("history.replaceState({}, '', '/settings'), 1"); assert.equal(await ask(), "Private");
 });
 
+live("a page shut in a sandbox that gave itself the feature's address before Morse came, or before the feature went on, has no server", async ({ open, attach }) => {
+  const ask = (p) => p.eval("__morseBackendCall('notes', '/own', {}).then((r) => r.body.name, (e) => e.message)");
+  const asIf = (p) => p.eval("history.replaceState({}, '', '/u/0/x'), 1");
+  const early = await open("/shut"), later = await open("/shut"), honest = await open("/u/0/shut"), plain = await open("/u/0");
+  await asIf(early);
+  const s = await attach(early);
+  await on(s, DARK);
+  for (const p of [early, later, honest, plain]) assert.ok(await p.until("window.dark"));
+  await asIf(later);
+  await on(s, NOTES());
+  for (const p of [early, later]) assert.match(await ask(p), /may not use/);
+  assert.deepEqual(hits, []);
+  assert.equal(await ask(plain), "Private", "a page like any other needs no reload");
+  assert.match(await ask(honest), /may not use/, "Morse can't tell this one from the first");
+  await honest.reload(); assert.ok(await honest.until("window.notes"));
+  assert.equal(await ask(honest), "Private");
+});
+
 live("a page that only has the feature's site in its path isn't that site: the feature isn't there, nor its server", async ({ open, attach }) => {
   const port = new URL(origin).port, named = `.0.0.1:${port}/u/0`;
   for (const url of [`http://*${named}*`, `*://*${named}*`, `*${named}*`]) {

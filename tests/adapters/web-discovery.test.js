@@ -309,7 +309,7 @@ function pagePlayed({ unique = true, history = [], at } = {}) {
     context: (id, u, frameId = "MAIN", isDefault = true) => handlers["Runtime.executionContextCreated"]({ context: { id, ...(unique && { uniqueId: u }), auxData: { frameId, isDefault } } }),
     navigated: (url, loader, more) => handlers["Page.frameNavigated"]({ frame: { ...frame(url, loader), ...more } }),
     within: (url) => handlers["Page.navigatedWithinDocument"]({ frameId: "MAIN", url }),
-    async tree(url, loader) { for (const r of asked.splice(0)) r({ frameTree: { frame: frame(url, loader) } }); await new Promise((r) => setTimeout(r, 0)); },
+    async tree(url, loader, more) { for (const r of asked.splice(0)) r({ frameTree: { frame: { ...frame(url, loader), ...more } } }); await new Promise((r) => setTimeout(r, 0)); },
     from: (id) => docs.caller(id)?.doc?.url ?? null, // null too while it isn't known (a promise)
   };
 }
@@ -379,6 +379,16 @@ test("documents: a page its site shut in a sandbox has the address it came with,
   p.cleared(); p.context(1, "a"); p.navigated("https://a/u/0", "L1", shut); // back from memory, with the address it had
   assert.equal(p.docs.now().url, "https://a/shut");
   assert.deepEqual(told, ["https://a/shut", "https://a/open", "https://a/u/0"]);
+});
+
+test("documents: a page shut in a sandbox from before Morse has no address that counts, until it is loaded again", async () => {
+  const told = [], p = pagePlayed({ at: (doc, urls) => told.push(...urls), history: ["https://a/u/0"] }), shut = { securityOrigin: "://" };
+  p.context(1, "a"); await p.tree("https://a/u/0", "L1", shut); // it may have given itself this one
+  assert.deepEqual([p.docs.now().url, p.docs.now().came, told], ["https://a/u/0", [], []]);
+  p.cleared(); p.navigated("https://a/u/0", "L2", shut); p.context(2, "b");
+  assert.deepEqual(told.splice(0), ["https://a/u/0"], "loaded again");
+  p.cleared(); p.session.handlers["Page.frameNavigated"]({ type: "BackForwardCacheRestore", frame: { id: "MAIN", loaderId: "L0", url: "https://a/u/0", ...shut } });
+  assert.deepEqual([p.docs.now().came, told], [[], []], "one from before Morse that the browser brought back");
 });
 
 test("documents: each address of a page is told, and what its tab showed of the same site before Morse came", async () => {
