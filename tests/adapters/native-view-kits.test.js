@@ -214,26 +214,3 @@ test("AppKit: the title bar's view goes too, and one already taken out is left a
   rt.unload();
   await until(() => world.accessories.length === 0);
 });
-
-test("Win32: when the script ends without an undo, the controls go and no window has a function of Morse's", async () => {
-  const { rt, world } = fakeWin32();
-  const v = rt.load();
-  v.installView(spec({ anchor: { label: "Delete" }, place: "after", elements: ELEMENTS }));
-  v.installView(spec({ anchor: { label: "New" }, place: "before", elements: ELEMENTS }, "v2"));
-  await Promise.all([rt.installed.get("v1").ready, rt.installed.get("v2").ready]);
-  assert.ok(world.morseKids(world.toolbar).length > 0);
-  rt.unload();
-  assert.equal(world.morseKids(world.toolbar).length, 0);
-  assert.equal(world.toolbar.subs.length, 0);
-  world.resize(world.main, 700, 500);
-  world.click(world.newBtn);
-});
-
-test("Win32: a window the app closed isn't asked when the script ends", async () => {
-  const { rt, world } = fakeWin32();
-  const v = rt.load();
-  v.installView(spec({ elements: ELEMENTS }));
-  await rt.installed.get("v1").ready;
-  world.main.alive = false;
-  rt.unload();
-});

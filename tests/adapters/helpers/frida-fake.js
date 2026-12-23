@@ -80,6 +80,7 @@ export function makeRuntime({ platform, arch = "x64", pid = 4242 }) {
   const context = vm.createContext({
     NativePointer: FP, NULL, ptr: (n) => new FP(n), Memory, NativeFunction, NativeCallback, Interceptor, Process, Module,
     Script: { bindWeak: (value, fn) => ending.push(fn) }, uint64: (n) => Number(n),
+    Thread: { sleep: () => rt.meanwhile() },
     setTimeout, clearTimeout, Promise, JSON, Math, Map, Set, Array, Object, String, Number, Error, Function,
     send: (m) => sent.push(m),
     report: (level, id, text) => reports.push({ level, id, text }),
@@ -87,12 +88,14 @@ export function makeRuntime({ platform, arch = "x64", pid = 4242 }) {
     compile: (params, src) => Function(...params, src),
     kitFor: () => ({ kit: true }),
   });
-  return {
+  const rt = {
+    meanwhile() {}, // what the app's main thread does while the script sleeps
     FP, NULL, Memory, mem, define, writeUtf16, fake, hooks, modules, moduleOf, sent, reports, installed, context,
     setThread(t) { currentTid = t; },
     unload,
     load() { vm.runInContext(VIEW_AGENT_SOURCE + "\n;globalThis.__view = { installView, __viewWidgets, __viewsSettled, __viewToolkit };", context); return context.__view; },
   };
+  return rt;
 }
 
 export const tick = () => new Promise((r) => setImmediate(r));
@@ -136,7 +139,7 @@ export function fakeAppKit() {
     retain: (o) => { o.rc++; return o.p; },
     release: (o) => { o.rc--; world.released.push(o); },
     self: (o) => o.p,
-    "performSelectorOnMainThread:withObject:waitUntilDone:": (o, sel) => { setImmediate(() => findMethod(o, selName.get(sel.v))(o)); },
+    "performSelectorOnMainThread:withObject:waitUntilDone:": (o, sel) => { onMain(() => findMethod(o, selName.get(sel.v))(o)); },
     "respondsToSelector:": (o, sel) => !!findMethod(o, selName.get(sel.v)),
     "isKindOfClass:": (o, c) => isA(o, obj(c).name) ? 1 : 0,
   });
@@ -218,13 +221,16 @@ export function fakeAppKit() {
   define("objc_registerClassPair", () => {});
   define("class_getMethodImplementation", (cls, sel) => { const m = obj(cls).methods[selName.get(sel.v)], p = rt.fake(); p.__cb = (self) => m(obj(self)); return p; });
   define("class_replaceMethod", (cls, sel, imp) => { obj(cls).imps[selName.get(sel.v)] = (o, ...a) => imp.__cb(o.p, sel, ...a); return NULL; });
-  // The main queue: one after the other, as soon as the main thread is free.
+  // The main thread's work: one after the other, as soon as it is free.
   const queue = [];
-  const next = () => { const job = queue.shift(); if (job) job.cb.__cb(job.ctx); };
-  define("dispatch_async_f", (q, ctx, cb) => { queue.push({ cb, ctx }); setImmediate(next); });
+  const next = () => queue.shift()?.();
+  const onMain = (job) => { queue.push(job); setImmediate(next); };
+  define("dispatch_async_f", (q, ctx, cb) => onMain(() => cb.__cb(ctx)));
+  define("dispatch_time", () => 0);
   define("dispatch_semaphore_create", () => { const p = rt.fake(); world.signals = 0; return p; });
   define("dispatch_semaphore_signal", () => {}).__cb = () => { world.signals++; };
-  define("dispatch_semaphore_wait", () => { while (!world.signals && queue.length) next(); return 0; });
+  define("dispatch_semaphore_wait", () => { while (!world.signals && queue.length) next(); world.signals--; return 0; });
+  rt.meanwhile = next;
   define("_dispatch_main_q", () => {});
 
   // The app: a window whose content view holds a toolbar row (an NSStackView
@@ -315,7 +321,6 @@ export function fakeWin32() {
     if (msg === 0x1501) { w.cue = lp.readUtf16String(); return new FP(1); }
     return dispatch(w, msg, wp, lp);
   });
-  def("RegisterWindowMessageW", () => 0xC0DE);
   def("PostMessageW", (h, msg) => {
     world.posted++;
     // The window's thread wakes, and asks for its next message.
@@ -338,7 +343,7 @@ export function fakeWin32() {
   def("GetModuleHandleW", () => rt.fake());
   for (const n of ["GetMessageW", "PeekMessageW", "MsgWaitForMultipleObjectsEx"]) def(n, () => 0);
 
-  const user = ["EnumWindows", "GetWindowThreadProcessId", "IsWindowVisible", "IsWindow", "GetWindow", "GetForegroundWindow", "GetClassNameW", "GetWindowTextLengthW", "GetWindowTextW", "SetWindowTextW", "GetDlgCtrlID", "GetParent", "CreateWindowExW", "DestroyWindow", "ShowWindow", "SendMessageW", "RegisterWindowMessageW", "PostMessageW", "GetWindowRect", "GetClientRect", "MapWindowPoints", "MoveWindow", "GetDC", "ReleaseDC", "GetDpiForWindow", "GetMessageW", "PeekMessageW", "MsgWaitForMultipleObjectsEx"];
+  const user = ["EnumWindows", "GetWindowThreadProcessId", "IsWindowVisible", "IsWindow", "GetWindow", "GetForegroundWindow", "GetClassNameW", "GetWindowTextLengthW", "GetWindowTextW", "SetWindowTextW", "GetDlgCtrlID", "GetParent", "CreateWindowExW", "DestroyWindow", "ShowWindow", "SendMessageW", "PostMessageW", "GetWindowRect", "GetClientRect", "MapWindowPoints", "MoveWindow", "GetDC", "ReleaseDC", "GetDpiForWindow", "GetMessageW", "PeekMessageW", "MsgWaitForMultipleObjectsEx"];
   rt.modules.set("user32.dll", rt.moduleOf("user32.dll", user));
   rt.modules.set("gdi32.dll", rt.moduleOf("gdi32.dll", ["SelectObject", "GetTextExtentPoint32W", "GetStockObject"]));
   rt.modules.set("comctl32.dll", rt.moduleOf("comctl32.dll", ["SetWindowSubclass", "RemoveWindowSubclass", "DefSubclassProc"]));

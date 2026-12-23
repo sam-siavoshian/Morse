@@ -22,7 +22,6 @@ export const WIN32_VIEW_SOURCE = String.raw`
 // ---- Win32 (src/adapters/native/view-win32.js) ------------------------------
 var __w32Api = null;
 var __w32Keep = [];   // subclass procedures: alive while any window might call them
-var __w32In = new Set();   // the windows Morse's controls are in, one entry per view: { h }
 function __win32() {
   if (__w32Api) return __w32Api;
   if (Process.platform !== "windows") return null;
@@ -56,7 +55,6 @@ function __win32() {
     destroy: f(user, "DestroyWindow", I, [P]),
     show: f(user, "ShowWindow", I, [P, I]),
     send: f(user, "SendMessageW", P, [P, U, P, P]),
-    letGo: f(user, "RegisterWindowMessageW", U, [P])(Memory.allocUtf16String("MorseLetGo")),
     post: f(user, "PostMessageW", I, [P, U, P, P]),
     windowRect: f(user, "GetWindowRect", I, [P, P]),
     clientRect: f(user, "GetClientRect", I, [P, P]),
@@ -73,16 +71,7 @@ function __win32() {
     defSubclass: f(cc, ["DefSubclassProc"], P, [P, U, P, P]),
     instance: f(Process.getModuleByName("kernel32.dll"), "GetModuleHandleW", P, [P])(NULL),
   };
-  Script.bindWeak(__w32Api, __w32LetGo);
   return __w32Api;
-}
-
-// The script is ending (Morse was killed, or its connection dropped) and its
-// functions with it: a window that still had one of them would run freed
-// memory. Each view is asked, by a message of our own, to go on its window's
-// thread. SendMessage returns when it has, and that thread is out of our code.
-function __w32LetGo() {
-  Array.from(__w32In).forEach(function (v) { try { if (__w32Api.isWindow(v.h)) __w32Api.send(v.h, __w32Api.letGo, NULL, NULL); } catch (e) {} });
 }
 
 var __w32Queue = [];
@@ -201,7 +190,7 @@ function __w32InstallView(spec) {
   var made = [];        // every control Morse made, in order
   var procs = [];       // [hwnd, proc, id] subclasses to remove
   var commands = new Map();   // control -> fn(code)
-  var container = null, anchor = null, place = null, root = null, font = NULL, scale = 1, inApp = null;
+  var container = null, anchor = null, place = null, root = null, font = NULL, scale = 1;
   var WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, WS_TABSTOP = 0x00010000;
   var BM_GETCHECK = 0xF0, BM_SETCHECK = 0xF1, WM_SETFONT = 0x30, WM_GETFONT = 0x31, WM_COMMAND = 0x111, WM_SIZE = 0x5, WM_CHAR = 0x102, WM_NCDESTROY = 0x82;
   var wide = function (s) { return Memory.allocUtf16String(String(s == null ? "" : s)); };
@@ -343,7 +332,6 @@ function __w32InstallView(spec) {
       root = build(act.elements, true);
       // Clicks and typing come to the controls' parent; a resize moves them again.
       subclass(container, function (h, msg, wp, lp) {
-        if (msg === w.letGo) { core.gone = true; takeOut(); return NULL; }
         if (msg === WM_COMMAND && !lp.isNull()) {
           var fn = commands.get(lp.toString());
           if (fn) { if (!core.gone) fn(wp.toUInt32() >>> 16); return NULL; }
@@ -352,13 +340,11 @@ function __w32InstallView(spec) {
         if (msg === WM_SIZE) try { layout(); } catch (e) {}
         return r;
       });
-      __w32In.add(inApp = { h: container });
       var at = layout();
       return { toolkit: "win32", in: __w32Class(w, container), place: place, at: at, elements: Array.from(core.els.keys()) };
     });
   }).then(core.runJs);
   function takeOut() {
-    __w32In.delete(inApp);
     procs.splice(0).forEach(function (s) { try { w.unsubclass(s[0], s[1], s[2]); } catch (e) {} });
     made.splice(0).forEach(function (h) { w.destroy(h); });
     commands.clear();

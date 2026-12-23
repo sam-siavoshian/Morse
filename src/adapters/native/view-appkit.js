@@ -2,8 +2,7 @@
 // NSStackView), built inside the app's window through the Objective-C runtime.
 // Frida 17 no longer ships the ObjC bridge to scripts, so this talks to the
 // runtime's C functions (objc_msgSend, sel_registerName, objc_getClass)
-// directly. Everything runs on the main queue (dispatch_async_f), as AppKit
-// requires.
+// directly. Everything runs on the app's main thread, as AppKit requires.
 //
 // Where it goes:
 //   anchor inside an NSStackView      in the stack, before or after the anchor
@@ -12,8 +11,8 @@
 //   no anchor                         the window's title bar, at the right
 //                                     (NSTitlebarAccessoryViewController)
 //
-// Clicks, Return in a field and typing reach one small class Morse registers
-// (MorseViewTarget...), whose methods find the element by its sender.
+// Clicks, Return in a field, typing and the work Morse sends to the main
+// thread reach one small class Morse registers (MorseViewTarget...).
 //
 // When Morse is killed, or its connection drops, Frida ends this script and
 // frees its functions while the views are still in the app: the next click
@@ -33,6 +32,9 @@ var __akApi = null;
 var __akHandlers = new Map();   // sender pointer -> { tap?, change? }
 var __akKeep = [];              // the target class's methods: alive as long as the class
 var __akIn = new Set();         // what is in the app's windows: { o, out: the selector that takes it out }
+var __akJobs = [];              // sent to the main thread and not begun
+var __akCalls = 0, __akRunning = 0;   // times the app came into this script's functions, and those not back yet
+var __akEnding = false;
 function __appkit() {
   if (__akApi) return __akApi;
   if (Process.platform !== "darwin" || !Process.findModuleByName("AppKit")) return null;
@@ -52,8 +54,10 @@ function __appkit() {
     semaphore: new NativeFunction(ex("dispatch_semaphore_create"), "pointer", ["long"]),
     signal: ex("dispatch_semaphore_signal"),
     wait: new NativeFunction(ex("dispatch_semaphore_wait"), "long", ["pointer", "uint64"]),
+    time: new NativeFunction(ex("dispatch_time"), "uint64", ["uint64", "int64"]),
     target: null,
     targetClass: null,
+    methods: {}, // of the target class: selector -> its types
   };
   a.S = function (name) { return sels[name] || (sels[name] = a.sel(Memory.allocUtf8String(name))); };
   a.C = function (name) {
@@ -66,6 +70,7 @@ function __appkit() {
     var fn = fns[key] || (fns[key] = new NativeFunction(msgSend, ret, ["pointer", "pointer"].concat(types || [])));
     return fn.apply(null, [obj, a.S(sel)].concat(Array.prototype.slice.call(arguments, 4)));
   };
+  a.onMain = function (obj, sel) { a.msg(obj, "performSelectorOnMainThread:withObject:waitUntilDone:", "void", ["pointer", "pointer", "bool"], a.S(sel), NULL, 0); };
   a.ns = function (s) { return a.msg(a.C("NSString"), "stringWithUTF8String:", "pointer", ["pointer"], Memory.allocUtf8String(String(s == null ? "" : s))); };
   a.js = function (o) { if (!o || o.isNull()) return null; var p = a.msg(o, "UTF8String", "pointer"); return p.isNull() ? null : p.readUtf8String(); };
   a.is = function (o, cls) { try { return !!a.msg(o, "isKindOfClass:", "bool", ["pointer"], a.C(cls)); } catch (e) { return false; } };
@@ -78,61 +83,80 @@ function __appkit() {
     for (var i = 0; i < n && i < 500; i++) out.push(a.msg(arr, "objectAtIndex:", "pointer", ["ulong"], i));
     return out;
   };
+  __akTarget(a);
   __akApi = a;
   Script.bindWeak(a, function () { __akLetGo(a); });
   return a;
 }
+// What the app calls: counted, and nothing once the script is ending.
+function __akCall(fn) {
+  return function (x, y, z) { __akCalls++; __akRunning++; try { if (!__akEnding) fn(x, y, z); } finally { __akRunning--; } };
+}
 
 // The script is ending. After this the app runs none of its functions, and
 // what is left to do is done by the system's own code alone:
-//   1. Clicks go to a method of the system that does nothing.
-//   2. Whatever the main thread is running of ours, or was sent to run, ends
-//      (the script's functions stay until this returns).
-//   3. The views come out.
+//   1. From here on our functions return at once.
+//   2. Our methods become one of the system's that does nothing. The system
+//      looks a method up as it calls it, so this goes for clicks and for what
+//      the main thread was sent and has not begun.
+//   3. The main thread may be in one of them. It is counted there, but for
+//      the first and last few instructions: so it is asked to answer. It may
+//      do that from inside a dialog one of them opened, so none may be running
+//      when it is asked, and none have come in since. Half a second without
+//      an answer is as good as one: nothing stays in a few instructions for
+//      that long, so it is in the app's own code.
+//      Waiting on would keep Frida in the app, and Morse coming back
+//      meanwhile puts a second one in, which the app doesn't survive.
+//   4. The views come out.
 function __akLetGo(a) {
+  __akEnding = true;
   try {
-    if (a.targetClass) {
-      var nothing = a.methodOf(a.C("NSObject"), a.S("self"));
-      ["morseTap:", "controlTextDidChange:"].forEach(function (s) { a.replaceMethod(a.targetClass, a.S(s), nothing, Memory.allocUtf8String("v@:@")); });
-    }
-    var done = a.semaphore(0);
-    a.dispatchAsync(a.mainQueue, done, a.signal);
-    a.wait(done, uint64("0xffffffffffffffff"));
-    __akIn.forEach(function (v) { a.msg(v.o, "performSelectorOnMainThread:withObject:waitUntilDone:", "void", ["pointer", "pointer", "bool"], a.S(v.out), NULL, 0); });
+    var nothing = a.methodOf(a.C("NSObject"), a.S("self")), calls, done;
+    do {
+      while (__akRunning) Thread.sleep(0.05);
+      calls = __akCalls;
+      Object.keys(a.methods).forEach(function (s) { a.replaceMethod(a.targetClass, a.S(s), nothing, a.methods[s]); });
+      done = a.semaphore(0);
+      a.dispatchAsync(a.mainQueue, done, a.signal);
+      a.wait(done, a.time(0, 5e8));
+    } while (__akRunning || calls !== __akCalls);
+    __akIn.forEach(function (v) { a.onMain(v.o, v.out); });
   } catch (e) {}
 }
 
-// The one object every control sends its action to: a class registered once.
+// The one object every control sends its action to, and the main thread's work goes to.
 function __akTarget(a) {
-  if (a.target) return a.target;
   var name = "MorseViewTarget" + Process.id + "x" + Math.floor(Math.random() * 1e9);
   var cls = a.allocPair(a.C("NSObject"), Memory.allocUtf8String(name), 0);
   if (cls.isNull()) throw new Error("couldn't make the class Morse's controls send their clicks to");
   var fire = function (sender, kind) { var h = __akHandlers.get(sender.toString()); if (h && h[kind]) h[kind](); };
-  var tap = new NativeCallback(function (self, sel, sender) { fire(sender, "tap"); }, "void", ["pointer", "pointer", "pointer"]);
-  var change = new NativeCallback(function (self, sel, note) { fire(a.msg(note, "object", "pointer"), "change"); }, "void", ["pointer", "pointer", "pointer"]);
-  __akKeep.push(tap, change);
-  a.addMethod(cls, a.S("morseTap:"), tap, Memory.allocUtf8String("v@:@"));
-  a.addMethod(cls, a.S("controlTextDidChange:"), change, Memory.allocUtf8String("v@:@"));
+  var add = function (sel, types, args, fn) {
+    var m = new NativeCallback(__akCall(fn), "void", args);
+    a.methods[sel] = Memory.allocUtf8String(types);
+    __akKeep.push(m);
+    a.addMethod(cls, a.S(sel), m, a.methods[sel]);
+  };
+  add("morseTap:", "v@:@", ["pointer", "pointer", "pointer"], function (self, sel, sender) { fire(sender, "tap"); });
+  add("controlTextDidChange:", "v@:@", ["pointer", "pointer", "pointer"], function (self, sel, note) { fire(a.msg(note, "object", "pointer"), "change"); });
+  add("morseRun", "v@:", ["pointer", "pointer"], function () { var job = __akJobs.shift(); if (job) job(); });
   a.registerPair(cls);
   a.targetClass = cls;
   a.target = a.msg(a.msg(cls, "alloc", "pointer"), "init", "pointer");
-  return a.target;
 }
 
-// Run fn on the main queue, where AppKit must be used.
+// Run fn on the main thread, where AppKit must be used.
 function __onAppKit(fn, ms) {
   var a = __appkit();
   return new Promise(function (resolve, reject) {
-    var done = false, cb;
+    if (__akEnding) throw new Error("Morse is gone");
+    var done = false;
     var timer = setTimeout(function () { if (!done) { done = true; reject(new Error("the app's main thread didn't run Morse's code within " + ((ms || 5000) / 1000) + " s (is it busy?)")); } }, ms || 5000);
-    cb = new NativeCallback(function () {
-      setTimeout(function () { cb = null; }, 0);
+    __akJobs.push(function () {
       if (done) return;
       done = true; clearTimeout(timer);
       try { resolve(fn()); } catch (e) { reject(e); }
-    }, "void", ["pointer"]);
-    a.dispatchAsync(a.mainQueue, NULL, cb);
+    });
+    a.onMain(a.target, "morseRun");
   });
 }
 
@@ -227,7 +251,7 @@ function __akInstallView(spec) {
     return s;
   }
   function build(list, horizontal) {
-    var box = stack(horizontal), target = __akTarget(a);
+    var box = stack(horizontal), target = a.target;
     list.forEach(function (el) {
       var id = core.id(el);
       var w, e = { id: id, type: el.type };
@@ -330,7 +354,7 @@ function __akInstallView(spec) {
     ready: ready,
     cleanup: function () {
       core.gone = true;
-      // Taken out on the main queue once it's built (or at once, if it never was).
+      // Taken out on the main thread once it's built (or at once, if it never was).
       __viewDone(ready.then(function () { return __onAppKit(takeOut); }, function () { return __onAppKit(takeOut); }));
     },
   });
