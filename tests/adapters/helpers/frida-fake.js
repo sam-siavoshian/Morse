@@ -54,7 +54,9 @@ export function makeRuntime({ platform, arch = "x64", pid = 4242 }) {
   function NativeFunction(p, ret, args) {
     const fn = impls.get(Number(p?.v));
     if (!fn) throw new Error("fake NativeFunction: nothing at " + p);
-    return (...a) => fn(...a);
+    // failOnce(what): makes the next call of that function, or of that ObjC method, throw.
+    const name = [...exportsByName].find(([, x]) => x.v === p.v)?.[0];
+    return (...a) => { if (rt.fails && rt.nameOf(name, a) === rt.fails) { rt.fails = null; throw new Error("on purpose: " + name); } return fn(...a); };
   }
   // The script's own functions. unload() is what Frida does when Morse dies: it says so to
   // whoever asked (Script.bindWeak), then frees them, and calling one is the app's crash.
@@ -89,6 +91,7 @@ export function makeRuntime({ platform, arch = "x64", pid = 4242 }) {
     kitFor: () => ({ kit: true }),
   });
   const rt = {
+    fails: null, failOnce(what) { rt.fails = what; }, nameOf: (name) => name,
     meanwhile() {}, // what the app's main thread does while the script sleeps
     FP, NULL, Memory, mem, define, writeUtf16, fake, hooks, modules, moduleOf, sent, reports, installed, context,
     setThread(t) { currentTid = t; },
@@ -231,6 +234,7 @@ export function fakeAppKit() {
   define("dispatch_semaphore_signal", () => {}).__cb = () => { world.signals++; };
   define("dispatch_semaphore_wait", () => { while (!world.signals && queue.length) next(); world.signals--; return 0; });
   rt.meanwhile = next;
+  rt.nameOf = (name, a) => (name === "objc_msgSend" ? selName.get(a[1].v) : name);
   define("_dispatch_main_q", () => {});
 
   // The app: a window whose content view holds a toolbar row (an NSStackView

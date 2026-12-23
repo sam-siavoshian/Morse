@@ -49,15 +49,16 @@ function __appkit() {
     registerPair: new NativeFunction(ex("objc_registerClassPair"), "void", ["pointer"]),
     dispatchAsync: new NativeFunction(ex("dispatch_async_f"), "void", ["pointer", "pointer", "pointer"]),
     mainQueue: ex("_dispatch_main_q"),
+    // For __akLetGo, made beforehand: as the script ends it only has to use them.
+    nothing: NULL,
     replaceMethod: new NativeFunction(ex("class_replaceMethod"), "pointer", ["pointer", "pointer", "pointer", "pointer"]),
-    methodOf: new NativeFunction(ex("class_getMethodImplementation"), "pointer", ["pointer", "pointer"]),
     semaphore: new NativeFunction(ex("dispatch_semaphore_create"), "pointer", ["long"]),
     signal: ex("dispatch_semaphore_signal"),
     wait: new NativeFunction(ex("dispatch_semaphore_wait"), "long", ["pointer", "uint64"]),
     time: new NativeFunction(ex("dispatch_time"), "uint64", ["uint64", "int64"]),
     target: null,
     targetClass: null,
-    methods: {}, // of the target class: selector -> its types
+    methods: [], // of the target class: { sel, types }
   };
   a.S = function (name) { return sels[name] || (sels[name] = a.sel(Memory.allocUtf8String(name))); };
   a.C = function (name) {
@@ -83,6 +84,8 @@ function __appkit() {
     for (var i = 0; i < n && i < 500; i++) out.push(a.msg(arr, "objectAtIndex:", "pointer", ["ulong"], i));
     return out;
   };
+  a.nothing = new NativeFunction(ex("class_getMethodImplementation"), "pointer", ["pointer", "pointer"])(a.C("NSObject"), a.S("self"));
+  ["removeFromSuperview", "removeFromParentViewController"].forEach(a.S);
   __akTarget(a);
   __akApi = a;
   Script.bindWeak(a, function () { __akLetGo(a); });
@@ -108,20 +111,19 @@ function __akCall(fn) {
 //      Waiting on would keep Frida in the app, and Morse coming back
 //      meanwhile puts a second one in, which the app doesn't survive.
 //   4. The views come out.
+// Should one step fail, the others are still taken.
 function __akLetGo(a) {
   __akEnding = true;
-  try {
-    var nothing = a.methodOf(a.C("NSObject"), a.S("self")), calls, done;
-    do {
-      while (__akRunning) Thread.sleep(0.05);
-      calls = __akCalls;
-      Object.keys(a.methods).forEach(function (s) { a.replaceMethod(a.targetClass, a.S(s), nothing, a.methods[s]); });
-      done = a.semaphore(0);
-      a.dispatchAsync(a.mainQueue, done, a.signal);
-      a.wait(done, a.time(0, 5e8));
-    } while (__akRunning || calls !== __akCalls);
-    __akIn.forEach(function (v) { a.onMain(v.o, v.out); });
-  } catch (e) {}
+  var step = function (fn) { try { fn(); } catch (e) {} }, calls;
+  do {
+    while (__akRunning) Thread.sleep(0.05);
+    calls = __akCalls;
+    a.methods.forEach(function (m) { step(function () { a.replaceMethod(a.targetClass, m.sel, a.nothing, m.types); }); });
+    var answered = false;
+    step(function () { var done = a.semaphore(0); a.dispatchAsync(a.mainQueue, done, a.signal); a.wait(done, a.time(0, 5e8)); answered = true; });
+    if (!answered) Thread.sleep(0.5);
+  } while (__akRunning || calls !== __akCalls);
+  __akIn.forEach(function (v) { step(function () { a.onMain(v.o, v.out); }); });
 }
 
 // The one object every control sends its action to, and the main thread's work goes to.
@@ -132,9 +134,9 @@ function __akTarget(a) {
   var fire = function (sender, kind) { var h = __akHandlers.get(sender.toString()); if (h && h[kind]) h[kind](); };
   var add = function (sel, types, args, fn) {
     var m = new NativeCallback(__akCall(fn), "void", args);
-    a.methods[sel] = Memory.allocUtf8String(types);
     __akKeep.push(m);
-    a.addMethod(cls, a.S(sel), m, a.methods[sel]);
+    a.methods.push({ sel: a.S(sel), types: Memory.allocUtf8String(types) });
+    a.addMethod(cls, a.S(sel), m, a.methods[a.methods.length - 1].types);
   };
   add("morseTap:", "v@:@", ["pointer", "pointer", "pointer"], function (self, sel, sender) { fire(sender, "tap"); });
   add("controlTextDidChange:", "v@:@", ["pointer", "pointer", "pointer"], function (self, sel, note) { fire(a.msg(note, "object", "pointer"), "change"); });

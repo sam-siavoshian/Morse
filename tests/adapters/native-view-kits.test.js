@@ -214,3 +214,23 @@ test("AppKit: the title bar's view goes too, and one already taken out is left a
   rt.unload();
   await until(() => world.accessories.length === 0);
 });
+
+// The script's end, with each of its steps failing once: the others are still taken.
+for (const step of ["class_replaceMethod", "dispatch_semaphore_create", "dispatch_async_f", "dispatch_time", "dispatch_semaphore_wait", "performSelectorOnMainThread:withObject:waitUntilDone:"]) {
+  test(`AppKit: when ${step} fails as the script ends, the rest is still done`, async () => {
+    const { rt, world } = fakeAppKit();
+    const v = rt.load();
+    v.installView(spec({ anchor: { label: "Archive" }, place: "after", elements: ELEMENTS }));
+    v.installView(spec({ elements: ELEMENTS }, "bar"));
+    await Promise.all([rt.installed.get("v1").ready, rt.installed.get("bar").ready]);
+    const save = world.byId("morse-v1-save"), q = world.byId("morse-v1-q"), sent = rt.sent.length;
+    rt.failOnce(step);
+    rt.unload();
+    assert.equal(rt.fails, null, "it failed");
+    if (step !== "class_replaceMethod") world.click(save); // that one's button only goes
+    world.type(q, "x");
+    assert.equal(rt.sent.length, sent, "none of the mod's code ran");
+    await until(() => world.accessories.length === 0);
+    if (!step.startsWith("perform")) await until(() => !world.byId("morse-v1"));
+  });
+}
