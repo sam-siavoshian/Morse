@@ -37,6 +37,10 @@ export const anyDocument = {
 // The addresses one app can give its page by itself share this; null: none.
 const site = (url) => { try { const u = new URL(url); return u.protocol === "file:" ? u.protocol + u.pathname : u.host ? `${u.protocol}//${u.host}` : null; } catch { return null; } };
 
+// Are these two addresses one app's? Without a site (an app's own scheme with no host,
+// about:, data:) only the same address is, up to its #.
+export const sameApp = (a, b) => { const bare = (u) => String(u || "").replace(/#.*$/s, ""); return site(a) ? site(a) === site(b) : bare(a) === bare(b); };
+
 // at(doc, addresses): told each time a document's address is known, or another one.
 export function createDocuments(session, { at: told = () => {} } = {}) {
   const contexts = new Map(); // context id -> { id, unique, frame, sole, mark }, those there now
@@ -137,6 +141,12 @@ export function createDocuments(session, { at: told = () => {} } = {}) {
   return {
     look,
     now: () => doc,
+    // Where code runs in the document with this loader id and in no other (for
+    // Runtime.evaluate), or null when it isn't the page's any more.
+    inside(loader) {
+      const c = doc && doc.loader === loader ? [...contexts.values()].find((c) => c.frame === doc.frame) : null;
+      return c ? to(c) : null;
+    },
     // left(doc, forGood): the page is another document now, or none.
     // back(doc): the browser brought back one that hadn't left for good.
     // now(doc, last): this one is there now, or none (null): it crashed, or was closed.

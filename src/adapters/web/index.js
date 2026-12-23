@@ -56,7 +56,7 @@ import { BrowserConnection, targetInfo } from "./transport.js";
 import { discoverEndpoint, versionAt } from "./discovery.js";
 import { isFirefox, bidiStatusAt, attachBidi } from "./bidi.js";
 import { runNowSource, onNewDocumentSource, offSource, DISPOSE_SOURCE } from "./kit.js";
-import { createDocuments } from "./documents.js";
+import { createDocuments, sameApp } from "./documents.js";
 import { createBackendBridge, granting, mayNotUse } from "./backend-bridge.js";
 import { createProgramBridge, PROGRAM_ACTIONS } from "./program-bridge.js";
 import { classify, writableUrl, normalizeWhere, reachesNewPages, matches, urlMatches, globsSource, screenCode, primaryTarget, resolvePageRef, PROTECTED_PAGE } from "./pages.js";
@@ -84,6 +84,8 @@ export function autoAttachFilter(includeWorkers = false) {
 const PAGE_TYPES = new Set(["page", "webview"]);
 // Where no part ever runs (pages.js): the guard every registered part carries.
 const BLOCK = PROTECTED_PAGE.source;
+// What the browser says when the document some code was meant for is gone: the code didn't run.
+const NOT_THERE = /uniqueContextId not found|Cannot find context/i;
 
 // Whether this target has a Chromium renderer we could reach at all.
 export function isChromium(target, platform = target?.platform || process.platform) {
@@ -365,10 +367,11 @@ export async function attach(target, opts = {}) {
   const guardFor = rec => ({ url: rec.where?.url ? globsSource(rec.where.url) : null, block: BLOCK });
   const evaluate = (s, expression, awaitPromise = false) => s.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise });
 
-  // runNow: run in the current document now and report its errors (apply).
+  // runNow: run in the current document now and report its errors (apply), if that is
+  // still the app that was judged: `judged`, the address the tab showed then.
   // inDocument: run the guarded new-document source in the current document
   // too (a page just opened; errors land in the kit's status).
-  async function installOn(rec, p, { runNow = false, inDocument = false } = {}) {
+  async function installOn(rec, p, { runNow = false, judged = null, inDocument = false } = {}) {
     const s = await engage(p);
     const regs = rec.on.get(p.id) || [];
     rec.on.set(p.id, regs);
@@ -381,8 +384,13 @@ export async function attach(target, opts = {}) {
       if (runNow) {
         // Before it runs: its first line may call. The address the tab shows says nothing of a page shut in a sandbox.
         const now = p.docs.now();
-        if (now?.shut) note(p, now, now.came, [rec]); else now?.on.add(rec);
-        const r = await evaluate(s, runNowSource(id, body, rec.programToken), true);
+        if (now) note(p, now, now.shut ? now.came : [now.url], [rec]);
+        // The tab went to another site meanwhile, or is on its way: the part's own guard looks at the address there.
+        const mine = !!now && writableUrl(now.url) && (!rec.where?.url || sameApp(judged, now.url));
+        if (mine && !now.shut) now.on.add(rec);
+        const r = mine && await s.send("Runtime.evaluate", { expression: runNowSource(id, body, rec.programToken), returnByValue: true, awaitPromise: true, ...p.docs.inside(now.loader) })
+          .catch(e => { if (NOT_THERE.test(e?.message || "")) return null; throw e; });
+        if (!r) { await evaluate(s, source).catch(() => {}); continue; }
         if (r.exceptionDetails) throw new Error(describeException(r.exceptionDetails));
         if (r.result?.value?.ok === false) throw new Error(`mod code threw${r.result.value.line ? ` at line ${r.result.value.line} of its js` : ""}: ${r.result.value.error}`);
       } else if (inDocument) await evaluate(s, source).catch(() => {});
@@ -530,7 +538,7 @@ export async function attach(target, opts = {}) {
     // Every page at once; wait for all to settle so a failure's cleanup sees
     // everything that was installed.
     const results = await Promise.allSettled(targets.map(async (p) => {
-      if (bodies.length) await installOn(rec, p, { runNow: classify(p.info, { includeWorkers }).access === "write" && urlMatches(where, p.info.url) });
+      if (bodies.length) await installOn(rec, p, { runNow: classify(p.info, { includeWorkers }).access === "write" && urlMatches(where, p.info.url), judged: p.info.url });
       if (networkRules.length) {
         const s = await ready(p);
         rec.netCleanups.push(await installNetworkOn(s, networkRules));
