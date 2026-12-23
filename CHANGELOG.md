@@ -7,6 +7,8 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.29 (2026-12-23)
+
 - **A website no longer reaches the data of features it has nothing to do
   with.** A page with one of your features on it could ask for more than it
   should. Morse now checks which page is asking, each time. A site can still
