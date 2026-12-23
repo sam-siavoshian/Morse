@@ -112,6 +112,22 @@ killed("a dialog of a press is open", call("press_dialog"), async (app, morse, n
   assert.ok(await app.says(/CLOSED/, 5000), now("the dialog didn't close"));
   await sleep(800);
 });
+// Morse waits for the app only so long: with no limit, Undo and quitting hung until the dialog was closed.
+for (const [what, line] of [["Undo", "undo"], ["quitting Morse", "leave"]]) killed(`a dialog of a press is open for 10 s and more, and ${what} doesn't wait for it`, call("press_dialog"), async (app, morse, now) => {
+  app.tell("press");
+  assert.ok(await app.says(/DIALOG/), now("no dialog"));
+  const open = Date.now();
+  morse.tell(line);
+  const left = await morse.says(/LEFT/, 18000);
+  await sleep(Math.max(0, open + 10500 - Date.now()));
+  assert.doesNotMatch(app.out, /CLOSED/, "it was open all the time");
+  app.tell("close");
+  assert.ok(await app.says(/CLOSED/, 5000), now("the dialog didn't close"));
+  assert.ok(left, "Morse hangs for as long as the dialog is open");
+  await sleep(2500);
+  morse.kill();
+  await sleep(1000);
+});
 killed("the view was still to be put in", "", async (app, morse, now) => {
   app.tell("block 3");
   assert.ok(await app.says(/BLOCKED/), now("not busy"));

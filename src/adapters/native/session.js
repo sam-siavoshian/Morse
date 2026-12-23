@@ -54,10 +54,20 @@ export async function attachWithRetry(device, pid, { retries = ATTACH_RETRIES, d
   throw last;
 }
 
+// Leaving an app waits for it only so long: one that hangs, or shows a dialog that a button of
+// Morse's opened, doesn't say that Morse is out of it.
+const ANSWER_MS = 10_000;
+function answered(promise, ms) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("The app isn't answering, so Morse couldn't take this out of it. Quitting the app takes it out.")), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 export class NativeFridaSession extends EventEmitter {
   // fridaOpts: passed to ensureFrida (progress, for the download; tests set where it installs).
-  constructor(target, { fetchImpl = fetch, fridaOpts = {} } = {}) {
+  constructor(target, { fetchImpl = fetch, fridaOpts = {}, answerMs = ANSWER_MS } = {}) {
     super();
+    this.answerMs = answerMs;
     this.target = target;
     this.fridaOpts = fridaOpts;
     this.device = null; this.session = null; this.script = null;
@@ -98,7 +108,7 @@ export class NativeFridaSession extends EventEmitter {
         this.spawnedPid = await this.device.spawn(spawn.program, { argv: spawn.argv || [spawn.program], stdio: spawn.stdio || "pipe", ...(spawn.env && { env: spawn.env }), ...(spawn.cwd && { cwd: spawn.cwd }) });
         this.session = await attachWithRetry(this.device, this.spawnedPid);
       } else {
-        await apart(this.target.pid);
+        await apart(this.target.pid, { ms: this.answerMs });
         this.session = await attachWithRetry(this.device, this.target.pid);
       }
       const onDetached = reason => this.#end(String(reason));
@@ -161,13 +171,16 @@ export class NativeFridaSession extends EventEmitter {
   // Revert every hook, unload the agent, detach. A process we spawned is ended;
   // one we attached to keeps running, as found. Idempotent.
   async detach() {
-    if (this.script && !this.ended) {
-      try { await this.script.exports.detach(); } catch (e) { if (this.listenerCount("error")) this.emit("error", e); }
+    const script = this.script, session = this.session;
+    if (script && !this.ended) {
+      try { await answered(script.exports.detach(), this.answerMs); } catch (e) { if (this.listenerCount("error")) this.emit("error", e); }
     }
-    // Told to apart.js before it is waited for: in an app that hangs it may never come.
-    const session = this.session, ending = (end) => { if (session && this.spawnedPid == null) left(this.target.pid, [end]); return end; };
-    try { await ending(this.script?.unload()); } catch {}
-    try { await ending(session?.detach()); } catch {}
+    // When it doesn't answer, closing the connection has Frida take the hooks out once the app runs again.
+    const unloaded = script?.unload();
+    try { await answered(unloaded, this.answerMs / 5); } catch {}
+    const detached = session?.detach();
+    if (session && this.spawnedPid == null) left(this.target.pid, [unloaded, detached]);
+    try { await answered(detached, this.answerMs / 5); } catch {}
     if (this.spawnedPid != null) { try { await this.device.kill(this.spawnedPid); } catch {} }
     this.#end("requested");
   }
