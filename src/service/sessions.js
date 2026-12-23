@@ -585,12 +585,20 @@ class Session {
   }
 
   // ---------------------------------------------------------------- prompts
+  // An answer counts only while the request that asked goes on: stopped right
+  // behind a yes, nothing is done with it, whatever the card was about.
   prompt(kind, event, extra = {}) {
-    const id = `${kind[0]}${this.id}.${++this._promptSeq}`;
+    const id = `${kind[0]}${this.id}.${++this._promptSeq}`, live = this.liveNow();
     return new Promise((resolve) => {
       this._prompts.set(id, { kind, resolve, ...extra });
       this.emit({ ...event, id });
-    });
+    }).then((v) => { live(); return v; });
+  }
+  // A check for the work of the request going on now: throws once that request
+  // was stopped, or another one began.
+  liveNow() {
+    const gen = this.gen;
+    return () => { if (gen !== this.gen || this._closed) throw new RpcError("This request was stopped", RPC.cancelled); };
   }
   // Autopilot (the `autonomy` setting, "auto" by default): Morse acts without
   // asking. Every card is answered yes at once, shown as a progress line and
@@ -610,7 +618,10 @@ class Session {
     auditAutopilot({ session: this.id, app: this.target?.name || null, permission });
   }
   async askPermission(permission) {
-    if (await this.autopilot()) { this.autoAllowed(permission); return true; }
+    const live = this.liveNow();
+    const auto = await this.autopilot();
+    live();
+    if (auto) { this.autoAllowed(permission); return true; }
     return this.prompt("permission", { type: "permission", permission }).then((v) => v === true);
   }
   // A permission of the OS's own (macOS's Accessibility): only the person can
@@ -621,7 +632,10 @@ class Session {
   }
   // A feature's permission prompt: { grant, secrets } (the values the person typed for the secrets it named).
   async askFeature(permission) {
-    if (await this.autopilot()) { this.autoAllowed(permission); return { grant: true, secrets: {}, auto: true }; }
+    const live = this.liveNow();
+    const auto = await this.autopilot();
+    live();
+    if (auto) { this.autoAllowed(permission); return { grant: true, secrets: {}, auto: true }; }
     return this.prompt("permission", { type: "permission", permission }, { secretNames: permission.secrets || [] })
       .then((v) => (v && typeof v === "object" ? v : { grant: v === true, secrets: {} }));
   }
@@ -658,10 +672,7 @@ class Session {
   // `deps` for runAgent. Each capability is bound to the generation it was
   // made in; after cancel / keep / close it refuses to act.
   agentDeps(request) {
-    const gen = this.gen;
-    const live = () => {
-      if (gen !== this.gen || this._closed) throw new RpcError("This request was stopped", RPC.cancelled);
-    };
+    const { gen } = this, live = this.liveNow();
     const web = async () => { live(); return this.adapter("web"); };
     const native = async () => { live(); return this.adapter("native"); };
     const ui = async () => { live(); return this.adapter("ui"); };
@@ -687,7 +698,7 @@ class Session {
       dossier: this.dossier,
       currentDossier: () => this.dossier,  // the pass may finish after the run started
       // Autopilot: nobody is asked; the agent decides and says what it chose.
-      ask: async (q) => { live(); if (await this.autopilot()) return AUTOPILOT_ANSWER; return this.ask(q); },
+      ask: async (q) => { live(); const auto = await this.autopilot(); live(); return auto ? AUTOPILOT_ANSWER : this.ask(q); },
       // host_run, and host_read/host_write outside the workspace: the exact command or file, on the card
       // (or allowed at once on autopilot, and logged).
       approveHost: (p) => { live(); return this.askPermission({ kind: "host", ...p }); },
@@ -1193,10 +1204,11 @@ class Session {
     this.agent = null;
     this._abort?.abort();
     this._abort = null;
-    if (agent) { try { await agent.cancel?.(); } catch (e) { this.log("cancel", e?.message || e); } }
+    // Before anything is waited for: a yes right behind the Stop finds no card, and the next request keeps its own.
     for (const { kind, resolve } of this._prompts.values()) resolve(kind === "permission" ? false : "");
     this._prompts.clear();
     this.forgetPrompts();
+    if (agent) { try { await agent.cancel?.(); } catch (e) { this.log("cancel", e?.message || e); } }
   }
 
   async cancel() {

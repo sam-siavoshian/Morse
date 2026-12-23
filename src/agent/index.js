@@ -136,7 +136,7 @@ async function start({ request, attachments, deps, model, signal, emit, previews
     .map((a) => fitImage(a).catch(() => a))))
     .filter((a) => a.base64.length <= MAX_IMAGE_BASE64_CHARS);
 
-  const handlers = createToolHandlers({ ...deps, workspace, emit, mods: previews.mods });
+  const handlers = createToolHandlers({ ...deps, workspace, emit, mods: previews.mods, signal });
   const toolEvent = (e) => (e.type === "tool" ? toolLabel(e) : e);
   const out = (e) => { const x = toolEvent(e); if (x) emit(x); };
   const saveState = (extra) => writeJson(stateFile, { ...state, ...extra, runner: chosen.name, history: [...state.history, request].slice(-20) });

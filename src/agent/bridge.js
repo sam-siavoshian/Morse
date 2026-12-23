@@ -601,13 +601,13 @@ function nativeCodeHandlers(deps, { need, required }) {
       // Asked every time: an OK for "sh build.sh" mustn't cover build.sh after it changes.
       await approve(deps, null, { action: "run", command, cwd, ...(Object.keys(extra).length && { env: Object.entries(extra).map(([k, v]) => `${k}=${v}`) }) });
       if (typeof deps.host?.run === "function") {
-        const r = await deps.host.run({ command, cwd, timeoutMs: timeout, env });
+        const r = await deps.host.run({ command, cwd, timeoutMs: timeout, env, signal: deps.signal });
         return r && typeof r === "object" ? { ...r, stdout: clipOutput(r.stdout), stderr: clipOutput(r.stderr) } : r;
       }
       const shell = process.platform === "win32" ? (process.env.COMSPEC || "cmd.exe") : (process.env.SHELL || "/bin/sh");
       const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command];
       return new Promise((resolve) => {
-        execFile(shell, shellArgs, { cwd, env, timeout, maxBuffer: 16 << 20, encoding: "utf8", windowsHide: true }, (err, stdout, stderr) => {
+        execFile(shell, shellArgs, { cwd, env, timeout, signal: deps.signal, maxBuffer: 16 << 20, encoding: "utf8", windowsHide: true }, (err, stdout, stderr) => {
           const exitCode = err ? (typeof err.code === "number" ? err.code : 1) : 0;
           resolve({
             exitCode,
@@ -667,16 +667,20 @@ function nativeCodeHandlers(deps, { need, required }) {
         try { backup = await backupFile(deps, targetPath); }
         catch (e) { throw new ToolError(`Nothing was written: Morse couldn't keep a copy of ${targetPath} first (${e?.message || e}).`); }
       }
+      // The person may have pressed Stop since they said yes, or since the copy was begun.
+      const going = () => { if (deps.signal?.aborted) throw new ToolError("Nothing was written: the person stopped this request."); };
+      going();
       try {
         if (typeof deps.host?.write === "function") {
           await deps.host.write(targetPath, data, { append: !!args.append });
         } else {
           await fs.mkdir(path.dirname(targetPath), { recursive: true });
+          going();
           if (args.append) await fs.appendFile(targetPath, data);
           else await fs.writeFile(targetPath, data);
         }
       } catch (e) {
-        throw new ToolError(`Couldn't write ${targetPath}: ${e?.message || e}`);
+        throw e instanceof ToolError ? e : new ToolError(`Couldn't write ${targetPath}: ${e?.message || e}`);
       }
       return { path: targetPath, bytes: data.length, appended: !!args.append, ...(backup && { backup }) };
     },

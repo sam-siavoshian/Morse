@@ -307,6 +307,24 @@ test("ui_act: type and key go to the focused control without a path, and identif
   await assert.rejects(h.ui_act({ kind: "press" }), /Missing `path`/);
 });
 
+test("host_write: Stop while the file is being copied first, and it stays as it was; with autopilot too", async () => {
+  const outside = tempDir("morse-host-stop-");
+  for (const auto of [false, true]) {
+    const there = path.join(outside, `list-${auto}.txt`), inNew = path.join(outside, `new-${auto}`, "list.txt");
+    writeFileSync(there, "before");
+    for (const file of [there, inNew]) {
+      const ac = new AbortController(), { deps } = fakeDeps({ signal: ac.signal, backupDir: tempDir("morse-host-kept-") });
+      deps.autopilot = async () => auto;
+      // Allowed, and stopped a moment later: Morse is still making the copy, or looking for the file.
+      deps.approveHost = async () => { setImmediate(() => ac.abort()); return true; };
+      await assert.rejects(createToolHandlers(deps).host_write({ path: file, content: "after" }), /Nothing was written: the person stopped/);
+      assert.ok(ac.signal.aborted);
+    }
+    assert.equal(await fs.readFile(there, "utf8"), "before");
+    await assert.rejects(fs.stat(inNew), /ENOENT/);
+  }
+});
+
 test("host tools: each command, and each file outside the workspace, needs the person's OK first; inside the workspace, none", async () => {
   const outsideDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-outside-")));
   const wsDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "morse-host-ws-")));
