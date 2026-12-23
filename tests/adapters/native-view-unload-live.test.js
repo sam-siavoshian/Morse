@@ -51,19 +51,20 @@ function killed(name, does, scene, { quits = false, at = "toolbar" } = {}) {
     try { build(); } catch { return t.skip("no compiler"); }
     const app = start(exe, []);
     let morse;
+    const others = [], another = () => { const m = start(process.execPath, [path.join(HERE, "helpers", "native-unload-child.mjs"), String(app.pid), does, at]); others.push(m); return m; };
     const now = (what) => `${what}: ${app.ended || "the app runs"}, it said ${app.out.trim().replace(/\n/g, ", ")}`;
     try {
       assert.ok(await app.says(/READY/), now("the test app didn't start"));
-      morse = start(process.execPath, [path.join(HERE, "helpers", "native-unload-child.mjs"), String(app.pid), does, at]);
+      morse = another();
       assert.ok(await morse.says(/APPLIED|SKIP/), `Morse didn't put its button in: ${morse.ended}`);
       if (/SKIP/.test(morse.out)) return t.skip(morse.out.trim());
-      await scene(app, morse, now);
+      await scene(app, morse, now, another);
       if (quits) return;
       app.tell("press");
       assert.ok(await app.says(/NO BUTTON/, 5000), now("the button isn't gone"));
       app.tell("look");
       assert.ok(await app.says(/VIEWS 1\n/, 5000), now("the row isn't as it was"));
-    } finally { app.kill(); morse?.kill(); }
+    } finally { app.kill(); morse?.kill(); for (const m of others) m.kill(); }
   });
 }
 
@@ -139,4 +140,28 @@ killed("the main thread was busy for longer than Morse waits, first with Morse t
   assert.ok(await app.says(/VIEWS 2\n/, 5000), now("it didn't go on"));
   morse.kill();
   await sleep(1000);
+});
+// Two of Frida in the app at once: it dies when the second goes (src/adapters/native/apart.js).
+for (const wait of [0, 300]) killed(`the main thread hangs, and Morse is back after ${wait} ms`, "", async (app, morse, now, another) => {
+  app.tell("block 4");
+  assert.ok(await app.says(/BLOCKED/), now("not busy"));
+  await sleep(200);
+  morse.kill();
+  await sleep(wait);
+  const next = another();
+  assert.ok(await next.says(/APPLIED/), `Morse didn't come back: ${next.ended} ${next.out}`);
+  app.tell("look");
+  assert.ok(await app.says(/VIEWS 2\n/, 5000), now("not one button"));
+  next.kill();
+  await sleep(1500);
+});
+killed("Morse itself left the app and came back at once, while the main thread hung", "", async (app, morse, now) => {
+  app.tell("block 4");
+  assert.ok(await app.says(/BLOCKED/), now("not busy"));
+  morse.tell("again");
+  assert.ok(await morse.says(/AGAIN/, 25000), `Morse didn't come back: ${morse.ended}`);
+  app.tell("look");
+  assert.ok(await app.says(/VIEWS 2\n/, 5000), now("not one button"));
+  morse.kill();
+  await sleep(1500);
 });

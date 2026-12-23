@@ -17,6 +17,7 @@
 
 import { EventEmitter } from "node:events";
 import { AGENT_SOURCE } from "./agent.js";
+import { apart, left } from "./apart.js";
 import { createNativeBackendBridge } from "./backend-bridge.js";
 import { ensureFrida, fridaStatus, MESSAGES } from "./frida.js";
 
@@ -97,6 +98,7 @@ export class NativeFridaSession extends EventEmitter {
         this.spawnedPid = await this.device.spawn(spawn.program, { argv: spawn.argv || [spawn.program], stdio: spawn.stdio || "pipe", ...(spawn.env && { env: spawn.env }), ...(spawn.cwd && { cwd: spawn.cwd }) });
         this.session = await attachWithRetry(this.device, this.spawnedPid);
       } else {
+        await apart(this.target.pid);
         this.session = await attachWithRetry(this.device, this.target.pid);
       }
       const onDetached = reason => this.#end(String(reason));
@@ -162,8 +164,10 @@ export class NativeFridaSession extends EventEmitter {
     if (this.script && !this.ended) {
       try { await this.script.exports.detach(); } catch (e) { if (this.listenerCount("error")) this.emit("error", e); }
     }
-    try { await this.script?.unload(); } catch {}
-    try { await this.session?.detach(); } catch {}
+    // Told to apart.js before it is waited for: in an app that hangs it may never come.
+    const session = this.session, ending = (end) => { if (session && this.spawnedPid == null) left(this.target.pid, [end]); return end; };
+    try { await ending(this.script?.unload()); } catch {}
+    try { await ending(session?.detach()); } catch {}
     if (this.spawnedPid != null) { try { await this.device.kill(this.spawnedPid); } catch {} }
     this.#end("requested");
   }
@@ -173,6 +177,7 @@ export class NativeFridaSession extends EventEmitter {
     this.ended = true;
     this._backend.dispose();   // drop every grant; nothing persists in the target
     for (const off of this.offs.splice(0)) { try { off(); } catch {} }
+    if (this.session && this.spawnedPid == null) left(this.target.pid);
     this.script = null; this.session = null;
     this.emit("detached", { reason });
   }
