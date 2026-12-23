@@ -863,8 +863,13 @@ class Session {
     this._puts.set(id, put);
     const r = await this.comp.backend.deployFeature(dir);
     const on = r?.id || id, mine = ours.has(on) || (!!there && !there.some((f) => (f?.id || f) === on));
-    // The next request puts the same one up by now: it is that one's, and goes with it.
-    try { live(); } catch (e) { if (mine && this._puts.get(id) !== put) this._features.add(on); else if (mine) await this.removeNewFeatures([on]); throw e; }
+    try { live(); } catch (e) {
+      // The next request has put the same one up and it is still there: it is that one's, and goes with it.
+      const next = !this._closed && this._puts.has(on) && this._puts.get(on) !== put;
+      if (mine && next) this._features.add(on);
+      else if (mine) await this.removeNewFeatures([on]);
+      throw e;
+    }
     if (mine) this._features.add(on);
     return r;
   }
@@ -1410,7 +1415,7 @@ class Session {
     const used = new Set(saved.flatMap((m) => (m.parts || []).filter((p) => p?.kind === "backend").map((p) => p.feature)));
     const removed = [];
     for (const id of ids) {
-      this._features.delete(id);
+      this._features.delete(id); this._puts.delete(id);
       if (used.has(id)) continue;
       try { await this.comp.backend.removeFeature(id); removed.push(id); } catch (e) { this.log("remove feature", id, e?.message || e); }
     }

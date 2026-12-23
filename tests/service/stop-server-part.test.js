@@ -93,3 +93,27 @@ test("Stop while the server takes a new part for long, and the next request sets
   await ms(300);
   assert.deepEqual((await backend.status()).features, [], "and goes with it");
 });
+
+for (const gone of ["undo", "close"]) {
+  test(`the same, and the second one is gone by ${gone} before the first is through: nothing is left on the server`, async (t) => {
+    const steps = [TEA, deployed, shown];
+    const s = await startTestService({ autonomy: "auto", fakes: { script: ({ step }) => (steps[step] ? reply(...steps[step]) : say("Done.")) } });
+    t.after(s.stop);
+    const { backend } = s.composition, { deployFeature } = backend, begun = gate(), hold = gate();
+    let first = true;
+    backend.deployFeature = async (...a) => { if (first) { first = false; begun.open(); await hold; } return deployFeature.apply(backend, a); };
+    const { sessionId } = await s.client.call("session.open", {}), c = collect(s.client, sessionId);
+    await s.client.call("session.request", { sessionId, text: "make it bold" });
+    await begun;
+    await s.client.call("session.cancel", { sessionId });
+    const from = c.mark();
+    await s.client.call("session.request", { sessionId, text: "make it bold" });
+    await c.waitFor("done", { from, timeout: 20_000 });
+    assert.deepEqual((await backend.status()).features, ["tea"]);
+    await s.client.call(`session.${gone}`, { sessionId });
+    assert.deepEqual((await backend.status()).features, []);
+    hold.open();
+    await ms(500);
+    assert.deepEqual((await backend.status()).features, [], "the first one takes back what it put up");
+  });
+}
