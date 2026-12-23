@@ -4,7 +4,8 @@ import "../helpers/home.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { isAlive, groupAlive, signalGroup, taskkill, endGroupWithMorse, groupAsker, GUARD } from "../../src/shared/signal.js";
+import { EventEmitter } from "node:events";
+import { isAlive, groupAlive, signalGroup, taskkill, endGroupWithMorse, canEndGroups, groupAsker, GUARD } from "../../src/shared/signal.js";
 
 const P = 2 ** 30; // above any number a system gives (Linux stops at 2^22)
 const WRONG = [-1, 0, -0, 1, NaN, Infinity, -Infinity, 1.5, -P, null, undefined, "", " ", "0", "1", "-1", String(P), true, false, [], [P], {}, { pid: P }, 2 ** 60, process.pid];
@@ -36,11 +37,18 @@ test("never Morse's own group, nor any group while Morse's own isn't known; neve
   const { sent, kill } = killer({ alive: [P, 777, process.ppid] });
   assert.equal(signalGroup(777, "SIGTERM", { kill, own }), false);
   assert.equal(signalGroup(P, "SIGTERM", { kill, own: () => null }), false);
+  assert.deepEqual([canEndGroups({ own }), canEndGroups({ own: () => null })], [true, false]);
   const ran = [], run = (file, args) => { ran.push(args); return {}; };
   assert.equal(taskkill(process.ppid, { tree: true, run }), false);
   endGroupWithMorse({ pid: 777 }, { start: run, own });
   endGroupWithMorse({ pid: P }, { start: run, own: () => null });
   assert.deepEqual([sent, ran], [[], []]);
+});
+
+test("a guard that can't start (no room for another open file or program) throws nothing", () => {
+  const none = Object.assign(new EventEmitter(), { unref() {} }); // what Node returns for it: no pid, no stdin
+  for (const start of [() => none, () => { throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" }); }]) endGroupWithMorse({ pid: P }, { start, own })();
+  none.emit("error", new Error("spawn EMFILE"));
 });
 
 test("a system that doesn't say which group Morse is in isn't asked at every command; one that did, never again", () => {

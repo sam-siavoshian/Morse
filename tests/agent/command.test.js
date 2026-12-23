@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createToolHandlers } from "../../src/agent/bridge.js";
 
 const skip = process.platform === "win32" && "shell commands of macOS and Linux";
@@ -91,6 +91,21 @@ test("a shell that isn't there: an answer that says why, and nothing is signalle
   assert.match(r.stderr, /ENOENT/);
 });
 
+test("where groups can't be ended, a command stays in Morse's own, and a Stop ends its shell", { skip }, async () => {
+  const { runCommand } = await import("../../src/agent/command.js");
+  const groupOf = (pid) => execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim();
+  for (const can of [true, false]) {
+    const file = path.join(tempDir("morse-no-group-"), "pid"), ac = new AbortController(), written = () => existsSync(file) && Number(readFileSync(file, "utf8")) > 1;
+    const run = runCommand("/bin/sh", ["-c", `echo $$ > '${file}'; exec sleep 20`], { timeout: 60_000, signal: ac.signal, canGroup: () => can });
+    await until(written, 8000, "the command runs");
+    const pid = Number(readFileSync(file, "utf8"));
+    assert.equal(groupOf(pid), can ? String(pid) : groupOf(process.pid));
+    ac.abort();
+    await gone([pid], 2000);
+    await run;
+  }
+});
+
 // Morse in a process of its own, in which it is killed, or quits right behind the Stop.
 const ENDS = {
   "Morse is killed while a command runs": { program: "exec sleep 20", ends: (morse) => morse.kill("SIGKILL") },
@@ -112,3 +127,56 @@ await runCommand("/bin/sh", ["-c", ${JSON.stringify(`sh -c 'echo $$ > "${pidFile
   ends(morse);
   await gone([pid], 6000);
 });
+
+// Morse with no room left: every open file it may have is in use, but for a few. Whatever can't start then
+// (the command, the guard, ps) is an answer, never an error nobody catches, and what did start can be stopped.
+const FULL = `import { openSync, closeSync, readFileSync, existsSync } from "node:fs";
+import { ChildProcess } from "node:child_process";
+const { runCommand } = await import(process.env.MODULE), mode = process.env.MODE, dir = process.env.DIR;
+const { spawn } = ChildProcess.prototype, plays = [], files = [];
+const fill = () => { for (;;) try { files.push(openSync("/dev/null", "r")); } catch { break; } };
+let play;
+// warm: the last room goes right after the command started, before its guard does.
+ChildProcess.prototype.spawn = function (o) {
+  const r = spawn.call(this, o), guard = o.args.includes("morse");
+  if (play) play[guard ? "guard" : "command"] = r || (this.pid ? "started" : "none");
+  if (play && !guard && this.pid && mode === "warm") fill();
+  return r;
+};
+const run = (n, stopAfter) => {
+  const ac = new AbortController(), t = Date.now();
+  setTimeout(() => ac.abort(), stopAfter);
+  return runCommand("/bin/sh", ["-c", "echo $$ > '" + dir + "/" + n + "'; exec sleep 20"], { env: { PATH: "/usr/bin:/bin" }, timeout: 60000, signal: ac.signal })
+    .then((r) => ({ took: Date.now() - t, said: r.stderr, exitCode: r.exitCode }), (e) => ({ took: Date.now() - t, said: e.message, thrown: true }));
+};
+process.on("uncaughtException", (e) => { console.log(JSON.stringify({ uncaught: e.message, plays })); process.exit(1); });
+if (mode !== "cold") await run("warm", 300);
+for (let free = 0; free <= 24; free += 2) {
+  if (mode !== "processes") { fill(); for (let n = 0; n < free; n++) closeSync(files.pop()); }
+  play = { free };
+  Object.assign(play, await run(String(free), 300));
+  plays.push(play); play = null;
+  if (mode === "processes") break;
+}
+for (const f of files) closeSync(f);
+for (const p of plays) { const f = dir + "/" + p.free, pid = existsSync(f) ? Number(readFileSync(f, "utf8")) : 0; if (pid > 1) try { process.kill(pid, 0); p.left = pid; } catch {} }
+console.log(JSON.stringify({ plays }));
+process.exit();
+`;
+for (const [what, mode, limit] of [["open file", "warm", "-n 120"], ["open file, nor for ps", "cold", "-n 120"], ["program", "processes", "-u 1"]]) {
+  test(`no room for another ${what}: an answer, and what started ends with a Stop`, { skip: skip || (mode === "processes" && process.platform !== "darwin" && "counts threads there") }, async () => {
+    const dir = tempDir("morse-full-"), script = path.join(dir, "full.mjs");
+    writeFileSync(script, FULL);
+    const out = execFileSync("/bin/sh", ["-c", `ulimit ${limit}; exec "$0" "$1"`, process.execPath, script], { encoding: "utf8", timeout: 100_000, stdio: ["ignore", "pipe", "inherit"],
+      env: { ...process.env, MODE: mode, DIR: dir, MODULE: new URL("../../src/agent/command.js", import.meta.url).href } });
+    const { uncaught, plays } = JSON.parse(out.trim().split("\n").pop());
+    assert.equal(uncaught, undefined);
+    for (const p of plays) {
+      assert.ok(p.took < 5000 && !p.left && !p.thrown, JSON.stringify(p));
+      if (p.command !== "started") assert.match(p.said, /EMFILE|ENFILE|EAGAIN/, JSON.stringify(p));
+    }
+    assert.ok(plays.some((p) => p.command !== "started"), "one couldn't start");
+    if (mode === "warm") assert.ok(plays.some((p) => p.command === "started" && p.guard && p.guard !== "started"), `one ran without its guard: ${JSON.stringify(plays)}`);
+    if (mode !== "processes") assert.ok(plays.some((p) => p.command === "started" && p.exitCode === 1), "one ran");
+  });
+}

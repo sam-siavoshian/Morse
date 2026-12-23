@@ -42,6 +42,9 @@ const groupOfMorse = groupAsker(() => (process.platform === "linux"
   ? readFileSync("/proc/self/stat", "utf8").split(") ").pop().split(" ")[2]
   : execFileSync("/bin/ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] })));
 
+/** Can a group be ended by its number here? Not while the system doesn't say which one Morse is in. */
+export const canEndGroups = ({ own = groupOfMorse } = {}) => own() != null;
+
 /** Does it run? mine: and may Morse signal it (another person's process has another owner)? */
 export function isAlive(pid, { mine = false, kill = realKill } = {}) {
   if (!Number.isSafeInteger(pid) || pid < (mine ? 2 : 1)) return false;
@@ -91,9 +94,11 @@ export function endGroupWithMorse(child, { start = spawn, own = groupOfMorse } =
   if (!isPid(pid) || pid === process.pid) return () => {};
   const mine = own();
   if (mine == null || pid === mine) return () => {};
-  const guard = start("/bin/sh", ["-c", GUARD, "morse", String(pid)], { stdio: ["pipe", "ignore", "ignore"], detached: true, env: { PATH: "/usr/bin:/bin" } });
+  let guard;
+  try { guard = start("/bin/sh", ["-c", GUARD, "morse", String(pid)], { stdio: ["pipe", "ignore", "ignore"], detached: true, env: { PATH: "/usr/bin:/bin" } }); }
+  catch { return () => {}; } // no room for another program: the command goes on without it
   guard.on("error", () => {});
-  guard.stdin.on("error", () => {});
-  guard.unref(); guard.stdin.unref?.();
+  guard.stdin?.on("error", () => {});
+  guard.unref(); guard.stdin?.unref?.();
   return () => { signalGroup(guard.pid, "SIGKILL", { child: guard }); };
 }

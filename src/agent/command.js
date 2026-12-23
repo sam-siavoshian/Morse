@@ -5,31 +5,33 @@
 // A command that ended by itself is left alone: what it left running was meant to stay.
 
 import { spawn } from "node:child_process";
-import { endGroupWithMorse, groupAlive, signalGroup, taskkill } from "../shared/signal.js";
+import { canEndGroups, endGroupWithMorse, groupAlive, signalGroup, taskkill } from "../shared/signal.js";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function runCommand(file, args, { cwd, env, timeout, signal, maxOutput = 16 << 20, graceMs = 1500 } = {}) {
+export function runCommand(file, args, { cwd, env, timeout, signal, maxOutput = 16 << 20, graceMs = 1500, canGroup = canEndGroups } = {}) {
   return new Promise((resolve) => {
-    const group = process.platform !== "win32"; // one of its own, so what the command starts can end with it
+    // One of its own, so what the command starts can end with it. Where groups can't be ended it stays
+    // in Morse's: nothing would end it when Morse goes.
+    const windows = process.platform === "win32", group = !windows && canGroup();
     const child = spawn(file, args, { cwd, env, detached: group, windowsHide: true });
-    // Out of Morse's group it would outlive Morse, so its group ends when Morse does.
-    const release = group ? endGroupWithMorse(child) : () => {};
-
     const said = { stdout: "", stderr: "" };
-    let failed = null, ending = false, cut = false, timer = null;
+    let failed = null, ending = false, cut = false, timer = null, release = () => {};
     const over = () => child.exitCode != null || child.signalCode != null;
     const done = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", end);
       release();
-      for (const s of child.stdio) s?.destroy();
+      for (const s of child.stdio || []) s?.destroy(); // none when Morse has no room for another open file
       resolve({ exitCode: failed ? 1 : child.exitCode ?? 1, stdout: said.stdout, stderr: said.stderr || failed?.message || "", timedOut: cut });
     };
 
     const there = () => !over() || (group && groupAlive(child.pid));
     const send = (how) => {
-      if (group ? signalGroup(child.pid, how, { child }) : taskkill(child.pid, { child, tree: true, force: true })) return;
+      try {
+        if (group && signalGroup(child.pid, how, { child })) return;
+        if (windows && taskkill(child.pid, { child, tree: true, force: true })) return;
+      } catch {}
       try { child.kill(how); } catch {}
     };
     const gone = async (ms) => { for (const until = Date.now() + ms; there() && Date.now() < until;) await wait(25); return !there(); };
@@ -56,5 +58,8 @@ export function runCommand(file, args, { cwd, env, timeout, signal, maxOutput = 
     child.on("close", () => { if (!ending) done(); });
     if (timeout) timer = setTimeout(end, timeout);
     signal?.addEventListener("abort", end, { once: true });
+    // Out of Morse's group it would outlive Morse, so its group ends when Morse does. Last: whatever
+    // comes of this, the command can be stopped.
+    if (group) release = endGroupWithMorse(child);
   });
 }
