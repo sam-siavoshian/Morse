@@ -8,9 +8,9 @@
 
 import path from "node:path";
 import os from "node:os";
-import { execFile } from "node:child_process";
 import { existsSync, realpathSync, lstatSync, promises as fs } from "node:fs";
 import { MAX_IMAGE_BASE64_CHARS, normalisePlan } from "./tools.js";
+import { runCommand } from "./command.js";
 import { codeFor } from "../rea/code.js";
 import { paths } from "../shared/paths.js";
 import { sensitiveRoots as sharedSensitiveRoots, isSensitive, isAutorun } from "../../backend/src/sensitive.js";
@@ -600,23 +600,15 @@ function nativeCodeHandlers(deps, { need, required }) {
       // The card shows every variable with its value: nothing it sets is hidden.
       // Asked every time: an OK for "sh build.sh" mustn't cover build.sh after it changes.
       await approve(deps, null, { action: "run", command, cwd, ...(Object.keys(extra).length && { env: Object.entries(extra).map(([k, v]) => `${k}=${v}`) }) });
+      if (deps.signal?.aborted) throw new ToolError("The command wasn't run: the person stopped this request.");
       if (typeof deps.host?.run === "function") {
         const r = await deps.host.run({ command, cwd, timeoutMs: timeout, env, signal: deps.signal });
         return r && typeof r === "object" ? { ...r, stdout: clipOutput(r.stdout), stderr: clipOutput(r.stderr) } : r;
       }
       const shell = process.platform === "win32" ? (process.env.COMSPEC || "cmd.exe") : (process.env.SHELL || "/bin/sh");
       const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command];
-      return new Promise((resolve) => {
-        execFile(shell, shellArgs, { cwd, env, timeout, signal: deps.signal, maxBuffer: 16 << 20, encoding: "utf8", windowsHide: true }, (err, stdout, stderr) => {
-          const exitCode = err ? (typeof err.code === "number" ? err.code : 1) : 0;
-          resolve({
-            exitCode,
-            stdout: clipOutput(String(stdout ?? "")),
-            stderr: clipOutput(String(stderr ?? (err && !stderr ? err.message : ""))),
-            timedOut: !!err?.killed,
-          });
-        });
-      });
+      const r = await runCommand(shell, shellArgs, { cwd, env, timeout, signal: deps.signal });
+      return { ...r, stdout: clipOutput(r.stdout), stderr: clipOutput(r.stderr) };
     },
 
     async host_read(args = {}) {

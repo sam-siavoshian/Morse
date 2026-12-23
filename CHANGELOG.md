@@ -23,8 +23,9 @@ version number with the date when you cut a release.
 - **Stop also counts right after you said yes.** If you pressed Stop just
   after Allow, Morse could still write the file or make the copy of the app. A
   command that was already running went on to its end. Now the file stays as it
-  was, no copy is made, and the command is ended. Stop on a question about
-  reopening the app no longer counts as a no for later requests.
+  was, no copy is made, and the command is ended, with every program it
+  started. Stop on a question about reopening the app no longer counts as a no
+  for later requests.
 - **Morse tells you in its own window before it records it.** If you had Morse
   before 2.1.28, the 30 days start once you have seen the notice there. The
   switch to turn it off is beside it.
