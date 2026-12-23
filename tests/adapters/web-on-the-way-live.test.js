@@ -34,8 +34,11 @@ test("a feature that goes on just as its tab leaves", { timeout: 60000 }, async 
   const sessions = Object.getPrototypeOf(b.person.root.constructor.prototype), send = sessions.send;
   let leave = null, late = false;
   // The page's context as the adapter heard of it, so that a test can take it away and bring it back.
+  // deaf: the browser's word that a tab has another address hasn't come yet.
   const emit = sessions.emit, contexts = new Map();
+  let deaf = false;
   sessions.emit = function (event, params) {
+    if (deaf && event === "Target.targetInfoChanged") return;
     if (event === "Runtime.executionContextCreated" && params.context.auxData?.isDefault) contexts.set(this, params);
     return emit.call(this, event, params);
   };
@@ -55,9 +58,10 @@ test("a feature that goes on just as its tab leaves", { timeout: 60000 }, async 
     return { feature: !!globalThis.notes, data, tabs };
   })()`);
   const HAS = { feature: true, data: "Private", tabs: "listed" };
-  const scene = async (name, { from = "/u/0/a", where = [`${b.origin}/u/0*`], go, at = false, want, then }) => {
+  const scene = async (name, { from = "/u/0/a", where = [`${b.origin}/u/0*`], first, go, at = false, want, then }) => {
     const page = await b.open(from), s = await b.attach(page);
     try {
+      await first?.(page, s);
       late = at; leave = (own) => go(page, own); hits = 0;
       const tx = await applyMod(createMod({ title: "x", match: { id: "app" }, parts: [{ kind: "backend", feature: "notes" }, { kind: "web", where: { url: where }, js: "window.notes = 1; window.api = morse; morse.backend('notes');", program: ["tabs.list"] }] }), { web: s }, { backend });
       assert.equal(tx.ok, true, `${name}: ${tx.error}`);
@@ -66,7 +70,7 @@ test("a feature that goes on just as its tab leaves", { timeout: 60000 }, async 
       assert.deepEqual(got, want, name);
       assert.equal(hits, want.data === "Private" ? 1 : 0, name);
       await then?.(page);
-    } finally { leave = null; await s.detach(); await page.close().catch(() => {}); }
+    } finally { leave = null; deaf = false; await s.detach(); await page.close().catch(() => {}); }
   };
   const none = async (page) => { const got = await gets(page); assert.ok(!got.feature && got.data !== "Private" && got.tabs !== "listed", JSON.stringify(got)); };
   const NONE = { feature: false, data: "refused", tabs: "no way" };
@@ -85,6 +89,12 @@ test("a feature that goes on just as its tab leaves", { timeout: 60000 }, async 
     await scene("the same, and the app changes its own address", { go: async (p, own) => { setTimeout(unknown(own), 60); await p.eval("history.pushState({}, '', '/start'), 1"); }, want: HAS });
     // It doesn't come, and the tab is on another site by the time code is sent: nothing of the feature runs there.
     await scene("no context, then to another site", { go: (p, own) => { unknown(own); late = true; leave = () => p.goto(elsewhere); }, want: NONE, then: async (p) => { await p.goto("/u/0/a"); assert.deepEqual(await gets(p), HAS); } });
+    // The app has moved on by itself to where the feature isn't meant for, and Morse still judged the address before:
+    // it has the feature when its code ran there, and nothing of it when it couldn't.
+    const movedOn = { from: "/start", first: async (p, s) => { await s.apply({ kind: "css", css: "p{}" }); await p.goto("/u/0/a"); await s.inspect({ what: "where" }); deaf = true; await p.eval("history.pushState({}, '', '/start'), 1"); await s.inspect({ what: "where" }); } };
+    await scene("moved on before, its code runs", { ...movedOn, go: () => {}, want: HAS });
+    let back;
+    await scene("moved on before, no context", { ...movedOn, go: (_p, own) => { back = unknown(own); }, want: { feature: false, data: "no answer", tabs: "no way" }, then: async (p) => { back(); assert.deepEqual(await gets(p), NONE); } });
     // Between two documents Morse knows of none: nobody is counted until the page says which one it is.
     await scene("no document known", { go: (_p, own) => own.emit("Runtime.executionContextsCleared", {}), want: { feature: true, data: "no answer", tabs: "no answer" }, then: async (p) => { await p.reload(); assert.deepEqual(await gets(p), HAS); } });
   } finally {
