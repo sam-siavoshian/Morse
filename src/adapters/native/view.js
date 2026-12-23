@@ -167,17 +167,23 @@ function __viewWidgets(query) {
 
 // ---- GTK 3 -------------------------------------------------------------------
 var __gtkApi = null;
+var __gtkIn = new Set();   // the boxes Morse put in the app's windows, a reference held to each
 function __gtk() {
   if (__gtkApi) return __gtkApi;
   // libgtk-3.so.0 (Linux), libgtk-3.0.dylib (macOS), libgtk-3-0.dll (Windows)
   var mods = Process.enumerateModules().filter(function (m) { return /^lib(gtk-3|gdk-3|gobject-2\.0|glib-2\.0)[.-]/.test(m.name); });
   if (!mods.some(function (m) { return /^libgtk-3/.test(m.name); })) return null;
-  function f(name, ret, args) {
-    for (var i = 0; i < mods.length; i++) { var p = mods[i].findExportByName(name); if (p) return new NativeFunction(p, ret, args); }
+  function at(name) {
+    for (var i = 0; i < mods.length; i++) { var p = mods[i].findExportByName(name); if (p) return p; }
     throw new Error("GTK function not found: " + name);
   }
+  function f(name, ret, args) { return new NativeFunction(at(name), ret, args); }
   __gtkApi = {
     idle: f("g_idle_add", "uint", ["pointer", "pointer"]),
+    idleFull: f("g_idle_add_full", "uint", ["int", "pointer", "pointer", "pointer"]),
+    alloc: f("g_malloc0", "pointer", ["size_t"]),
+    ref: f("g_object_ref", "pointer", ["pointer"]),
+    unref: f("g_object_unref", "void", ["pointer"]),
     sourceRemove: f("g_source_remove", "int", ["uint"]),
     toplevels: f("gtk_window_list_toplevels", "pointer", []),
     listFree: f("g_list_free", "void", ["pointer"]),
@@ -217,9 +223,27 @@ function __gtk() {
     setVisible: f("gtk_widget_set_visible", "void", ["pointer", "int"]),
     destroy: f("gtk_widget_destroy", "void", ["pointer"]),
     connect: f("g_signal_connect_data", "ulong", ["pointer", "pointer", "pointer", "pointer", "pointer", "int"]),
+    nothing: at("gtk_false"),
+    count: at("g_atomic_int_inc"),
   };
+  Script.bindWeak(__gtkApi, __gtkLetGo);
   return __gtkApi;
 }
+
+// The script is ending (Morse was killed, or its connection dropped) and its
+// functions with it: a widget that still had one of them would run freed
+// memory. The widgets go on the app's main loop. Then one step made of GLib's
+// own functions alone says that the loop is out of ours. An app whose loop
+// doesn't turn is not waited for longer than 2 s: it may be quitting.
+function __gtkLetGo() {
+  try {
+    var g = __gtkApi, out = g.alloc(4), cb = new NativeCallback(function () { __gtkIn.forEach(__gtkOut); return 0; }, "int", ["pointer"]);
+    g.idle(cb, NULL);
+    g.idleFull(200 /* as g_idle_add: after it */, g.nothing, out, g.count);
+    for (var i = 0; i < 200 && out.readS32() === 0; i++) Thread.sleep(0.01);
+  } catch (e) {}
+}
+function __gtkOut(box) { if (__gtkIn.delete(box)) { __gtkApi.destroy(box); __gtkApi.unref(box); } }
 
 // Run fn on the app's GTK main loop (g_idle_add is safe from any thread).
 function __onGtk(fn, ms) {
@@ -392,6 +416,7 @@ function __gtkInstallView(spec) {
       g.reorder(container, root, place === "before" ? at : at + 1);
     }
     g.showAll(root);
+    __gtkIn.add(g.ref(root));
     return { toolkit: "gtk3", in: __gtkTypeName(g, container), place: place, elements: Array.from(core.els.keys()) };
   }).then(core.runJs);
   installed.set(spec.id, {
@@ -403,8 +428,8 @@ function __gtkInstallView(spec) {
       core.gone = true;
       var r = root;
       root = null;
-      if (!r) { ready.then(function () { if (root) { var late = root; root = null; __viewDone(__onGtk(function () { g.destroy(late); })); } }, function () {}); return; }
-      __viewDone(__onGtk(function () { g.destroy(r); }).then(function () { keep = []; }));
+      if (!r) { ready.then(function () { if (root) { var late = root; root = null; __viewDone(__onGtk(function () { __gtkOut(late); })); } }, function () {}); return; }
+      __viewDone(__onGtk(function () { __gtkOut(r); }).then(function () { keep = []; }));
     },
   });
 }

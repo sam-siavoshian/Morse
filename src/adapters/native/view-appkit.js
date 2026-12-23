@@ -15,6 +15,11 @@
 // Clicks, Return in a field and typing reach one small class Morse registers
 // (MorseViewTarget...), whose methods find the element by its sender.
 //
+// When Morse is killed, or its connection drops, Frida ends this script and
+// frees its functions while the views are still in the app: the next click
+// would run freed memory. __akLetGo, called as the script ends, sees to it
+// that the app holds nothing of Morse's by then.
+//
 // The controls are AppKit's own, so they follow the app's light or dark look,
 // its accent colour and the system font. Most Mac apps are signed with the
 // hardened runtime, which refuses an attach: those are reached through the
@@ -27,6 +32,7 @@ export const APPKIT_VIEW_SOURCE = String.raw`
 var __akApi = null;
 var __akHandlers = new Map();   // sender pointer -> { tap?, change? }
 var __akKeep = [];              // the target class's methods: alive as long as the class
+var __akIn = new Set();         // what is in the app's windows: { o, out: the selector that takes it out }
 function __appkit() {
   if (__akApi) return __akApi;
   if (Process.platform !== "darwin" || !Process.findModuleByName("AppKit")) return null;
@@ -41,7 +47,13 @@ function __appkit() {
     registerPair: new NativeFunction(ex("objc_registerClassPair"), "void", ["pointer"]),
     dispatchAsync: new NativeFunction(ex("dispatch_async_f"), "void", ["pointer", "pointer", "pointer"]),
     mainQueue: ex("_dispatch_main_q"),
+    replaceMethod: new NativeFunction(ex("class_replaceMethod"), "pointer", ["pointer", "pointer", "pointer", "pointer"]),
+    methodOf: new NativeFunction(ex("class_getMethodImplementation"), "pointer", ["pointer", "pointer"]),
+    semaphore: new NativeFunction(ex("dispatch_semaphore_create"), "pointer", ["long"]),
+    signal: ex("dispatch_semaphore_signal"),
+    wait: new NativeFunction(ex("dispatch_semaphore_wait"), "long", ["pointer", "uint64"]),
     target: null,
+    targetClass: null,
   };
   a.S = function (name) { return sels[name] || (sels[name] = a.sel(Memory.allocUtf8String(name))); };
   a.C = function (name) {
@@ -67,7 +79,27 @@ function __appkit() {
     return out;
   };
   __akApi = a;
+  Script.bindWeak(a, function () { __akLetGo(a); });
   return a;
+}
+
+// The script is ending. After this the app runs none of its functions, and
+// what is left to do is done by the system's own code alone:
+//   1. Clicks go to a method of the system that does nothing.
+//   2. Whatever the main thread is running of ours, or was sent to run, ends
+//      (the script's functions stay until this returns).
+//   3. The views come out.
+function __akLetGo(a) {
+  try {
+    if (a.targetClass) {
+      var nothing = a.methodOf(a.C("NSObject"), a.S("self"));
+      ["morseTap:", "controlTextDidChange:"].forEach(function (s) { a.replaceMethod(a.targetClass, a.S(s), nothing, Memory.allocUtf8String("v@:@")); });
+    }
+    var done = a.semaphore(0);
+    a.dispatchAsync(a.mainQueue, done, a.signal);
+    a.wait(done, uint64("0xffffffffffffffff"));
+    __akIn.forEach(function (v) { a.msg(v.o, "performSelectorOnMainThread:withObject:waitUntilDone:", "void", ["pointer", "pointer", "bool"], a.S(v.out), NULL, 0); });
+  } catch (e) {}
 }
 
 // The one object every control sends its action to: a class registered once.
@@ -83,6 +115,7 @@ function __akTarget(a) {
   a.addMethod(cls, a.S("morseTap:"), tap, Memory.allocUtf8String("v@:@"));
   a.addMethod(cls, a.S("controlTextDidChange:"), change, Memory.allocUtf8String("v@:@"));
   a.registerPair(cls);
+  a.targetClass = cls;
   a.target = a.msg(a.msg(cls, "alloc", "pointer"), "init", "pointer");
   return a.target;
 }
@@ -163,7 +196,7 @@ function __akInstallView(spec) {
   var act = spec.action;
   var owned = [];          // objects Morse holds a reference to: released when it's taken out
   var senders = [];        // the controls registered in __akHandlers
-  var root = null, accessory = null;
+  var root = null, accessory = null, inApp = null;
   var own = function (o) { owned.push(o); return o; };
   var core = __viewCore(spec, {
     run: function (fn) { return __onAppKit(fn); },
@@ -281,9 +314,11 @@ function __akInstallView(spec) {
       where = { in: "title bar", place: "end" };
     }
     a.msg(root, "setIdentifier:", "void", ["pointer"], a.ns(core.name()));
+    __akIn.add(inApp = accessory ? { o: accessory, out: "removeFromParentViewController" } : { o: root, out: "removeFromSuperview" });
     return { toolkit: "appkit", in: where.in, place: where.place, elements: Array.from(core.els.keys()) };
   }).then(core.runJs);
   function takeOut() {
+    __akIn.delete(inApp);
     if (accessory) { a.msg(accessory, "removeFromParentViewController", "void"); a.msg(accessory, "release", "void"); accessory = null; }
     else if (root) a.msg(root, "removeFromSuperview", "void");
     root = null;
