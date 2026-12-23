@@ -7,13 +7,13 @@ import { fakeTarget, hands, reply, tool, say } from "./fakes.js";
 
 const ms = (n) => new Promise((r) => setTimeout(r, n));
 
-// The first call of obj[name] waits until go(); reached: it is waiting. after: it was done already, and only its answer waits.
-function hold(obj, name, { after = false } = {}) {
+// The first call of obj[name] waits until go(); reached: it is waiting. after: it was done already, and only its answer waits. skip: so many go through before.
+function hold(obj, name, { after = false, skip = 0 } = {}) {
   const real = obj[name];
   let go, there, first = true;
   const reached = new Promise((r) => { there = r; }), gate = new Promise((r) => { go = r; });
   obj[name] = async (...a) => {
-    if (!first) return real.apply(obj, a);
+    if (!first || skip-- > 0) return real.apply(obj, a);
     first = false;
     const r = after ? await real.apply(obj, a) : null;
     there();
@@ -95,6 +95,18 @@ const CASES = {
     fakes: { script: steps(feature, [tool("backend_deploy_feature", { dir: "tea" })]) },
     hold: ({ s }) => hold(s.composition.backend, "deployFeature"), done: async (x) => (await server(x)).length, usual: 1,
   }),
+  "its server, which takes the part a preview brings": () => ({
+    fakes: { script: steps(feature, [tool("mod_preview", { parts: [CSS("b{}"), { kind: "backend", feature: "tea" }] })]) },
+    hold: ({ s: { composition: { backend } } }) => {
+      const both = [hold(backend, "deployFeature"), hold(backend.forMods, "deployFeature")];
+      return { reached: Promise.race(both.map((h) => h.reached)), go: () => both.forEach((h) => h.go()) };
+    },
+    done: async (x) => (await server(x)).length, usual: 1,
+  }),
+  "its server, which takes the new part a second time": () => ({
+    fakes: { script: steps(feature, [tool("backend_deploy_feature", { dir: "tea" })], [tool("backend_deploy_feature", { dir: "tea" })]) },
+    hold: ({ s }) => hold(s.composition.backend, "deployFeature", { skip: 1 }), done: async (x) => (await server(x)).length, usual: 1,
+  }),
 };
 
 async function start(t, autonomy, make) {
@@ -136,6 +148,19 @@ for (const [what, make] of Object.entries(CASES)) {
       assert.deepEqual(x.events.byType("error"), []);
     });
   }
+}
+
+for (const [how, last] of [["set up again", tool("backend_deploy_feature", { dir: "tea" })], ["shown in a preview", tool("mod_preview", { parts: [CSS("b{}"), { kind: "backend", feature: "tea" }] })]]) {
+  test(`a server part that was there before, with the server off, ${how}: Undo leaves it there`, async (t) => {
+    const x = await start(t, "auto", () => ({ fakes: { script: steps(feature, [last], [tool("mod_preview", { parts: [CSS("i{}")] })]) } })), { backend } = x.s.composition, { features } = backend;
+    await backend.deployFeature("tea");
+    await backend.stop();
+    backend.features = async () => ((await backend.status()).running ? features.call(backend) : []); // as compose.js has it
+    await x.ask();
+    await x.events.waitFor("done", { timeout: 8000 });
+    await x.s.client.call("session.undo", { sessionId: x.sessionId });
+    assert.deepEqual(await server(x), ["tea"]);
+  });
 }
 
 test("the next request, waiting for the same app as the stopped one, reaches it all the same", async (t) => {

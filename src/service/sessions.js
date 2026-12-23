@@ -843,20 +843,26 @@ class Session {
                 : `No value was given for ${missing.join(", ")}, so ${asks.title || asks.id} can't use ${missing.length > 1 ? "them" : "it"} yet. Build it without that, or deploy again so the person is asked again.`, RPC.permission);
             }
           }
-          const there = await this.comp.backend.features?.().catch(() => null);
-          const before = new Set((there || []).map((f) => f?.id || f));
-          live();
-          const r = await this.comp.backend.deployFeature(dir);
-          const id = r?.id || path.basename(String(dir)), fresh = !before.has(id) && !this._features.has(id);
-          // Stopped while its server took it: one that is surely new goes again.
-          try { live(); } catch (e) { if (fresh && there) await this.removeNewFeatures([id]); throw e; }
-          if (fresh) this._features.add(id);
-          return r;
+          return this.putOnServer(dir, asks.id, live);
         },
         call: ({ feature, path: p = "/", method, body, headers } = {}) => { live(); return this.comp.backend.call(feature, p, { method, body, headers }); },
         logs: (args = {}) => this.comp.backend.logs(typeof args === "string" ? args : args.feature),
       },
     };
+  }
+
+  // Puts a feature on the server. One that surely wasn't there before is this
+  // session's: Undo or closing takes it off again, and so does a Stop that
+  // came while the server took it.
+  async putOnServer(dir, id, live) {
+    await this.comp.backend.ensureRunning?.(); // off, it says it has none
+    const there = await this.comp.backend.features?.().catch(() => null), ours = new Set(this._features);
+    live();
+    const r = await this.comp.backend.deployFeature(dir);
+    const on = r?.id || id, mine = ours.has(on) || (!!there && !there.some((f) => (f?.id || f) === on));
+    try { live(); } catch (e) { if (mine) await this.removeNewFeatures([on]); throw e; }
+    if (mine) this._features.add(on);
+    return r;
   }
 
   async sessionsFor(parts) {
@@ -989,7 +995,8 @@ class Session {
       target: this.target,
       request,
       title: titleFrom(request),
-      parts,
+      // A server part goes up below, from its folder; from then on it's named by its id.
+      parts: parts.map((p) => { if (p?.kind !== "backend" || !p.dir) return p; const { dir, ...rest } = p; return rest; }),
       ...(scope ? { scope } : {}),
       ...(approvedTargets.length ? { targets: approvedTargets } : {}),
       ...(Array.isArray(routes) ? { routes } : {}),
@@ -1000,6 +1007,7 @@ class Session {
       // Exploratory hooks were for finding the change; the preview is the change.
       await this.revertProbes();
       live();
+      for (const p of parts) if (p?.kind === "backend" && p.dir) await this.putOnServer(p.dir, p.feature, live);
       if (this.preview) await this.revertPreview();
       tx = await this.comp.mods.apply(mod, sessions, this.comp.backend.forMods, { live, ...(Object.keys(sessionsByTarget).length && { sessionsByTarget }) });
     } catch (e) { for (const l of extraLeases) await l.release().catch(() => {}); throw e; }

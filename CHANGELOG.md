@@ -30,6 +30,9 @@ version number with the date when you cut a release.
   autopilot, an app could still close and open again, or a new part could go on
   your server, after you pressed Stop. Now Morse leaves the app as it is, and
   what was half done is taken back.
+- **A part Morse put on your server for a change goes when you don't keep the
+  change.** After Stop or Undo it could stay there. And a part that was on your
+  server before stays, also when the server was off as Morse began.
 - **Morse tells you in its own window before it records it.** If you had Morse
   before 2.1.28, the 30 days start once you have seen the notice there. The
   switch to turn it off is beside it.
