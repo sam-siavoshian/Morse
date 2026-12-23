@@ -26,6 +26,10 @@ version number with the date when you cut a release.
   was, no copy is made, and the command is ended, with every program it
   started. Stop on a question about reopening the app no longer counts as a no
   for later requests.
+- **Nothing more happens after a Stop while Morse waits for something.** With
+  autopilot, an app could still close and open again, or a new part could go on
+  your server, after you pressed Stop. Now Morse leaves the app as it is, and
+  what was half done is taken back.
 - **Morse tells you in its own window before it records it.** If you had Morse
   before 2.1.28, the 30 days start once you have seen the notice there. The
   switch to turn it off is beside it.

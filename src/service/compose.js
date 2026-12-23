@@ -355,9 +355,10 @@ export function wrapMods(m, { store = m.createStore(), log = () => {}, features 
       const saved = await store.save(mod);
       return r.missing?.length ? { ...saved, missingFeatures: r.missing } : saved;
     },
-    async apply(mod, sessions, backend, { sessionsByTarget = null } = {}) {
-      const tx = await m.applyMod(mod, sessions, { backend, ...(sessionsByTarget && { sessionsByTarget }) });
-      if (!tx.ok) throw new RpcError(tx.error || "Couldn't apply the change", RPC.app);
+    // live(): throws once nobody waits for it any more (Stop); asked before each part.
+    async apply(mod, sessions, backend, { sessionsByTarget = null, live } = {}) {
+      const tx = await m.applyMod(mod, sessions, { backend, live, ...(sessionsByTarget && { sessionsByTarget }) });
+      if (!tx.ok) { live?.(); throw new RpcError(tx.error || "Couldn't apply the change", RPC.app); }
       return tx;
     },
     revert: (tx, sessions) => m.revertTransaction(tx, sessions),

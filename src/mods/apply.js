@@ -34,7 +34,7 @@ import { applyBackendPart } from "./backend.js";
 
 const STATE = Symbol("morse.tx");
 
-export async function applyMod(mod, sessions = {}, { backend = null, validate = true, sessionsByTarget = null } = {}) {
+export async function applyMod(mod, sessions = {}, { backend = null, validate = true, sessionsByTarget = null, live = null } = {}) {
   if (validate) {
     const v = validateMod(mod);
     if (!v.ok) return { ok: false, error: `invalid mod: ${[...v.errors, ...v.partErrors.map(p => `part ${p.index}: ${p.errors.join(", ")}`)].join("; ")}` };
@@ -49,6 +49,7 @@ export async function applyMod(mod, sessions = {}, { backend = null, validate = 
 
   for (const { part, index } of order) {
     try {
+      live?.(); // stopped: the parts that are on go again, and the rest never goes on
       if (part.kind === "backend") {
         const { feature, endpoint } = await applyBackendPart(part, backend);
         tx.backend.push({ index, feature });

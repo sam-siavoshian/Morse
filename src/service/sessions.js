@@ -413,18 +413,24 @@ class Session {
   // ---------------------------------------------------------------- adapters
   // The adapter session for `name`, attached the first time it is asked for.
   adapter(name) {
+    const live = this.liveNow();
     // An adapter attached to a process that has since exited is no use: follow
     // the reopened app first (or say it is gone).
-    if (!this.appAlive()) return this.followApp().then(() => this.adapter(name));
+    if (!this.appAlive()) return this.followApp().then(() => { live(); return this.adapter(name); });
     if (!this._adapters.has(name)) {
       const p = this._attach(name);
       this._adapters.set(name, p);
       p.catch(() => { if (this._adapters.get(name) === p) this._adapters.delete(name); });
     }
-    return this._adapters.get(name).then((lease) => lease.session);
+    return this._adapters.get(name).then((lease) => lease.session, (e) => {
+      // Stopped with the last request, while this one waited for the same app: its own try.
+      if (e?.code === RPC.cancelled) { live(); return this.adapter(name); }
+      throw e;
+    });
   }
 
   async _attach(name) {
+    const live = this.liveNow(); // stopped while it waits for the app: nothing is asked, closed or opened any more
     const adapter = this.comp.adapters.get(name);
     if (!adapter) throw new RpcError(`Morse has no ${name} adapter`, RPC.unsupported);
     // Morse itself: only what its target says can change it, and never reopened
@@ -435,6 +441,7 @@ class Session {
     }
     await this.followApp();
     let probe = await adapter.probe(this.target);
+    live();
     // Reopened once for this request and still out of reach: closing the
     // person's app again for the next tool call would change nothing.
     if (!probe.ok && (probe.needsRelaunch || probe.needsShadowRelaunch) && this._stuck.has(name)) throw this._stuck.get(name);
@@ -449,6 +456,7 @@ class Session {
       await this.relaunch(probe.relaunch, adapter).catch((e) => { throw stuck(e); });
       if (this.target.id) this.reopenedApps.add(`${name}:${this.target.id}`);
       probe = await adapter.probe(this.target);
+      live();
     }
     if (!probe.ok && probe.needsShadowRelaunch && isShadowEligible(this.target).ok) {
       const refused = new RpcError(`The person chose not to reopen ${this.target.name} as a writable shadow copy.`, RPC.permission);
@@ -462,12 +470,14 @@ class Session {
       // The copy is made by targets/shadow.js; a composition may stand in for it (tests).
       const prepare = this.comp.prepareShadowClone || prepareShadowClone;
       const clone = await prepare(this.target, { keepDebugPort: name === "web" && probe.needsShadowRelaunch === true });
+      live(); // the app stays open as it is
       // Why the copy couldn't be made, said plainly (the app checks its own files...).
       if (!clone.ok) throw stuck(new RpcError(clone.reason || `Morse couldn't make a copy of ${this.target.name}.`, RPC.unsupported));
       if (clone.ok && clone.shadowExe) {
         this._reopened.add(name);
         await this.relaunch({ ...(probe.relaunch || {}), exe: clone.shadowExe, bundle: clone.shadowBundle || undefined }, adapter).catch((e) => { throw stuck(e); });
         probe = await adapter.probe(this.target);
+        live();
       }
     }
     if (probe.needsPermission === "accessibility" && !this._refused.has("accessibility")) {
@@ -483,6 +493,7 @@ class Session {
       throw this._reopened.has(name) ? stuck(e) : e;
     }
     if (this._closed) throw new RpcError("This session is closed", RPC.noSession);
+    live();
     // Shared with the watcher and other sessions on this app (see attach.js).
     const lease = await this.attachments.acquire(this.target, name);
     if (this._closed) { await lease.release(); throw new RpcError("This session is closed", RPC.noSession); }
@@ -535,7 +546,8 @@ class Session {
     }
     this.target = next;
     this.notify("target.changed", { sessionId: this.id, target: next });
-    this.emit({ type: "progress", line: `Following the reopened ${oneLine(next.name || "app", 60)}` });
+    // Not once the request was stopped: the bar would show work nobody is doing.
+    if (this.turn || !this._turns) this.emit({ type: "progress", line: `Following the reopened ${oneLine(next.name || "app", 60)}` });
     return true;
   }
 
@@ -672,13 +684,17 @@ class Session {
   // `deps` for runAgent. Each capability is bound to the generation it was
   // made in; after cancel / keep / close it refuses to act.
   agentDeps(request) {
-    const { gen } = this, live = this.liveNow();
-    const web = async () => { live(); return this.adapter("web"); };
-    const native = async () => { live(); return this.adapter("native"); };
-    const ui = async () => { live(); return this.adapter("ui"); };
-    const osSess = async () => { live(); return this.adapter("os"); };
-    const audioSess = async () => { live(); return this.adapter("audio"); };
-    const track = (sess, res) => { if (res?.handle) this._probes.push({ sess, handle: res.handle }); return res; };
+    const live = this.liveNow();
+    const reach = (name) => async () => { live(); const s = await this.adapter(name); live(); return s; };
+    const web = reach("web"), native = reach("native"), ui = reach("ui"), osSess = reach("os"), audioSess = reach("audio");
+    const system = reach("system"), network = reach("network"), video = reach("video"), gpu = reach("gpu"), pty = reach("pty");
+    // What the agent put on the app while looking, to take off later. Stopped while it was going on: taken off now.
+    const track = async (sess, res) => {
+      if (!res?.handle) return res;
+      try { live(); } catch (e) { await Promise.resolve(sess.revert(res.handle)).catch((err) => this.log("revert probe", err?.message || err)); throw e; }
+      this._probes.push({ sess, handle: res.handle });
+      return res;
+    };
 
     return {
       sessionId: this.id,
@@ -749,19 +765,20 @@ class Session {
           update: async (handle, patch = {}) => (await audioSess()).update?.(handle, patch),
           inspect: async (q = {}) => (await audioSess()).inspect(q),
         },
-        system: { inspect: async (q = {}) => (await this.adapter("system")).inspect(q) },
-        network: { inspect: async (q = {}) => (await this.adapter("network")).inspect(q) },
-        video: { inspect: async (q = {}) => (await this.adapter("video")).inspect(q) },
-        gpu: { inspect: async (q = {}) => (await this.adapter("gpu")).inspect(q) },
-        pty: { inspect: async (q = {}) => (await this.adapter("pty")).inspect(q) },
+        system: { inspect: async (q = {}) => (await system()).inspect(q) },
+        network: { inspect: async (q = {}) => (await network()).inspect(q) },
+        video: { inspect: async (q = {}) => (await video()).inspect(q) },
+        gpu: { inspect: async (q = {}) => (await gpu()).inspect(q) },
+        pty: { inspect: async (q = {}) => (await pty()).inspect(q) },
       },
       mods: {
         list: async () => (await this.comp.mods.forTarget(this.target).catch(() => [])).map((m) => ({ id: m.id, title: m.title, request: m.request, active: m.active !== false, parts: m.parts })),
-        preview: async (parts, meta = {}) => { live(); return this.applyPreview(parts, { request, gen, ...meta }); },
+        preview: async (parts, meta = {}) => { live(); return this.applyPreview(parts, { request, ...meta }); },
         revert: async (handle) => {
           live();
           if (!this.preview || (handle != null && handle !== this.preview.id)) return { ok: true, reverted: false };
           await this.revertPreview();
+          live();
           this.emit({ type: "progress", line: "Took the change back" });
           return { ok: true, reverted: true };
         },
@@ -769,7 +786,7 @@ class Session {
         // preview and leaves Keep to them.
         save: async ({ title, parts } = {}) => {
           live();
-          if (Array.isArray(parts) && parts.length && !this.preview) await this.applyPreview(parts, { request, gen });
+          if (Array.isArray(parts) && parts.length && !this.preview) { await this.applyPreview(parts, { request }); live(); }
           if (!this.preview) throw new RpcError("Preview the change with mod_preview first; the person keeps it from the preview.", RPC.app);
           if (title) this.preview.mod = { ...this.preview.mod, title: oneLine(title, 80) };
           this.emit({ type: "preview", mod: this.preview.mod });
@@ -796,6 +813,7 @@ class Session {
           if (hosts.length || secrets.length || hear || commands.length || folders.length || packages) {
             // Keys the person already saved are offered as they are; only the others are typed in.
             const saved = await vault().names().catch(() => []);
+            live();
             const r = await this.askFeature({
               kind: "feature", feature: asks.title || asks.id, hosts, secrets,
               ...(commands.length && { commands }), ...(folders.length && { paths: folders }), ...(packages && { packages: true }),
@@ -814,6 +832,7 @@ class Session {
             // Allowed only what now has a value: a key with nothing saved is asked for again next time.
             const have = await vault().names().catch(() => []);
             const allowed = secrets.filter((n) => have.includes(n));
+            live();
             await grants.add(asks.id, { hosts, secrets: allowed, commands, paths: folders, packages });
             if (hear) await audioGrants.add(asks.id, appKey(this.target));
             await this.comp.backend.refreshKeys?.();
@@ -824,10 +843,14 @@ class Session {
                 : `No value was given for ${missing.join(", ")}, so ${asks.title || asks.id} can't use ${missing.length > 1 ? "them" : "it"} yet. Build it without that, or deploy again so the person is asked again.`, RPC.permission);
             }
           }
-          const before = new Set(((await this.comp.backend.features?.().catch(() => null)) || []).map((f) => f?.id || f));
+          const there = await this.comp.backend.features?.().catch(() => null);
+          const before = new Set((there || []).map((f) => f?.id || f));
+          live();
           const r = await this.comp.backend.deployFeature(dir);
-          const id = r?.id || path.basename(String(dir));
-          if (!before.has(id)) this._features.add(id);
+          const id = r?.id || path.basename(String(dir)), fresh = !before.has(id) && !this._features.has(id);
+          // Stopped while its server took it: one that is surely new goes again.
+          try { live(); } catch (e) { if (fresh && there) await this.removeNewFeatures([id]); throw e; }
+          if (fresh) this._features.add(id);
           return r;
         },
         call: ({ feature, path: p = "/", method, body, headers } = {}) => { live(); return this.comp.backend.call(feature, p, { method, body, headers }); },
@@ -837,10 +860,10 @@ class Session {
   }
 
   async sessionsFor(parts) {
-    const out = {};
+    const out = {}, live = this.liveNow();
     for (const part of parts || []) {
       const name = (part && adapterForPart(part)) || ADAPTER_FOR[part?.kind];
-      if (name && !out[name]) out[name] = await this.adapter(name);
+      if (name && !out[name]) { out[name] = await this.adapter(name); live(); }
     }
     return out;
   }
@@ -881,7 +904,8 @@ class Session {
   }
 
   // Apply parts as THE live preview, replacing any earlier one.
-  async applyPreview(parts, { request, gen, scope, targets, routes, find } = {}) {
+  async applyPreview(parts, { request, scope, targets, routes, find } = {}) {
+    const live = this.liveNow();
     if (!Array.isArray(parts) || !parts.length) throw new RpcError("A preview needs at least one part", RPC.invalidParams);
     // Parts that act outside the app (run a command, type into a terminal, read
     // what was copied, watch another window): the person reads each one and
@@ -915,6 +939,7 @@ class Session {
       try {
         const running = await this.comp.targets.list().catch(() => []);
         for (const spec of targets) {
+          live();
           const key = spec?.key;
           // Every other app is one the person sees on a card now: it must be named and running.
           if (!key || typeof key !== "string") throw new RpcError("Each app in `targets` needs a `key`.", RPC.invalidParams);
@@ -950,6 +975,7 @@ class Session {
           for (const adName of needed) {
             const lease = await this.attachments.acquire(matched, adName);
             extraLeases.push(lease);
+            live();
             sessionsByTarget[key][adName] = lease.session;
           }
         }
@@ -969,16 +995,18 @@ class Session {
       ...(Array.isArray(routes) ? { routes } : {}),
       ...(find ? { find } : {}),
     });
-    // Exploratory hooks were for finding the change; the preview is the change.
-    await this.revertProbes();
-    if (this.preview) await this.revertPreview();
     let tx;
-    try { tx = await this.comp.mods.apply(mod, sessions, this.comp.backend.forMods, Object.keys(sessionsByTarget).length ? { sessionsByTarget } : {}); }
-    catch (e) { for (const l of extraLeases) await l.release().catch(() => {}); throw e; }
-    if (gen !== this.gen || this._closed) {
+    try {
+      // Exploratory hooks were for finding the change; the preview is the change.
+      await this.revertProbes();
+      live();
+      if (this.preview) await this.revertPreview();
+      tx = await this.comp.mods.apply(mod, sessions, this.comp.backend.forMods, { live, ...(Object.keys(sessionsByTarget).length && { sessionsByTarget }) });
+    } catch (e) { for (const l of extraLeases) await l.release().catch(() => {}); throw e; }
+    try { live(); } catch (e) {
       await this.comp.mods.revert(tx, sessions).catch(() => {});
       for (const l of extraLeases) await l.release().catch(() => {});
-      throw new RpcError("This request was stopped", RPC.cancelled);
+      throw e;
     }
     this.preview = { id: `${this.id}.${++this._previews}`, mod, tx, sessions, extraLeases };
     this.emit({ type: "preview", mod });
@@ -1064,6 +1092,8 @@ class Session {
     if (attachments !== undefined && !Array.isArray(attachments)) throw new RpcError("attachments must be a list", RPC.invalidParams);
     if (this.turn) throw new RpcError("Morse is still working on the last request", RPC.busy);
     this.turn = true;
+    // Stopped while it waits, before its run begins: it never does, also when another request goes on by then.
+    const { gen } = this, stopped = () => !this.turn || this._closed || gen !== this.gen;
     this._unseen = null;
     this._stuck.clear();
     const turnId = ++this._turns;
@@ -1072,6 +1102,7 @@ class Session {
     // A request while a change is on screen asks for a change to it.
     if (this.run?.ended) this.finishRun("revised");
     const s0 = await this.settings.resolved().catch(() => ({}));
+    if (stopped()) return { ok: false, cancelled: true };
     this.run = { turn: turnId, startedAt: Date.now(), runner: "openai", model: s0.model || "auto", toolCalls: 0, usage: null, ended: null, kind: requestKind(text) };
     this.telemetry.capture("request_sent", { ...appFacts(this.target), runner: this.run.runner, model: this.run.model, turn: turnId,
       attachments: Array.isArray(attachments) ? attachments.length : 0, has_preview: !!this.preview, request_kind: this.run.kind, request_length: requestLength(text) });
@@ -1082,16 +1113,16 @@ class Session {
       this.emit({ type: "progress", line: "Learning how this app works" });
       await this.waitDossier();
     }
-    if (!this.turn || this._closed) return { ok: false, cancelled: true };   // cancelled while waiting
+    if (stopped()) return { ok: false, cancelled: true };
 
     try {
       // The last run saves its conversation as it ends; let it, so this one resumes it.
       if (this._lastRun) await Promise.race([this._lastRun, new Promise((r) => setTimeout(r, 5000).unref?.())]);
-      if (!this.turn || this._closed) return { ok: false, cancelled: true };
-      // What the person did since the agent last heard from this session.
-      const notes = this._notes.splice(0);
       const s = await this.settings.resolved();
       await fs.mkdir(this.workspace, { recursive: true });
+      if (stopped()) return { ok: false, cancelled: true };
+      // What the person did since the agent last heard from this session.
+      const notes = this._notes.splice(0);
       const abort = new AbortController();
       this._abort = abort;
       const agent = this.comp.agent.runAgent({
@@ -1101,6 +1132,7 @@ class Session {
       this.agent = agent;
       this._lastRun = this.pump(agent, turnId);
     } catch (e) {
+      if (stopped()) return { ok: false, cancelled: true };
       this.runFailed({ message: e?.message || String(e) });
       this.endTurn({ type: "error", message: oneLine(e?.message || e, 300) });
       return { ok: false, error: e?.message || String(e) };
@@ -1359,13 +1391,13 @@ class Session {
   // the person did not keep: removed with their data, so Undo (or closing
   // without Keep) leaves the person's server as it was. A feature a saved mod
   // uses is never removed. Returns the ids removed.
-  async removeNewFeatures() {
-    if (!this._features.size) return [];
+  async removeNewFeatures(ids = [...this._features]) {
+    if (!ids.length) return [];
     const saved = await this.comp.mods.list().catch(() => null);
     if (!saved) return [];  // can't tell what is in use: keep everything
     const used = new Set(saved.flatMap((m) => (m.parts || []).filter((p) => p?.kind === "backend").map((p) => p.feature)));
     const removed = [];
-    for (const id of [...this._features]) {
+    for (const id of ids) {
       this._features.delete(id);
       if (used.has(id)) continue;
       try { await this.comp.backend.removeFeature(id); removed.push(id); } catch (e) { this.log("remove feature", id, e?.message || e); }
