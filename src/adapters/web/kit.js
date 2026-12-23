@@ -20,9 +20,12 @@ function installKit() {
   // The document is looked up per part run, never kept: when a window's first,
   // empty document is replaced by a same-origin page (a popup, a new window),
   // the browser keeps the window — and this kit — but swaps the document.
-  const parts = new Map(); // id -> { cleanups: [fn], errors: [{ message, line?, column? }], count, line0, doc }
+  const parts = new Map(); // id -> { cleanups: [fn], errors: [{ message, line?, column? }], count, line0 }
+  // A part's last start: { doc } is the document it ran in, also when its code threw; {} waits
+  // for the DOM. A newer start or off() takes its place, and one that lost it never runs.
+  const starts = new Map();
 
-  const record = id => { let r = parts.get(id); if (!r) parts.set(id, r = { cleanups: [], errors: [], count: 0, line0: 0, doc: W.document }); return r; };
+  const record = id => { let r = parts.get(id); if (!r) parts.set(id, r = { cleanups: [], errors: [], count: 0, line0: 0 }); return r; };
   const track = (id, fn) => { record(id).cleanups.push(fn); };
   // Where in a part's own js an error was thrown: each part's code is
   // evaluated under "//# sourceURL=morse-part-<id>.js", so its frames name it;
@@ -253,7 +256,8 @@ function installKit() {
     },
   });
 
-  function off(id) {
+  function off(id) { starts.delete(id); return undo(id); }
+  function undo(id) {
     const r = parts.get(id);
     if (!r) return false;
     parts.delete(id);
@@ -267,14 +271,15 @@ function installKit() {
   // kept on the part's record, never on a page global.
   function run(id, fn, opts) {
     off(id);
+    starts.set(id, { doc: W.document });
     const r = record(id);
     if (opts && opts.program) r.program = String(opts.program);
     if (opts && opts.line0 > 0) r.line0 = opts.line0;
     let out;
     try { out = fn(api(id)); }
-    catch (e) { const at = lineIn(r, e); off(id); return { ok: false, error: String((e && e.message) || e), ...(at && { line: at }) }; }
+    catch (e) { const at = lineIn(r, e); undo(id); return { ok: false, error: String((e && e.message) || e), ...(at && { line: at }) }; }
     if (out && typeof out.then === "function") {
-      return Promise.resolve(out).then(() => ({ ok: true }), e => { const at = lineIn(r, e); off(id); return { ok: false, error: String((e && e.message) || e), ...(at && { line: at }) }; });
+      return Promise.resolve(out).then(() => ({ ok: true }), e => { const at = lineIn(r, e); if (parts.get(id) === r) undo(id); return { ok: false, error: String((e && e.message) || e), ...(at && { line: at }) }; });
     }
     return { ok: true };
   }
@@ -286,15 +291,19 @@ function installKit() {
   }
 
   // Run when the DOM exists: a part re-run on a fresh document is evaluated
-  // before the page's own markup is parsed.
-  function whenReady(fn) {
-    const D = W.document;
-    if (D.readyState === "loading") D.addEventListener("DOMContentLoaded", fn, { once: true });
-    else fn();
+  // before the page's own markup is parsed. The source may come twice while the page loads
+  // (see onNewDocumentSource): part id starts once.
+  function whenReady(fn, id) {
+    const D = W.document, mine = {};
+    starts.set(id, mine);
+    const go = () => { if (starts.get(id) === mine) fn(); };
+    if (D.readyState === "loading") D.addEventListener("DOMContentLoaded", go, { once: true });
+    else go();
   }
 
   function dispose() {
     for (const id of Array.from(parts.keys())) off(id);
+    starts.clear();
     W.removeEventListener("error", onError, true);
     W.removeEventListener("unhandledrejection", onRejection, true);
     delete W.__morseKit;
@@ -310,8 +319,8 @@ function installKit() {
   Object.defineProperty(W, "__morseKit", {
     configurable: true, enumerable: false, writable: false,
     value: Object.freeze({ run, off, whenReady, dispose, ids: () => Array.from(parts.keys()),
-      // whether part id is running in the current document
-      has: id => { const r = parts.get(id); return !!r && r.doc === W.document; },
+      // whether part id's code ran in the current document
+      has: id => { const s = starts.get(id); return !!s && s.doc === W.document; },
       status: id => { const r = parts.get(id); return r ? { errors: r.errors.map(e => ({ ...e })), count: r.count, tracked: r.cleanups.length } : null; } }),
   });
 }
@@ -375,7 +384,7 @@ export function onNewDocumentSource(id, part, guard = {}, programToken) {
     ${KIT_SOURCE}
     ${part.kind === "css" ? call : `globalThis.__morseKit.whenReady(() => ${call}`}`;
   const body = `${partFunction(part)}${runOpts(programToken, linesIn(head) + 1)})`;
-  return `${head}${body}${part.kind === "css" ? ";" : ");"}
+  return `${head}${body}${part.kind === "css" ? ";" : `, ${q(id)});`}
   };
   if (location.href === "about:blank") addEventListener("DOMContentLoaded", go, { capture: true, once: true });
   go();
