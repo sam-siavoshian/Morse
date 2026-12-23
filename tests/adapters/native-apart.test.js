@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { apart, left } from "../../src/adapters/native/apart.js";
+import { NativeFridaSession } from "../../src/adapters/native/session.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const took = async (fn) => { const t = performance.now(), is = await fn(); return { is, ms: performance.now() - t }; };
@@ -50,4 +51,15 @@ test("an app that never reports the end is not gone into", async () => {
   const r = await took(() => apart(51, { ms: 300 }));
   assert.equal(r.is, false);
   between(r, 300, 1000);
+});
+
+test("a session whose script takes longer to end than detach() waits is waited for", async () => {
+  const s = new NativeFridaSession({ pid: 61 }, { answerMs: 500 });
+  s.script = { exports: { detach: async () => {} }, unload: () => sleep(900) };
+  s.session = { detach: async () => {} };
+  const at = performance.now();
+  await s.detach();
+  assert.ok(performance.now() - at < 800, "detach() itself doesn't wait that long");
+  assert.equal(await apart(61), true);
+  between({ ms: performance.now() - at }, 2300, 3600);
 });
