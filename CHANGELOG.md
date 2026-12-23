@@ -7,6 +7,12 @@ version number with the date when you cut a release.
 
 ## Unreleased
 
+## 2.1.30 (2026-12-23)
+
+- **A feature no longer starts twice on a page that takes a moment to load.**
+- **A feature that goes on just as you leave for another site no longer ends
+  up on that site.**
+
 ## 2.1.29 (2026-12-23)
 
 - **A website no longer reaches the data of features it has nothing to do
