@@ -1,16 +1,18 @@
-// Morse stays away from a process for 1.5 s after it was last in it (src/adapters/native/apart.js).
+// On a Mac, Morse stays away from a process for 1.5 s after it was last in it (src/adapters/native/apart.js).
 // With a real app: native-view-unload-live.test.js.
 
 import "../helpers/home.js";
-import { test } from "node:test";
+import { test as every } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { rememberProcess } from "../../src/shared/signal.js";
 import { apart, left } from "../../src/adapters/native/apart.js";
 import { NativeFridaSession } from "../../src/adapters/native/session.js";
 
+const test = (name, fn) => every(name, { skip: process.platform !== "darwin" && "a Mac only" }, fn);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const took = async (fn) => { const t = performance.now(), is = await fn(); return { is, ms: performance.now() - t }; };
+const took = async (fn) => { const t = performance.now(); await fn(); return { ms: performance.now() - t }; };
 const between = ({ ms }, from, to) => assert.ok(ms >= from && ms < to, `${Math.round(ms)} ms, not ${from} to ${to}`);
 
 test("a Morse that has just started stays away until it is 1.5 s old, and only then", () => {
@@ -48,9 +50,7 @@ test("a session that ends while someone waits is waited for as well", async () =
 
 test("an app that never reports the end is not gone into", async () => {
   left(51, [new Promise(() => {})]);
-  const r = await took(() => apart(51, { ms: 300 }));
-  assert.equal(r.is, false);
-  between(r, 300, 1000);
+  between(await took(() => assert.rejects(apart(51, { ms: 300 }), /isn't answering/)), 300, 1000);
 });
 
 test("a session whose script takes longer to end than detach() waits is waited for", async () => {
@@ -60,6 +60,41 @@ test("a session whose script takes longer to end than detach() waits is waited f
   const at = performance.now();
   await s.detach();
   assert.ok(performance.now() - at < 800, "detach() itself doesn't wait that long");
-  assert.equal(await apart(61), true);
+  await apart(61);
   between({ ms: performance.now() - at }, 2300, 3600);
+});
+
+for (const platform of ["win32", "linux"]) every(`${platform}: Morse goes in at once, also right after it left and right after it started`, async () => {
+  left(71, [new Promise(() => {})], { platform });
+  between(await took(() => apart(71, { platform })), 0, 100);
+  const url = new URL("../../src/adapters/native/apart.js", import.meta.url).href;
+  const waited = Number(execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { apart } from ${JSON.stringify(url)};
+    const t = process.uptime(); await apart(72, { platform: ${JSON.stringify(platform)} }); console.log(process.uptime() - t);`], { encoding: "utf8" }));
+  assert.ok(waited < 0.1, `waited ${waited} s`);
+});
+
+test("on a Mac the same moment is waited for", async () => {
+  left(73);
+  between(await took(() => apart(73)), 1200, 2300);
+});
+
+test("an app that quit in the wait, and whose number another program has, is not gone into; without a wait nobody asks", async () => {
+  let asked = 0, began = 1000;
+  const remember = (pid) => { asked++; return rememberProcess(pid, { started: async () => began }); };
+  await apart(81, { remember });
+  assert.equal(asked, 0, "nothing to wait for");
+  left(81);
+  await apart(81, { remember });
+  assert.equal(asked, 1, "the same app");
+  left(81);
+  const going = apart(81, { remember });
+  await sleep(300);
+  began = 2000;
+  await assert.rejects(going, /quit before/);
+});
+
+test("a real program that waits is told apart by when it started", async () => {
+  left(process.pid);
+  await apart(process.pid);
 });

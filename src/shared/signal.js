@@ -12,10 +12,11 @@
 //   taskkill(pid, { child, tree, force })        the same on Windows
 //   endGroupWithMorse(child)                     its group ends when Morse does, however that is
 //   isAlive(pid, { mine }), groupAlive(pid)      nothing is sent
+//   startedAt(pid), rememberProcess(pid)         is it still the same one?
 //
 // kill: a stand-in for process.kill (tests: nothing real is ever signalled).
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 /** Can this be the number of a program Morse may signal? */
@@ -76,6 +77,26 @@ export function taskkill(pid, { child = null, tree = false, force = false, run =
   if (!isPid(pid) || pid === process.pid || (tree && pid === process.ppid) || (child && (child.pid !== pid || ended(child)))) return false;
   run("taskkill", ["/pid", String(pid), ...(tree ? ["/T"] : []), ...(force ? ["/F"] : [])], { stdio: "ignore", windowsHide: true }).on?.("error", () => {});
   return true;
+}
+
+/** When a process started (ms), or null when that can't be told (Windows). In UTC: ps gives the time on the clock, which the computer's time zone moves. */
+export function startedAt(pid) {
+  return new Promise((resolve) => {
+    if (!Number.isSafeInteger(pid) || pid < 1) return resolve(null);
+    execFile("ps", ["-o", "lstart=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: 3000 }, (err, out) => {
+      const at = err ? NaN : Date.parse(`${String(out).trim()} UTC`);
+      resolve(Number.isFinite(at) ? at : null);
+    });
+  });
+}
+
+/** Which process has this number now -> a question for later: does it still? (True when it can't be told.) */
+export async function rememberProcess(pid, { started = startedAt } = {}) {
+  const then = await started(pid);
+  return async () => {
+    const now = then == null ? null : await started(pid);
+    return now == null || now === then;
+  };
 }
 
 // A small shell of its own that waits for its stdin to close, which happens when
