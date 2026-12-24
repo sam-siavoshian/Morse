@@ -125,6 +125,40 @@ app:
    and the three `.yml` files answer with the new version. Apps pick it up at
    their next check, within 4 hours; the install commands get it right away.
 
+### Get it ready first, publish on a yes
+
+Building and signing take about 7 minutes, and longer when GitHub has no
+Mac free. Publishing is one short job at the end. So push the tag as soon as the
+version is final, and let the slow part run while the release is still being
+tried:
+
+```bash
+git push origin v2.0.8
+cd app
+bun run release:follow v2.0.8 --sign       # builds and signs, then stops: "ready"
+bun run release:follow v2.0.8 --publish    # the yes: publishes, ends when it's out
+```
+
+No app updates and no install command changes before the second command: the
+release doesn't exist until the `publish` job runs. The signed packages are
+attached to the run (`final-2.0.8-macOS` and so on), so what is tried is what
+goes out. They aren't secret: anyone signed in to GitHub can download a public
+repository's run files.
+
+If the try finds a fault, don't publish. End `release:follow` if it still runs,
+then cancel the run (`gh run cancel <id>`), wait until it has ended, and delete
+it (`gh run delete <id>`; GitHub refuses that while it's open). Then its signed
+packages are gone and nobody can publish it later. Cut the next version. `publish-release.mjs` also refuses a version that isn't newer than the
+latest release.
+
+`app/scripts/release-follow.mjs` also gets the run a Mac quickly. GitHub gives a
+waiting job a machine in its first seconds, or looks again only after 5 and 10
+minutes, and gives up at 15. So when all that's open waits for a machine for
+50 seconds, it asks again. It never cancels a job that is running, never
+starts a job again that really failed, leaves a release a person cancelled
+cancelled, and without `--sign` or `--publish` it
+approves nothing.
+
 To build without publishing, run the workflow by hand (Actions → Release →
 Run workflow) on any branch, with **Upload** off. The packages are attached to
 the run, not signed (the Mac app ad-hoc signed).
@@ -325,8 +359,9 @@ secrets:
 - **Deployment branches and tags**: selected, with the one tag rule `v*`.
   Then no job on a branch gets the secrets, even from a workflow someone
   changed on that branch.
-- **Required reviewers**: add yourself to approve each release before it's
-  signed. GitHub asks for each job that runs in the environment as it starts:
+- **Required reviewers**: add yourself. `release:follow --sign` gives your
+  approval for the signing jobs, `--publish` for publishing too, so run them
+  only for a tag you mean. GitHub asks for each job that runs in the environment as it starts:
   `mac` and `windows` together, then `sign`, then `publish`. The approval stays
   on the environment that holds the secrets: a step in the workflow file
   can't stand in for it, since whoever pushes the tag controls that file.
@@ -417,6 +452,7 @@ current). Run it on a Mac: the `.icns` needs macOS's `iconutil`.
 | `app/scripts/new-mac-certificate.sh` | Makes that certificate, once. |
 | `app/scripts/feeds.mjs` | The file names, `latest.json`, the Electron `.yml` files, and the signature check. |
 | `app/scripts/size-budget.mjs` | Fails a Mac or Windows package of 10,000,000 bytes or more. |
+| `app/scripts/release-follow.mjs` | `bun run release:follow`: follows a release run, asks for a Mac again when none is free, approves only what it's told to. |
 | `app/scripts/publish-release.mjs` | Checks the signatures, writes `latest.json` and `SHA256SUMS`, publishes. |
 | `app/scripts/node-pins.mjs` | Writes `app/host/runtime.json`: the newest Node 24, checked against its signed `SHASUMS256.txt`. |
 | `app/scripts/frida-pins.mjs` | Writes `app/ondemand/frida/`: Frida's lock file, its native parts' hashes, and `files.json` (every installed file's hash). |
@@ -424,7 +460,7 @@ current). Run it on a Mac: the `.icns` needs macOS's `iconutil`.
 | `src/service/version.js` | The version the service reports, the same as the app's. |
 | `.github/workflows/release.yml` | Builds all three OSes on a tag and publishes them together. |
 | `site/install.sh`, `site/install.ps1` | The install commands: newest release, checked, installed, opened. |
-| `tests/app/release.test.js`, `packaging.test.js`, `migration.test.js`, `nsis-hooks.test.js`, `sign-mac.test.js`, `updater.test.js`, `daemon.test.js`, `tests/adapters/frida-install.test.js`, `tests/site/install-script.test.js` | The tests for all of the above. |
+| `tests/app/release.test.js`, `release-follow.test.js`, `packaging.test.js`, `migration.test.js`, `nsis-hooks.test.js`, `sign-mac.test.js`, `updater.test.js`, `daemon.test.js`, `tests/adapters/frida-install.test.js`, `tests/site/install-script.test.js` | The tests for all of the above. |
 
 ### Moving a pin
 

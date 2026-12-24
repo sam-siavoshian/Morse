@@ -126,6 +126,22 @@ export function checkTagCommit(tag, tagCommit, built) {
   if (tagCommit !== built) throw new Error(`${tag} points at ${tagCommit.slice(0, 12)}, but this release was built from ${built.slice(0, 12)}. Publish only a build of the tagged commit.`);
 }
 
+// An older version never becomes "latest": a build that was turned down stays
+// publishable for a while, and new installs would get it.
+export function checkNewer(version, latest) {
+  if (!latest) return;
+  const parts = (v) => String(v).replace(/^v/, "").split(".").map(Number);
+  const a = parts(version), b = parts(latest);
+  if (a.length !== 3 || b.length !== 3 || [...a, ...b].some((n) => !Number.isInteger(n))) throw new Error(`can't compare ${version} with the latest release ${latest}`);
+  const i = [0, 1, 2].find((n) => a[n] !== b[n]);
+  if (i === undefined || a[i] < b[i]) throw new Error(`${version} isn't newer than the latest release ${latest}. Cut a new version instead.`);
+}
+
+function latestOnGitHub() {
+  try { return gh(["api", `repos/${REPO}/releases/latest`, "--jq", ".tag_name"], { capture: true, repo: false }).trim(); }
+  catch (e) { if (/Not Found/i.test(String(e.stderr || e.message))) return ""; throw e; }
+}
+
 function tagCommitOnGitHub(tag) {
   try { return gh(["api", `repos/${REPO}/commits/${encodeURIComponent(tag)}`, "--jq", ".sha"], { capture: true, repo: false }).trim(); }
   catch (e) { if (/No commit found|Not Found|422/i.test(String(e.stderr || e.message))) return ""; throw e; }
@@ -164,8 +180,11 @@ function main(argv) {
     checkTagCommit(tag, tagCommitOnGitHub(tag), git(["rev-parse", `${process.env.GITHUB_SHA || "HEAD"}^{commit}`]));
     const was = existing(tag);
     if (was && !was.isDraft) throw new Error(`${tag} is already published (${was.url}). Cut a new version instead.`);
+    checkNewer(version, latestOnGitHub());
     if (was) gh(["release", "upload", tag, ...upload, "--clobber"]);
     else gh(["release", "create", tag, ...upload, "--draft", "--verify-tag", "--title", `Morse ${version}`, "--notes-file", notesFile]);
+    // Once more: a newer version may have come out during the upload.
+    checkNewer(version, latestOnGitHub());
     gh(["release", "edit", tag, "--draft=false", "--latest"]);
     console.log(`Published ${tag}.`);
   } finally {

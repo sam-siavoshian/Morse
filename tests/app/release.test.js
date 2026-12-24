@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { plan, sha256sums, notesFor, hostFeed, PUBKEY, checkTagCommit } from "../../app/scripts/publish-release.mjs";
+import { plan, sha256sums, notesFor, hostFeed, PUBKEY, checkNewer, checkTagCommit } from "../../app/scripts/publish-release.mjs";
 import { electronFeed, names, sha512, tauriFeed, tauriPlatformOf, verifyUpdateSignature } from "../../app/scripts/feeds.mjs";
 import { MAC_TARGETS, buildEnv, bundleDir, findSigntool, isSecretName, packageMac, retry, signerEnv, signtoolArgs, signUpdate, signUpdates, signWindows, tauriBuildArgs, windowsCertificate } from "../../app/scripts/release.mjs";
 import { testKey } from "../helpers/minisign.js";
@@ -387,6 +387,8 @@ test("the workflow: the build holds no secret, each signing secret reaches only 
   // job takes both apps (it writes the one latest-mac.yml naming both zips).
   assert.match(j.build, /- \{ os: macos-latest, arch: arm64 \}\n\s+- \{ os: macos-latest, arch: x64 \}/);
   assert.match(j.build, /MORSE_BUILD_ARCH: \$\{\{ matrix\.arch \}\}\n\s+run: bun run release build\n/);
+  // The signing machine compiles nothing, so it is the kind GitHub has free far more often.
+  assert.match(j.mac, /\n {4}runs-on: macos-15\n/);
   for (const arch of ["arm64", "x64"]) assert.match(j.mac, new RegExp(`name: app-\\$\\{\\{ needs\\.check\\.outputs\\.version \\}\\}-macOS-${arch}\\n\\s+path: app/dist/release\\n`), arch);
   assert.doesNotMatch(j.mac, /^\s+pattern:/m, "the signer takes the Mac apps by exact name, never a pattern");
   // Signing machines run no build: no cargo, no Rust. Only the update signer
@@ -435,6 +437,12 @@ test("only the tagged commit is published: checked before anything is signed, an
   assert.throws(() => checkTagCommit("v2.0.8", "", sha("b")), /isn't on GitHub: push it first/);
   const publish = read("app", "scripts", "publish-release.mjs");
   assert.match(publish, /checkTagCommit\(tag, tagCommitOnGitHub\(tag\), git\(\["rev-parse", `\$\{process\.env\.GITHUB_SHA \|\| "HEAD"\}\^\{commit\}`\]\)\);\n\s+const was = existing\(tag\);/, "before the release is made");
+  // An older build, turned down or not, never becomes the latest release.
+  for (const [v, latest] of [["2.1.31", "v2.1.30"], ["2.2.0", "v2.1.99"], ["3.0.0", "v2.9.9"], ["2.1.10", "v2.1.9"], ["2.0.8", ""]]) assert.doesNotThrow(() => checkNewer(v, latest), v);
+  for (const [v, latest] of [["2.1.30", "v2.1.31"], ["2.1.31", "v2.1.31"], ["2.1.9", "v2.1.10"], ["1.9.9", "v2.0.0"]]) assert.throws(() => checkNewer(v, latest), /isn't newer than the latest release/, v);
+  assert.throws(() => checkNewer("2.1.31", "nightly"), /can't compare/);
+  assert.match(publish, /checkNewer\(version, latestOnGitHub\(\)\);\n\s+if \(was\) gh\(/, "before anything is uploaded");
+  assert.match(publish, /checkNewer\(version, latestOnGitHub\(\)\);\n\s+gh\(\["release", "edit", tag, "--draft=false", "--latest"\]\);/, "and right before it goes public");
   // gh runs without a shell, on Windows too.
   assert.doesNotMatch(publish, /shell:/);
   assert.match(publish, /process\.platform === "win32" \? "gh\.exe" : "gh"/);

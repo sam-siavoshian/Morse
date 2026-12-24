@@ -190,7 +190,11 @@ jobs:
     name: Sign and package for macOS
     needs: [check, build]
     if: needs.check.outputs.publish == 'true'
-    runs-on: macos-latest
+    # Not macos-latest: GitHub often has none free (2.1.30 waited over an hour for
+    # one here). Nothing is compiled in this job, only Apple's signing tools run,
+    # so the older macOS changes nothing in the app. The builds stay on
+    # macos-latest, for its newer SDK.
+    runs-on: macos-15
     timeout-minutes: 60
     environment: release
     steps:

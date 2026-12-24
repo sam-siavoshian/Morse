@@ -17,6 +17,7 @@
     "icon": "node scripts/icon.mjs",
     "dist": "node scripts/release.mjs",
     "release": "node scripts/release.mjs",
+    "release:follow": "node scripts/release-follow.mjs",
     "node-pins": "node scripts/node-pins.mjs",
     "frida-pins": "node scripts/frida-pins.mjs"
   },
